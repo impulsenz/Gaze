@@ -536,7 +536,7 @@ fn cleanup_inner(cfg: &Config, stores: &HashMap<String, Arc<EventStore>>) -> usi
                     // files now (see `archive::run`); only when the disk is about to be completely full (recording
                     // would stop) is the oldest footage given up, loudly.
                     held_back = true;
-                    let emergency = gb(0.5).max(total / 400);
+                    let emergency = levels_for(cfg.storage.min_free_gb, 0, *total).floor;
                     if free.is_some_and(|f| f < emergency) {
                         warn!(
                             "DISK ALMOST FULL: deleting {} that was not moved to deep storage, to keep recording",
@@ -576,11 +576,40 @@ pub fn take_urgent_move() -> bool {
     URGENT_MOVE.swap(false, std::sync::atomic::Ordering::Relaxed)
 }
 
-/// (free bytes, bytes wanted free, bytes to reach once clearing starts) of the disk holding `dir`.
-pub fn room_needed(cfg: &Config, dir: &Path) -> Option<(u64, u64, u64)> {
+/// How much room a disk should have, scaled to the disk (a small drive and a big one both work), and where it stands.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Levels {
+    pub free: u64,
+    /// Always kept free (the setting, at least 2 GB or 1 % of the disk): below it, old footage is cleared.
+    pub reserve: u64,
+    /// What clearing goes on to, once it has started.
+    pub target: u64,
+    /// Below this the deep-storage mover starts early (moving the oldest files), so the disk never gets to `reserve`.
+    pub soft: u64,
+    /// Moving stops when there is this much free again (a margin above `soft`, so it doesn't start and stop all day).
+    pub relief: u64,
+    /// The last line: under it even footage not moved yet is given up, because a full disk stops recording (and starves
+    /// Windows). Half the reserve, at least 1 GB, never more than a tenth of a small disk.
+    pub floor: u64,
+}
+
+pub fn levels_for(min_free_gb: f64, free: u64, total: u64) -> Levels {
+    let reserve = gb(min_free_gb).max(gb(2.0)).max(total / 100);
+    let soft = reserve + gb(2.0).max(total / 50);
+    Levels {
+        free,
+        reserve,
+        target: reserve + gb(1.0).max(total / 200),
+        soft,
+        relief: soft + gb(0.5).max(total / 400),
+        floor: (reserve / 2).max(gb(1.0)).min(total / 10).min(reserve),
+    }
+}
+
+/// The levels of the disk holding `dir` (None: its space can't be read).
+pub fn room_levels(cfg: &Config, dir: &Path) -> Option<Levels> {
     let (free, total) = crate::sysmon::disk_space(dir)?;
-    let reserve = gb(cfg.storage.min_free_gb).max(gb(2.0)).max(total / 100);
-    Some((free, reserve, reserve + gb(1.0).max(total / 200)))
+    Some(levels_for(cfg.storage.min_free_gb, free, total))
 }
 
 /// Cameras whose oldest footage was just deleted to make room (by their
@@ -817,8 +846,10 @@ mod tests {
         std::fs::create_dir_all(&deep).unwrap();
         let mut cfg = Config::default();
         cfg.storage.dir = root.clone();
-        // More free room wanted than any disk has: the disk always "needs room".
-        cfg.storage.min_free_gb = 1.0e9;
+        // A little more free room wanted than this disk has (but the last line, half of it, is below what it has):
+        // the disk "needs room" without being about to be full.
+        let (free, _) = crate::sysmon::disk_space(&std::env::temp_dir()).unwrap();
+        cfg.storage.min_free_gb = free as f64 / (1u64 << 30) as f64 + 1.0;
         cfg.storage.retention_days = 0;
         cfg.storage.archive.enabled = true;
         cfg.storage.archive.dir = deep.clone();
@@ -841,5 +872,22 @@ mod tests {
         assert!(take_urgent_move(), "the mover is asked to hurry");
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&deep);
+    }
+
+    #[test]
+    fn room_levels_scale_to_any_disk() {
+        let g = 1u64 << 30;
+        // A small 32 GB drive (the default 5 GB reserve is kept): the last line stays below the reserve.
+        let l = levels_for(5.0, 8 * g, 32 * g);
+        assert_eq!((l.reserve, l.floor), (5 * g, (32 * g / 10).min(5 * g / 2)));
+        assert!(l.floor < l.reserve && l.reserve < l.target && l.target < l.soft && l.soft < l.relief);
+        // A tiny one: nothing is above the disk's own tenth, and the order still holds.
+        let l = levels_for(5.0, 2 * g, 8 * g);
+        assert!(l.floor <= 8 * g / 10 + 1 && l.floor < l.reserve);
+        // A 4 TB drive: the reserve and the early start scale with it (1 % and 2 %).
+        let l = levels_for(5.0, 900 * g, 4096 * g);
+        assert_eq!(l.reserve, 4096 * g / 100);
+        assert!(l.soft - l.reserve >= 4096 * g / 50 - 1);
+        assert!(l.floor <= l.reserve && l.floor >= g);
     }
 }

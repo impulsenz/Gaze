@@ -91,7 +91,14 @@ pub fn move_one(dir: &Path, plan: &ArchivePlan, r: &Recording) -> anyhow::Result
     if copied > 0 {
         tracing::debug!("deep storage: {} preview file(s) of {} moved with it", copied, r.name);
     }
-    storage::delete_recording(dir, &r.name)?;
+    // The copy is safe. If the local file can't be removed right now (a player has it open on Windows) it is left,
+    // and taken off the disk the next time round (its copy is only checked for its size then): that is no reason
+    // to stop moving the other files or to think deep storage is down.
+    if let Err(e) = storage::delete_recording(dir, &r.name)
+        && dir.join(&r.name).exists()
+    {
+        warn!("deep storage: {} is copied but could not be taken off the local disk yet: {e}", r.name);
+    }
     Ok(())
 }
 
@@ -216,7 +223,7 @@ pub async fn run(mgr: Arc<Manager>) {
             let dir = cfg.camera_dir(cam);
             // The local disk short of room (or the clean-up asked to hurry): move the oldest files now, whatever
             // their age, and stop once there is room again.
-            let hurry = urgent || storage::room_needed(&cfg, &dir).is_some_and(|(free, reserve, _)| free < reserve);
+            let hurry = urgent || storage::room_levels(&cfg, &dir).is_some_and(|l| l.free < l.soft);
             let todo = if hurry { due_now(&dir, Local::now()) } else { due(&dir, &plan, Local::now()) };
             if todo.is_empty() {
                 continue;
@@ -247,7 +254,7 @@ pub async fn run(mgr: Arc<Manager>) {
                         st.last_error = None;
                         drop(st);
                         // Enough room again: the rest moves when it is due.
-                        if hurry && storage::room_needed(&cfg, &dir).is_some_and(|(free, _, target)| free >= target) {
+                        if hurry && storage::room_levels(&cfg, &dir).is_some_and(|l| l.free >= l.relief) {
                             info!("[{}] deep storage: the local disk has room again", cam.name);
                             break;
                         }

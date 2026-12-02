@@ -1,6 +1,8 @@
 # What's new in GAZE
 
 ## Unreleased
+- **Free-space handling now scales to any disk, and no longer lets a system drive run nearly empty.** With deep storage on, footage is kept until it has been moved (1.7.26), but the last line was a flat 0.5 GB: on a small or nearly full drive that could starve Windows and recording. Everything is now a share of the disk: the reserve (your setting, at least 2 GB or 1 %), an **early start** for the mover (it begins moving the oldest files when free space falls within 2 GB or 2 % above the reserve, and stops with a margin), and a **last line of half the reserve (at least 1 GB, never more than a tenth of a small disk)**, below which, and only then, footage not moved yet is given up with a "DISK ALMOST FULL" warning.
+- **A file copied to deep storage that can't be taken off the local disk yet** (a player has it open on Windows) no longer stops the mover for every camera for minutes: it is left, and removed on the next pass.
 - **Dependency fix:** `url` 2.5.8 → 2.5.9 (advisory RUSTSEC-2026-0592, a stack overflow on nested `blob:` addresses), which made the Security workflow fail on 1.7.26. `chrono` is reported as unmaintained (a warning that is allowed, no fix exists yet).
 
 ## 1.7.26 — November 2026
