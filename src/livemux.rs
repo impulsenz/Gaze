@@ -31,8 +31,11 @@ const VIEWER_QUEUE: usize = 256;
 /// long keyframe interval): beyond this, joiners wait for the next keyframe.
 const MAX_GOP_BYTES: usize = 32 * 1024 * 1024;
 /// Keep the repackager running this long after the last viewer leaves, so
-/// switching layouts or reopening a camera doesn't restart it.
-const LINGER: Duration = Duration::from_secs(10);
+/// switching layouts, going to another page and back or reopening a camera doesn't start it again (starting a
+/// program for each camera is what made the Live page take seconds to show all its pictures). The light
+/// sub-stream is kept for ten minutes (it only repackages what the camera sends), the full-quality one for one.
+const LINGER_SUB: Duration = Duration::from_secs(600);
+const LINGER_MAIN: Duration = Duration::from_secs(60);
 
 struct Shared {
     viewers: Vec<mpsc::Sender<Bytes>>,
@@ -59,6 +62,19 @@ impl LiveMux {
             shared: Mutex::new(Shared { viewers: Vec::new(), init: None, gop: Vec::new(), gop_bytes: 0, running: false }),
             wake: Notify::new(),
         })
+    }
+
+    fn linger(&self) -> Duration {
+        if self.relay.label.contains("sub") { LINGER_SUB } else { LINGER_MAIN }
+    }
+
+    /// Start repackaging now and keep it going for `how_long` with nobody watching, so the first page that opens
+    /// finds it running (the pieces it reads are thrown away).
+    pub fn warm(self: &Arc<Self>, how_long: Duration) {
+        let mut rx = self.subscribe();
+        tokio::spawn(async move {
+            let _ = tokio::time::timeout(how_long, async { while rx.recv().await.is_some() {} }).await;
+        });
     }
 
     /// Viewers watching now.
@@ -133,7 +149,7 @@ impl LiveMux {
         loop {
             let linger = async {
                 match alone_since {
-                    Some(t) => tokio::time::sleep_until(t + LINGER).await,
+                    Some(t) => tokio::time::sleep_until(t + self.linger()).await,
                     None => std::future::pending().await,
                 }
             };

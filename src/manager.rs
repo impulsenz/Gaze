@@ -135,6 +135,17 @@ impl CameraRuntime {
 
         let mux_main = crate::livemux::LiveMux::new(relay_main.clone(), &env.ffmpeg_path);
         let mux_sub = if Arc::ptr_eq(&relay_sub, &relay_main) { mux_main.clone() } else { crate::livemux::LiveMux::new(relay_sub.clone(), &env.ffmpeg_path) };
+        // The sub-stream's live repackager is started shortly after the camera, so the first Live page that opens finds
+        // it running (kept for ten minutes, longer while it is watched).
+        if !Arc::ptr_eq(&mux_sub, &mux_main) {
+            let (m, c) = (mux_sub.clone(), cancel.clone());
+            tokio::spawn(async move {
+                tokio::select! {
+                    _ = c.cancelled() => {}
+                    _ = tokio::time::sleep(Duration::from_secs(15)) => m.warm(Duration::from_secs(600)),
+                }
+            });
+        }
         Arc::new(Self {
             dir,
             recorder,
@@ -146,8 +157,8 @@ impl CameraRuntime {
             events,
             relay_main,
             relay_sub,
-            mux_main,
-            mux_sub,
+            mux_main: mux_main.clone(),
+            mux_sub: mux_sub.clone(),
             cancel,
             tasks: Mutex::new(tasks),
             cfg,

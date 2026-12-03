@@ -20,6 +20,10 @@ use tracing::{info, warn};
 
 /// Keep the stream running this long after the last polled frame.
 const POLL_KEEPALIVE: Duration = Duration::from_secs(10);
+/// A grid picture goes on this long after the last viewer left (its own decoder costs a little; starting one for
+/// every camera each time the page opens is what took seconds). The full-quality picture stops sooner.
+const LINGER_SUB: Duration = Duration::from_secs(120);
+const LINGER_MAIN: Duration = Duration::from_secs(15);
 
 pub type Frame = Option<(Instant, Bytes)>;
 
@@ -44,6 +48,8 @@ pub struct Live {
     tx: watch::Sender<Frame>,
     running: Mutex<bool>,
     last_poll: Mutex<Instant>,
+    /// When someone was last watching (the stream goes on a while after, see `LINGER_SUB`).
+    last_seen: Mutex<Instant>,
     use_gpu: AtomicBool,
     cancel: CancellationToken,
     /// Per-camera live-view options; changing them restarts only the live stream.
@@ -73,6 +79,7 @@ impl Live {
             tx: watch::Sender::new(None),
             running: Mutex::new(false),
             last_poll: Mutex::new(Instant::now() - POLL_KEEPALIVE),
+            last_seen: Mutex::new(Instant::now() - LINGER_SUB),
             use_gpu: AtomicBool::new(use_gpu),
             view: Mutex::new(cam_view),
             view_changed: tokio::sync::Notify::new(),
@@ -181,7 +188,14 @@ impl Live {
     }
 
     fn wanted(&self) -> bool {
-        !self.cancel.is_cancelled() && (self.tx.receiver_count() > 0 || self.last_poll.locked().elapsed() < POLL_KEEPALIVE)
+        if self.cancel.is_cancelled() {
+            return false;
+        }
+        if self.tx.receiver_count() > 0 {
+            *self.last_seen.locked() = Instant::now();
+            return true;
+        }
+        self.last_poll.locked().elapsed() < POLL_KEEPALIVE || self.last_seen.locked().elapsed() < if self.quality == Quality::Sub { LINGER_SUB } else { LINGER_MAIN }
     }
 
     async fn produce(self: Arc<Self>) {
