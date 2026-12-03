@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## Unreleased
+## 1.7.30 — December 2026
 - **Delete footage (toolbar) now removes all saved data except settings:** recordings (also in deep storage), timeline copies, alerts, clips and pictures, **and** the time-lapse used for scrubbing, the long-term time-lapse, heat maps, floor-plan walks, daily summaries and the index caches. Settings, cameras, known people and vehicles, taught states and anything locked in an Evidence Locker case stay.
 - **Recordings page: much less data moves while it is open.** The page asked for the whole day's timeline every few seconds (megabytes with many cameras and short recordings); now it asks only for what ended in the last couple of minutes and puts it with what it has (the whole once every ten minutes), and large timeline answers are gzipped.
 
