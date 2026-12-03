@@ -1,5 +1,9 @@
 # What's new in GAZE
 
+## 1.7.31 — December 2026
+- **Closing GAZE can no longer hang.** Whatever was still busy in the background (a long listing or copy on a slow network drive, which nothing can interrupt) kept the program open for minutes while it closed. Recording is still finished first (up to 8 s, was 15 s); after 6 more seconds GAZE ends with a line in the log. Nothing is lost: copies to deep storage are written under a temporary name and only renamed when complete and checked.
+- **Delete footage now also clears what the Recordings and camera timelines had in memory.** After it, the old pieces and the time-lapse line under them stayed on the timeline until it was next loaded in full (up to ten minutes with the new incremental refresh).
+
 ## 1.7.30 — December 2026
 - **Delete footage (toolbar) now removes all saved data except settings:** recordings (also in deep storage), timeline copies, alerts, clips and pictures, **and** the time-lapse used for scrubbing, the long-term time-lapse, heat maps, floor-plan walks, daily summaries and the index caches. Settings, cameras, known people and vehicles, taught states and anything locked in an Evidence Locker case stay.
 - **Recordings page: much less data moves while it is open.** The page asked for the whole day's timeline every few seconds (megabytes with many cameras and short recordings); now it asks only for what ended in the last couple of minutes and puts it with what it has (the whole once every ten minutes), and large timeline answers are gzipped.

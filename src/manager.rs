@@ -158,7 +158,7 @@ impl CameraRuntime {
     async fn stop(&self) {
         self.cancel.cancel();
         let tasks: Vec<_> = self.tasks.locked().drain(..).collect();
-        let _ = tokio::time::timeout(Duration::from_secs(15), futures_util::future::join_all(tasks)).await;
+        let _ = tokio::time::timeout(Duration::from_secs(8), futures_util::future::join_all(tasks)).await;
     }
 
     pub fn detector(&self) -> Option<Arc<Detector>> {

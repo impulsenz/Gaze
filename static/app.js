@@ -7769,6 +7769,10 @@ $('wipe-btn').onclick = async () => {
     const r = await api('api/maintenance/delete-footage', {method: 'POST'});
     toast(r.message);
     scrub.cams.clear(); scrub.pages.clear(); scrub.ov.clear();
+    // What this page remembers of the footage goes too (otherwise the timeline shows the old pieces, and the time-lapse
+    // line under them, until it is next loaded in full).
+    tl.data = []; tl.key = null; tl.fullAt = 0; tl.floor = null; tl.emptySteps = 0;
+    try { if (typeof camTl !== 'undefined') { camTl.data = null; if (page === 'live' && camTl.id) camTl.load(); } } catch (_) {}
     refreshStatus();
     if (page === 'recordings' || page === 'alerts') reloadRec();
   } catch (e) { toast(e.message, true); }

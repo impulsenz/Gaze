@@ -507,6 +507,14 @@ async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
         }
         _ = shutdown_signal() => info!("shutting down"),
     }
+    // Closing must not hang: whatever is still busy in the background (a long listing or copy on a slow network drive
+    // that nothing can interrupt) would keep the program open for minutes while the runtime waits for it. Copies are
+    // written under a temporary name and renamed, recordings are finished above, so ending after a few seconds loses nothing.
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_secs(6));
+        warn!("closing took too long: ended with work still running (nothing is lost: copies are made under a temporary name)");
+        std::process::exit(0);
+    });
     mgr.shutdown().await;
     Ok(())
 }
