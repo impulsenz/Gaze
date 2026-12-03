@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## Unreleased
+## 1.7.28 — December 2026
 - **Recordings tab: deep storage no longer makes it slow or empty.** The timeline lists a camera's deep-storage folder (a network drive with tens of thousands of short files) on almost every request, with a 5-second memory: each request could take many seconds per camera, and a drive that did not answer gave an **empty list** that replaced what was known. Now the deep-storage list is read once at start-up in the background, kept for a minute and then **read again behind the scenes while the last list is used at once**; a file the mover has just moved is put into it immediately; and a drive that can't be read keeps the last list instead of showing nothing.
 
 ## 1.7.27 — December 2026
