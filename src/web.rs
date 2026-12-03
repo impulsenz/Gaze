@@ -4596,12 +4596,17 @@ async fn delete_all_footage(State(m): App) -> Response {
         }
         dirs.sort();
         dirs.dedup();
+        // In this order: the live pictures the time-lapse is made from first (it is put together from them again every
+        // few seconds), then what the builder holds in memory, then the pages, then the memory once more (a hour it
+        // was writing at that moment).
+        for d in &dirs {
+            let _ = std::fs::remove_dir_all(d.join(".thumbs").join("live"));
+        }
+        crate::scrub::forget();
         for d in &dirs {
             if std::fs::remove_dir_all(crate::scrub::dir(d)).is_ok() {
                 data += 1;
             }
-            // The live pictures the time-lapse is made from (not while footage is locked in a case).
-            let _ = std::fs::remove_dir_all(d.join(".thumbs").join("live"));
         }
         crate::scrub::forget();
         let d = &m.data_dir;

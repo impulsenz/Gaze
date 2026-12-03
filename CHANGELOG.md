@@ -1,5 +1,8 @@
 # What's new in GAZE
 
+## 1.7.33 — December 2026
+- **Delete footage: the old time-lapse is really gone.** The live pictures the scrub time-lapse is made from (kept six hours) were only removed when no alert was left, and the builder could write an hour it was holding after the pages were deleted, so the old time-lapse came back within seconds. The pictures are now removed first, then the builder's memory, then the pages, then the memory once more.
+
 ## 1.7.32 — December 2026
 - **Recording files are 5 minutes, and GAZE remembers deep storage between runs.**
   - Files shorter than a minute (10 seconds made 8,640 files a day for each camera: slow lists, timelines and moves) are moved to **5 minutes once** (`files_version`; a camera with its own very short length uses the default). Any length can be chosen again afterwards, and older short files stay and play as before.
