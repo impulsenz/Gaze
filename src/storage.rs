@@ -89,9 +89,41 @@ pub fn list(dir: &Path) -> Vec<Recording> {
         }
         return (*old).clone();
     }
+    if deep {
+        // Never listed yet: read in the background, and an empty list for now. (A timeline waiting for tens of
+        // thousands of files on a network drive stayed blank for minutes; it asks again when this is done.)
+        if REFRESHING.locked().insert(dir.to_path_buf()) {
+            let d = dir.to_path_buf();
+            std::thread::spawn(move || {
+                if let Some(v) = list_try(&d) {
+                    list_store(&d, v);
+                }
+                REFRESHING.locked().remove(&d);
+            });
+        }
+        return Vec::new();
+    }
     let v = list_now(dir);
     list_store(dir, v.clone());
     v
+}
+
+/// The recordings in a folder, read right now (and remembered): for the clean-up of deep storage, which runs in the
+/// background and must see the folder as it is.
+pub fn list_fresh(dir: &Path) -> Vec<Recording> {
+    match list_try(dir) {
+        Some(v) => {
+            list_store(dir, v.clone());
+            v
+        }
+        None => Vec::new(),
+    }
+}
+
+/// Is this camera's deep-storage folder still being read for the first time (what is listed is not everything yet)?
+pub fn deep_loading(local: &Path) -> bool {
+    let Some(d) = archive_of(local) else { return false };
+    !LIST_CACHE.locked().get_or_insert_with(HashMap::new).contains_key(&d)
 }
 
 /// A recording was added to a folder (moved to deep storage): put in what is remembered of the folder.
@@ -961,6 +993,17 @@ mod tests {
         for n in 0..2 {
             std::fs::write(deep.join(format!("cam_2026-11-19_10-0{n}-00.mp4")), b"x").unwrap();
         }
+        // Not listed yet: nothing for now, and the page is told it is still loading; then read (here at once).
+        assert!(deep_loading(&local) && list_archived(&local).is_empty());
+        warm_deep(std::slice::from_ref(&deep));
+        // (A reader started by the first look may still be at it.)
+        for _ in 0..100 {
+            if !deep_loading(&local) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(!deep_loading(&local));
         assert_eq!(list_archived(&local).len(), 2);
         // A file that appears on the drive meanwhile isn't looked for again within the minute…
         std::fs::write(deep.join("cam_2026-11-19_10-05-00.mp4"), b"x").unwrap();

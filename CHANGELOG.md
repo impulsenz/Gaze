@@ -1,5 +1,9 @@
 # What's new in GAZE
 
+## Unreleased
+- **Recordings tab no longer waits (blank) for the deep-storage drive.** If deep storage had never been listed, the timeline waited for the whole folder of every camera to be read from the network drive (minutes with tens of thousands of short files), so the page showed only its buttons. Now the timeline answers at once with the footage on this computer and says deep storage is "still being listed"; the page asks again every few seconds and the older footage appears when the list is read. The page also says "Loading the recordings…" while it waits (and why, after 6 s), and the log says when a timeline took more than 3 s.
+- Deep storage's own clean-up (age and size limits) reads the folder fresh, so it never decides from a half-known list.
+
 ## 1.7.28 — December 2026
 - **Recordings tab: deep storage no longer makes it slow or empty.** The timeline lists a camera's deep-storage folder (a network drive with tens of thousands of short files) on almost every request, with a 5-second memory: each request could take many seconds per camera, and a drive that did not answer gave an **empty list** that replaced what was known. Now the deep-storage list is read once at start-up in the background, kept for a minute and then **read again behind the scenes while the last list is used at once**; a file the mover has just moved is put into it immediately; and a drive that can't be read keeps the last list instead of showing nothing.
 

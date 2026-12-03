@@ -4650,7 +4650,15 @@ function refreshTimelineData() {
     if (!same) buildTimelineVideos();
     drawTimeline(); prefetchSprites();
     if (!same) tlSync(true);
+    tlDeepPoll();
   }).catch(() => {});
+}
+// Deep storage is read in the background the first time (a network drive with many files): ask again until it is.
+let tlDeepTries = 0;
+function tlDeepPoll() {
+  if (!tl.data.some(c => c.deep_loading)) { tlDeepTries = 0; return; }
+  if (tlDeepTries++ === 0) toast('Older footage on deep storage is still being listed — it appears in a moment');
+  if (tlDeepTries < 120) setTimeout(() => { if (page === 'recordings') refreshTimelineData(); }, 5000);
 }
 $('f-seen').onchange = () => { rec.seen = val('f-seen'); loadRecordings(); };
 // People and vehicles taught in People & vehicles: only their alerts.
@@ -5634,8 +5642,13 @@ async function loadTimeline() {
   if (rec.cameras.size) q.set('cameras', [...rec.cameras].join(','));
   if (rec.mode === 'timeline') timeOpening(timeOpening.done ? 'Recordings: cameras changed' : 'Recordings opened');
   timeOpening.done = true;
+  // Nothing to show yet: say so (and, when it takes long, why).
+  const wait = $('tl-videos'), waitT = !wait.querySelector('.surface') ? setTimeout(() => { if (!wait.querySelector('.surface')) wait.innerHTML = '<div class="empty">Still loading the recordings… the drive with the older footage is slow to answer.</div>'; }, 6000) : null;
+  if (waitT && !wait.innerHTML) wait.innerHTML = '<div class="empty">Loading the recordings…</div>';
   try { tl.data = await api('api/timeline?' + q); } catch (e) { tl.data = []; toast(e.message, true); }
+  clearTimeout(waitT);
   tl.loadedAt = Date.now();
+  tlDeepPoll();
   const now = Date.now();
   if (tl.jump) { tl.T = new Date(tl.jump).getTime() - 3000; tl.jump = null; }
   else if (tl.T == null || tl.T < rec.from.getTime() || tl.T > rec.to.getTime()) {

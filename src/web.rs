@@ -2722,7 +2722,11 @@ async fn timeline(State(m): App, user: Option<axum::Extension<CurrentUser>>, Que
     let cams = allowed_cameras(split_list(&q.cameras), visible(&user));
     let far = imported_asked(&m, &cams);
     let m2 = m.clone();
+    let began = Instant::now();
     let t = tokio::task::spawn_blocking(move || library::timeline(&m2, &cams, from, to)).await.unwrap_or_default();
+    if began.elapsed() > Duration::from_secs(3) {
+        tracing::warn!("Recordings: the timeline took {:.1} s to put together (the disk or the network drive with older footage is slow)", began.elapsed().as_secs_f32());
+    }
     if far.is_empty() {
         return Json(t).into_response();
     }

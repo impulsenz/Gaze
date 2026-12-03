@@ -273,6 +273,9 @@ pub struct CameraTimeline {
     pub events: Vec<Event>,
     /// Its oldest footage is being deleted to make room on the disk.
     pub pruning: bool,
+    /// Deep storage is still being listed for the first time: the page asks again in a few seconds.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub deep_loading: bool,
 }
 
 pub fn timeline(mgr: &Manager, cameras: &[String], from: DateTime<Local>, to: DateTime<Local>) -> Vec<CameraTimeline> {
@@ -335,7 +338,14 @@ pub fn timeline(mgr: &Manager, cameras: &[String], from: DateTime<Local>, to: Da
             }
         }
         segments.sort_by_key(|s| s.start);
-        out.push(CameraTimeline { camera: id.clone(), name: rt.cfg.name.clone(), segments, events, pruning: crate::storage::pruning(&rt.dir) });
+        out.push(CameraTimeline {
+            camera: id.clone(),
+            name: rt.cfg.name.clone(),
+            segments,
+            events,
+            pruning: crate::storage::pruning(&rt.dir),
+            deep_loading: plan.is_some() && crate::storage::deep_loading(&rt.dir),
+        });
     }
     out
 }

@@ -113,7 +113,7 @@ pub fn retention(cfg: &Config) -> u64 {
     for cam in &cfg.cameras {
         let Some(plan) = cfg.archive_for(cam) else { continue };
         let locked = |r: &Recording| crate::cases::locks_time(&cam.id, r.start, r.end).is_some();
-        for r in storage::list(&plan.dest) {
+        for r in storage::list_fresh(&plan.dest) {
             let old = plan.retention_days > 0 && r.end < now - CDuration::days(plan.retention_days as i64);
             if old && !locked(&r) {
                 if storage::delete_recording(&plan.dest, &r.name).is_ok() {
@@ -358,6 +358,14 @@ mod tests {
         storage::set_archive(&local, Some(deep.clone()));
         assert_eq!(storage::resolve(&local, &day_old).unwrap(), deep.join(&day_old));
         assert_eq!(storage::resolve(&local, &newest).unwrap(), local.join(&newest));
+        // (Deep storage's list is read in the background the first time.)
+        storage::warm_deep(std::slice::from_ref(&deep));
+        for _ in 0..100 {
+            if !storage::deep_loading(&local) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let names: Vec<String> = storage::list_archived(&local).into_iter().map(|r| r.name).collect();
         assert!(names.contains(&day_old) && names.contains(&two_days) && !names.contains(&newest), "{names:?}");
         storage::set_archive(&local, None);
