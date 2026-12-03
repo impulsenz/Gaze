@@ -193,6 +193,11 @@ pub async fn run(mgr: Arc<Manager>) {
         let cfg = mgr.config();
         let dirs: Vec<std::path::PathBuf> = cfg.cameras.iter().filter_map(|c| cfg.archive_for(c).map(|p| p.dest)).collect();
         if !dirs.is_empty() {
+            // The last known lists are used at once; the folders are read again meanwhile.
+            let known = storage::load_deep_index(&dirs);
+            if known > 0 {
+                info!("deep storage: the last known list of {known} folder(s) is in use while they are read again");
+            }
             tokio::task::spawn_blocking(move || storage::warm_deep(&dirs));
         }
     }

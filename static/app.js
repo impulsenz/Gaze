@@ -7149,7 +7149,7 @@ function drawVTimeline() {
       const shown = c.segments.filter(tlShows);
       if (c.pruning && shown.length) { const a = pct(new Date(shown[0].start).getTime()); if (a >= -2 && a < 100) prune += `<div class="vprune" style="top:${Math.max(0, a)}%" title="The oldest footage is being deleted to keep room free on the disk">🗑</div>`; }
     }
-    laneHtml += `<div class="vlane" data-cam="${esc(ln.camera)}" style="left:${58 + li * (LW + 4)}px;width:${LW}px"><div class="vtlp" data-cam="${esc(ln.camera)}"></div>${vBars(pcs, gap)}<div class="vbuf"></div>${evBars}${prune}</div>`;
+    laneHtml += `<div class="vlane" data-cam="${esc(ln.camera)}" style="left:${58 + li * (LW + 4)}px;width:${LW}px"><div class="vtlp" data-cam="${merged ? '*' : esc(ln.camera)}" title="Time-lapse previews — blue: ready to scrub · striped: loading · grey: not loaded yet · red: couldn\u2019t be made"></div>${vBars(pcs, gap)}<div class="vbuf"></div>${evBars}${prune}</div>`;
     const c0 = ln.list[0], st = c0 && cam(c0.camera), recOn = !!(st && st.recorder && st.recorder.state === 'recording');
     heads += `<button type="button" class="vlab" ${merged ? '' : `data-cam="${esc(ln.camera)}"`} style="left:${58 + li * (LW + 4)}px;width:${LW}px" title="${esc(ln.name)}${merged ? '' : ' — show just this camera'}"><i class="dot ${recOn ? 'on' : ''}"></i><span>${esc(ln.name.length > 15 ? ln.name.slice(0, 14) + '…' : ln.name)}</span></button>`;
     for (const c of ln.list) for (const e of c.events) if (e.labels.length && e.thumb) { const y = pct(new Date(e.start).getTime()); if (y >= 0 && y <= 100) thumbs.push({y, cam: c.camera, e: {...e, _cam: c.camera}}); }
@@ -7198,10 +7198,18 @@ function drawVTimeline() {
 function paintVStrips() {
   const box = $('vtl'); if (!box || box.hidden || tl.winStart == null) return;
   const W0 = tl.winStart, span = tl.zoom * 1000, gap = 15000 / span * 100;
+  const rank = ['s-none', 's-wait', 's-loading', 's-server', 's-ready'];
+  const merge = (pieces) => { const runs = []; for (const p of pieces.slice().sort((x, y) => x.a - y.a)) { const r = runs[runs.length - 1]; if (r && r.cls === p.cls && p.a - r.b <= gap) r.b = Math.max(r.b, p.b); else runs.push({...p}); } return runs; };
   for (const el of box.querySelectorAll('.vtlp')) {
-    const c = tl.data.find(x => x.camera === el.dataset.cam); if (!c) continue;
-    const runs = [];
-    for (const p of stripPieces(c.camera, W0, span, c.segments)) { const r = runs[runs.length - 1]; if (r && r.cls === p.cls && p.a - r.b <= gap) r.b = Math.max(r.b, p.b); else runs.push({...p}); }
+    let runs;
+    if (el.dataset.cam === '*') {
+      // All cameras in one lane (the merged view): every camera's pictures, ready ones drawn last.
+      const all = tl.data.filter(x => !tl.solo || x.camera === tl.solo).flatMap(c => stripPieces(c.camera, W0, span, c.segments));
+      runs = rank.flatMap(k => merge(all.filter(p => p.cls === k)));
+    } else {
+      const c = tl.data.find(x => x.camera === el.dataset.cam); if (!c) continue;
+      runs = merge(stripPieces(c.camera, W0, span, c.segments));
+    }
     el.innerHTML = runs.map(r => `<i class="${r.cls}" style="top:${r.a}%;height:${Math.max(r.b - r.a, 0.15)}%"></i>`).join('');
   }
 }
@@ -9612,7 +9620,7 @@ async function renderStorage(body) {
     const remake = tlRemake; tlAsked = false; tlRemake = false;
     const moving = false;
     if (moving) toast('Saving and moving recordings… this can take a while for large folders.');
-    await saveSettings({move_recordings: moving, storage: {dir: val('s-dir').trim(), segment_seconds: num('s-seg'), retention_days: Math.round(num('s-ret')), alert_retention_days: Math.max(0, Math.round(num('s-aret')) || 0), max_storage_gb: num('s-max'), min_free_gb: num('s-free'), timelapse: chk('s-tlon'), timelapse_seconds: Math.min(120, Math.max(1, Math.round(num('s-tlsec')) || 10)), timelapse_width: +val('s-tlw') || 256,
+    await saveSettings({move_recordings: moving, storage: {files_version: 1, dir: val('s-dir').trim(), segment_seconds: num('s-seg'), retention_days: Math.round(num('s-ret')), alert_retention_days: Math.max(0, Math.round(num('s-aret')) || 0), max_storage_gb: num('s-max'), min_free_gb: num('s-free'), timelapse: chk('s-tlon'), timelapse_seconds: Math.min(120, Math.max(1, Math.round(num('s-tlsec')) || 10)), timelapse_width: +val('s-tlw') || 256,
       archive: {enabled: chk('a-on'), dir: val('a-dir').trim(), user: val('a-user').trim(), password: val('a-pass'), after_hours: Math.max(1, Math.round((num('s-keepn') || 24) * (+val('s-keepu') || 1))), retention_days: Math.max(0, Math.round(num('a-ret')) || 0), max_gb: Math.max(0, num('a-max') || 0)}}});
     if (remake) await remakeTimelapse();
     renderStorage(body);

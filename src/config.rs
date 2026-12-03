@@ -294,6 +294,8 @@ pub struct TtsConfig {
 
 /// Ready phrases added to everyone's list once (version 1: the four about private property, the police and recording).
 const PHRASES_VERSION: u32 = 1;
+/// 1 = recording files shorter than a minute (thousands of files a day: slow lists, timelines and moves) become 5 minutes, once.
+const STORAGE_FILES_VERSION: u32 = 1;
 /// Detection defaults: 1 = more AI looks (0.5 s, 8 full-quality pictures) and
 /// alerts joined for 120 s.
 const DETECT_DEFAULTS_VERSION: u32 = 1;
@@ -413,6 +415,10 @@ pub struct StorageConfig {
     pub dir: PathBuf,
     /// Default length of each recording file in seconds.
     pub segment_seconds: u64,
+    /// Which newer file-length default these settings have been moved to (see `Config::migrate`: files shorter than
+    /// a minute are moved to 5 minutes once; the length can be set to anything afterwards).
+    #[serde(default)]
+    pub files_version: u32,
     /// Delete recordings older than this (0 = keep forever).
     pub retention_days: u64,
     /// Keep alerts (their clips, pictures and the recordings they play
@@ -474,6 +480,7 @@ impl Default for StorageConfig {
         Self {
             dir: PathBuf::from("recordings"),
             segment_seconds: 300,
+            files_version: STORAGE_FILES_VERSION,
             retention_days: 14,
             alert_retention_days: 0,
             max_storage_gb: 0.0,
@@ -1742,6 +1749,20 @@ impl Config {
                     changed |= v(&mut z.objects);
                 }
             }
+        }
+        // Very short recording files (10 seconds made 8,640 files a day for each camera) become 5 minutes, once; a camera
+        // with its own very short length uses the default. Any length can be chosen again afterwards.
+        if self.storage.files_version < 1 {
+            if self.storage.segment_seconds < 60 {
+                self.storage.segment_seconds = 300;
+            }
+            for c in &mut self.cameras {
+                if c.segment_seconds != 0 && c.segment_seconds < 60 {
+                    c.segment_seconds = 0;
+                }
+            }
+            self.storage.files_version = STORAGE_FILES_VERSION;
+            changed = true;
         }
         for c in &mut self.cameras {
             // Newer detection defaults: only values still at the old default move.

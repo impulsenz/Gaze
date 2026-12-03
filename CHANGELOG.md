@@ -1,5 +1,12 @@
 # What's new in GAZE
 
+## 1.7.32 — December 2026
+- **Recording files are 5 minutes, and GAZE remembers deep storage between runs.**
+  - Files shorter than a minute (10 seconds made 8,640 files a day for each camera: slow lists, timelines and moves) are moved to **5 minutes once** (`files_version`; a camera with its own very short length uses the default). Any length can be chosen again afterwards, and older short files stay and play as before.
+  - The last known list of each **deep-storage folder is kept in a file** (`<data>/index`, written at most every two minutes and when GAZE closes) and read at start-up: the Recordings timeline has the older footage at once instead of waiting minutes for the network drive, and the folder is read again behind the scenes to correct it. The mover and the clean-up keep it current as they act.
+- **Recordings, vertical timeline: the time-lapse (blue) line is there**, as on the horizontal one (the merged lane had none).
+- **Delete footage now also removes the time-lapse for scrubbing of cameras that are switched off, of folders of removed cameras, the live pictures it is made from, the previews kept beside footage in deep storage, and deep storage's remembered list.**
+
 ## 1.7.31 — December 2026
 - **Closing GAZE can no longer hang.** Whatever was still busy in the background (a long listing or copy on a slow network drive, which nothing can interrupt) kept the program open for minutes while it closed. Recording is still finished first (up to 8 s, was 15 s); after 6 more seconds GAZE ends with a line in the log. Nothing is lost: copies to deep storage are written under a temporary name and only renamed when complete and checked.
 - **Delete footage now also clears what the Recordings and camera timelines had in memory.** After it, the old pieces and the time-lapse line under them stayed on the timeline until it was next loaded in full (up to ten minutes with the new incremental refresh).

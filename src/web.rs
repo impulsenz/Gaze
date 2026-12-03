@@ -4565,8 +4565,10 @@ async fn delete_all_footage(State(m): App) -> Response {
         let mut deep = 0u64;
         for c in m.cameras() {
             let Some(plan) = cfg.archive_for(&c.cfg) else { continue };
+            let mut kept_here = false;
             for r in crate::storage::list_fresh(&plan.dest) {
                 if crate::cases::locks_time(&c.cfg.id, r.start, r.end).is_some() {
+                    kept_here = true;
                     continue;
                 }
                 bytes += r.size;
@@ -4576,15 +4578,30 @@ async fn delete_all_footage(State(m): App) -> Response {
                 }
             }
             crate::storage::flush_pending_thumbs();
+            // The previews kept beside the footage in deep storage (also those of files deleted long ago).
+            if !kept_here {
+                let _ = std::fs::remove_dir_all(plan.dest.join(".thumbs"));
+            }
         }
+        crate::storage::forget_index();
         // Everything made from the footage: the time-lapse pictures for scrubbing, the long-term time-lapse,
         // heat maps, floor-plan walks, daily summaries and the caches of what was indexed. Settings, cameras, people,
         // taught states and Evidence Locker cases stay.
         let mut data = 0usize;
-        for c in m.cameras() {
-            if std::fs::remove_dir_all(crate::scrub::dir(&c.dir)).is_ok() {
+        // (Every camera in the settings, also ones that are switched off, and folders of removed cameras.)
+        let mut dirs: Vec<std::path::PathBuf> = cfg.cameras.iter().map(|c| cfg.camera_dir(c)).collect();
+        dirs.extend(m.cameras().iter().map(|c| c.dir.clone()));
+        if let Ok(rd) = std::fs::read_dir(&cfg.storage.dir) {
+            dirs.extend(rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()));
+        }
+        dirs.sort();
+        dirs.dedup();
+        for d in &dirs {
+            if std::fs::remove_dir_all(crate::scrub::dir(d)).is_ok() {
                 data += 1;
             }
+            // The live pictures the time-lapse is made from (not while footage is locked in a case).
+            let _ = std::fs::remove_dir_all(d.join(".thumbs").join("live"));
         }
         crate::scrub::forget();
         let d = &m.data_dir;

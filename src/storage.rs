@@ -56,7 +56,104 @@ fn is_deep(dir: &Path) -> bool {
     ARCHIVES.locked().values().any(|d| d == dir)
 }
 
+// ---------- the index of deep storage ----------
+//
+// Reading a deep-storage folder (tens of thousands of files on a network drive) takes minutes. So what was last known
+// of each is kept in a file (`<data>/index/`), read when GAZE starts: the timeline has the older footage at once, and
+// the folder is read again in the background to correct it (see `list`). The mover and the clean-up change it as they
+// act, so it follows them; the folder stays the truth and is checked every minute while the page uses it.
+
+static INDEX_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+/// When each folder's index was last written (written at most every two minutes, and at close).
+static INDEX_SAVED: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, std::time::Instant>>> = std::sync::LazyLock::new(Default::default);
+
+pub fn init_index(data_dir: &Path) {
+    let _ = INDEX_DIR.set(data_dir.join("index"));
+}
+
+fn index_file(dir: &Path) -> Option<PathBuf> {
+    use md5::{Digest, Md5};
+    let key: String = Md5::digest(dir.to_string_lossy().as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    INDEX_DIR.get().map(|d| d.join(format!("{key}.json.gz")))
+}
+
+/// [name, size, start ms, end ms] of each recording.
+type IndexRow = (String, u64, i64, i64);
+
+fn save_index(dir: &Path, v: &[Recording]) {
+    use std::io::Write;
+    let Some(f) = index_file(dir) else { return };
+    let rows: Vec<IndexRow> = v.iter().map(|r| (r.name.clone(), r.size, r.start.timestamp_millis(), r.end.timestamp_millis())).collect();
+    let Ok(body) = serde_json::to_vec(&serde_json::json!({"dir": dir.to_string_lossy(), "files": rows})) else { return };
+    let mut z = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    if z.write_all(&body).is_err() {
+        return;
+    }
+    let Ok(gz) = z.finish() else { return };
+    if let Some(p) = f.parent() {
+        let _ = std::fs::create_dir_all(p);
+    }
+    let tmp = f.with_extension("tmp");
+    if std::fs::write(&tmp, gz).is_ok() {
+        let _ = std::fs::rename(&tmp, &f);
+    }
+    INDEX_SAVED.locked().insert(dir.to_path_buf(), std::time::Instant::now());
+}
+
+fn load_index(dir: &Path) -> Option<Vec<Recording>> {
+    use std::io::Read;
+    let f = index_file(dir)?;
+    let mut z = flate2::read::GzDecoder::new(std::fs::File::open(f).ok()?);
+    let mut body = Vec::new();
+    z.read_to_end(&mut body).ok()?;
+    let v: serde_json::Value = serde_json::from_slice(&body).ok()?;
+    if v["dir"].as_str() != Some(&dir.to_string_lossy()) {
+        return None;
+    }
+    let rows: Vec<IndexRow> = serde_json::from_value(v["files"].clone()).ok()?;
+    let at = |ms: i64| chrono::DateTime::from_timestamp_millis(ms).map(|t| t.with_timezone(&Local));
+    let mut out: Vec<Recording> = rows.into_iter().filter_map(|(name, size, s, e)| Some(Recording { name, size, start: at(s)?, end: at(e)? })).collect();
+    out.sort_by(|a, b| b.start.cmp(&a.start).then(b.name.cmp(&a.name)));
+    Some(out)
+}
+
+/// At start-up: the last known list of each deep-storage folder, to be shown at once (and read again behind the scenes).
+pub fn load_deep_index(dirs: &[PathBuf]) -> usize {
+    let mut n = 0;
+    for d in dirs {
+        if let Some(v) = load_index(d) {
+            let old = std::time::Instant::now().checked_sub(DEEP_TTL * 2).unwrap_or_else(std::time::Instant::now);
+            LIST_CACHE.locked().get_or_insert_with(HashMap::new).entry(d.clone()).or_insert((old, std::sync::Arc::new(v)));
+            n += 1;
+        }
+    }
+    n
+}
+
+/// Write the index of every deep-storage folder (when GAZE closes).
+pub fn flush_index() {
+    let dirs: Vec<PathBuf> = ARCHIVES.locked().values().cloned().collect();
+    for d in dirs {
+        let v = LIST_CACHE.locked().get_or_insert_with(HashMap::new).get(&d).map(|(_, v)| v.clone());
+        if let Some(v) = v {
+            save_index(&d, &v);
+        }
+    }
+}
+
+/// Forget the index of deep-storage folders (everything was deleted).
+pub fn forget_index() {
+    if let Some(d) = INDEX_DIR.get() {
+        let _ = std::fs::remove_dir_all(d);
+    }
+    INDEX_SAVED.locked().clear();
+}
+
 fn list_store(dir: &Path, v: Vec<Recording>) {
+    // Deep storage: the index is written now and then.
+    if is_deep(dir) && INDEX_SAVED.locked().get(dir).is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(120)) {
+        save_index(dir, &v);
+    }
     let mut c = LIST_CACHE.locked();
     let map = c.get_or_insert_with(HashMap::new);
     let keep: Vec<PathBuf> = ARCHIVES.locked().values().cloned().collect();
@@ -1016,6 +1113,32 @@ mod tests {
         // A drive that can't be read gives no list rather than an empty one to replace what is known.
         assert!(list_try(&base.join("nope")).is_none());
         set_archive(&local, None);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn the_index_of_deep_storage_survives_a_restart_and_shows_at_once() {
+        let base = std::env::temp_dir().join(format!("gaze-idx-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        init_index(&base);
+        let deep = base.join("deep");
+        std::fs::create_dir_all(&deep).unwrap();
+        let recs: Vec<Recording> = (0..3)
+            .map(|n| {
+                let name = format!("cam_2026-11-19_10-0{n}-00.mp4");
+                Recording { start: parse_start(&name).unwrap(), end: parse_start(&name).unwrap() + CDuration::seconds(300), size: 7, name }
+            })
+            .collect();
+        save_index(&deep, &recs);
+        let back = load_index(&deep).expect("an index");
+        assert_eq!(back.len(), 3);
+        assert_eq!((back[0].name.as_str(), back[0].size), ("cam_2026-11-19_10-02-00.mp4", 7), "newest first");
+        assert_eq!(back[2].end - back[2].start, CDuration::seconds(300));
+        // Another folder has no index; a damaged file is no index.
+        assert!(load_index(&base.join("other")).is_none());
+        std::fs::write(index_file(&deep).unwrap(), b"not gzip").unwrap();
+        assert!(load_index(&deep).is_none());
         let _ = std::fs::remove_dir_all(&base);
     }
 }

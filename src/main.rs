@@ -437,6 +437,7 @@ async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
     piper::init(&mgr.data_dir);
     library::init(&std::path::absolute(&mgr.data_dir).unwrap_or(mgr.data_dir.clone()));
     hls::init(&std::path::absolute(&mgr.data_dir).unwrap_or(mgr.data_dir.clone()));
+    storage::init_index(&std::path::absolute(&mgr.data_dir).unwrap_or(mgr.data_dir.clone()));
     {
         // Saved indexes of recordings long deleted: tidied once a day.
         let keep = mgr.config().storage.retention_days.max(30) + 30;
@@ -516,6 +517,7 @@ async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
         std::process::exit(0);
     });
     mgr.shutdown().await;
+    storage::flush_index();
     Ok(())
 }
 

@@ -1630,7 +1630,7 @@ body.has-hw-bar main { padding-bottom: 52px; }
 .vgrid .vgl { position: absolute; left: 0; right: 0; height: 1px; background: var(--border); }
 .vgrid .vgl.day { background: var(--muted); opacity: .6; }
 .vlane { position: absolute; top: 0; bottom: 0; background: var(--panel2); border: 1px solid var(--border); border-radius: 5px; overflow: hidden; }
-.vseg { position: absolute; left: 9px; right: 0; background: linear-gradient(90deg, #3f7f56, #2d5a3a); min-height: 2px; border-radius: 2px; }
+.vseg { position: absolute; left: 12px; right: 0; background: linear-gradient(90deg, #3f7f56, #2d5a3a); min-height: 2px; border-radius: 2px; }
 .vseg.clip { background: linear-gradient(90deg, #8b6fd6, #6a4fb8); }
 .vseg.live { overflow: hidden; }
 /* the recording made right now: its end is "still loading" (as on the bottom timeline) */
@@ -1639,12 +1639,12 @@ body.has-hw-bar main { padding-bottom: 52px; }
   animation: tlp-load .8s linear infinite; border-radius: 0 0 2px 2px;
   -webkit-mask: linear-gradient(180deg, transparent, #000); mask: linear-gradient(180deg, transparent, #000); }
 .vseg.clip.live::after { background: repeating-linear-gradient(45deg, rgba(196,170,255,.9) 0 4px, rgba(84,60,150,.4) 4px 8px); background-size: 11px 11px; }
-.vtlp { position: absolute; left: 0; width: 7px; background: var(--tl-wait); top: 0; bottom: 0; }
+.vtlp { position: absolute; left: 0; width: 10px; background: var(--tl-wait); top: 0; bottom: 0; }
 .vtlp i { position: absolute; left: 0; right: 0; }
 .vtlp i.s-ready { background: linear-gradient(90deg, var(--tl-lapse), var(--tl-lapse2)); box-shadow: 0 0 5px var(--tl-lapse-glow); } .vtlp i.s-loading { background: repeating-linear-gradient(135deg, var(--tl-lapse) 0 4px, color-mix(in srgb, var(--tl-lapse) 25%, transparent) 4px 8px); }
 .vtlp i.s-server { background: color-mix(in srgb, var(--tl-lapse) 40%, transparent); animation: tlp-pulse 1.2s ease-in-out infinite; }
 .vtlp i.s-wait { background: rgba(255,255,255,.1); } .vtlp i.s-none { background: rgba(239,68,68,.5); }
-.vbuf { position: absolute; left: 9px; right: 0; top: 0; bottom: 0; pointer-events: none; }
+.vbuf { position: absolute; left: 12px; right: 0; top: 0; bottom: 0; pointer-events: none; }
 .vbuf i { position: absolute; left: 0; right: 0; background: rgba(255,255,255,.28); }
 .vev { position: absolute; right: 0; width: 9px; background: var(--evc, #f59e0b); min-height: 3px; cursor: pointer; opacity: .95; }
 .vev.cat-person { --evc: var(--cat-person); } .vev.cat-vehicle { --evc: #fbbf24; } .vev.cat-animal { --evc: #34d399; } .vev.cat-package { --evc: #f472b6; } .vev.cat-motion { --evc: #f59e0b; }
