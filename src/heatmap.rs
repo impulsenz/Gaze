@@ -119,6 +119,14 @@ fn dir(data: &Path, cam: &str) -> Option<PathBuf> {
     crate::storage::valid_folder(cam).then(|| data.join("heat").join(cam))
 }
 
+/// Forget all heat-map data: what is waiting to be written, and every file (Delete footage on the toolbar).
+pub fn clear_all(data: &Path) -> usize {
+    ACC.locked().clear();
+    let n = std::fs::read_dir(data.join("heat")).map(|rd| rd.flatten().count()).unwrap_or(0);
+    let _ = std::fs::remove_dir_all(data.join("heat"));
+    n
+}
+
 fn day_of(hour: i64) -> NaiveDate {
     Local.timestamp_opt(hour * 3600, 0).single().map(|t| t.date_naive()).unwrap_or_default()
 }

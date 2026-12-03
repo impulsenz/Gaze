@@ -276,6 +276,9 @@ pub struct CameraTimeline {
     /// Deep storage is still being listed for the first time: the page asks again in a few seconds.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub deep_loading: bool,
+    /// Set when only what ended after this time (ms) is listed (asked with `since`): the page puts it with what it has.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub since: Option<i64>,
 }
 
 pub fn timeline(mgr: &Manager, cameras: &[String], from: DateTime<Local>, to: DateTime<Local>) -> Vec<CameraTimeline> {
@@ -345,6 +348,7 @@ pub fn timeline(mgr: &Manager, cameras: &[String], from: DateTime<Local>, to: Da
             events,
             pruning: crate::storage::pruning(&rt.dir),
             deep_loading: plan.is_some() && crate::storage::deep_loading(&rt.dir),
+            since: None,
         });
     }
     out

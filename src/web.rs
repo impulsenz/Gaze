@@ -2616,6 +2616,9 @@ struct SearchQuery {
     #[serde(default)]
     seen: String,
     limit: Option<usize>,
+    /// The timeline only: just what ended after this time (ms since 1970): the page asks for newer footage and alerts
+    /// every few seconds and used to be sent the whole day again each time.
+    since: Option<i64>,
 }
 
 fn split_list(s: &str) -> Vec<String> {
@@ -2717,18 +2720,58 @@ fn imported_asked(m: &Manager, asked: &[String]) -> Vec<crate::remote::Imported>
     crate::remote::imported(&m.config()).into_iter().filter(|i| asked.is_empty() || asked.contains(&i.id)).collect()
 }
 
-async fn timeline(State(m): App, user: Option<axum::Extension<CurrentUser>>, Query(q): Query<SearchQuery>) -> Response {
+/// JSON, gzipped when it is large and the browser takes gzip (a day of 10-second recordings is megabytes of text).
+async fn json_maybe_gz<T: serde::Serialize + Send + 'static>(headers: &axum::http::HeaderMap, value: T) -> Response {
+    let gz_ok = headers.get(header::ACCEPT_ENCODING).and_then(|v| v.to_str().ok()).is_some_and(|v| v.split(',').any(|e| e.trim().split(';').next() == Some("gzip")));
+    let out = tokio::task::spawn_blocking(move || -> Option<(Vec<u8>, bool)> {
+        let body = serde_json::to_vec(&value).ok()?;
+        if gz_ok && body.len() > 32 * 1024 {
+            use std::io::Write;
+            let mut z = flate2::write::GzEncoder::new(Vec::with_capacity(body.len() / 8), flate2::Compression::fast());
+            if z.write_all(&body).is_ok()
+                && let Ok(g) = z.finish()
+            {
+                return Some((g, true));
+            }
+        }
+        Some((body, false))
+    })
+    .await
+    .ok()
+    .flatten();
+    let Some((body, gz)) = out else { return err(StatusCode::INTERNAL_SERVER_ERROR, "couldn't make the answer") };
+    let mut r = Response::new(Body::from(body));
+    r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    if gz {
+        r.headers_mut().insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+    }
+    r.headers_mut().insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    r
+}
+
+async fn timeline(State(m): App, user: Option<axum::Extension<CurrentUser>>, headers: axum::http::HeaderMap, Query(q): Query<SearchQuery>) -> Response {
     let (from, to) = range(q.from, q.to);
     let cams = allowed_cameras(split_list(&q.cameras), visible(&user));
     let far = imported_asked(&m, &cams);
     let m2 = m.clone();
     let began = Instant::now();
-    let t = tokio::task::spawn_blocking(move || library::timeline(&m2, &cams, from, to)).await.unwrap_or_default();
+    let mut t = tokio::task::spawn_blocking(move || library::timeline(&m2, &cams, from, to)).await.unwrap_or_default();
+    // Only what is new (a camera from another server is always sent whole).
+    if far.is_empty()
+        && let Some(ms) = q.since
+        && let Some(cut) = chrono::DateTime::from_timestamp_millis(ms).map(|t| t.with_timezone(&Local))
+    {
+        for c in &mut t {
+            c.segments.retain(|s| s.end >= cut);
+            c.events.retain(|e| e.end >= cut);
+            c.since = Some(ms);
+        }
+    }
     if began.elapsed() > Duration::from_secs(3) {
         tracing::warn!("Recordings: the timeline took {:.1} s to put together (the disk or the network drive with older footage is slow)", began.elapsed().as_secs_f32());
     }
     if far.is_empty() {
-        return Json(t).into_response();
+        return json_maybe_gz(&headers, t).await;
     }
     // A camera brought in from another server: its timeline from there.
     let path = |rid: &str| format!("api/timeline?cameras={}&from={}&to={}", library::enc(rid), library::enc(&from.to_rfc3339()), library::enc(&to.to_rfc3339()));
@@ -2753,7 +2796,7 @@ async fn timeline(State(m): App, user: Option<axum::Extension<CurrentUser>>, Que
         }
         out.push(v);
     }
-    Json(out).into_response()
+    json_maybe_gz(&headers, out).await
 }
 
 /// A recording, in the byte ranges the player asks for, read through the
@@ -4460,7 +4503,10 @@ async fn rebuild_previews(State(m): App) -> Response {
 
 /// Delete all saved footage (for testing): every recording, timeline copy,
 /// alert with its clip and pictures, and the cached previews, for every
-/// camera. Settings, cameras, known people and vehicles stay. The file each
+/// camera; footage in deep storage; and everything made from it (time-lapse,
+/// long-term time-lapse, heat maps, floor-plan walks, summaries). Settings,
+/// cameras, known people and vehicles, taught states and Evidence Locker
+/// cases stay. The file each
 /// camera is writing right now is left alone (it's still open).
 async fn delete_all_footage(State(m): App) -> Response {
     crate::vstore::close_all();
@@ -4514,15 +4560,55 @@ async fn delete_all_footage(State(m): App) -> Response {
                 }
             }
         }
-        (files, bytes, alerts, kept)
+        // Footage moved to deep storage (not what an Evidence Locker case holds).
+        let cfg = m.config();
+        let mut deep = 0u64;
+        for c in m.cameras() {
+            let Some(plan) = cfg.archive_for(&c.cfg) else { continue };
+            for r in crate::storage::list_fresh(&plan.dest) {
+                if crate::cases::locks_time(&c.cfg.id, r.start, r.end).is_some() {
+                    continue;
+                }
+                bytes += r.size;
+                if crate::storage::delete_recording(&plan.dest, &r.name).is_ok() {
+                    files += 1;
+                    deep += 1;
+                }
+            }
+            crate::storage::flush_pending_thumbs();
+        }
+        // Everything made from the footage: the time-lapse pictures for scrubbing, the long-term time-lapse,
+        // heat maps, floor-plan walks, daily summaries and the caches of what was indexed. Settings, cameras, people,
+        // taught states and Evidence Locker cases stay.
+        let mut data = 0usize;
+        for c in m.cameras() {
+            if std::fs::remove_dir_all(crate::scrub::dir(&c.dir)).is_ok() {
+                data += 1;
+            }
+        }
+        crate::scrub::forget();
+        let d = &m.data_dir;
+        data += crate::heatmap::clear_all(d);
+        data += m.tracks.delete_all();
+        crate::tracks::reset();
+        for sub in ["longlapse", "synopsis", "hlsidx", "heights"] {
+            if std::fs::remove_dir_all(d.join(sub)).is_ok() {
+                data += 1;
+            }
+        }
+        crate::storage::flush_pending_thumbs();
+        (files, bytes, alerts, kept, deep, data)
     })
     .await;
     match res {
-        Ok((files, bytes, alerts, kept)) => {
-            tracing::warn!("all saved footage deleted from the toolbar: {files} file(s), {:.1} GB, {alerts} alert(s)", bytes as f64 / 1e9);
+        Ok((files, bytes, alerts, kept, deep, data)) => {
+            tracing::warn!(
+                "all saved data deleted from the toolbar: {files} file(s) ({deep} in deep storage), {:.1} GB, {alerts} alert(s), {data} time-lapse / heat-map / summary folder(s)",
+                bytes as f64 / 1e9
+            );
             let locked = if kept > 0 { format!(" {kept} alert(s) and their footage locked in Evidence Locker cases were kept.") } else { String::new() };
             Json(json!({"ok": true, "message": format!(
-                "Deleted {files} file(s) ({:.1} GB) and {alerts} alert(s). Recording carries on.{locked}",
+                "Deleted {files} file(s) ({:.1} GB, {deep} of them in deep storage), {alerts} alert(s), and the time-lapse, heat maps, floor-plan walks and summaries. Settings stay and recording carries on.{locked}",
                 bytes as f64 / 1e9
             )}))
             .into_response()

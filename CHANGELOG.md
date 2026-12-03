@@ -1,5 +1,9 @@
 # What's new in GAZE
 
+## Unreleased
+- **Delete footage (toolbar) now removes all saved data except settings:** recordings (also in deep storage), timeline copies, alerts, clips and pictures, **and** the time-lapse used for scrubbing, the long-term time-lapse, heat maps, floor-plan walks, daily summaries and the index caches. Settings, cameras, known people and vehicles, taught states and anything locked in an Evidence Locker case stay.
+- **Recordings page: much less data moves while it is open.** The page asked for the whole day's timeline every few seconds (megabytes with many cameras and short recordings); now it asks only for what ended in the last couple of minutes and puts it with what it has (the whole once every ten minutes), and large timeline answers are gzipped.
+
 ## 1.7.29 — December 2026
 - **Recordings tab no longer waits (blank) for the deep-storage drive.** If deep storage had never been listed, the timeline waited for the whole folder of every camera to be read from the network drive (minutes with tens of thousands of short files), so the page showed only its buttons. Now the timeline answers at once with the footage on this computer and says deep storage is "still being listed"; the page asks again every few seconds and the older footage appears when the list is read. The page also says "Loading the recordings…" while it waits (and why, after 6 s), and the log says when a timeline took more than 3 s.
 - Deep storage's own clean-up (age and size limits) reads the folder fresh, so it never decides from a half-known list.

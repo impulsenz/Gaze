@@ -4639,14 +4639,34 @@ function resumeTimeline() {
   return true;
 }
 // Newer footage and alerts for the timeline as it is (nothing reloaded).
+// What the timeline has already is kept, and only what ended in the last few minutes is asked for and put with it
+// (a day of short recordings from many cameras is megabytes: the whole of it every few seconds made the page lag). The
+// whole is asked for again every ten minutes, which also takes away what was deleted meanwhile.
+function tlMerge(old, part) {
+  return part.map((c, i) => {
+    if (c.since == null) return c;
+    const cut = c.since, o = old[i];
+    const keep = o.segments.filter(x => Date.parse(x.end) < cut);
+    let segs = keep.concat(c.segments);
+    if (keep.length && c.segments.length && Date.parse(keep[keep.length - 1].start) > Date.parse(c.segments[0].start)) segs.sort((x, y) => Date.parse(x.start) - Date.parse(y.start));
+    const fresh = new Set(c.events.map(e => e.id));
+    const evs = o.events.filter(e => !fresh.has(e.id) && Date.parse(e.end) < cut).concat(c.events);
+    evs.sort((x, y) => Date.parse(x.start) - Date.parse(y.start));
+    return {...c, segments: segs, events: evs, since: undefined};
+  });
+}
 function refreshTimelineData() {
   const q = new URLSearchParams({from: rec.from.toISOString(), to: new Date(Math.max(rec.to.getTime(), Date.now())).toISOString()});
   if (rec.cameras.size) q.set('cameras', [...rec.cameras].join(','));
+  const whole = Date.now() - (tl.fullAt || 0) > 600000 || !tl.data.length;
+  if (!whole) q.set('since', Math.max(0, (tl.loadedAt || 0) - 120000));
   return api('api/timeline?' + q).then(d => {
     if (tl.dragging || page !== 'recordings') return;
     // A camera added or removed meanwhile: build the players afresh.
     const same = d.length === tl.data.length && d.every((c, i) => c.camera === tl.data[i].camera);
-    tl.data = d; tl.loadedAt = Date.now();
+    if (!same && !whole) return refreshTimelineData.again = setTimeout(() => { tl.fullAt = 0; refreshTimelineData(); }, 100);
+    tl.data = same && !whole ? tlMerge(tl.data, d) : d; tl.loadedAt = Date.now();
+    if (whole) tl.fullAt = Date.now();
     if (!same) buildTimelineVideos();
     drawTimeline(); prefetchSprites();
     if (!same) tlSync(true);
@@ -5647,7 +5667,7 @@ async function loadTimeline() {
   if (waitT && !wait.innerHTML) wait.innerHTML = '<div class="empty">Loading the recordings…</div>';
   try { tl.data = await api('api/timeline?' + q); } catch (e) { tl.data = []; toast(e.message, true); }
   clearTimeout(waitT);
-  tl.loadedAt = Date.now();
+  tl.loadedAt = tl.fullAt = Date.now();
   tlDeepPoll();
   const now = Date.now();
   if (tl.jump) { tl.T = new Date(tl.jump).getTime() - 3000; tl.jump = null; }
@@ -6914,7 +6934,7 @@ async function tlExtendBack() {
       const earlier = d.some(c => c.segments.some(x => Date.parse(x.start) < old) || c.events.some(e => Date.parse(e.start) < old));
       tl.emptySteps = earlier ? 0 : (tl.emptySteps || 0) + 1;
       if (tl.emptySteps >= 2) { tl.floor = old; break; }
-      tl.data = d; tl.loadedAt = Date.now();
+      tl.data = d; tl.loadedAt = tl.fullAt = Date.now();
       rec.from = from; rec.last24 = false; rec.today = false; tl.key = tlKey();
       renderFilters(); drawTimeline(); prefetchSprites();
     }
@@ -7742,13 +7762,13 @@ async function loadWhere() {
 
 // Header: delete all saved footage (for testing), after typing DELETE.
 $('wipe-btn').onclick = async () => {
-  const typed = prompt('Delete ALL saved footage?\n\nEvery recording, timeline copy, alert, clip and alert picture on every camera is removed. This cannot be undone. Cameras, settings and known people stay, and recording carries on.\n\nType DELETE to confirm:');
+  const typed = prompt('Delete ALL saved data?\n\nEvery recording (also in deep storage), timeline copy, alert, clip and picture, the time-lapse (scrubbing and long-term), heat maps, floor-plan walks and daily summaries are removed on every camera. This cannot be undone.\n\nStays: settings, cameras, known people and vehicles, taught states, and anything locked in an Evidence Locker case. Recording carries on.\n\nType DELETE to confirm:');
   if (typed === null) return;
   if (typed.trim().toUpperCase() !== 'DELETE') { toast('Not deleted (type DELETE to confirm)'); return; }
   try {
     const r = await api('api/maintenance/delete-footage', {method: 'POST'});
     toast(r.message);
-    scrub.cams.clear(); scrub.pages.clear();
+    scrub.cams.clear(); scrub.pages.clear(); scrub.ov.clear();
     refreshStatus();
     if (page === 'recordings' || page === 'alerts') reloadRec();
   } catch (e) { toast(e.message, true); }
