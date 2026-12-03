@@ -1638,7 +1638,7 @@ dependencies = [
 
 [[package]]
 name = "nvr"
-version = "1.7.28"
+version = "1.7.29"
 dependencies = [
  "anyhow",
  "argon2",
