@@ -44,22 +44,76 @@ pub fn valid_component(s: &str) -> bool {
 type ListCache = HashMap<PathBuf, (std::time::Instant, std::sync::Arc<Vec<Recording>>)>;
 static LIST_CACHE: std::sync::Mutex<Option<ListCache>> = std::sync::Mutex::new(None);
 
-pub fn list(dir: &Path) -> Vec<Recording> {
-    {
-        let mut c = LIST_CACHE.locked();
-        let map = c.get_or_insert_with(HashMap::new);
-        if let Some((t, v)) = map.get(dir)
-            && t.elapsed() < std::time::Duration::from_secs(5)
-        {
-            return (**v).clone();
-        }
-    }
-    let v = list_now(dir);
+/// How long a listing of a folder on this computer is trusted, and one of deep storage (a network drive with
+/// tens of thousands of files: listing it takes seconds to minutes, so what is known is used at once and read
+/// again in the background; the mover and the clean-up keep it current meanwhile, see `list_added`).
+const LIST_TTL: std::time::Duration = std::time::Duration::from_secs(5);
+const DEEP_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+/// Deep-storage folders being read again right now (one reader each).
+static REFRESHING: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> = std::sync::LazyLock::new(Default::default);
+
+fn is_deep(dir: &Path) -> bool {
+    ARCHIVES.locked().values().any(|d| d == dir)
+}
+
+fn list_store(dir: &Path, v: Vec<Recording>) {
     let mut c = LIST_CACHE.locked();
     let map = c.get_or_insert_with(HashMap::new);
-    map.retain(|_, (t, _)| t.elapsed() < std::time::Duration::from_secs(60));
-    map.insert(dir.to_path_buf(), (std::time::Instant::now(), std::sync::Arc::new(v.clone())));
+    let keep: Vec<PathBuf> = ARCHIVES.locked().values().cloned().collect();
+    map.retain(|k, (t, _)| t.elapsed() < std::time::Duration::from_secs(60) || (keep.contains(k) && t.elapsed() < std::time::Duration::from_secs(3600)));
+    map.insert(dir.to_path_buf(), (std::time::Instant::now(), std::sync::Arc::new(v)));
+}
+
+pub fn list(dir: &Path) -> Vec<Recording> {
+    let deep = is_deep(dir);
+    let stale = {
+        let mut c = LIST_CACHE.locked();
+        let map = c.get_or_insert_with(HashMap::new);
+        match map.get(dir) {
+            Some((t, v)) if t.elapsed() < if deep { DEEP_TTL } else { LIST_TTL } => return (**v).clone(),
+            // Deep storage: the last listing is used now, and read again behind the scenes.
+            Some((_, v)) if deep => Some(v.clone()),
+            _ => None,
+        }
+    };
+    if let Some(old) = stale {
+        if REFRESHING.locked().insert(dir.to_path_buf()) {
+            let d = dir.to_path_buf();
+            std::thread::spawn(move || {
+                // A drive that can't be read right now (off, asleep) keeps what was known, not an empty list.
+                if let Some(v) = list_try(&d) {
+                    list_store(&d, v);
+                }
+                REFRESHING.locked().remove(&d);
+            });
+        }
+        return (*old).clone();
+    }
+    let v = list_now(dir);
+    list_store(dir, v.clone());
     v
+}
+
+/// A recording was added to a folder (moved to deep storage): put in what is remembered of the folder.
+pub fn list_added(dir: &Path, r: &Recording) {
+    if let Some((_, v)) = LIST_CACHE.locked().get_or_insert_with(HashMap::new).get_mut(dir) {
+        let mut n: Vec<Recording> = v.iter().filter(|x| x.name != r.name).cloned().collect();
+        n.push(r.clone());
+        n.sort_by(|a, b| b.start.cmp(&a.start).then(b.name.cmp(&a.name)));
+        *v = std::sync::Arc::new(n);
+    }
+}
+
+/// Read every camera's deep-storage folder now (at start-up, in the background), so the first timeline doesn't wait for it.
+pub fn warm_deep(dirs: &[PathBuf]) {
+    for d in dirs {
+        if REFRESHING.locked().insert(d.clone()) {
+            if let Some(v) = list_try(d) {
+                list_store(d, v);
+            }
+            REFRESHING.locked().remove(d);
+        }
+    }
 }
 
 /// The names of the files in a folder (one listing, kept a few seconds):
@@ -96,8 +150,13 @@ fn list_removed(dir: &Path, name: &str) {
 
 /// The recordings in a folder, read now.
 fn list_now(dir: &Path) -> Vec<Recording> {
+    list_try(dir).unwrap_or_default()
+}
+
+/// The recordings in a folder, or None when the folder can't be read (a network drive that is off).
+fn list_try(dir: &Path) -> Option<Vec<Recording>> {
     let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
+        return None;
     };
     let mut out: Vec<Recording> = entries
         .flatten()
@@ -125,7 +184,7 @@ fn list_now(dir: &Path) -> Vec<Recording> {
     for r in out.iter().skip(1).filter(|r| r.end < recent) {
         crate::vstore::seed(&dir.join(&r.name), r.size, std::time::SystemTime::from(r.end));
     }
-    out
+    Some(out)
 }
 
 /// File names end in `_YYYY-MM-DD_HH-MM-SS.mp4`.
@@ -889,5 +948,31 @@ mod tests {
         assert_eq!(l.reserve, 4096 * g / 100);
         assert!(l.soft - l.reserve >= 4096 * g / 50 - 1);
         assert!(l.floor <= l.reserve && l.floor >= g);
+    }
+
+    #[test]
+    fn deep_storage_listing_is_remembered_and_takes_in_moved_files_at_once() {
+        let base = std::env::temp_dir().join(format!("gaze-deep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (local, deep) = (base.join("l"), base.join("d"));
+        std::fs::create_dir_all(&local).unwrap();
+        std::fs::create_dir_all(&deep).unwrap();
+        set_archive(&local, Some(deep.clone()));
+        for n in 0..2 {
+            std::fs::write(deep.join(format!("cam_2026-11-19_10-0{n}-00.mp4")), b"x").unwrap();
+        }
+        assert_eq!(list_archived(&local).len(), 2);
+        // A file that appears on the drive meanwhile isn't looked for again within the minute…
+        std::fs::write(deep.join("cam_2026-11-19_10-05-00.mp4"), b"x").unwrap();
+        assert_eq!(list_archived(&local).len(), 2);
+        // …but one the mover just put there is in the list straight away, newest first.
+        let r = Recording { name: "cam_2026-11-19_10-09-00.mp4".into(), size: 1, start: parse_start("cam_2026-11-19_10-09-00.mp4").unwrap(), end: Local::now() };
+        list_added(&deep, &r);
+        let l = list_archived(&local);
+        assert_eq!((l.len(), l[0].name.as_str()), (3, "cam_2026-11-19_10-09-00.mp4"));
+        // A drive that can't be read gives no list rather than an empty one to replace what is known.
+        assert!(list_try(&base.join("nope")).is_none());
+        set_archive(&local, None);
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

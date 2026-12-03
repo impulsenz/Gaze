@@ -1,5 +1,8 @@
 # What's new in GAZE
 
+## Unreleased
+- **Recordings tab: deep storage no longer makes it slow or empty.** The timeline lists a camera's deep-storage folder (a network drive with tens of thousands of short files) on almost every request, with a 5-second memory: each request could take many seconds per camera, and a drive that did not answer gave an **empty list** that replaced what was known. Now the deep-storage list is read once at start-up in the background, kept for a minute and then **read again behind the scenes while the last list is used at once**; a file the mover has just moved is put into it immediately; and a drive that can't be read keeps the last list instead of showing nothing.
+
 ## 1.7.27 — December 2026
 - **Free-space handling now scales to any disk, and no longer lets a system drive run nearly empty.** With deep storage on, footage is kept until it has been moved (1.7.26), but the last line was a flat 0.5 GB: on a small or nearly full drive that could starve Windows and recording. Everything is now a share of the disk: the reserve (your setting, at least 2 GB or 1 %), an **early start** for the mover (it begins moving the oldest files when free space falls within 2 GB or 2 % above the reserve, and stops with a margin), and a **last line of half the reserve (at least 1 GB, never more than a tenth of a small disk)**, below which, and only then, footage not moved yet is given up with a "DISK ALMOST FULL" warning.
 - **A file copied to deep storage that can't be taken off the local disk yet** (a player has it open on Windows) no longer stops the mover for every camera for minutes: it is left, and removed on the next pass.

@@ -91,6 +91,8 @@ pub fn move_one(dir: &Path, plan: &ArchivePlan, r: &Recording) -> anyhow::Result
     if copied > 0 {
         tracing::debug!("deep storage: {} preview file(s) of {} moved with it", copied, r.name);
     }
+    // Deep storage's remembered list takes it in at once (reading that folder again takes a long time).
+    storage::list_added(&plan.dest, r);
     // The copy is safe. If the local file can't be removed right now (a player has it open on Windows) it is left,
     // and taken off the disk the next time round (its copy is only checked for its size then): that is no reason
     // to stop moving the other files or to think deep storage is down.
@@ -186,6 +188,14 @@ pub async fn run(mgr: Arc<Manager>) {
     let mut last_retention = std::time::Instant::now() - Duration::from_secs(3600);
     // Playing footage that moved needs to know where it went, from the start.
     sync_registry(&mgr.config());
+    // Deep storage's folders are read once in the background, so the first timeline isn't left waiting for the network drive.
+    {
+        let cfg = mgr.config();
+        let dirs: Vec<std::path::PathBuf> = cfg.cameras.iter().filter_map(|c| cfg.archive_for(c).map(|p| p.dest)).collect();
+        if !dirs.is_empty() {
+            tokio::task::spawn_blocking(move || storage::warm_deep(&dirs));
+        }
+    }
     // A first look soon after start-up.
     tokio::time::sleep(Duration::from_secs(20)).await;
     loop {
