@@ -1,5 +1,11 @@
 # What's new in GAZE
 
+## 1.7.38 — December 2026
+- **Damaged frames are dropped where the picture is decoded, as other recorders (such as Blue Iris) do.** The green or magenta smears came from GAZE itself: ffmpeg's H.264 decoder passes on a frame that is missing a piece of the camera's stream (lost packets), and motion detection, which takes the time-lapse pictures, the alert pictures and what the AI sees, used every frame it was given. Those decoders, and the snapshot, now drop damaged data and the frames made from it (`discardcorrupt`, `-output_corrupt`, as the live grid already did) and wait for the next good frame. Tested on a stream with packets cut out: 6 and 30 damaged frames before, none after. Recordings are not changed (they are copied, not decoded); the 1.7.37 time-lapse check stays as a second guard.
+- **Add a camera: pick its IP address from a list.** In *Add camera* and *Clone camera* the IP address box drops down the cameras found on the network that are not added yet (the last scan, or a quick scan when the window opens); you can still type any address. Picking one when adding fills in the brand and a name.
+- **Clone add** next to *+ Add* in the scan results: add the found camera with the settings of a camera you already have (choose which); only the address and name change. A pan / tilt / zoom address copied from the old camera follows the new IP.
+- **Save, then ◀ / ▶ no longer asks "Leave without saving?"** in the camera window: saving clears the unsaved-changes mark.
+
 ## 1.7.37 — December 2026
 - **Damaged pictures (green or magenta for a moment) no longer get into the time-lapse.** A camera that loses a piece of its stream sends a picture that is green or magenta for a moment; it was kept as the time-lapse picture of that moment and shown while scrubbing. Each picture is now compared with the last good one of the same camera, and a sudden strong green cast is left out (the neighbouring picture stands in); if the scene really stays that way it is believed after about a minute. This applies to the pictures taken as GAZE records and to those made from recordings. The recording itself is not changed: removing a damaged frame from a video would mean re-encoding it.
 
