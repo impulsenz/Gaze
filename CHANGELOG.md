@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## Unreleased
+## 1.7.34 — December 2026
 - **Live feeds appear at once on a revisit, and (with a separate sub-stream) at the first visit too.** Opening the Live page started a program for each camera (the repackager that sends live video to the browser, and a picture decoder), and they were stopped 10 seconds after the page was left, so every visit paid the start-up of nine programs (seconds on Windows). Now the sub-stream repackager is started 15 seconds after the camera and kept for ten minutes after the last viewer (one minute for full quality), and the grid picture decoder goes on for two minutes (15 s for full quality). With nine simulated cameras the page was ready in 0.9 s the first time and 0.5 s after 25 s away, with no program stopped or started in between. The cost is a small amount of CPU for the repackaging (it copies what the camera sends) while the cameras are kept warm.
 
 ## 1.7.33 — December 2026
