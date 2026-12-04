@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## Unreleased
+## 1.7.35 — December 2026
 - **Footage from deep storage plays much faster.** Why older footage was slow: playing needs an *index* of each file (where every piece is). It was saved under the file's whole path, so when a recording moved to the network drive its saved index no longer matched, and the first look at it read every piece's header across the network, one file after another (hundreds of files for a few hours), while other playlists waited. Now:
   - the saved index is named by the camera folder and file name, so the one made while the recording was on this computer is found again on the network drive (older indexes are still read);
   - the mover makes sure the file is indexed **before** it moves (and waits two minutes so that the index is saved);
