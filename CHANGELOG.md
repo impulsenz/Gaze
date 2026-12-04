@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## Unreleased
+## 1.7.37 — December 2026
 - **Damaged pictures (green or magenta for a moment) no longer get into the time-lapse.** A camera that loses a piece of its stream sends a picture that is green or magenta for a moment; it was kept as the time-lapse picture of that moment and shown while scrubbing. Each picture is now compared with the last good one of the same camera, and a sudden strong green cast is left out (the neighbouring picture stands in); if the scene really stays that way it is believed after about a minute. This applies to the pictures taken as GAZE records and to those made from recordings. The recording itself is not changed: removing a damaged frame from a video would mean re-encoding it.
 
 ## 1.7.36 — December 2026
