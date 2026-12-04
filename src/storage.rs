@@ -64,6 +64,8 @@ fn is_deep(dir: &Path) -> bool {
 // act, so it follows them; the folder stays the truth and is checked every minute while the page uses it.
 
 static INDEX_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+/// Folders read with `list_quick` (the camera folders and their timeline copies): their index is kept too.
+static INDEXED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> = std::sync::LazyLock::new(Default::default);
 /// When each folder's index was last written (written at most every two minutes, and at close).
 static INDEX_SAVED: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, std::time::Instant>>> = std::sync::LazyLock::new(Default::default);
 
@@ -132,7 +134,8 @@ pub fn load_deep_index(dirs: &[PathBuf]) -> usize {
 
 /// Write the index of every deep-storage folder (when GAZE closes).
 pub fn flush_index() {
-    let dirs: Vec<PathBuf> = ARCHIVES.locked().values().cloned().collect();
+    let mut dirs: Vec<PathBuf> = ARCHIVES.locked().values().cloned().collect();
+    dirs.extend(INDEXED.locked().iter().cloned());
     for d in dirs {
         let v = LIST_CACHE.locked().get_or_insert_with(HashMap::new).get(&d).map(|(_, v)| v.clone());
         if let Some(v) = v {
@@ -150,8 +153,8 @@ pub fn forget_index() {
 }
 
 fn list_store(dir: &Path, v: Vec<Recording>) {
-    // Deep storage: the index is written now and then.
-    if is_deep(dir) && INDEX_SAVED.locked().get(dir).is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(120)) {
+    // Deep storage and the folders read quickly: the index is written now and then.
+    if (is_deep(dir) || INDEXED.locked().contains(dir)) && INDEX_SAVED.locked().get(dir).is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(120)) {
         save_index(dir, &v);
     }
     let mut c = LIST_CACHE.locked();
@@ -205,6 +208,44 @@ pub fn list(dir: &Path) -> Vec<Recording> {
     v
 }
 
+/// The recordings in a folder **for the pages** (the timeline, the lists): what is remembered is used at once, however old,
+/// and read again behind the scenes when it is older than a few seconds, so an answer never waits for the drive (a busy
+/// disk made "/api/recordings" take 6 to 14 seconds). The first time after start-up the list kept in the index (a file,
+/// written now and then and when GAZE closes) stands in until the folder has been read. The mover and the clean-up use
+/// `list`, which reads when it must: they act on what is there.
+pub fn list_quick(dir: &Path) -> Vec<Recording> {
+    INDEXED.locked().insert(dir.to_path_buf());
+    let ttl = if is_deep(dir) { DEEP_TTL } else { LIST_TTL };
+    let cached = {
+        let mut c = LIST_CACHE.locked();
+        let map = c.get_or_insert_with(HashMap::new);
+        map.get(dir).map(|(t, v)| (t.elapsed(), v.clone()))
+    };
+    let (age, v) = match cached {
+        Some(x) => x,
+        None => match load_index(dir) {
+            // Kept from the last run: shown now, the folder is read again at once.
+            Some(v) => {
+                let old = std::time::Instant::now().checked_sub(ttl * 2).unwrap_or_else(std::time::Instant::now);
+                let v = std::sync::Arc::new(v);
+                LIST_CACHE.locked().get_or_insert_with(HashMap::new).insert(dir.to_path_buf(), (old, v.clone()));
+                (ttl * 2, v)
+            }
+            None => return list(dir),
+        },
+    };
+    if age >= ttl && REFRESHING.locked().insert(dir.to_path_buf()) {
+        let d = dir.to_path_buf();
+        std::thread::spawn(move || {
+            if let Some(v) = list_try(&d) {
+                list_store(&d, v);
+            }
+            REFRESHING.locked().remove(&d);
+        });
+    }
+    (*v).clone()
+}
+
 /// The recordings in a folder, read right now (and remembered): for the clean-up of deep storage, which runs in the
 /// background and must see the folder as it is.
 pub fn list_fresh(dir: &Path) -> Vec<Recording> {
@@ -247,6 +288,26 @@ pub fn warm_deep(dirs: &[PathBuf]) {
 
 /// The names of the files in a folder (one listing, kept a few seconds):
 /// cheaper than checking files one by one on a network drive.
+/// `names_in` for the pages: the last list at once, read again behind the scenes when it is old.
+pub fn names_in_quick(dir: &Path) -> std::sync::Arc<std::collections::HashSet<String>> {
+    let cached = NAMES_CACHE.locked().get(dir).map(|(t, v)| (t.elapsed(), v.clone()));
+    match cached {
+        Some((age, v)) => {
+            if age >= std::time::Duration::from_secs(5) && REFRESHING.locked().insert(dir.to_path_buf()) {
+                let d = dir.to_path_buf();
+                std::thread::spawn(move || {
+                    let v: std::sync::Arc<std::collections::HashSet<String>> =
+                        std::sync::Arc::new(std::fs::read_dir(&d).map(|rd| rd.flatten().filter_map(|e| e.file_name().into_string().ok()).collect()).unwrap_or_default());
+                    NAMES_CACHE.locked().insert(d.clone(), (std::time::Instant::now(), v));
+                    REFRESHING.locked().remove(&d);
+                });
+            }
+            v
+        }
+        None => names_in(dir),
+    }
+}
+
 type NamesCache = HashMap<PathBuf, (std::time::Instant, Arc<std::collections::HashSet<String>>)>;
 static NAMES_CACHE: std::sync::LazyLock<std::sync::Mutex<NamesCache>> = std::sync::LazyLock::new(Default::default);
 
@@ -1130,7 +1191,8 @@ mod tests {
         let base = std::env::temp_dir().join(format!("gaze-idx-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
-        init_index(&base);
+        // (One folder for all tests: the setting is made once per run.)
+        init_index(&std::env::temp_dir().join("gaze-test-index-data"));
         let deep = base.join("deep");
         std::fs::create_dir_all(&deep).unwrap();
         let recs: Vec<Recording> = (0..3)
@@ -1148,6 +1210,37 @@ mod tests {
         assert!(load_index(&base.join("other")).is_none());
         std::fs::write(index_file(&deep).unwrap(), b"not gzip").unwrap();
         assert!(load_index(&deep).is_none());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn pages_get_the_remembered_list_at_once_and_it_is_read_again_behind_the_scenes() {
+        let base = std::env::temp_dir().join(format!("gaze-quick-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dir = base.join("cam");
+        std::fs::create_dir_all(&dir).unwrap();
+        // (One folder for all tests: the setting is made once per run.)
+        init_index(&std::env::temp_dir().join("gaze-test-index-data"));
+        for n in 0..2 {
+            std::fs::write(dir.join(format!("cam_2026-11-19_10-0{n}-00.mp4")), b"x").unwrap();
+        }
+        // The first look reads the folder (and the index is written).
+        assert_eq!(list_quick(&dir).len(), 2);
+        assert!(index_file(&dir).unwrap().is_file());
+        // "A new run": nothing in memory, one more file on disk. The page gets the kept list at once…
+        LIST_CACHE.locked().get_or_insert_with(HashMap::new).remove(&dir);
+        std::fs::write(dir.join("cam_2026-11-19_10-05-00.mp4"), b"x").unwrap();
+        assert_eq!(list_quick(&dir).len(), 2, "the index stands in");
+        // …and the folder is read again behind the scenes.
+        let mut n = 0;
+        for _ in 0..100 {
+            n = list_quick(&dir).len();
+            if n == 3 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        assert_eq!(n, 3);
         let _ = std::fs::remove_dir_all(&base);
     }
 }

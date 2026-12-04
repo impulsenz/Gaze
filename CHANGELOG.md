@@ -1,5 +1,8 @@
 # What's new in GAZE
 
+## Unreleased
+- **The pages never wait for the disk to list recordings.** The timeline and the recordings lists used to read each camera's folder (and the alerts' folder) when their short memory had run out, so a busy disk or a folder of thousands of files made an answer take seconds ("slow to answer: /api/recordings took 6.5 s"). Now they get the last list at once and the folder is read again behind the scenes; the list of every camera folder (and its timeline copies) is **kept in an index file** (`<data>/index`, written now and then and when GAZE closes), so even the first answer after a restart is instant. The mover and the clean-up still read the folders themselves, so they act on what is really there. (Alerts themselves were already kept in a file and in memory; only the listing of the alerts' clip folder is now read in the background too.)
+
 ## 1.7.35 — December 2026
 - **Footage from deep storage plays much faster.** Why older footage was slow: playing needs an *index* of each file (where every piece is). It was saved under the file's whole path, so when a recording moved to the network drive its saved index no longer matched, and the first look at it read every piece's header across the network, one file after another (hundreds of files for a few hours), while other playlists waited. Now:
   - the saved index is named by the camera folder and file name, so the one made while the recording was on this computer is found again on the network drive (older indexes are still read);

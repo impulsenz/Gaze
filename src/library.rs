@@ -142,7 +142,7 @@ pub fn play_at(rt: &CameraRuntime, recs: &[Recording], e: Option<&Event>, t: Dat
 /// that is recording right now is treated as running up to this moment (its
 /// modification time lags behind while it is being written).
 pub fn recordings(rt: &CameraRuntime) -> Vec<Recording> {
-    let mut recs = storage::list(&rt.dir);
+    let mut recs = storage::list_quick(&rt.dir);
     let live = rt.recorder.as_ref().is_some_and(|r| r.status().state == crate::recorder::RecState::Recording);
     if live && let Some(r) = recs.first_mut() {
         r.end = Local::now();
@@ -162,7 +162,7 @@ pub fn recordings_all(rt: &CameraRuntime) -> Vec<Recording> {
 
 /// The light sub-stream copy for the timeline (newest still growing).
 pub fn timeline_recordings(rt: &CameraRuntime) -> Vec<Recording> {
-    let mut recs = storage::list(&storage::timeline_dir(&rt.dir));
+    let mut recs = storage::list_quick(&storage::timeline_dir(&rt.dir));
     let live = rt.timeline_recorder.as_ref().is_some_and(|r| r.status().state == crate::recorder::RecState::Recording);
     if live && let Some(r) = recs.first_mut() {
         r.end = Local::now();
@@ -331,7 +331,7 @@ pub fn timeline(mgr: &Manager, cameras: &[String], from: DateTime<Local>, to: Da
         }));
         let events = rt.events.between(from, to);
         // (One listing of the folder, not a check per clip.)
-        let have = storage::names_in(rt.events.dir());
+        let have = storage::names_in_quick(rt.events.dir());
         for e in &events {
             if let (Some(clip), Some(cs)) = (&e.clip, e.clip_start)
                 && have.contains(clip)
