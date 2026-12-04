@@ -1,5 +1,12 @@
 # What's new in GAZE
 
+## Unreleased
+- **Footage from deep storage plays much faster.** Why older footage was slow: playing needs an *index* of each file (where every piece is). It was saved under the file's whole path, so when a recording moved to the network drive its saved index no longer matched, and the first look at it read every piece's header across the network, one file after another (hundreds of files for a few hours), while other playlists waited. Now:
+  - the saved index is named by the camera folder and file name, so the one made while the recording was on this computer is found again on the network drive (older indexes are still read);
+  - the mover makes sure the file is indexed **before** it moves (and waits two minutes so that the index is saved);
+  - a playlist makes the indexes it still lacks **eight at a time**, not one after another;
+  - the copy on the network drive **keeps the recording's own time** (it carried the time of the move, so the timeline thought each recording lasted until then); files already moved by older versions are corrected when listed.
+
 ## 1.7.34 — December 2026
 - **Live feeds appear at once on a revisit, and (with a separate sub-stream) at the first visit too.** Opening the Live page started a program for each camera (the repackager that sends live video to the browser, and a picture decoder), and they were stopped 10 seconds after the page was left, so every visit paid the start-up of nine programs (seconds on Windows). Now the sub-stream repackager is started 15 seconds after the camera and kept for ten minutes after the last viewer (one minute for full quality), and the grid picture decoder goes on for two minutes (15 s for full quality). With nine simulated cameras the page was ready in 0.9 s the first time and 0.5 s after 25 s away, with no program stopped or started in between. The cost is a small amount of CPU for the repackaging (it copies what the camera sends) while the cameras are kept warm.
 

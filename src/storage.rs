@@ -348,7 +348,16 @@ pub fn archive_of(local: &Path) -> Option<PathBuf> {
 
 /// The recordings that moved to deep storage (newest first).
 pub fn list_archived(local: &Path) -> Vec<Recording> {
-    archive_of(local).map(|d| list(&d)).unwrap_or_default()
+    let mut v = archive_of(local).map(|d| list(&d)).unwrap_or_default();
+    // (Newest first.) Files copied to deep storage by older versions carry the time of the copy, not of the recording:
+    // a file ends at the latest where the next one starts.
+    for i in 1..v.len() {
+        let next_start = v[i - 1].start;
+        if v[i].end > next_start {
+            v[i].end = next_start.max(v[i].start);
+        }
+    }
+    v
 }
 
 /// Resolve a user-supplied file name to a path inside `dir` — or, if it's

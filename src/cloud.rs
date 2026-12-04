@@ -74,6 +74,11 @@ pub fn copy_local(src: &Path, dest: &Path) -> Result<()> {
             std::io::copy(&mut from, &mut to)?;
             use std::io::Write;
             to.flush()?;
+            // The copy has the original's time: it says when the recording ended (a copy made later would say when it
+            // was moved, and the timeline would think the recording lasted until then).
+            if let Ok(t) = std::fs::metadata(src).and_then(|m| m.modified()) {
+                let _ = to.get_ref().set_modified(t);
+            }
             to.get_ref().sync_all()?;
         }
         let got_size = std::fs::metadata(&tmp)?.len();

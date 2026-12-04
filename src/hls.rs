@@ -245,7 +245,19 @@ pub fn init(data_dir: &Path) {
     let _ = STORE.set(data_dir.join("hlsidx"));
 }
 
+/// Where the saved index of a finished file is kept. Named by the file's folder and name (not its whole path), so the
+/// index made while the recording was on this computer is found again when the file has moved to deep storage (the
+/// same camera folder name and file name on the network drive): the first look at older footage needed every file's
+/// index again, read from the network drive piece by piece.
 fn stored(path: &Path, len: u64) -> Option<PathBuf> {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    path.components().rev().take(2).for_each(|c| c.as_os_str().hash(&mut h));
+    Some(STORE.get()?.join(format!("{:016x}-{len:x}.json", h.finish())))
+}
+
+/// The older name of the same thing (by the whole path): still read, so what was indexed before is not made again.
+fn stored_legacy(path: &Path, len: u64) -> Option<PathBuf> {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     path.hash(&mut h);
@@ -267,7 +279,11 @@ pub fn index_cached(path: &Path) -> Option<Arc<FileIndex>> {
     }
     let finished = modified.elapsed().is_ok_and(|e| e > std::time::Duration::from_secs(120)) && !crate::vstore::is_growing(path, modified);
     // Indexed before (a finished file), on this computer.
-    let saved = if had.is_none() && finished { stored(path, len).and_then(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice::<FileIndex>(&b).ok()) } else { None };
+    let saved = if had.is_none() && finished {
+        [stored(path, len), stored_legacy(path, len)].into_iter().flatten().find_map(|f| std::fs::read(f).ok().and_then(|b| serde_json::from_slice::<FileIndex>(&b).ok()))
+    } else {
+        None
+    };
     let (ix, resume) = match saved {
         Some(ix) => (ix, Resume::default()),
         None => match had {
@@ -302,7 +318,7 @@ fn indexed(path: &Path) -> bool {
     if modified.elapsed().is_ok_and(|e| e < std::time::Duration::from_secs(120)) || crate::vstore::is_growing(path, modified) {
         return true;
     }
-    stored(path, len).is_some_and(|f| f.exists())
+    stored(path, len).is_some_and(|f| f.exists()) || stored_legacy(path, len).is_some_and(|f| f.exists())
 }
 
 /// Keep the indexes of the last day's recordings ready. Opening the timeline after GAZE has been idle used
@@ -376,6 +392,23 @@ pub fn playlist(files: &[PlaylistFile], part: f64, up: &str) -> String {
 /// added as it's recorded): the player asks for it again every few seconds
 /// and carries on without starting over.
 pub fn playlist_as(files: &[PlaylistFile], part: f64, up: &str, live: bool) -> String {
+    // Files whose index is not known yet (older footage on a network drive: every one needs its headers read, a round
+    // trip each) are indexed side by side, not one after another.
+    let todo: Vec<&PlaylistFile> = files.iter().filter(|f| !indexed(&f.path)).collect();
+    if todo.len() > 2 {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..8.min(todo.len()) {
+                s.spawn(|| {
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(f) = todo.get(i) else { break };
+                        let _ = index_cached(&f.path);
+                    }
+                });
+            }
+        });
+    }
     let mut body = String::new();
     let mut longest: f64 = 1.0;
     let mut first = true;
@@ -489,5 +522,19 @@ mod tests {
         assert_eq!(b.pieces, whole.pieces);
         assert_eq!(b.init_len, whole.init_len);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_saved_index_of_a_file_is_found_again_where_it_moved_to() {
+        let base = std::env::temp_dir().join(format!("gaze-hlsidx-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        super::init(&base);
+        let local = std::path::Path::new("/rec/Kitchen/cam_2026-11-19_10-00-00.mp4");
+        let deep = std::path::Path::new("//NAS/NVR/Kitchen/cam_2026-11-19_10-00-00.mp4");
+        let other_cam = std::path::Path::new("/rec/Garage/cam_2026-11-19_10-00-00.mp4");
+        assert_eq!(super::stored(local, 123), super::stored(deep, 123), "the same camera folder and file name: the same index");
+        assert_ne!(super::stored(local, 123), super::stored(other_cam, 123), "another camera's file is another index");
+        assert_ne!(super::stored(local, 123), super::stored(local, 124), "a file of another size is another index");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

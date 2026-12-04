@@ -46,7 +46,8 @@ pub fn due(dir: &Path, plan: &ArchivePlan, now: DateTime<Local>) -> Vec<Recordin
 /// Everything but the newest recording (it may still be written), settled for a minute, whatever its age: what the
 /// mover takes when the local disk needs room (see `storage::cleanup`: footage is never deleted for room before it was moved).
 pub fn due_now(dir: &Path, now: DateTime<Local>) -> Vec<Recording> {
-    let settled = now - CDuration::seconds(60);
+    // (More than two minutes: a finished file's index is saved from then on, and goes with it.)
+    let settled = now - CDuration::seconds(130);
     storage::list(dir).into_iter().skip(1).filter(|r| r.end < settled).collect()
 }
 
@@ -82,6 +83,8 @@ pub fn move_one(dir: &Path, plan: &ArchivePlan, r: &Recording) -> anyhow::Result
     // A copy that was finished before (the local file couldn't be removed
     // then) is only checked for its size.
     let have = std::fs::metadata(&dest).map(|m| m.len() == r.size).unwrap_or(false);
+    // Indexed here, where reading is quick, before it goes: the saved index is found again at its new place.
+    let _ = crate::hls::index_cached(&src);
     if !have {
         crate::cloud::copy_local(&src, &dest)?;
     }
@@ -356,6 +359,9 @@ mod tests {
             move_one(&local, &plan, r).unwrap();
         }
         assert!(local.join(&newest).exists());
+        // The copy has the recording's own time, not the time of the move.
+        let t_src = std::fs::metadata(deep.join(&day_old)).unwrap().modified().unwrap();
+        assert!(t_src < std::time::SystemTime::now() - Duration::from_secs(3600), "{t_src:?}");
         assert!(!local.join(&day_old).exists() && deep.join(&day_old).exists());
         assert_eq!(std::fs::read(deep.join(&two_days)).unwrap(), b"fifty hours");
         // Moved footage is still found: listed, and read from deep storage.
