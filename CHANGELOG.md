@@ -1,5 +1,8 @@
 # What's new in GAZE
 
+## Unreleased
+- **Damaged pictures (green or magenta for a moment) no longer get into the time-lapse.** A camera that loses a piece of its stream sends a picture that is green or magenta for a moment; it was kept as the time-lapse picture of that moment and shown while scrubbing. Each picture is now compared with the last good one of the same camera, and a sudden strong green cast is left out (the neighbouring picture stands in); if the scene really stays that way it is believed after about a minute. This applies to the pictures taken as GAZE records and to those made from recordings. The recording itself is not changed: removing a damaged frame from a video would mean re-encoding it.
+
 ## 1.7.36 — December 2026
 - **The pages never wait for the disk to list recordings.** The timeline and the recordings lists used to read each camera's folder (and the alerts' folder) when their short memory had run out, so a busy disk or a folder of thousands of files made an answer take seconds ("slow to answer: /api/recordings took 6.5 s"). Now they get the last list at once and the folder is read again behind the scenes; the list of every camera folder (and its timeline copies) is **kept in an index file** (`<data>/index`, written now and then and when GAZE closes), so even the first answer after a restart is instant. The mover and the clean-up still read the folders themselves, so they act on what is really there. (Alerts themselves were already kept in a file and in memory; only the listing of the alerts' clip folder is now read in the background too.)
 

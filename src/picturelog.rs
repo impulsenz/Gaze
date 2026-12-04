@@ -62,6 +62,10 @@ pub fn save(camera_dir: &Path, t: DateTime<Local>, f: &Frame) -> Result<()> {
     if crate::ffmpeg::flat_picture(&small) {
         return Ok(());
     }
+    // A damaged picture (green or magenta for a moment): left out too.
+    if GLITCHES.lock().unwrap_or_else(|e| e.into_inner()).entry(camera_dir.to_path_buf()).or_default().bad(&small) {
+        return Ok(());
+    }
     let d = dir(camera_dir);
     std::fs::create_dir_all(&d)?;
     let jpg = crate::imgutil::encode_jpeg(&small, tw, th, 80)?;
@@ -71,6 +75,55 @@ pub fn save(camera_dir: &Path, t: DateTime<Local>, f: &Frame) -> Result<()> {
     std::fs::rename(&tmp, &p)?;
     Ok(())
 }
+
+/// Catches the damaged pictures a camera sometimes sends (a lost piece of the stream: the whole picture turns green or
+/// magenta for a moment, then is normal again). Each picture is compared with the last good one of the same camera: a
+/// sudden strong green cast is a glitch, not the scene. If it stays for a while (the scene really changed) it is accepted.
+#[derive(Debug, Default, Clone)]
+pub struct Glitch {
+    prev: Option<(f32, f32)>,
+    rejected: u32,
+}
+
+/// Pictures in a row that can be left out before the new look is believed (about a minute at the usual interval).
+const GLITCH_RUN: u32 = 6;
+
+impl Glitch {
+    /// (green over the average of red and blue, share of clearly green pixels) of an RGB picture.
+    fn cast(rgb: &[u8]) -> (f32, f32) {
+        let (mut r, mut g, mut b, mut n, mut green) = (0u64, 0u64, 0u64, 0u64, 0u64);
+        for p in rgb.chunks_exact(3).step_by(5) {
+            let (pr, pg, pb) = (p[0] as i32, p[1] as i32, p[2] as i32);
+            r += pr as u64;
+            g += pg as u64;
+            b += pb as u64;
+            n += 1;
+            if pg > pr + 12 && pg > pb + 12 {
+                green += 1;
+            }
+        }
+        if n == 0 {
+            return (1.0, 0.0);
+        }
+        let rb = ((r + b) as f32 / 2.0).max(1.0);
+        (g as f32 / rb, green as f32 / n as f32)
+    }
+
+    /// Is this picture a glitch (leave it out)? Call for each picture in time order.
+    pub fn bad(&mut self, rgb: &[u8]) -> bool {
+        let now = Self::cast(rgb);
+        let glitch = self.prev.is_some_and(|p| now.0 - p.0 > 0.22 && now.1 - p.1 > 0.25);
+        if glitch && self.rejected < GLITCH_RUN {
+            self.rejected += 1;
+            return true;
+        }
+        self.rejected = 0;
+        self.prev = Some(now);
+        false
+    }
+}
+
+static GLITCHES: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<PathBuf, Glitch>>> = std::sync::LazyLock::new(Default::default);
 
 /// Remove pictures older than a few hours.
 pub fn prune(camera_dir: &Path) {
@@ -99,4 +152,39 @@ fn list(camera_dir: &Path) -> Vec<(i64, PathBuf)> {
         .collect();
     v.sort_by_key(|x| x.0);
     v
+}
+
+#[cfg(test)]
+mod glitch_tests {
+    use super::*;
+
+    fn scene(r: u8, g: u8, b: u8) -> Vec<u8> {
+        (0..64 * 36).flat_map(|_| [r, g, b]).collect()
+    }
+
+    #[test]
+    fn a_picture_that_turns_green_for_a_moment_is_left_out() {
+        let mut g = Glitch::default();
+        let normal = scene(150, 140, 130);
+        let green = scene(110, 190, 110);
+        assert!(!g.bad(&normal), "the first picture is accepted");
+        assert!(!g.bad(&scene(155, 145, 132)), "ordinary change is fine");
+        assert!(g.bad(&green), "a sudden strong green cast is a glitch");
+        assert!(g.bad(&green));
+        assert!(!g.bad(&normal), "and then it is normal again");
+        // A scene that really turns green (stays so) is believed after a few pictures.
+        let mut g = Glitch::default();
+        assert!(!g.bad(&normal));
+        let mut left_out = 0;
+        while g.bad(&green) {
+            left_out += 1;
+        }
+        assert_eq!(left_out, GLITCH_RUN);
+        assert!(!g.bad(&green));
+        // A grey (night) picture and a green garden that was always so are never touched.
+        let mut g = Glitch::default();
+        assert!(!g.bad(&scene(128, 128, 128)) && !g.bad(&scene(120, 120, 120)));
+        let mut g = Glitch::default();
+        assert!(!g.bad(&green) && !g.bad(&green));
+    }
 }

@@ -365,6 +365,7 @@ async fn fill_from_file(m: &Manager, c: &CameraRuntime, file: &Path, start_ms: i
     let added = tokio::task::spawn_blocking(move || -> Result<usize> {
         let mut added = 0;
         let mut i = 0u32;
+        let mut glitch = crate::picturelog::Glitch::default();
         for n in 0..info.pages {
             let page = PathBuf::from(format!("{}-{n:03}.jpg", staging.display()));
             let left = (info.count - n * info.per_page).min(info.per_page) as usize;
@@ -373,6 +374,10 @@ async fn fill_from_file(m: &Manager, c: &CameraRuntime, file: &Path, start_ms: i
             for rgb in tiles? {
                 let t = start_ms + (i as f64 * info.interval * 1000.0) as i64;
                 i += 1;
+                // A damaged picture in the recording (green for a moment): left out, the neighbour stands in.
+                if glitch.bad(&rgb) {
+                    continue;
+                }
                 let jpg = crate::imgutil::encode_jpeg(&rgb, info.tile_width, info.tile_height, 80)?;
                 if with_hour(&cam_id, &cam_dir, hour_of(t), interval, info.aspect, |o| o.put(t, &jpg)) {
                     added += 1;
