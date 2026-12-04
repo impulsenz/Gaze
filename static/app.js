@@ -8259,12 +8259,12 @@ function renderScan(out, found) {
   out.innerHTML = `<div class="scan-res"><b>Found on the network</b> <span class="muted">(${found.length})</span>
     <table><tbody>${found.map((f, i) => `<tr><td><b>${esc(f.ip)}</b></td><td>${esc([f.manufacturer, f.hardware, f.name].filter(Boolean).join(' · ') || (f.rtsp ? 'Device with a video stream (RTSP)' : 'Device'))}</td>
       <td>${f.onvif_port ? '<span class="tag">ONVIF</span>' : ''}${f.rtsp ? '<span class="tag">RTSP</span>' : ''}</td>
-      <td style="text-align:right">${f.added || ipAdded(f.ip) ? '<span class="muted">already added</span>' : `<button type="button" class="small primary" data-add="${i}">+ Add</button>`}</td></tr>`).join('')}</tbody></table></div>`;
+      <td style="text-align:right">${f.added || ipAdded(f.ip) ? '<span class="muted">already added</span>' : `<button type="button" class="small primary" data-add="${i}">+ Add</button>${cameraCfgs.length ? ` <button type="button" class="small" data-clone="${i}" title="Add it with the settings of a camera you already have">⧉ Clone add</button>` : ''}`}</td></tr>`).join('')}</tbody></table></div>`;
   out.querySelectorAll('[data-add]').forEach(b => b.onclick = async () => {
     const f = found[+b.dataset.add];
     await openCameraDialog();
     // Fill in the quick setup: brand, address and a name; the login is up to you.
-    $('c-name').value = f.name || `${(f.manufacturer || 'Camera')} ${f.ip.split('.').pop()}`;
+    $('c-name').value = scanName(f);
     $('q-ip').value = f.ip;
     $('q-brand').value = guessBrand(f);
     $('q-brand').onchange(); tapoDefaults();
@@ -8272,6 +8272,40 @@ function renderScan(out, found) {
     $('q-user').focus();
     toast('Enter the camera’s login, then Test connection');
   });
+  // Clone add: choose which camera's settings to copy, then only the
+  // address (and name) changes.
+  out.querySelectorAll('[data-clone]').forEach(b => b.onclick = () => {
+    const f = found[+b.dataset.clone], td = b.parentElement;
+    const go = async (srcId) => {
+      await openCameraDialog(srcId, true);
+      $('c-name').value = scanName(f);
+      $('q-ip').value = f.ip; $('q-ip').oninput();
+      toast('Settings copied — check the login, then Test connection');
+    };
+    if (cameraCfgs.length === 1) return go(cameraCfgs[0].id);
+    td.innerHTML = `<select class="small" title="Copy the settings of this camera"><option value="">Copy settings from…</option>${cameraCfgs.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}</select> <button type="button" class="small" title="Cancel">✕</button>`;
+    const sel = td.querySelector('select');
+    sel.onchange = () => { if (sel.value) { const v = sel.value; renderScan(out, found); go(v); } };
+    td.querySelector('button').onclick = () => renderScan(out, found);
+    sel.focus();
+  });
+}
+// A name for a camera found on the network.
+function scanName(f) { return f.name || `${(f.manufacturer || 'Camera')} ${f.ip.split('.').pop()}`; }
+// The cameras found on the network: the last scan, or a quiet scan the first
+// time (null if it fails). One scan at a time.
+let foundScan = null;
+function foundCameras() {
+  if (lastScan) return Promise.resolve(lastScan);
+  if (!foundScan) foundScan = api('api/discover', {method: 'POST', json: {networks: store.get('scan-nets', '') || ''}})
+    .then(r => { lastScan = r; return r; }).catch(() => null).finally(() => { foundScan = null; });
+  return foundScan;
+}
+// The address list of the camera window: found cameras not yet added.
+function fillIpList(list) {
+  const dl = $('q-ip-found'); if (!dl) return;
+  dl.innerHTML = list.filter(f => !f.added && !ipAdded(f.ip))
+    .map(f => `<option value="${esc(f.ip)}" label="${esc([f.manufacturer, f.hardware, f.name].filter(Boolean).join(' · ') || (f.rtsp ? 'Video stream (RTSP)' : 'Device'))}"></option>`).join('');
 }
 
 function tapoDefaults() {
@@ -8336,6 +8370,8 @@ function parseUrl(u) {
 }
 
 let editingId = null, cloneMode = false;
+// Changed since the camera window was opened or last saved.
+let camDirty = false;
 const previewImgs = [];
 function stopPreviews() { previewImgs.splice(0).forEach(i => i.removeAttribute('src')); }
 
@@ -8385,7 +8421,7 @@ async function openCameraDialog(id, clone) {
         <label for="q-brand">Camera brand</label>
         <div><div class="row"><select id="q-brand">${brandOpts}</select></div>
           <div class="hint">Fill in the camera's address and login, pick the brand, and the stream URLs are filled in for you.</div></div>
-        <label for="q-ip">IP address</label><div class="row"><input type="text" id="q-ip" value="${esc(q.ip || '')}" placeholder="192.168.1.100" style="flex:2"><button type="button" id="q-web" title="Open the camera's own web page (its settings) in a new tab">🌐 Camera's page</button></div>
+        <label for="q-ip">IP address</label><div class="row"><input type="text" id="q-ip" value="${esc(q.ip || '')}" placeholder="192.168.1.100" style="flex:2"${id && !clone ? '' : ' list="q-ip-found" autocomplete="off"'}>${id && !clone ? '' : '<datalist id="q-ip-found"></datalist>'}<button type="button" id="q-web" title="Open the camera's own web page (its settings) in a new tab">🌐 Camera's page</button></div>
         <label for="q-user">Camera login</label><div><div class="row"><input type="text" id="q-user" value="${esc(q.user || '')}" placeholder="username" style="flex:1" autocomplete="off"><input type="password" id="q-pass" value="${esc(q.pass || '')}" placeholder="password" style="flex:1" autocomplete="new-password"></div>
           ${sameLogin ? `<div class="hint" id="q-same">The same login as ${esc(sameLogin)} — change it if this camera's is different.</div>` : ''}</div>
         <h3>Streams</h3>
@@ -8716,10 +8752,27 @@ async function openCameraDialog(id, clone) {
   // Changing the address or login updates the stream URLs: from the brand
   // template if one is chosen, otherwise by editing the existing URLs (e.g.
   // after cloning a camera, just type the new IP).
+  let prevIp = val('q-ip').trim() || q.ip || '';
   for (const k of ['q-ip', 'q-user', 'q-pass']) $(k).oninput = () => {
+    // A pan / tilt / zoom address copied from the old IP follows the new one.
+    const ip = val('q-ip').trim();
+    if (prevIp && ip && val('p-host').trim() === prevIp) $('p-host').value = ip;
+    prevIp = ip;
     if (val('q-brand')) return $('q-brand').onchange();
     for (const id of ['c-url', 'c-live']) $(id).value = rewriteUrl(val(id));
   };
+  // A new camera: the cameras found on the network (not yet added) to pick
+  // the address from. Picking one when adding fills in the brand and name.
+  if (!id || clone) {
+    foundCameras().then(list => { if (list) fillIpList(list); });
+    $('q-ip').addEventListener('change', () => {
+      const f = (lastScan || []).find(x => x.ip === val('q-ip').trim());
+      if (!f || clone) return;
+      if (!val('c-name').trim()) $('c-name').value = scanName(f);
+      if (!val('q-brand')) { $('q-brand').value = guessBrand(f); $('q-brand').onchange(); tapoDefaults(); }
+      if (f.onvif_port && $('p-port')) $('p-port').value = f.onvif_port;
+    });
+  }
   $('c-test').onclick = testCamera;
   $('q-web').onclick = () => openCameraPage(cameraHost());
   $('c-rotate').addEventListener('change', testRotate);
@@ -8731,11 +8784,12 @@ async function openCameraDialog(id, clone) {
   };
   f.onsubmit = saveCamera;
   // Previous / next camera without closing the editor (same tab stays open).
-  let dirty = false;
-  f.addEventListener('input', () => { dirty = true; });
-  f.addEventListener('change', () => { dirty = true; });
+  // (Cleared by Save, so moving on after saving doesn't ask again.)
+  camDirty = false;
+  f.addEventListener('input', () => { camDirty = true; });
+  f.addEventListener('change', () => { camDirty = true; });
   f.querySelectorAll('[data-nav]').forEach(b => b.onclick = async () => {
-    if (dirty && !confirm('Leave this camera without saving your changes?')) return;
+    if (camDirty && !confirm('Leave this camera without saving your changes?')) return;
     const i = cameraCfgs.findIndex(x => x.id === id), n = cameraCfgs.length;
     const next = cameraCfgs[(i + +b.dataset.nav + n) % n];
     const tab = (f.querySelector('#c-tabs button.active') || {}).dataset;
@@ -9428,13 +9482,16 @@ async function finishSave(body, stay) {
     // Saved with the window left open: the same camera stays in it (a new
     // one is edited as itself from now on).
     const b = $('c-save-stay'); b.disabled = true; b.textContent = 'Saving…'; $('c-err').hidden = true;
+    // What's being saved now is no longer unsaved (a change typed while it
+    // saves sets this again).
+    const wasDirty = camDirty; camDirty = false;
     try {
       const saved = await send();
       if (!id && saved && saved.id) { editingId = saved.id; cloneMode = false; }
       if (move && $('c-move-row')) { $('c-move-row').hidden = true; $('c-move').checked = false; }
       toast(move ? 'Camera saved — its recordings are moving to the new folder (progress under System → Tasks)' : id ? 'Camera saved' : clone ? 'Camera cloned' : 'Camera added');
       await loadSettings(); await refreshStatus();
-    } catch (e) { err('Not saved: ' + e.message); toast('Camera not saved: ' + e.message, true); }
+    } catch (e) { camDirty = camDirty || wasDirty; err('Not saved: ' + e.message); toast('Camera not saved: ' + e.message, true); }
     finally { b.disabled = false; b.textContent = 'Save'; }
     return;
   }

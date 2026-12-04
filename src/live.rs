@@ -163,7 +163,7 @@ impl Live {
         // Uses the shared camera connection (no extra session on the camera).
         let mut child = crate::load::cmd(&self.env.ffmpeg_path)
             .args(["-hide_banner", "-loglevel", "error"])
-            .args(self.relay.input_args())
+            .args(self.relay.decode_input_args())
             .args(self.cam.view_filter().map(|f| vec!["-vf".to_string(), f]).unwrap_or_default())
             .args(["-frames:v", "1", "-q:v", "2", "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1"])
             .stdin(Stdio::piped())
@@ -317,7 +317,7 @@ impl Live {
         let mut back = crate::load::BackToGpu::default();
         let mut back_tick = tokio::time::interval(Duration::from_secs(5));
         let mut child = cmd
-            .args(["-fflags", "nobuffer+discardcorrupt", "-flags", "+low_delay-output_corrupt"])
+            .args(["-fflags", "nobuffer+discardcorrupt", "-flags", "+low_delay-output_corrupt"]) // (see relay::DISCARD_DAMAGED)
             .args(self.relay.input_args())
             .args(["-an", "-vf", &vf, "-q:v", &live.quality.to_string()])
             .args(["-f", "image2pipe", "-c:v", "mjpeg", "pipe:1"])

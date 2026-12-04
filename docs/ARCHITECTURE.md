@@ -28,6 +28,8 @@ camera ─RTSP─▶ relay (src/relay.rs): ONE connection per stream, bounded qu
 recordings ─▶ hls.rs (playlists from MP4 files) / vstore.rs (block reader for slow disks and NAS) ─▶ browser
 ```
 
+Every consumer that **decodes** the relay into pictures (detection, live grid, snapshots, `grab_rgb*`) drops damaged frames (`Relay::decode_input_args`, `relay::DISCARD_DAMAGED`); consumers that copy (recorder, livemux, RTMP) never use it.
+
 Recording never reads `ai`, `detect` or `infer` (checked). AI failure degrades
 alerts only.
 

@@ -594,11 +594,28 @@ impl Relay {
         a
     }
 
+    /// Input arguments for an ffmpeg that *decodes* this relay into
+    /// pictures (motion detection and so the time-lapse, alert pictures,
+    /// snapshots): damaged frames are dropped, not passed on. ffmpeg's H.264
+    /// decoder otherwise outputs a frame with lost packets (green or magenta
+    /// smears until the next keyframe); other viewers such as Blue Iris drop
+    /// them. Never for copying (recording): this is a decoder setting.
+    pub fn decode_input_args(&self) -> Vec<String> {
+        let mut a: Vec<String> = DISCARD_DAMAGED.map(String::from).to_vec();
+        a.extend(self.input_args());
+        a
+    }
+
     /// Picture size after rotation.
     pub fn rotated(&self, w: u32, h: u32) -> (u32, u32) {
         if self.rotate % 180 == 90 { (h, w) } else { (w, h) }
     }
 }
+
+/// Drop damaged input (`discardcorrupt`: data the demuxer marked broken)
+/// and the frames decoded from it (`-output_corrupt`). See
+/// [`Relay::decode_input_args`].
+pub const DISCARD_DAMAGED: [&str; 4] = ["-fflags", "+discardcorrupt", "-flags", "-output_corrupt"];
 
 /// Input arguments for an ffmpeg process that reads a relay from stdin.
 /// The relay starts each consumer with the stream headers and a keyframe,
@@ -640,7 +657,7 @@ pub fn feed(mut rx: mpsc::Receiver<Bytes>, mut stdin: ChildStdin, stop: Cancella
 pub async fn grab_rgb_live(relay: &Relay, ffmpeg: &str, w: u32, h: u32) -> anyhow::Result<Vec<u8>> {
     let mut child: Child = crate::load::cmd(ffmpeg)
         .args(["-hide_banner", "-loglevel", "error"])
-        .args(relay.input_args())
+        .args(relay.decode_input_args())
         .args(["-frames:v", "400", "-vf", &format!("scale={w}:{h}"), "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -684,7 +701,7 @@ pub async fn grab_rgb_live(relay: &Relay, ffmpeg: &str, w: u32, h: u32) -> anyho
 pub async fn grab_rgb(relay: &Relay, ffmpeg: &str, w: u32, h: u32) -> anyhow::Result<Vec<u8>> {
     let mut child: Child = crate::load::cmd(ffmpeg)
         .args(["-hide_banner", "-loglevel", "error"])
-        .args(relay.input_args())
+        .args(relay.decode_input_args())
         .args(["-frames:v", "1", "-vf", &format!("scale={w}:{h}"), "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
