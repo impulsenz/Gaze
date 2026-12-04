@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## Unreleased
+## 1.7.36 — December 2026
 - **The pages never wait for the disk to list recordings.** The timeline and the recordings lists used to read each camera's folder (and the alerts' folder) when their short memory had run out, so a busy disk or a folder of thousands of files made an answer take seconds ("slow to answer: /api/recordings took 6.5 s"). Now they get the last list at once and the folder is read again behind the scenes; the list of every camera folder (and its timeline copies) is **kept in an index file** (`<data>/index`, written now and then and when GAZE closes), so even the first answer after a restart is instant. The mover and the clean-up still read the folders themselves, so they act on what is really there. (Alerts themselves were already kept in a file and in memory; only the listing of the alerts' clip folder is now read in the background too.)
 
 ## 1.7.35 — December 2026
