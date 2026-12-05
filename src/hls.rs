@@ -267,9 +267,18 @@ fn stored_legacy(path: &Path, len: u64) -> Option<PathBuf> {
 /// Indexes of files, kept while the file doesn't change; a file that grew
 /// (being recorded) is indexed on from where it got to; a finished one is
 /// also kept on this computer's disk.
+type Cache = HashMap<PathBuf, (u64, Arc<FileIndex>, Resume)>;
+static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
+
+/// How long a file plays, from its index, if it is already in memory (no
+/// disk read: for the timeline, which must answer at once).
+pub fn known_seconds(path: &Path) -> Option<f64> {
+    let c = CACHE.lock().ok()?;
+    let (_, ix, _) = c.as_ref()?.get(path)?;
+    Some(ix.start + ix.pieces.iter().map(|p| p.dur).sum::<f64>())
+}
+
 pub fn index_cached(path: &Path) -> Option<Arc<FileIndex>> {
-    type Cache = HashMap<PathBuf, (u64, Arc<FileIndex>, Resume)>;
-    static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
     let (len, modified) = crate::vstore::meta(path).ok()?;
     let had = CACHE.lock().ok()?.get_or_insert_with(HashMap::new).get(path).cloned();
     if let Some((l, ix, _)) = &had

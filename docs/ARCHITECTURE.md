@@ -30,6 +30,8 @@ recordings ─▶ hls.rs (playlists from MP4 files) / vstore.rs (block reader fo
 
 Every consumer that **decodes** the relay into pictures (detection, live grid, snapshots, `grab_rgb*`) drops damaged frames (`Relay::decode_input_args`, `relay::DISCARD_DAMAGED`); consumers that copy (recorder, livemux, RTMP) never use it.
 
+**Recordings playback** (`static/app.js`, `tlHls`): every camera plays its recordings as one HLS stream of byte ranges (`hls.rs`, `/api/hls/<camera>/<stream>.m3u8`), loading only about 20 s ahead, and nothing once paused with the picture shown. Recordings are **never** played as whole files in place of the stream: a fragmented MP4 played as a file has no index the browser can use, so finding a moment meant reading the file through (hundreds of MB per click). Files are only for HD alert clips, converted playback, browsers without Media Source Extensions, files the server can't index, and a minute after the stream failed three times; then with `preload="metadata"`. A moment the playlist doesn't cover shows "no footage". Recording ends on the timeline come from `library::true_ends`: no later than the next file of the same stream, nor than the length in the file's index (the listing's end is the file's modified time, which a copy can get wrong). Stream choice *Automatic* (default, per device): HD for one camera on screen or enlarged, the sub-stream for several; cameras hidden behind an enlarged one load nothing.
+
 Recording never reads `ai`, `detect` or `infer` (checked). AI failure degrades
 alerts only.
 

@@ -341,6 +341,7 @@ pub fn timeline(mgr: &Manager, cameras: &[String], from: DateTime<Local>, to: Da
             }
         }
         segments.sort_by_key(|s| s.start);
+        true_ends(&mut segments, |s| crate::hls::known_seconds(&segment_path(&rt.dir, s)));
         out.push(CameraTimeline {
             camera: id.clone(),
             name: rt.cfg.name.clone(),
@@ -352,6 +353,46 @@ pub fn timeline(mgr: &Manager, cameras: &[String], from: DateTime<Local>, to: Da
         });
     }
     out
+}
+
+/// A recording's end on the timeline. The listing's end is the file's
+/// modified time, which can be far too late (a file copied or moved without
+/// its time, e.g. to deep storage before 1.7.35): the timeline then showed
+/// footage where there was none, and the page fell back to loading whole
+/// files to find it (hundreds of MB). So a recording ends no later than the
+/// next one of the same kind and stream starts, nor later than its length
+/// from the index (`known`: seconds, when already known without a disk read).
+/// Alert clips overlap by design and are left as they are.
+pub fn true_ends(segs: &mut [Segment], known: impl Fn(&Segment) -> Option<f64>) {
+    for i in 0..segs.len() {
+        if segs[i].kind == "clip" {
+            continue;
+        }
+        let (kind, stream, start) = (segs[i].kind, segs[i].stream, segs[i].start);
+        let mut end = segs[i].end;
+        if let Some(next) = segs[i + 1..].iter().find(|s| s.kind == kind && s.stream == stream && s.start > start) {
+            end = end.min(next.start);
+        }
+        if let Some(secs) = known(&segs[i]).filter(|s| *s > 0.0) {
+            // (A second of slack: the index counts whole pieces.)
+            end = end.min(start + CDuration::milliseconds(((secs + 1.0) * 1000.0) as i64));
+        }
+        segs[i].end = end.max(start);
+    }
+}
+
+/// Where a timeline segment's file is: in the camera's folder, in its
+/// timeline-copy folder, or, once it has moved there, in deep storage. (The
+/// continuous player used to look only in the camera's own folder, so footage
+/// in deep storage gave an empty playlist and never played.)
+pub fn segment_path(camera_dir: &std::path::Path, s: &Segment) -> PathBuf {
+    let dir = if s.kind == "sub" { storage::timeline_dir(camera_dir) } else { camera_dir.to_path_buf() };
+    if s.archived
+        && let Some(deep) = storage::archive_of(&dir)
+    {
+        return deep.join(&s.name);
+    }
+    dir.join(&s.name)
 }
 
 /// Pieces of files covering `[from, to)`: (path, seconds in, seconds out).
@@ -728,5 +769,40 @@ mod tod_tests {
         assert!(!event_in_tod(t(16, 10, 0), t(16, 40, 0), tod), "an hour before");
         assert!(!event_in_tod(t(18, 10, 0), t(18, 20, 0), tod), "an hour after");
         assert!(event_in_tod(t(3, 0, 0), t(3, 1, 0), None), "no window: everything");
+    }
+    #[test]
+    fn a_recording_ends_where_the_next_starts_or_where_its_index_says() {
+        let t = |h, m| Local.with_ymd_and_hms(2026, 12, 5, h, m, 0).unwrap();
+        let seg = |kind: &'static str, stream: &'static str, a, b: DateTime<Local>, name: &str| Segment {
+            start: a,
+            end: b,
+            url: String::new(),
+            name: name.into(),
+            kind,
+            stream,
+            archived: false,
+        };
+        // Every file copied at 19:00 (modified time = 19:00): the timeline
+        // showed each one running to 19:00, over all the others.
+        let mut v = vec![
+            seg("recording", "main", t(17, 0), t(19, 0), "a"),
+            seg("sub", "sub", t(17, 0), t(19, 0), "a"),
+            seg("clip", "main", t(17, 2), t(17, 9), "c"),
+            seg("recording", "main", t(17, 5), t(19, 0), "b"),
+            seg("sub", "sub", t(17, 5), t(19, 0), "b"),
+            seg("recording", "main", t(17, 10), t(19, 0), "z"),
+        ];
+        // "z" is indexed: 4 minutes long.
+        true_ends(&mut v, |s| (s.name == "z").then_some(240.0));
+        let ends: Vec<_> = v.iter().map(|s| (s.name.as_str(), s.kind, s.end)).collect();
+        assert_eq!(ends[0], ("a", "recording", t(17, 5)), "up to the next recording");
+        assert_eq!(ends[1], ("a", "sub", t(17, 5)), "copies by their own next copy");
+        assert_eq!(ends[2], ("c", "clip", t(17, 9)), "alert clips untouched");
+        assert_eq!(ends[3], ("b", "recording", t(17, 10)));
+        assert_eq!(ends[5].2, t(17, 14) + CDuration::seconds(1), "the last one by its index");
+        // Right times are left as they are.
+        let mut ok = vec![seg("recording", "main", t(17, 0), t(17, 4), "a"), seg("recording", "main", t(17, 5), t(17, 9), "b")];
+        true_ends(&mut ok, |_| None);
+        assert_eq!((ok[0].end, ok[1].end), (t(17, 4), t(17, 9)));
     }
 }

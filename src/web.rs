@@ -3189,19 +3189,7 @@ struct HlsQuery {
     part: Option<f64>,
 }
 
-/// Where a timeline segment's file is: in the camera's folder, in its
-/// timeline-copy folder, or, once it has moved there, in deep storage. (The
-/// continuous player used to look only in the camera's own folder, so footage
-/// in deep storage gave an empty playlist and never played.)
-fn segment_path(camera_dir: &std::path::Path, s: &library::Segment) -> PathBuf {
-    let dir = if s.kind == "sub" { storage::timeline_dir(camera_dir) } else { camera_dir.to_path_buf() };
-    if s.archived
-        && let Some(deep) = storage::archive_of(&dir)
-    {
-        return deep.join(&s.name);
-    }
-    dir.join(&s.name)
-}
+use library::segment_path;
 
 /// A camera's recordings of one stream ("sub" or "main", path ends in
 /// `.m3u8`) between two times, as one continuous HLS playlist (see hls.rs).

@@ -5628,7 +5628,7 @@ document.addEventListener('keydown', (e) => {
 });
 
 // ---------- multi-camera timeline ----------
-const tl = {badClips: new Set(), sound: store.get('tl-sound', false), soundCam: null, live: false, scrub: TIMELAPSE ? 'timelapse' : 'sub', quality: store.get('tl-quality', 'sub'), data: [], T: null, playing: false, speed: 1, zoom: 3600, winStart: null, inT: null, outT: null, last: 0, jump: null, day: null};
+const tl = {badClips: new Set(), sound: store.get('tl-sound', false), soundCam: null, live: false, scrub: TIMELAPSE ? 'timelapse' : 'sub', quality: store.get('tl-quality', 'auto'), data: [], T: null, playing: false, speed: 1, zoom: 3600, winStart: null, inT: null, outT: null, last: 0, jump: null, day: null};
 
 // How long Recordings took to show, written to GAZE's log (Settings → Logs)
 // so a slow computer, disk or NAS can be told apart from GAZE itself: the
@@ -5762,7 +5762,10 @@ function buildTimelineVideos() {
 // the pieces of every file, see hls.rs): only the part needed is fetched,
 // the player buffers ahead, and it goes from one file to the next without
 // a break. The file-by-file players are kept for HD alert clips, converted
-// playback, and browsers that can't play the stream.
+// playback, browsers that can't play the stream, and files the server can't
+// index. Never as a stand-in for the stream: a fragmented recording played as
+// a file has no index the browser can use, so finding a moment in it meant
+// reading it through (hundreds of MB for one click).
 let hlsLib;  // undefined: not loaded yet; 0: loading; false: not usable
 let hlsLoaded;  // settles once it's known (loaded or not usable)
 function hlsReady() {
@@ -5770,8 +5773,9 @@ function hlsReady() {
     hlsLib = 0;
     hlsLoaded = new Promise(done => {
       const sc = document.createElement('script'); sc.src = 'hls.min.js';
-      sc.onload = () => { hlsLib = window.Hls && Hls.isSupported() ? Hls : false; done(); if (hlsLib && page === 'recordings') tlSync(true); };
-      sc.onerror = () => { hlsLib = false; done(); };
+      // (Either way, the cameras waiting for it carry on: with the stream, or as files.)
+      sc.onload = () => { hlsLib = window.Hls && Hls.isSupported() ? Hls : false; done(); if (page === 'recordings') tlSync(true); };
+      sc.onerror = () => { hlsLib = false; done(); if (page === 'recordings') tlSync(true); };
       document.head.appendChild(sc);
     });
   }
@@ -5828,6 +5832,8 @@ function hlsFor(el, cam) {
   const h = el._h = {hls, cam, frags: [], ready: false};
   hls.on(hlsLib.Events.LEVEL_LOADED, (_, d) => {
     h.frags = d.details.fragments.map(f => ({w: f.programDateTime, d: f.duration * 1000, m: f.start}));
+    // (Which files it holds: a moment in one of them that it doesn't cover has no footage.)
+    h.names = new Set(d.details.fragments.map(f => { try { return decodeURIComponent(String(f.url).split('?')[0].split('/').pop()); } catch (_) { return ''; } }));
     h.loadedAt = Date.now();
     // A growing (live) playlist comes again every few seconds with the
     // newest pieces: the player carries on as it is.
@@ -5852,8 +5858,13 @@ function hlsFor(el, cam) {
       el._tc = true; el._noHls = Date.now() + 24 * 3600e3;
       playbackNote(cam, 'its recordings play converted from now on', null);
     } else {
-      // (Something passing — tried again after a minute.)
-      el._noHls = Date.now();
+      // (Something passing: the stream is tried again in a few seconds,
+      // the camera saying so meanwhile. Only after it failed again and
+      // again does the camera play files for a minute.)
+      const now = Date.now();
+      el._hlsErrs = (el._hlsErrs || []).filter(t => now - t < 300000).concat(now);
+      if (el._hlsErrs.length >= 3) { el._noHls = now; el._hlsErrs = []; playbackNote(cam, 'failed 3 times: files for a minute', null); }
+      else el._hlsRetry = now + 5000;
     }
     leaveHls(el); tlSync(true);
   });
@@ -5880,7 +5891,7 @@ function hlsLoad(h, T, stream) {
   // Reaching now: a growing playlist that keeps up with the recording
   // (asked again by the player every few seconds; nothing starts over).
   h.from = T - HLS_WIN; h.to = T + HLS_WIN; h.live = h.to > now;
-  h.stream = stream; h.ready = false; h.frags = []; h.reqAt = now; h.started = false;
+  h.stream = stream; h.ready = false; h.frags = []; h.names = new Set(); h.reqAt = now; h.started = false; h.idle = false;
   h.hls.stopLoad();
   h.hls.loadSource(`api/hls/${enc(h.cam)}/${stream}.m3u8?from=${new Date(h.from).toISOString()}&to=${new Date(h.to).toISOString()}&part=${hlsPart()}${h.live ? '&live=true' : ''}`);
 }
@@ -5910,8 +5921,16 @@ function leaveHls(el, soft) {
   if (soft) { el._hlsBehind = true; return; }
   el._hlsBehind = false;
   el._hlsV.pause(); el._hlsV.style.visibility = 'hidden';
-  if (el._h) { el._h.hls.stopLoad(); el._h.started = false; }
+  if (el._h) { el._h.hls.stopLoad(); el._h.started = false; el._h.idle = false; }
   el._vids.forEach(v => delete v.dataset.url);  // the files load afresh at the right time
+}
+// A camera with nothing to show from the stream right now: a message, no player.
+function hlsWait(el, text) {
+  const msg = el.querySelector('.msg'); msg.textContent = text; msg.hidden = false;
+  el._vids.forEach(v => { if (!v.paused) v.pause(); v.style.visibility = 'hidden'; });
+  if (el._mode === 'hls' || el._hlsV.style.visibility !== 'hidden') { el._hlsV.pause(); el._hlsV.style.visibility = 'hidden'; }
+  if (el._h) { el._h.hls.stopLoad(); el._h.started = false; el._h.idle = false; }
+  el._mode = 'file';
 }
 // Load the file coming up (an alert's HD clip) in the spare player, set
 // to the moment it starts, so switching to it is instant.
@@ -5936,8 +5955,14 @@ function tlHls(el, c, s, force) {
   // (Converted playback is for files this browser can't play, e.g. H.265
   // HD clips: the stream is tried for the rest; it says if it can't.)
   if (s.kind === 'clip' && !hd && hlsReady() && !(el._noHls && Date.now() - el._noHls < 60000)) { leaveHls(el, true); return false; }
+  // The stream player is still loading (a moment, on opening the page; it
+  // syncs again once it's there): wait for it rather than read whole files.
+  if (!hlsReady() && hlsLib === 0 && s.kind !== 'clip' && !hd && !el._tc) { el._vids.forEach(v => { if (!v.paused) v.pause(); }); return true; }
   if ((el._noHls && Date.now() - el._noHls < 60000) || s.kind === 'clip' || hd || !hlsReady()) { leaveHls(el); return false; }
-  const h = hlsFor(el, c.camera), q = tlQ(), T = tl.T, now = Date.now();
+  // The stream failed a moment ago: tried again shortly (see hlsFor).
+  if (el._hlsRetry && Date.now() < el._hlsRetry) { hlsWait(el, 'Couldn\u2019t load this footage \u2014 trying again\u2026'); return true; }
+  el._hlsRetry = 0;
+  const h = hlsFor(el, c.camera), q = tlQ(c.camera), T = tl.T, now = Date.now();
   const busy = !h.ready && now - (h.reqAt || 0) < 5000;
   // A playlist for this stream and time (a new one past its ends, and
   // every so often near now, where the recording keeps growing).
@@ -5945,12 +5970,24 @@ function tlHls(el, c, s, force) {
   // Playlist on its way (a moment): the picture on screen stays.
   if (!h.ready) { el._vids.forEach(v => { if (!v.paused) v.pause(); }); return true; }
   const at = hlsAt(h, T);
-  if (!at) { leaveHls(el); return false; }
+  if (!at) {
+    // A file the stream has, but not at this moment (the timeline thought
+    // it went on longer): nothing to play. A file it hasn't got (one the
+    // server can't index): played as a file.
+    if (h.names.has(s.name)) { hlsWait(el, noFootageMsg(c.camera)); return true; }
+    leaveHls(el); return false;
+  }
+  el.querySelector('.msg').hidden = true;
   el._mode = 'hls';
   const v = el._hlsV;
-  if (!h.started) { h.hls.startLoad(at.m); h.started = true; force = true; }
+  if (!h.started) { h.hls.startLoad(at.m); h.started = true; h.idle = false; force = true; }
   v.playbackRate = tl.speed;
-  if (force || Math.abs(v.currentTime - at.m) > Math.max(0.8, tl.speed * 0.5)) v.currentTime = at.m;
+  const far = Math.abs(v.currentTime - at.m) > Math.max(0.8, tl.speed * 0.5);
+  // Paused, with the picture shown: nothing more is loaded (not even the
+  // way ahead, nor the growing playlist near now) until it plays or moves.
+  if (h.idle && (tl.playing || force || far)) { h.hls.startLoad(at.m); h.idle = false; }
+  if (force || far) v.currentTime = at.m;
+  else if (!tl.playing && !h.idle && v.readyState >= 2 && !v.seeking) { h.hls.stopLoad(); h.idle = true; }
   // Between two files: wait at the start of the next one.
   if (tl.playing && !at.gap && v.paused) v.play().catch(() => {});
   if ((!tl.playing || at.gap) && !v.paused) v.pause();
@@ -6047,7 +6084,7 @@ function tlGoLive() {
     const box = document.createElement('div'); box.className = 'tl-livebox';
     box.innerHTML = '<img alt=""><span class="tl-livetag">● LIVE</span>';
     el.querySelector('.ov.tl').before(box);
-    el._liveUn = bindLive(box.querySelector('img'), el.dataset.cam, tl.quality === 'main' ? 'main' : 'sub');
+    el._liveUn = bindLive(box.querySelector('img'), el.dataset.cam, tlQ(el.dataset.cam));
     el._liveBox = box;
     el.querySelector('.sprite').hidden = true; el.querySelector('.msg').hidden = true;
   }
@@ -6098,7 +6135,17 @@ function tlStreams() {
 // The stream chosen above the timeline is the one that plays, on every
 // camera: where it has no footage, that camera says so (the time-lapse
 // while scrubbing works whichever is chosen).
-function tlQ() { return tl.quality === 'main' ? 'main' : 'sub'; }
+// "Automatic" (the default): one camera on screen plays HD, several play
+// the sub-stream (a fraction of the data each), as other recorders do. A
+// camera with no footage of that stream plays the one it has.
+function tlQ(cam) {
+  if (tl.quality !== 'auto') return tl.quality === 'main' ? 'main' : 'sub';
+  const want = tl.solo || document.querySelectorAll('#tl-videos .surface').length <= 1 ? 'main' : 'sub';
+  if (!cam) return want;
+  const c = tl.data.find(x => x.camera === cam);
+  const has = (q) => c && c.segments.some(x => x.kind !== 'clip' && streamOf(x) === q);
+  return has(want) || !has(want === 'main' ? 'sub' : 'main') ? want : (want === 'main' ? 'sub' : 'main');
+}
 // The stream the cameras record all the time: only the sub-stream → the
 // sub-stream; only HD → HD; both → HD. (Cameras recording only alerts or
 // nothing don't count.)
@@ -6110,23 +6157,23 @@ function recordedStream() {
 }
 function pickRecordedStream() {
   const q = recordedStream();
-  if (!q || q === tl.quality) return;
+  if (!q || q === tl.quality || tl.quality === 'auto') return;
   tl.quality = q;
   const sel = $('tl-quality'); if (sel) sel.value = q;
 }
 // Footage drawn and played for the chosen stream: main stream = HD only
 // (full-quality 24/7 recording and alert clips); sub-stream = only the
 // sub-stream recording.
-function tlShows(s) { return tlQ() === 'main' ? streamOf(s) === 'main' : streamOf(s) === 'sub'; }
-const noFootageMsg = () => tlQ() === 'main' ? 'No main-stream (HD) recording at this time' : 'No sub-stream recording at this time';
+function tlShows(s, cam) { return tlQ(cam) === 'main' ? streamOf(s) === 'main' : streamOf(s) === 'sub'; }
+const noFootageMsg = (cam) => tlQ(cam) === 'main' ? 'No main-stream (HD) recording at this time' : 'No sub-stream recording at this time';
 // The stream choice shows what's recorded: a stream with no footage here
 // can't be picked.
 function paintQualityChoice() {
-  const sel = $('tl-quality'), have = tlStreams(), q = tlQ();
+  const sel = $('tl-quality'), have = tlStreams(), q = tl.quality === 'auto' ? 'auto' : tlQ();
   for (const o of sel.options) {
-    const rec = !have.size || have.has(o.value);
+    const rec = o.value === 'auto' || !have.size || have.has(o.value);
     o.disabled = false;
-    o.textContent = (o.value === 'main' ? 'Main stream (HD)' : 'Sub-stream') + (rec ? '' : ' — not recorded here');
+    o.textContent = (o.value === 'auto' ? 'Automatic' : o.value === 'main' ? 'Main stream (HD)' : 'Sub-stream') + (rec ? '' : ' — not recorded here');
   }
   sel.value = q;
   for (const el of document.querySelectorAll('#tl-videos .surface .msg'))
@@ -6150,8 +6197,8 @@ function segAt(c, T, force) {
   // chosen (until the alert is over); otherwise only the chosen stream.
   const hd = tl.hd && tl.hd.camera === c.camera && T >= tl.hd.from - 2000 && T < tl.hd.until;
   const order = force === 'main' ? ['clip', 'recording', 'sub'] : force === 'sub' ? ['sub', 'recording', 'clip']
-    : hd ? ['clip', 'recording', 'sub'] : tlQ() === 'main' ? ['clip', 'recording'] : ['sub', 'recording'];
-  const ok = force ? () => true : hd ? (x) => x.kind === 'clip' || tlShows(x) : tlShows;
+    : hd ? ['clip', 'recording', 'sub'] : tlQ(c.camera) === 'main' ? ['clip', 'recording'] : ['sub', 'recording'];
+  const ok = force ? () => true : hd ? (x) => x.kind === 'clip' || tlShows(x, c.camera) : (x) => tlShows(x, c.camera);
   for (const k of order) {
     const s = c.segments.find(x => x.kind === k && ok(x) && hit(x) && !(k === 'clip' && tl.badClips.has(x.url)));
     if (s) return s;
@@ -6167,6 +6214,10 @@ setInterval(() => {
   refreshTimelineData();
 }, 30000);
 
+// A recording played as a file loads only what's needed to show and play
+// it (the browser reads on as it plays); an HD alert clip, which is short,
+// is loaded ahead for a seamless switch.
+const filePreload = (s) => s.kind === 'clip' ? 'auto' : 'metadata';
 // Keep each camera's video at the shared time `tl.T`.
 function tlSync(force) {
   // While dragging only the time-lapse shows (a playlist or player that
@@ -6177,8 +6228,10 @@ function tlSync(force) {
     const msg = el.querySelector('.msg');
     let v = activeVideo(el);
     el.querySelectorAll('.tl-t').forEach(t => t.textContent = fmtDate(new Date(tl.T), t.dataset.fmt || undefined));
+    // Hidden behind an enlarged camera: loads nothing until it's shown again.
+    if (tl.solo && el.dataset.cam !== tl.solo) { if (el._mode === 'hls' || (el._h && el._h.started)) hlsWait(el, ''); el._vids.forEach(x => { if (!x.paused) x.pause(); }); continue; }
     const s = c && segAt(c, tl.T);
-    if (!s) { msg.textContent = noFootageMsg(); msg.hidden = false; el.querySelector('.sprite').hidden = true; [...el._vids, el._hlsV].forEach(x => { x.pause(); x.style.visibility = 'hidden'; }); continue; }
+    if (!s) { msg.textContent = noFootageMsg(c && c.camera); msg.hidden = false; el.querySelector('.sprite').hidden = true; [...el._vids, el._hlsV].forEach(x => { x.pause(); x.style.visibility = 'hidden'; }); continue; }
     msg.hidden = true;
     // Played as one continuous stream where it can be (see tlHls).
     if (tlHls(el, c, s, force)) continue;
@@ -6211,7 +6264,7 @@ function tlSync(force) {
       // loading, see below — and shown only once it has a picture; until
       // then the last picture of the file before stays (no black gap).
       const oi = 1 - el._active, other = el._vids[oi];
-      if (other.dataset.url !== s.url) { other.dataset.url = s.url; other.preload = 'auto'; other.src = s.url; }
+      if (other.dataset.url !== s.url) { other.dataset.url = s.url; other.preload = filePreload(s); other.src = s.url; }
       const go = () => {
         other.currentTime = Math.max(0, (tl.T - new Date(s.start).getTime()) / 1000);
         other.playbackRate = tl.speed;
@@ -6253,7 +6306,7 @@ function tlSync(force) {
     // (Back to the stream after an alert's clip: nothing to load.)
     const streamNext = nx && nx.kind !== 'clip' && el._hlsBehind;
     if (nx && !streamNext && nx.url !== s.url && other.dataset.url !== nx.url) {
-      other.dataset.url = nx.url; other.preload = 'auto'; other.src = nx.url;
+      other.dataset.url = nx.url; other.preload = filePreload(nx); other.src = nx.url;
       const at = Math.max(0, (boundary - new Date(nx.start).getTime()) / 1000);
       other.addEventListener('loadedmetadata', () => { other.currentTime = at; }, {once: true});
     }
@@ -6433,6 +6486,7 @@ async function tlBackToAll() {
   renderFilters(); loadTimeline();
 }
 function tlSolo(camId) {
+  const was = tl.solo;
   tl.solo = camId || null;
   const box = $('tl-videos');
   box.classList.toggle('solo', !!tl.solo);
@@ -6442,6 +6496,8 @@ function tlSolo(camId) {
   });
   $('tl').querySelectorAll('.tl-row').forEach((r, i) => r.classList.toggle('solo', !r.classList.contains('merged') && tl.solo === (tl.data[i] || {}).camera));
   layoutSoon(); drawVTimeline();
+  // (The others stop loading, and "Automatic" picks HD for the one shown.)
+  if (was !== tl.solo && tl.T != null) tlSync(true);
 }
 function jumpTo(T) { tlLeaveLive(); tl.T = T; if (T < tl.winStart || T > tl.winStart + tl.zoom * 1000) centerWindow(); drawTimeline(); tlSync(true); }
 $('tl-in').onclick = () => { tl.inT = tl.T; if (tl.outT != null && tl.outT <= tl.inT) tl.outT = null; drawTimeline(); };
@@ -6593,7 +6649,7 @@ function paintLoaded() {
         continue;
       }
       if (wait > 2000 && next != null) { playbackNote(el.dataset.cam, 'jumped a gap of ' + (next - t < 1 ? '<1' : Math.round(next - t)) + ' s', el._h && el._h.hls); v.currentTime = next + 0.05; el._waitSince = Date.now(); }
-      else if (!inside && wait > 8000 && el._h && !(el._restartAt && Date.now() - el._restartAt < 60000)) { el._restartAt = Date.now(); playbackNote(el.dataset.cam, 'nothing loaded for 8 s: restarted', el._h.hls); el._waitSince = Date.now(); try { el._h.hls.recoverMediaError(); } catch (_) {} el._h.ready = false; hlsLoad(el._h, tl.T, tlQ()); }
+      else if (!inside && wait > 8000 && el._h && !(el._restartAt && Date.now() - el._restartAt < 60000)) { el._restartAt = Date.now(); playbackNote(el.dataset.cam, 'nothing loaded for 8 s: restarted', el._h.hls); el._waitSince = Date.now(); try { el._h.hls.recoverMediaError(); } catch (_) {} el._h.ready = false; hlsLoad(el._h, tl.T, tlQ(el.dataset.cam)); }
     } else el._waitSince = 0;
     if (waiting) { const p = pct(tl.T); if (p >= 0 && p <= 100) html += `<i class="wait" style="left:${p}%" title="Loading this camera's video…"></i>`; }
     if (box._html !== html) { box._html = html; box.innerHTML = html; }
