@@ -473,20 +473,38 @@ fn bucketize(raw: &[Point], from: i64, now: i64, points: usize, step: i64) -> Ve
 /// (typeperf, nvidia-smi): starting one for every reading cost CPU time
 /// that then showed up in the very reading (CPU looked busier than Task
 /// Manager said). Its column header line and latest line are kept.
-#[derive(Default)]
 struct Stream {
     header: Option<String>,
     last: Option<(std::time::Instant, String)>,
+    /// When a reading was last asked for: a counter program nobody reads
+    /// any more (another GPU reader took over) is stopped.
+    read_at: std::time::Instant,
 }
+
+impl Default for Stream {
+    fn default() -> Self {
+        Self { header: None, last: None, read_at: std::time::Instant::now() }
+    }
+}
+
+/// A counter program unread this long is stopped (and started again if asked for).
+const STREAM_UNUSED: Duration = Duration::from_secs(120);
 
 type StreamRef = std::sync::Arc<Mutex<Stream>>;
 
-fn stream(cmd: &'static str, args: Vec<String>, restart_every: Option<Duration>) -> StreamRef {
+fn stream(name: &'static str, cmd: &'static str, args: Vec<String>, restart_every: Option<Duration>) -> StreamRef {
     let st: StreamRef = Default::default();
     let out = st.clone();
     tokio::spawn(async move {
         use tokio::io::AsyncBufReadExt;
         loop {
+            if st.locked().read_at.elapsed() > STREAM_UNUSED {
+                if let Some(m) = STREAMS.get() {
+                    m.locked().remove(name);
+                }
+                info!("system monitor: {cmd} stopped (no longer read)");
+                return;
+            }
             let child = crate::load::cmd(cmd).args(&args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true).spawn();
             let Ok(mut child) = child else {
                 tokio::time::sleep(Duration::from_secs(30)).await;
@@ -509,8 +527,9 @@ fn stream(cmd: &'static str, args: Vec<String>, restart_every: Option<Duration>)
                     continue;
                 }
                 s.last = Some((std::time::Instant::now(), l));
+                let unused = s.read_at.elapsed() > STREAM_UNUSED;
                 drop(s);
-                if restart_every.is_some_and(|d| started.elapsed() > d) {
+                if unused || restart_every.is_some_and(|d| started.elapsed() > d) {
                     break;
                 }
             }
@@ -524,7 +543,8 @@ fn stream(cmd: &'static str, args: Vec<String>, restart_every: Option<Duration>)
 /// The latest reading of a stream (header and line together, as one
 /// sample's output), if it's recent.
 fn latest(s: &StreamRef) -> Option<String> {
-    let s = s.locked();
+    let mut s = s.locked();
+    s.read_at = std::time::Instant::now();
     let (at, l) = s.last.as_ref()?;
     if at.elapsed() > Duration::from_secs(5) {
         return None;
@@ -539,7 +559,7 @@ static STREAMS: std::sync::OnceLock<Mutex<std::collections::HashMap<&'static str
 
 fn named_stream(name: &'static str, cmd: &'static str, args: &[&str], restart_every: Option<Duration>) -> StreamRef {
     let mut m = STREAMS.get_or_init(Default::default).locked();
-    m.entry(name).or_insert_with(|| stream(cmd, args.iter().map(|a| a.to_string()).collect(), restart_every)).clone()
+    m.entry(name).or_insert_with(|| stream(name, cmd, args.iter().map(|a| a.to_string()).collect(), restart_every)).clone()
 }
 
 async fn run_cmd(cmd: &str, args: &[&str], secs: u64) -> Option<String> {

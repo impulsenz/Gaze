@@ -23,20 +23,20 @@ migration in `Config::migrate` and a note in the changelog. Validation runs at
 load (so keep it permissive) and, for stream addresses, additionally when an
 address is entered (`stream_url_ok`).
 
-## Audit result (1.1.9) — `python3 tools/audit/config_usage.py`
+## Audit result (1.7.43) — `python3 tools/audit/config_usage.py`
 
-* **Not mentioned outside `config.rs`:** `ZoneConfig.watch_items` (read only by
-  the migration that moved watched items into the package spot).
-* **Mentioned only by the page (30):** the on-screen display layout
-  (`OsdConfig.*`), `DisplayConfig.clock_format`/`fullscreen_corners`,
-  `ViewConfig.grid_quality`, `LiveConfig.preload_hd_streams`, dewarp view
-  (`yaw/pitch/lens`), `ModesConfig.auto_night`, schedule, deep-storage and
-  privacy-mode fields. These are stored by the server for the page to apply;
-  not dead.
-* **Obsolete but kept for old files:** `DashboardConfig/CameraGroup.fullscreen_tiles`
-  (the page writes `[]`), `DetectConfig.package_area`, `ZoneConfig.watch_items`.
-* **Misnamed:** `DisplayConfig.fullscreen_corners` (only the first entry, the
-  position of the button cluster, is used).
+* **Mentioned only by the page:** the on-screen display layout (`OsdConfig.*`),
+  `DisplayConfig.clock_format`, `ViewConfig.grid_quality`,
+  `LiveConfig.preload_hd_streams`, dewarp view (`yaw/pitch/lens`),
+  `ModesConfig.auto_night`, schedule, deep-storage and privacy-mode fields.
+  These are stored by the server for the page to apply; not dead.
+* **Removed in 1.7.43** (beta: old settings files lose these values, nothing
+  else): the one-off upgrade markers `tts.phrases_version`,
+  `storage.files_version`, `detect.defaults_version` and their migrations; the
+  pre-0.6.50 package box `detect.package_area` and `zones.watch_items`;
+  `record_mode = "scheduled"` (0.2 files: no longer load);
+  `display.fullscreen_corners` (the buttons are always top right);
+  `dashboard.fullscreen_tiles` and each group's `fullscreen_tiles` (never used).
 * **Removed earlier:** `cloud.offload`, `cloud.local_hours` (1.1.5).
 
 No setting was found that is exposed but never applied, or that conflicts with

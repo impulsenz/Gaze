@@ -440,6 +440,8 @@ async fn status_value(m: &Arc<Manager>, user: &Option<axum::Extension<CurrentUse
                 "enabled": c.cfg.enabled,
                 "record_mode": c.cfg.record_mode,
                 "has_sub": c.cfg.has_sub(),
+                // Whether it sends sound (null until its streams are known): the page gets sound ready only where there is some.
+                "has_sound": has_sound(c),
                 // A "sub-stream 24/7" mode that is in fact recording HD, and why.
                 "record_check": c.cfg.sub_recording_problem((c.relay_main.info().and_then(|i| i.height), c.cfg.has_sub().then(|| c.relay_sub.info().and_then(|i| i.height)).flatten())),
                 // What it alerts on (the Alerts filter offers these).
@@ -6224,8 +6226,39 @@ fn authority(a: &str, scheme: &str) -> String {
 }
 
 /// Security headers on every answer.
+/// The page's content security policy: scripts only from GAZE itself (the
+/// one small inline script in index.html — the day/night colours, set before
+/// anything is drawn — is allowed by its fingerprint, worked out from the
+/// page itself, so editing it can't break the page), no inline handlers, no
+/// plugins, no framing. Pictures may come from anywhere over http(s): the
+/// floor plan's map tiles come straight from the imagery provider the user
+/// chose (any tile server). `blob:` scripts and workers: the video player's
+/// worker and the talk-back microphone's audio worklet are made in the page.
+/// The address search on the plan asks OpenStreetMap's Nominatim directly.
+static CSP: std::sync::LazyLock<HeaderValue> = std::sync::LazyLock::new(|| {
+    let page = include_str!("../static/index.html");
+    let hashes: String = page
+        .split("<script>")
+        .skip(1)
+        .filter_map(|x| x.split("</script>").next())
+        .map(|code| {
+            use base64::Engine;
+            use sha2::Digest;
+            format!(" 'sha256-{}'", base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(code.as_bytes())))
+        })
+        .collect();
+    let policy = format!(
+        "default-src 'self'; script-src 'self' blob:{hashes}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http: https:; media-src 'self' blob:; \
+         connect-src 'self' ws: wss: https://nominatim.openstreetmap.org; worker-src 'self' blob:; font-src 'self' data:; object-src 'none'; base-uri 'self'; \
+         form-action 'self'; frame-ancestors 'none'"
+    );
+    HeaderValue::from_str(&policy).expect("valid header")
+});
+
 fn harden(mut r: Response) -> Response {
     let h = r.headers_mut();
+    h.insert("content-security-policy", CSP.clone());
+    h.insert("permissions-policy", HeaderValue::from_static("camera=(), geolocation=(), payment=(), usb=(), microphone=(self)"));
     h.insert("x-frame-options", HeaderValue::from_static("DENY"));
     h.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
     h.insert("referrer-policy", HeaderValue::from_static("same-origin"));
@@ -6301,6 +6334,20 @@ async fn check_access(m: Arc<Manager>, mut req: Request, next: Next) -> Response
     }
     req.extensions_mut().insert(CurrentUser(Arc::new(user)));
     next.run(req).await
+}
+
+/// Whether a camera sends sound, on its main or sub-stream: None until its streams are known.
+fn has_sound(c: &crate::manager::CameraRuntime) -> Option<bool> {
+    let main = c.relay_main.audio();
+    let sub = if c.cfg.has_sub() { c.relay_sub.audio() } else { Some(String::new()) };
+    let yes = |a: &Option<String>| a.as_deref().is_some_and(|a| !a.is_empty());
+    if yes(&main) || yes(&sub) {
+        Some(true)
+    } else if main.is_some() && sub.is_some() {
+        Some(false)
+    } else {
+        None
+    }
 }
 
 /// Cameras the signed-in user may see (None = all).

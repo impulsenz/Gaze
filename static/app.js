@@ -310,6 +310,14 @@ function labelTags(labels, motion) {
   return motion ? '<span class="tag motion">motion</span>' : '';
 }
 
+// Pictures that fail to load (no inline handlers: the page's security policy allows no inline script):
+// data-err="hide" hides the picture, "drop" removes its box.
+document.addEventListener('error', (e) => {
+  const t = e.target;
+  if (!(t instanceof HTMLImageElement) || !t.dataset.err) return;
+  if (t.dataset.err === 'hide') t.style.visibility = 'hidden';
+  else if (t.parentElement) t.parentElement.remove();
+}, true);
 // Close popovers when clicking elsewhere.
 document.addEventListener('click', (e) => {
   document.querySelectorAll('.popover').forEach(p => {
@@ -995,9 +1003,8 @@ function overlayHtml(c, q, noFs, opts = {}) {
     : `<span class="ovtext ov-clock" data-osd="clock" data-fmt="${esc(fmt)}">${esc(fmtDate(new Date(), fmt || undefined))}</span>`);
   if (o.show_fps && !rec) parts[o.fps_corner].push('<span class="ovtext ov-fps" data-osd="fps"></span>');
   if (o.show_res && !rec) parts[o.res_corner || 'tl'].push('<span class="ovtext ov-res" data-osd="res"></span>');
-  // The buttons: the first full-screen corner (top right unless chosen otherwise).
-  const corners = noFs ? [] : d.fullscreen_corners;
-  const sc = corners[0] || 'tr';
+  // The buttons: top right.
+  const sc = 'tr';
   // One row of buttons, in the same order everywhere.
   const row = [];
   if (opts.tools) row.push(opts.tools);
@@ -1067,6 +1074,7 @@ function wireOverlay(surface) {
     b.onpointerdown = (e) => e.stopPropagation();
     b.ondblclick = (e) => e.stopPropagation();
     b.onclick = (e) => { e.stopPropagation(); soundCam === b.dataset.cam ? stopSound() : startSound(b.dataset.cam); };
+    b.onpointerenter = () => warmSound(b.dataset.cam);
   });
   surface.querySelectorAll('.snd-wrap:not(.p-tools) .snd-vol').forEach(r => {
     r.onpointerdown = (e) => e.stopPropagation();
@@ -1115,7 +1123,7 @@ function paintStreamBtns(c) {
 function updateOverlay(surface, c, q) {
   // Rebuild when the camera's or the global on-screen display settings changed.
   const focus = surface.id === 'focus-surface';
-  const sig = JSON.stringify([osdFor(c), status.display.fullscreen_corners, c.name, q, ...(focus ? ['focus'] : [])]);
+  const sig = JSON.stringify([osdFor(c), c.name, q, ...(focus ? ['focus'] : [])]);
   if (surface.dataset.osd !== sig) {
     surface.querySelectorAll(':scope > .ov').forEach(o => o.remove());
     surface.insertAdjacentHTML('beforeend', focus ? overlayHtml(c, q, true, {tools: ''}) : overlayHtml(c, q));
@@ -2155,8 +2163,8 @@ async function refreshStatus(pushed) {
         : letter ? ` <span class="muted">On a NAS, its network address (e.g. <code>\\\\NAS\\cameras</code>) is more reliable than a mapped drive letter.</span>` : '');
   } else if (status.new_cameras && !store.get('newcam-dismissed-' + status.new_cameras, false)) {
     gb.hidden = false;
-    gb.innerHTML = `<b>📷 New camera${status.new_cameras > 1 ? 's' : ''} found on your network</b> (${status.new_cameras}) — <a href="#settings/cameras">add ${status.new_cameras > 1 ? 'them' : 'it'}</a> · <a href="javascript:void 0" id="gb-x">dismiss</a>`;
-    $('gb-x').onclick = () => { store.set('newcam-dismissed-' + status.new_cameras, true); gb.hidden = true; };
+    gb.innerHTML = `<b>📷 New camera${status.new_cameras > 1 ? 's' : ''} found on your network</b> (${status.new_cameras}) — <a href="#settings/cameras">add ${status.new_cameras > 1 ? 'them' : 'it'}</a> · <a href="#" id="gb-x">dismiss</a>`;
+    $('gb-x').onclick = (e) => { e.preventDefault(); store.set('newcam-dismissed-' + status.new_cameras, true); gb.hidden = true; };
   } else gb.hidden = true;
   // Only errors count, until dismissed.
   const seen = store.get('errors-seen', 0), fresh = (status.problems.error_ids || []).filter(i => i > seen);
@@ -3168,6 +3176,7 @@ function renderDash() {
   toggleEditButtons();
 }
 // Before the first camera: scan the network right from the Live page.
+$('nc-add').onclick = () => openCameraDialog();
 $('nc-scan').onclick = () => scanNetwork({btn: 'nc-scan', out: 'nc-out', nets: 'nc-nets'});
 // The first time the page shows no cameras, look for them straight away.
 let ncScanned = false;
@@ -3447,7 +3456,7 @@ function openGroupDialog() {
       <div class="foot"><button type="button" data-close>Cancel</button><button class="primary">Save groups</button></div>`;
     f.querySelectorAll('[data-close]').forEach(b => b.onclick = () => $('grp-dialog').close());
     f.querySelectorAll('[data-del]').forEach(b => b.onclick = () => { collect(); list.splice(+b.dataset.del, 1); render(); });
-    $('g-add').onclick = () => { collect(); list.push({id: 'g' + Date.now().toString(36), name: '', cameras: [], tiles: [], fullscreen_tiles: []}); render(); const names = f.querySelectorAll('.g-name'); names[names.length - 1].focus(); };
+    $('g-add').onclick = () => { collect(); list.push({id: 'g' + Date.now().toString(36), name: '', cameras: [], tiles: []}); render(); const names = f.querySelectorAll('.g-name'); names[names.length - 1].focus(); };
   };
   // Read the form back into `list`; a changed camera set resets that group's layouts.
   const collect = () => f.querySelectorAll('.grp-row').forEach(row => {
@@ -3576,7 +3585,8 @@ function showLive(id) {
     catch (e) { toast(e.message, true); }
   };
   $('focus-title').textContent = c.name;
-  if (soundCam && soundCam !== c.id) stopSound();
+  if ((soundCam && soundCam !== c.id) || (soundWarm && soundWarm.cam !== c.id)) stopSound();
+  warmSound(c.id);
   setupPtz(c);
   camTl.open(c.id);
   buildInlineBar();
@@ -3592,7 +3602,7 @@ function bindFocusImage(c) {
   // The camera's on-screen display (name, clock …) without buttons: the
   // controls are under the picture, as in Recordings.
   surf.insertAdjacentHTML('beforeend', overlayHtml(c, q, true, {tools: ''}));
-  surf.dataset.osd = JSON.stringify([osdFor(c), status.display.fullscreen_corners, c.name, q, 'focus']);
+  surf.dataset.osd = JSON.stringify([osdFor(c), c.name, q, 'focus']);
   wireOverlay(surf);
   // The picture fills its box edge to edge: the box takes the camera's own
   // shape (from its main stream), so nothing is stretched or cut off.
@@ -4130,28 +4140,97 @@ function paintSound() {
     b.title = on ? 'Sound on — click to mute' : 'Sound off — click to hear this camera';
   });
 }
-let soundCatchUp = null;
+let soundCatchUp = null, soundAbort = null;
+// Sound got ready before it's asked for: a camera's sound starts playing muted when its big picture
+// opens or the pointer comes to its speaker, so the speaker only unmutes it (starting it on the click
+// meant waiting for GAZE to start converting it and for the browser to build up a cushion). One
+// camera at a time; it stops a minute later if the speaker isn't used. Not for cameras without sound,
+// nor with the data saver on.
+let soundWarm = null;
+function warmSound(camId) {
+  const c = cam(camId);
+  if (!c || c.sound === false || c.has_sound === false || soundCam || dataSaver) return;
+  if (soundWarm && soundWarm.cam === camId) { clearTimeout(soundWarm.timer); soundWarm.timer = setTimeout(() => { if (!soundCam) stopSound(); }, 60000); return; }
+  stopSound();
+  soundWarm = {cam: camId, timer: setTimeout(() => { if (!soundCam) stopSound(); }, 60000)};
+  playSound(camId, true);
+}
 function startSound(camId) {
   const a = $('focus-audio');
+  const warm = soundWarm && soundWarm.cam === camId && a.getAttribute('src') && !a.error;
+  if (soundWarm) { clearTimeout(soundWarm.timer); soundWarm = null; }
   soundCam = camId;
   a.volume = soundVolume();
-  a.src = `live/${enc(camId)}/audio.mp3?t=${Date.now()}`;
-  // Live sound: the player builds up a cushion and falls behind. Cameras
-  // send sound in bursts, so keep about 0.8 s in hand (less runs dry and
-  // the sound stops and starts) and catch up by playing a touch faster —
-  // inaudible — rather than jumping, which clicks. Only a big lag (after
-  // the tab was in the background) is skipped.
+  if (warm) {
+    // Already playing (muted): straight to the newest sound, and on.
+    if (a.buffered.length) { const end = a.buffered.end(a.buffered.length - 1); if (end - a.currentTime > 0.6) a.currentTime = end - 0.4; }
+    a.muted = false; a.play().catch(() => {});
+    paintSound();
+    return;
+  }
+  playSound(camId, false);
+}
+function playSound(camId, quiet) {
+  const a = $('focus-audio');
+  const mine = () => soundCam === camId || (soundWarm && soundWarm.cam === camId);
+  a.muted = quiet;
+  const url = `live/${enc(camId)}/audio.mp3?t=${Date.now()}`;
+  // The sound is handed to the player piece by piece as it arrives (Media Source), so it starts as
+  // soon as there's a little: given the address, the browser first collects about 4 s of it.
+  // (Browsers that can't take MP3 that way get the address.)
+  if (soundAbort) soundAbort.abort();
+  if (window.MediaSource && MediaSource.isTypeSupported('audio/mpeg')) {
+    const ms = new MediaSource(), ctl = new AbortController(); soundAbort = ctl;
+    a.src = URL.createObjectURL(ms);
+    ms.addEventListener('sourceopen', async () => {
+      URL.revokeObjectURL(a.src);
+      let sb; try { sb = ms.addSourceBuffer('audio/mpeg'); } catch (_) { fail(); return; }
+      const queue = [];
+      const pump = () => {
+        if (sb.updating || ms.readyState !== 'open') return;
+        try {
+          // Only the last ~10 s are kept (it's live: nothing goes back).
+          if (a.buffered.length && a.currentTime - a.buffered.start(0) > 30) { sb.remove(0, a.currentTime - 10); return; }
+          if (queue.length) sb.appendBuffer(queue.shift());
+        } catch (_) { fail(); }
+      };
+      sb.addEventListener('updateend', pump);
+      let r; try { r = await fetch(url, { signal: ctl.signal }); } catch (_) { return; }
+      if (!r.ok) { const j = await r.json().catch(() => ({})); fail(j.error); return; }
+      const rd = r.body.getReader();
+      for (;;) {
+        let c; try { c = await rd.read(); } catch (_) { return; }
+        if (c.done || ctl.signal.aborted) break;
+        queue.push(c.value); pump();
+      }
+      if (!ctl.signal.aborted && mine()) stopSound();
+    }, { once: true });
+  } else a.src = url;
+  // Live sound: kept between about ¼ s and 1 s behind. Cameras send sound in
+  // bursts: running dry makes it stop and start, so it plays a touch slower
+  // when nearly out, and a touch faster when it falls behind — inaudible —
+  // rather than jumping, which clicks. Only a big lag (after the tab was in
+  // the background) is skipped.
   clearInterval(soundCatchUp);
   a.preservesPitch = true; a.playbackRate = 1;
   soundCatchUp = setInterval(() => {
-    if (soundCam !== camId || a.paused || !a.buffered.length) return;
+    if (!mine() || a.paused || !a.buffered.length) return;
     const lag = a.buffered.end(a.buffered.length - 1) - a.currentTime;
     if (lag > 4) { a.currentTime = a.buffered.end(a.buffered.length - 1) - 0.8; a.playbackRate = 1; }
-    else a.playbackRate = lag > 1.6 ? 1.08 : lag > 1.1 ? 1.03 : 1;
+    else a.playbackRate = lag > 1.6 ? 1.08 : lag > 1.1 ? 1.03 : lag < 0.25 ? 0.97 : 1;
   }, 400);
+  // GAZE said why there's no sound (or nothing came).
+  const fail = (msg) => {
+    if (!mine()) return;
+    const loud = soundCam === camId;
+    stopSound();
+    if (loud) toast(msg || 'No sound from this camera.', true);
+  };
   // The browser only says "no supported source"; ask GAZE why.
   const why = async () => {
-    if (soundCam !== camId) return;
+    // (Getting ready quietly: no message, just stop.)
+    if (!mine()) return;
+    if (soundCam !== camId) { stopSound(); return; }
     stopSound();
     let msg = 'No sound from this camera.';
     try {
@@ -4163,13 +4242,16 @@ function startSound(camId) {
     toast(msg, true);
   };
   a.onerror = why;
-  a.onended = () => { if (soundCam !== camId) return; if (a.currentTime < 0.5) why(); else stopSound(); };
-  a.play().then(paintSound).catch(e => { if (e && e.name === 'NotAllowedError') { toast('Could not play sound: ' + e.message, true); stopSound(); } else why(); });
+  a.onended = () => { if (!mine()) return; if (a.currentTime < 0.5) why(); else stopSound(); };
+  a.play().then(paintSound).catch(e => { if (e && e.name === 'NotAllowedError') { if (quiet) stopSound(); else { toast('Could not play sound: ' + e.message, true); stopSound(); } } else why(); });
   paintSound();
 }
 function stopSound() {
   const a = $('focus-audio'); if (!a) return;
   soundCam = null; clearInterval(soundCatchUp);
+  if (soundAbort) { soundAbort.abort(); soundAbort = null; }
+  if (soundWarm) { clearTimeout(soundWarm.timer); soundWarm = null; }
+  a.muted = false;
   a.onerror = a.onended = null;
   a.pause(); a.removeAttribute('src'); a.load();
   paintSound();
@@ -4479,7 +4561,7 @@ async function loadActivity() {
     const row = document.createElement('div');
     row.className = 'act';
     const dur = (new Date(it.end) - new Date(it.start)) / 1000;
-    row.innerHTML = `<img loading="lazy" src="${esc(it.thumb || '')}" alt="" onerror="this.style.visibility='hidden'">
+    row.innerHTML = `<img loading="lazy" src="${esc(it.thumb || '')}" alt="" data-err="hide">
       <div class="meta"><div>${labelTags(it.event.labels, it.event.motion)}</div>
       <div class="muted">${fmtDate(it.start)} · ${fmtDur(dur)}</div></div>`;
     row.onclick = () => { box.querySelectorAll('.act').forEach(a => a.classList.remove('active')); row.classList.add('active'); playInFocus(it); };
@@ -4950,9 +5032,9 @@ function renderRecordings() {
     const tags = it.kind === 'event' ? labelTags(it.event.labels, it.event.motion) : '<span class="tag">recording</span>';
     // Top left: a symbol for each thing found (how sure, in the tip).
     const icons = it.kind === 'event' ? (it.event.labels.length ? [...new Map(it.event.labels.map(l => [l.label, l])).values()].map(l => `<span class="sym ${LABEL_GROUP[l.label] || ''} ${hdClass(l)}" title="${esc(l.label)} ${Math.round(l.score * 100)}% — ${hdTip(l)}">${labelIcon(l.label)}</span>`).join('') : `<span class="sym motion" title="Motion">${labelIcon('motion')}</span>`) : '<span class="tag">recording</span>';
-    card.innerHTML = `<div class="thumb">${it.thumb ? `<div class="zw"><img loading="lazy" src="${esc(it.thumb)}" alt="" onerror="this.parentElement.remove()">${boxesHtml(it.event, false)}</div>` : ''}
+    card.innerHTML = `<div class="thumb">${it.thumb ? `<div class="zw"><img loading="lazy" src="${esc(it.thumb)}" alt="" data-err="drop">${boxesHtml(it.event, false)}</div>` : ''}
         <div class="tags">${icons}</div>${isNew ? '<span class="newb">NEW</span>' : ''}${whoTag(it.event)}
-        <div class="tools">${it.download ? `<a class="btn small" href="${esc(it.download)}" title="Download" onclick="event.stopPropagation()">⇩</a>` : ''}<button type="button" class="small admin-only" data-a="del" title="Delete this alert and its clip">✕</button></div>
+        <div class="tools">${it.download ? `<a class="btn small" href="${esc(it.download)}" title="Download" data-stop>⇩</a>` : ''}<button type="button" class="small admin-only" data-a="del" title="Delete this alert and its clip">✕</button></div>
         <div class="play">${it.play ? '▶' : it.pending ? '⏳' : ''}</div>
         <div class="cap"><span class="l">${hdAi(it.event)}<b>${esc(it.camera_name)}</b><span class="ago" data-t="${esc(it.start)}">${cardAgo(it.start)}</span></span><span class="t">${fmtDay(it.start)}<br>${fmtTime(it.start)} · ${fmtDur(dur)}</span></div></div>`;
     // What the alert shows, in words (the same words the description search reads), and, in a search,
@@ -4963,6 +5045,7 @@ function renderRecordings() {
     }
     card.title = `${it.camera_name} — ${fmtDate(it.start)}${it.size ? ' — ' + fmtBytes(it.size) : ''}${it.event && it.event.notes && it.event.notes.length ? '\n' + it.event.notes.join('\n') : ''}`;
     card.onclick = () => playItem(it, card);
+    card.querySelectorAll('[data-stop]').forEach(x => x.onclick = (e) => e.stopPropagation());
     card.querySelector('[data-a=del]').onclick = async (e) => {
       e.stopPropagation();
       const what = it.kind === 'event' ? 'this alert' + (it.event.clip ? ' and its clip' : '') : 'this recording';
@@ -5141,7 +5224,8 @@ async function playItem(it, card) {
     <dl><dt>Camera</dt><dd>${esc(it.camera_name)}</dd><dt>Time</dt><dd>${fmtDate(it.start)}</dd><dt>Length</dt><dd>${fmtDur(dur)}</dd>
     ${e ? `<dt>Detected</dt><dd>${labelTags(e.labels, e.motion) || '–'}</dd><dt>Video</dt><dd>${e.clip ? 'Full-quality clip' : it.pending ? 'Standard quality until its full-quality clip is saved' : 'From continuous recording'}</dd>` : ''}
     ${it.size ? `<dt>Size</dt><dd>${fmtBytes(it.size)}</dd>` : ''}</dl>
-    <div class="actions"><a class="btn small" href="#recordings/${enc(it.camera)}/timeline" onclick="tl.jump='${it.start}'">Open in timeline</a></div>`;
+    <div class="actions"><a class="btn small" href="#recordings/${enc(it.camera)}/timeline" data-jump="${esc(it.start)}">Open in timeline</a></div>`;
+  $('rp-info').querySelectorAll('[data-jump]').forEach(a => a.onclick = () => { tl.jump = a.dataset.jump; });
   const t = $('rp-info').querySelector('.bx-toggle');
   if (t) t.onchange = () => { showBoxes = t.checked; store.set('show-boxes', showBoxes); document.body.classList.toggle('no-boxes', !showBoxes); };
   // "Who is this?": name a face; GAZE learns it.
@@ -9289,10 +9373,10 @@ function collectCamera() {
       speed: num('p-speed') / 100, invert_pan: chk('p-inv-pan'), invert_tilt: chk('p-inv-tilt'),
       patrol: $('p-patrol').dataset.loaded ? [...document.querySelectorAll('#p-patrol input:checked')].map(i => i.value) : ((cameraCfgs.find(x => x.id === editingId) || {ptz: {}}).ptz.patrol || []), patrol_seconds: Math.max(0, Math.round(num('p-patrol-s')) || 0), roam: chk('p-roam'),
       follow: chk('p-follow'), follow_objects: [...document.querySelectorAll('#p-follow-objs input:checked')].map(i => i.value)},
-    detect: {defaults_version: 1, motion: chk('d-motion'), min_contrast: num('d-contrast'), min_object_px: Math.round(num('d-objpx')),
+    detect: {motion: chk('d-motion'), min_contrast: num('d-contrast'), min_object_px: Math.round(num('d-objpx')),
       make_time_ms: Math.round(num('d-make') * 1000), min_travel_px: Math.round(num('d-travel')), mask: maskValue(), ai: chk('d-ai'), objects, min_confidence: num('d-conf') / 100,
       trigger: val('d-trig'), pre_seconds: Math.round(num('d-pre')), post_seconds: Math.round(num('d-post')), join_seconds: Math.max(0, Math.round(num('d-join')) || 0), fps: Math.round(num('d-fps')), ai_interval: num('d-int'), ignore_parked: chk('d-parked'), ignore_animals: chk('d-animals'), ignore_pets: chk('d-pets'), hd_check: val('d-hdcheck'), hd_frames: Math.max(1, Math.min(8, Math.round(num('d-hdframes')) || 4)), ai_ignores_mask: chk('d-mask-ai'), parked_seconds: Math.max(10, Math.round(num('d-parked-s')) || 60),
-      parked_objects: [...document.querySelectorAll('#d-parked-objs input:checked, #d-parked-more input:checked')].map(i => i.value), packages: camPkgKeep.packages, package_mask: camPkgKeep.package_mask, package_area: []},
+      parked_objects: [...document.querySelectorAll('#d-parked-objs input:checked, #d-parked-more input:checked')].map(i => i.value), packages: camPkgKeep.packages, package_mask: camPkgKeep.package_mask},
   };
 }
 // ---------- restart the camera over ONVIF ----------
@@ -9366,7 +9450,7 @@ async function loadDeviceTab() {
       <label for="dv-ntp">Time server</label><div><input type="text" id="dv-ntp" value="${esc((t.ntp || []).join(', '))}" placeholder="pool.ntp.org"></div>
       <label for="dv-mode">Keep time from</label><div><select id="dv-mode"><option value="NTP" ${t.mode !== 'Manual' ? 'selected' : ''}>The time server (recommended)</option><option value="Manual" ${t.mode === 'Manual' ? 'selected' : ''}>Its own clock</option></select></div>
       <label for="dv-tz">Time zone</label><div><input type="text" id="dv-tz" value="${esc(t.tz)}" placeholder="e.g. NZST-12NZDT,M9.5.0,M4.1.0/3">
-        <div class="hint">In the camera's format (POSIX). Common: <a href="javascript:void 0" data-tz="NZST-12NZDT,M9.5.0,M4.1.0/3">New Zealand</a> · <a href="javascript:void 0" data-tz="AEST-10AEDT,M10.1.0,M4.1.0/3">Sydney</a> · <a href="javascript:void 0" data-tz="GMT0BST,M3.5.0/1,M10.5.0">UK</a> · <a href="javascript:void 0" data-tz="EST5EDT,M3.2.0,M11.1.0">US Eastern</a> · <a href="javascript:void 0" data-tz="PST8PDT,M3.2.0,M11.1.0">US Pacific</a> · <a href="javascript:void 0" data-tz="CET-1CEST,M3.5.0,M10.5.0/3">Central Europe</a></div></div>
+        <div class="hint">In the camera's format (POSIX). Common: <a href="#" data-tz="NZST-12NZDT,M9.5.0,M4.1.0/3">New Zealand</a> · <a href="#" data-tz="AEST-10AEDT,M10.1.0,M4.1.0/3">Sydney</a> · <a href="#" data-tz="GMT0BST,M3.5.0/1,M10.5.0">UK</a> · <a href="#" data-tz="EST5EDT,M3.2.0,M11.1.0">US Eastern</a> · <a href="#" data-tz="PST8PDT,M3.2.0,M11.1.0">US Pacific</a> · <a href="#" data-tz="CET-1CEST,M3.5.0,M10.5.0/3">Central Europe</a></div></div>
       <span></span><div class="row"><button type="button" id="dv-time-sync">Set camera clock to this computer's time now</button></div></div>`;
   }
   h += '</div>';
@@ -9401,7 +9485,7 @@ async function loadDeviceTab() {
   const url = (p) => `api/cameras/${enc(editingId)}/device/${p}`;
   $('dv-reload').onclick = loadDeviceTab;
   $('dv-reboot').onclick = () => { if (confirm('Restart the camera now? It will be offline for about a minute.')) busy($('dv-reboot'), async () => { await api(url('reboot'), {method: 'POST'}); toast('The camera is restarting.'); }); };
-  box.querySelectorAll('[data-tz]').forEach(a => a.onclick = () => $('dv-tz').value = a.dataset.tz);
+  box.querySelectorAll('[data-tz]').forEach(a => a.onclick = (e) => { e.preventDefault(); $('dv-tz').value = a.dataset.tz; });
   box.querySelectorAll('input[type=range]').forEach(el => el.oninput = () => { const v = $(el.id + '-v'); if (v) v.textContent = el.value; });
   const syncDhcp = () => { const d = document.querySelector('input[name=dv-dhcp]:checked'); if (!d) return; ['dv-ip', 'dv-prefix', 'dv-gw', 'dv-dns'].forEach(x => $(x).disabled = d.value === '1'); };
   box.querySelectorAll('input[name=dv-dhcp]').forEach(x => x.onchange = syncDhcp); syncDhcp();
@@ -9812,7 +9896,7 @@ async function renderStorage(body) {
     const remake = tlRemake; tlAsked = false; tlRemake = false;
     const moving = false;
     if (moving) toast('Saving and moving recordings… this can take a while for large folders.');
-    await saveSettings({move_recordings: moving, storage: {files_version: 1, dir: val('s-dir').trim(), segment_seconds: num('s-seg'), retention_days: Math.round(num('s-ret')), alert_retention_days: Math.max(0, Math.round(num('s-aret')) || 0), max_storage_gb: num('s-max'), min_free_gb: num('s-free'), timelapse: chk('s-tlon'), timelapse_seconds: Math.min(120, Math.max(1, Math.round(num('s-tlsec')) || 10)), timelapse_width: +val('s-tlw') || 256,
+    await saveSettings({move_recordings: moving, storage: {dir: val('s-dir').trim(), segment_seconds: num('s-seg'), retention_days: Math.round(num('s-ret')), alert_retention_days: Math.max(0, Math.round(num('s-aret')) || 0), max_storage_gb: num('s-max'), min_free_gb: num('s-free'), timelapse: chk('s-tlon'), timelapse_seconds: Math.min(120, Math.max(1, Math.round(num('s-tlsec')) || 10)), timelapse_width: +val('s-tlw') || 256,
       archive: {enabled: chk('a-on'), dir: val('a-dir').trim(), user: val('a-user').trim(), password: val('a-pass'), after_hours: Math.max(1, Math.round((num('s-keepn') || 24) * (+val('s-keepu') || 1))), retention_days: Math.max(0, Math.round(num('a-ret')) || 0), max_gb: Math.max(0, num('a-max') || 0)}}});
     if (remake) await remakeTimelapse();
     renderStorage(body);
@@ -10020,7 +10104,7 @@ function renderDisplay(body) {
     e.preventDefault();
     saveSettings({
       live: {fps: num('l-fps'), width: num('l-width'), quality: num('l-q'), hd_fps: num('l-hd'), preload_hd_streams: chk('l-pre')},
-      display: {fullscreen_corners: d.fullscreen_corners, clock_format: fmt() || 'DD/MM/YYYY HH:mm:ss',
+      display: {clock_format: fmt() || 'DD/MM/YYYY HH:mm:ss',
         osd: {...readOsdItems('go'), custom: false, clock_format: ''}},
     }, 'Saved').then(() => renderDash());
   };
@@ -11187,7 +11271,7 @@ function renderHeat() {
     if (c.has_ignore && pct > 0) chips.push(`<span class="heat-stat ign" title="${heat.incl ? 'This part of the heat is inside the areas painted as ignore in this camera’s Motion settings (counted, because “Include ignored areas” is ticked).' : 'This part of the heat was inside the areas painted as ignore in this camera’s Motion settings, and is left out. It is still logged: tick “Include areas ignored in the Motion settings” to see it.'}">${pct}% in ignored areas ${heat.incl ? '(included)' : '(left out)'}</span>`);
     return chips.join('');
   };
-  const stage = (c) => `<div class="heat-stage ${heat.cam ? '' : 'openable'}" ${heat.cam ? '' : `data-open="${esc(c.camera)}" title="Click to open ${esc(c.name)}"`}><img alt="" src="live/${enc(c.camera)}/frame.jpg?t=${Date.now()}" onerror="this.style.visibility='hidden'"><canvas class="heat-cv" data-i="${esc(c.camera)}"></canvas>${heat.mask && c.has_ignore ? `<canvas class="heat-mask" width="${MASK_W}" height="${MASK_H}" data-m="${esc(c.camera)}"></canvas>` : ''}${c.heat.detections ? '' : `<div class="heat-empty">${c.heat.ignored_share > 0 && !heat.incl ? 'Everything logged here was inside an ignored area.<br>Tick “Include areas ignored in the Motion settings” to see it.' : 'Nothing logged for this yet.'}</div>`}</div>`;
+  const stage = (c) => `<div class="heat-stage ${heat.cam ? '' : 'openable'}" ${heat.cam ? '' : `data-open="${esc(c.camera)}" title="Click to open ${esc(c.name)}"`}><img alt="" src="live/${enc(c.camera)}/frame.jpg?t=${Date.now()}" data-err="hide"><canvas class="heat-cv" data-i="${esc(c.camera)}"></canvas>${heat.mask && c.has_ignore ? `<canvas class="heat-mask" width="${MASK_W}" height="${MASK_H}" data-m="${esc(c.camera)}"></canvas>` : ''}${c.heat.detections ? '' : `<div class="heat-empty">${c.heat.ignored_share > 0 && !heat.incl ? 'Everything logged here was inside an ignored area.<br>Tick “Include areas ignored in the Motion settings” to see it.' : 'Nothing logged for this yet.'}</div>`}</div>`;
   const actions = (c) => `${isAdmin() ? `<button type="button" class="small" data-ign="${esc(c.camera)}" title="Open this camera’s Motion settings to paint areas to ignore">Ignore areas…</button><button type="button" class="small" data-edit="${esc(c.camera)}" title="Open this camera’s settings">Edit camera</button>` : ''}`;
   const card = (c) => `<article class="heat-card ${c.heat.detections ? '' : 'quiet'}" data-cam="${esc(c.camera)}">
       <div class="heat-head"><b>${esc(c.name)}</b><span class="spacer"></span>${actions(c)}</div>
