@@ -1460,16 +1460,21 @@ select option, select optgroup { background-color: var(--panel); color: var(--te
 @keyframes prunebob { 50% { transform: translate(-50%, -62%); opacity: .6; } }
 
 /* Recordings: each camera's outline says what it shows, so it can be read at a glance —
-   blue: the time-lapse (scrubbing), green: the recorded video, purple: full quality (HD) video. */
+   blue: the time-lapse (scrubbing), red: its video is loading, green: loaded (for 2 s, then
+   src-quiet fades it away and the picture is left plain). */
 #tl-videos .surface { --src: transparent; --src-glow: transparent; box-shadow: var(--feed-shadow); }
 #tl-videos .surface.src-tl { --src: #0ea5e9; --src-glow: rgba(14, 165, 233, .55); }
-#tl-videos .surface.src-sub { --src: #22c55e; --src-glow: rgba(34, 197, 94, .5); }
-#tl-videos .surface.src-hd { --src: #a855f7; --src-glow: rgba(168, 85, 247, .55); }
+#tl-videos .surface.src-load { --src: var(--red); --src-glow: color-mix(in srgb, var(--red) 50%, transparent); }
+#tl-videos .surface.src-sub, #tl-videos .surface.src-hd { --src: var(--green); --src-glow: color-mix(in srgb, var(--green) 50%, transparent); }
+#tl-videos .surface.src-quiet { --src: transparent; --src-glow: transparent; }
 #tl-videos .surface::after { content: ''; position: absolute; inset: 0; border: 2px solid var(--src); border-radius: inherit; pointer-events: none; z-index: 6; box-shadow: inset 0 0 14px var(--src-glow); transition: border-color .25s ease, box-shadow .25s ease; }
 #tl-videos .surface::before { content: ''; position: absolute; left: 2px; bottom: 2px; z-index: 7; padding: 2px 9px 2px 8px; border-radius: 0 8px 0 0; background: var(--src); color: #fff; font: 700 11px/1.3 var(--font, system-ui, sans-serif); letter-spacing: .06em; pointer-events: none; opacity: 0; transition: opacity .25s ease; }
 #tl-videos .surface.src-tl::before { content: '⏩ TIME-LAPSE'; opacity: 1; }
-#tl-videos .surface.src-sub::before { content: '● RECORDED'; opacity: 1; }
-#tl-videos .surface.src-hd::before { content: '● RECORDED · HD'; opacity: 1; }
+#tl-videos .surface.src-load::before { content: '● LOADING'; opacity: 1; }
+#tl-videos .surface.src-sub::before { content: '● LOADED'; opacity: 1; }
+#tl-videos .surface.src-hd::before { content: '● LOADED · HD'; opacity: 1; }
+#tl-videos .surface.src-quiet::before { opacity: 0; transition: opacity .8s ease; }
+#tl-videos .surface.src-quiet::after { transition-duration: .8s; }
 
 /* Recordings: what each camera has loaded (a light strip over its footage)
    and, at the playhead, a moving stripe while it waits for its video. */

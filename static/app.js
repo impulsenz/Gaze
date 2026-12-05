@@ -2372,7 +2372,7 @@ function scrubNear(cam, f) {
 function videosLoading() {
   if (page !== 'recordings') return false;
   for (const el of document.querySelectorAll('#tl-videos .surface')) {
-    if (!(el.classList.contains('src-sub') || el.classList.contains('src-hd'))) continue;
+    if (!(el.classList.contains('src-sub') || el.classList.contains('src-hd') || el.classList.contains('src-load'))) continue;
     const v = activeVideo(el);
     if (v && v.readyState < 3) return true;
     // A playlist still being asked for counts too: the pages otherwise fill the browser's connections and it times out.
@@ -6620,7 +6620,8 @@ function paintLoaded() {
   for (const el of document.querySelectorAll('#tl-videos .surface')) {
     const vb = document.querySelector(`#vtl .vlane[data-cam="${CSS.escape(el.dataset.cam)}"] .vbuf`);
     if (vb) { let vh = ''; for (const [a, b] of videoWallRanges(el)) { const l = Math.max(0, pct(a)), r = Math.min(100, pct(b)); if (r > l) vh += `<i style="top:${l}%;height:${Math.max(.15, r - l)}%"></i>`; } if (vb._h !== vh) { vb._h = vh; vb.innerHTML = vh; } }
-    const box = document.querySelector(`#tl .lane[data-cam="${CSS.escape(el.dataset.cam)}"] .tl-buf`); if (!box) continue;
+    // (No lane of its own when the timeline isn't split by camera: the outline below is still kept up to date.)
+    const box = document.querySelector(`#tl .lane[data-cam="${CSS.escape(el.dataset.cam)}"] .tl-buf`);
     let html = '';
     for (const [a, b] of videoWallRanges(el)) {
       const l = Math.max(0, pct(a)), r = Math.min(100, pct(b));
@@ -6652,7 +6653,7 @@ function paintLoaded() {
       else if (!inside && wait > 8000 && el._h && !(el._restartAt && Date.now() - el._restartAt < 60000)) { el._restartAt = Date.now(); playbackNote(el.dataset.cam, 'nothing loaded for 8 s: restarted', el._h.hls); el._waitSince = Date.now(); try { el._h.hls.recoverMediaError(); } catch (_) {} el._h.ready = false; hlsLoad(el._h, tl.T, tlQ(el.dataset.cam)); }
     } else el._waitSince = 0;
     if (waiting) { const p = pct(tl.T); if (p >= 0 && p <= 100) html += `<i class="wait" style="left:${p}%" title="Loading this camera's video…"></i>`; }
-    if (box._html !== html) { box._html = html; box.innerHTML = html; }
+    if (box && box._html !== html) { box._html = html; box.innerHTML = html; }
     // The outline: what's on the picture now. A camera whose video can't
     // keep up shows the time-lapse at that moment meanwhile (blue).
     const sp = el.querySelector('.sprite');
@@ -6673,17 +6674,13 @@ function paintLoaded() {
     }
     if (el._stallPv && !el.classList.contains('stalled')) { el._stallPv = false; sp.hidden = true; }
     if (!has || tl.live) { srcMark(el, null); continue; }
-    // (No colour until there's a picture: a black camera still loading
-    // isn't "playing" anything yet.)
-    // (Kept through a short wait — a moment's pause while the next piece
-    // arrives isn't "lost"; it goes after 1½ s without a picture.)
+    // (A moment's pause while the next piece arrives isn't loading: the
+    // outline stays as it was for 1½ s without a picture.)
     const pic = v && v.readyState >= 2 && v.style.visibility !== 'hidden';
     if (pic) el._picAt = Date.now();
-    // Until there is a picture the colour is the stream that is about to show (from the footage at the playhead),
-    // so it is there as soon as the page opens, not only after the first frame.
-    const cc = tl.data.find(x => x.camera === el.dataset.cam), sgNow = cc && tl.T != null ? segAt(cc, tl.T) : null;
-    const coming = sgNow ? (streamOf(sgNow) === 'main' ? 'hd' : 'sub') : null;
-    srcMark(el, sp && !sp.hidden ? 'tl' : pic || Date.now() - (el._picAt || 0) < 1500 ? (pic ? 'rec' : el.classList.contains('src-hd') ? 'hd' : el.classList.contains('src-sub') ? 'sub' : coming) : coming);
+    // No picture yet (opening the page, or since the slider was moved), or none for 1½ s: red, loading.
+    const fresh = el._seekAt && (el._picAt || 0) < el._seekAt;
+    srcMark(el, sp && !sp.hidden ? 'tl' : pic ? 'rec' : !fresh && Date.now() - (el._picAt || 0) < 1500 && (el.classList.contains('src-hd') || el.classList.contains('src-sub')) ? (el.classList.contains('src-hd') ? 'hd' : 'sub') : 'load');
   }
 }
 setInterval(paintLoaded, 400);
@@ -7099,7 +7096,7 @@ function slideDraw() {
   });
   const end = () => {
     if (handle) { handle = null; drawTimeline(); tlSync(true); hideSpritesWhenReady(); return; }
-    if (!drag) return; drag = false; tl.dragging = false;
+    if (!drag) return; drag = false; tl.dragging = false; srcSeeked();
     cancelAnimationFrame(edgeRaf); edgeRaf = 0; lastX = null;
     document.querySelectorAll('#tl-videos video').forEach(v => { v._want = null; });
     // Let go: the videos come first. Dragging asked for the time-lapse of
@@ -7344,7 +7341,7 @@ function drawVHead() {
   box.addEventListener('pointerleave', () => { const g = $('vhover'); if (g) g.hidden = true; });
   const end = () => {
     if (handle) { handle = null; drawTimeline(); tlSync(true); hideSpritesWhenReady(); return; }
-    if (!drag) return; drag = false; tl.dragging = false;
+    if (!drag) return; drag = false; tl.dragging = false; srcSeeked();
     cancelAnimationFrame(raf); raf = 0; lastY = null;
     document.querySelectorAll('#tl-videos video').forEach(v => { v._want = null; });
     cutSpriteDownloads();
@@ -7587,13 +7584,23 @@ function previewAll() {
     });
   }
 }
-// What a camera above the timeline is showing, as its outline in the
-// timeline's colours (it stays): purple — full-quality (HD) video, green —
-// the sub-stream recording, blue — the time-lapse (while scrubbing, or while
-// its video can't keep up with playback).
+// What a camera above the timeline is showing, as its outline: red —
+// its video is loading, green — loaded (the recording; "· HD" for full
+// quality), shown for 2 s and then gone, leaving the plain picture; blue —
+// the time-lapse (while scrubbing, or while its video can't keep up with
+// playback), which stays.
+const LOADED_SHOWN_MS = 2000;
 function srcMark(el, what) {
   if (what === 'rec') what = recKind(el);
-  for (const k of ['tl', 'hd', 'sub']) el.classList.toggle('src-' + k, what === k);
+  const video = what === 'hd' || what === 'sub';
+  if (!video) el._loadedAt = 0;
+  else if (!el._loadedAt) el._loadedAt = Date.now();
+  for (const k of ['tl', 'load', 'hd', 'sub']) el.classList.toggle('src-' + k, what === k);
+  el.classList.toggle('src-quiet', video && Date.now() - el._loadedAt > LOADED_SHOWN_MS);
+}
+// The slider was moved: every camera loads again (red), then shows "loaded".
+function srcSeeked() {
+  for (const el of document.querySelectorAll('#tl-videos .surface')) { el._seekAt = Date.now(); el._loadedAt = 0; }
 }
 // The stream of the video a camera shows right now.
 function recKind(el) {

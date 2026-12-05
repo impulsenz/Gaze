@@ -178,8 +178,14 @@ impl Monitor {
         };
         sys.refresh_cpu_all();
         let pid = sysinfo::get_current_pid().ok();
-        let source = detect_gpu().await;
-        info!("system monitor: GPU readings via {source:?}");
+        // Where GPU readings come from, found again while there are none: a
+        // GPU reader that isn't ready when GAZE starts (a service starting
+        // at boot before the graphics driver, nvidia-smi or the Windows
+        // counters answering slowly), or that stops answering later, would
+        // otherwise leave the GPU unread ("–") until GAZE restarts.
+        let gpu = std::sync::Arc::new(Mutex::new((detect_gpu().await, std::time::Instant::now())));
+        info!("system monitor: GPU readings via {:?}", gpu.locked().0);
+        tokio::spawn(redetect_gpu(gpu.clone()));
         let mut tick = tokio::time::interval(Duration::from_secs(FINE_SECS as u64));
         // The card's real name (Windows counters only say "GPU").
         #[cfg(windows)]
@@ -229,7 +235,11 @@ impl Monitor {
                     }
                 }
             }
+            let source = gpu.locked().0;
             let last_gpu = read_gpu(source).await;
+            if last_gpu.is_some() {
+                gpu.locked().1 = std::time::Instant::now();
+            }
             let total = sys.total_memory().max(1);
             // Windows' Task Manager shows "% Processor Utility" (it counts
             // turbo clock speeds), which can differ a lot from plain busy
@@ -552,6 +562,23 @@ async fn detect_gpu() -> GpuSource {
     GpuSource::None
 }
 
+/// Every minute while the GPU has given no reading for half a minute: look
+/// for a way to read it again (it is logged when that changes).
+async fn redetect_gpu(gpu: std::sync::Arc<Mutex<(GpuSource, std::time::Instant)>>) {
+    loop {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        let (was, seen) = *gpu.locked();
+        if seen.elapsed() < Duration::from_secs(30) {
+            continue;
+        }
+        let now = detect_gpu().await;
+        if now != was {
+            info!("system monitor: GPU readings now via {now:?} (were {was:?})");
+            gpu.locked().0 = now;
+        }
+    }
+}
+
 async fn read_gpu(source: GpuSource) -> Option<GpuReading> {
     match source {
         GpuSource::NvidiaSmi => {
@@ -678,7 +705,7 @@ pub async fn windows_gpu_name() -> Option<String> {
 /// Windows "GPU Engine" performance counters (works for any GPU vendor):
 /// utilisation of the busiest engine type, as Task Manager shows it.
 async fn read_windows_counters() -> Option<GpuReading> {
-    let text = run_cmd("typeperf", &["\\GPU Engine(*)\\Utilization Percentage", "-sc", "1"], 15).await?;
+    let text = run_cmd("typeperf", &["\\GPU Engine(*)\\Utilization Percentage", "-sc", "1"], 30).await?;
     let util = parse_typeperf(&text)?;
     Some(GpuReading { util, mem: None, name: Some("GPU".into()), temp: None })
 }

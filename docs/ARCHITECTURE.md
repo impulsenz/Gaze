@@ -130,6 +130,13 @@ deep storage <archive dir>/<camera folder>/*.mp4     archive::retention (days, G
 * The hardware bar shows deep storage's and a folder backup's free space
   (`web::other_disks`): read in the background (`disk_known`), never waited for,
   "not reachable" while the folder isn't there.
+* GPU readings (`sysmon.rs`): the reader (nvidia-smi, Linux sysfs, Windows
+  counters) is found at start and again every minute while it gives no
+  reading (`redetect_gpu`).
+* Recordings outlines (`srcMark` in `static/app.js`, kept up to date by
+  `paintLoaded`): red *loading*, green *loaded* for 2 s then `src-quiet` (no
+  outline), blue *time-lapse*. `srcSeeked` (slider let go) makes every camera
+  show loading → loaded again.
 * Backup (`cloud.rs`) *copies* alerts or recordings to a folder/FTP/rclone and
   keeps the originals; deep storage *moves*.
 * Evidence Locker (`cases.rs`): copies of footage in `nvr-data/cases/`;
