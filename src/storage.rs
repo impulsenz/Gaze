@@ -327,7 +327,8 @@ pub fn names_in(dir: &Path) -> std::sync::Arc<std::collections::HashSet<String>>
 
 /// A recording was deleted: it is taken out of what is remembered of its folder (the other folders, and the rest of
 /// this one, stay as they are: reading thousands of files again for every deleted one made everything slow).
-fn list_removed(dir: &Path, name: &str) {
+/// Also for a recording found gone (see `archive::move_one`).
+pub fn list_removed(dir: &Path, name: &str) {
     if let Some((_, v)) = LIST_CACHE.locked().get_or_insert_with(HashMap::new).get_mut(dir) {
         *v = Arc::new(v.iter().filter(|r| r.name != name).cloned().collect());
     }

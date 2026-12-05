@@ -12,7 +12,7 @@
 use crate::config::CloudConfig;
 use crate::manager::Manager;
 use crate::sync::MutexExt;
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -61,30 +61,33 @@ pub async fn remotes(cfg: &CloudConfig) -> Result<Vec<String>> {
 /// removed and the upload fails (it's tried again later); the original is
 /// never touched.
 pub fn copy_local(src: &Path, dest: &Path) -> Result<()> {
+    // (Each step says which file and what it was doing: a bare "file not found" told nobody which.)
     if let Some(p) = dest.parent() {
-        std::fs::create_dir_all(p)?;
+        std::fs::create_dir_all(p).with_context(|| format!("can't make the folder {}", p.display()))?;
     }
     let tmp = dest.with_extension(format!("{}.partial", dest.extension().and_then(|e| e.to_str()).unwrap_or("")));
     let res = (|| -> Result<()> {
-        let want = sha256_file(src)?;
-        let size = std::fs::metadata(src)?.len();
+        let reading = || format!("reading {}", src.display());
+        let want = sha256_file(src).with_context(reading)?;
+        let size = std::fs::metadata(src).with_context(reading)?.len();
         {
-            let mut from = std::io::BufReader::with_capacity(1 << 20, std::fs::File::open(src)?);
-            let mut to = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(&tmp)?);
-            std::io::copy(&mut from, &mut to)?;
+            let mut from = std::io::BufReader::with_capacity(1 << 20, std::fs::File::open(src).with_context(reading)?);
+            let mut to = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(&tmp).with_context(|| format!("writing {}", tmp.display()))?);
+            std::io::copy(&mut from, &mut to).with_context(|| format!("copying {} to {}", src.display(), tmp.display()))?;
             use std::io::Write;
-            to.flush()?;
+            to.flush().with_context(|| format!("writing {}", tmp.display()))?;
             // The copy has the original's time: it says when the recording ended (a copy made later would say when it
             // was moved, and the timeline would think the recording lasted until then).
             if let Ok(t) = std::fs::metadata(src).and_then(|m| m.modified()) {
                 let _ = to.get_ref().set_modified(t);
             }
-            to.get_ref().sync_all()?;
+            to.get_ref().sync_all().with_context(|| format!("writing {}", tmp.display()))?;
         }
-        let got_size = std::fs::metadata(&tmp)?.len();
-        anyhow::ensure!(got_size == size, "the copy is {got_size} bytes, the original {size}");
-        anyhow::ensure!(sha256_file(&tmp)? == want, "the copy doesn't match the original (checksum)");
-        std::fs::rename(&tmp, dest)?;
+        let checking = || format!("checking the copy {}", tmp.display());
+        let got_size = std::fs::metadata(&tmp).with_context(checking)?.len();
+        anyhow::ensure!(got_size == size, "the copy of {} is {got_size} bytes, the original {size}", src.display());
+        anyhow::ensure!(sha256_file(&tmp).with_context(checking)? == want, "the copy of {} doesn't match the original (checksum)", src.display());
+        std::fs::rename(&tmp, dest).with_context(|| format!("renaming {} to {}", tmp.display(), dest.display()))?;
         Ok(())
     })();
     if res.is_err() {

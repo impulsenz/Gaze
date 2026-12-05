@@ -379,6 +379,46 @@ async fn disk_cached(dir: PathBuf) -> Option<(u64, u64)> {
     v
 }
 
+/// Free space of a drive that can be slow or switched off (a NAS): the last known figure at once, read again in the
+/// background now and then (one read per folder at a time), so a NAS that doesn't answer never holds up the page.
+fn disk_known(dir: &std::path::Path) -> Option<(u64, u64)> {
+    type Known = std::collections::HashMap<PathBuf, (Instant, Option<(u64, u64)>)>;
+    static KNOWN: std::sync::Mutex<Option<Known>> = std::sync::Mutex::new(None);
+    static READING: std::sync::Mutex<Option<std::collections::HashSet<PathBuf>>> = std::sync::Mutex::new(None);
+    let had = KNOWN.locked().get_or_insert_with(Default::default).get(dir).copied();
+    if had.is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(30)) && READING.locked().get_or_insert_with(Default::default).insert(dir.to_path_buf()) {
+        let d = dir.to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            // (The folder itself: a missing one is not reachable, not the free space of whatever disk holds its parent.)
+            let v = if d.is_dir() { crate::sysmon::disk_space(&d) } else { None };
+            KNOWN.locked().get_or_insert_with(Default::default).insert(d.clone(), (Instant::now(), v));
+            READING.locked().get_or_insert_with(Default::default).remove(&d);
+        });
+    }
+    had.and_then(|(_, v)| v)
+}
+
+/// The hardware bar's other storage: deep storage, and a backup that goes to a folder or a NAS share (not a cloud
+/// account or FTP: their free space isn't known). `reachable: false` until a first reading, and while it fails.
+fn other_disks(cfg: &Config) -> Vec<serde_json::Value> {
+    let mut v = Vec::new();
+    let a = &cfg.storage.archive;
+    let deep = (a.enabled && !a.dir.as_os_str().is_empty()).then(|| a.dir.clone());
+    if let Some(d) = &deep {
+        v.push(("Deep storage", d.clone()));
+    }
+    let b = cfg.cloud.remote.trim();
+    if cfg.cloud.enabled && crate::cloud::is_local(b) && deep.as_deref() != Some(std::path::Path::new(b)) {
+        v.push(("Backup", PathBuf::from(b)));
+    }
+    v.into_iter()
+        .map(|(label, d)| {
+            let s = disk_known(&d);
+            json!({"label": label, "path": d.display().to_string(), "free": s.map(|x| x.0), "total": s.map(|x| x.1), "reachable": s.is_some()})
+        })
+        .collect()
+}
+
 /// What the page needs to know about the system right now. Sent whole by `GET /api/status`, and
 /// as changes (`json_patch`) over the live WebSocket.
 async fn status_value(m: &Arc<Manager>, user: &Option<axum::Extension<CurrentUser>>, device: &str) -> serde_json::Value {
@@ -401,6 +441,8 @@ async fn status_value(m: &Arc<Manager>, user: &Option<axum::Extension<CurrentUse
                 "enabled": c.cfg.enabled,
                 "record_mode": c.cfg.record_mode,
                 "has_sub": c.cfg.has_sub(),
+                // A "sub-stream 24/7" mode that is in fact recording HD, and why.
+                "record_check": c.cfg.sub_recording_problem((c.relay_main.info().and_then(|i| i.height), c.cfg.has_sub().then(|| c.relay_sub.info().and_then(|i| i.height)).flatten())),
                 // What it alerts on (the Alerts filter offers these).
                 "watch": cur.detect.objects,
                 "snoozed_until": crate::notify::snoozed_until(&c.cfg.id),
@@ -469,6 +511,7 @@ async fn status_value(m: &Arc<Manager>, user: &Option<axum::Extension<CurrentUse
         "problems": { "warnings": warnings, "errors": errors, "error_ids": logs::buffer().error_ids_since(Local::now() - chrono::Duration::days(1)) },
         "monitor": m.monitor.current(),
         "disk": disk.map(|(free, total)| json!({"free": free, "total": total})),
+        "other_disks": other_disks(&cfg),
         // Deep storage on another computer (a NAS): only then is "loading from deep storage" said.
         "deep_remote": cfg.storage.archive.enabled && (!cfg.storage.archive.user.trim().is_empty() || crate::storage::is_network_path(&cfg.storage.archive.dir)),
         // The watchdog (Windows): in the title bar, red with a button to start it when it is down.
@@ -598,6 +641,7 @@ async fn monitor_now(State(m): App) -> Response {
         v["disk_free"] = json!(free);
         v["disk_total"] = json!(total);
     }
+    v["other_disks"] = json!(other_disks(&m.config()));
     Json(v).into_response()
 }
 

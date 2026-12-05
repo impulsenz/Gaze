@@ -1573,6 +1573,27 @@ impl CameraConfig {
         !self.privacy.is_empty() && self.privacy_modes.iter().any(|m| m == mode)
     }
 
+    /// Why a "sub-stream 24/7" recording would in fact be full size (HD), if it would: no sub-stream address (the
+    /// main stream stands in), the same address as the main stream, or a sub-stream the camera sends as large as the
+    /// main one (`heights`: the picture heights seen, main and sub). The recording mode doesn't say so otherwise.
+    pub fn sub_recording_problem(&self, heights: (Option<u32>, Option<u32>)) -> Option<String> {
+        if self.record_mode.continuous_stream() != Some(true) {
+            return None;
+        }
+        if !self.has_sub() {
+            return Some("No sub-stream address is set, so the 24/7 recording is the main stream (HD). Add the sub-stream under General.".into());
+        }
+        if self.live_url.trim() == self.url.trim() {
+            return Some("The sub-stream address is the same as the main stream's, so the 24/7 recording is HD. Use the camera's second stream under General.".into());
+        }
+        match heights {
+            (Some(m), Some(s)) if s >= m && s > 576 => Some(format!(
+                "The camera sends its sub-stream at {s}p, as large as the main stream ({m}p), so the 24/7 recording is full size. Lower the sub-stream's resolution in the camera (its web page, or the ONVIF tab)."
+            )),
+            _ => None,
+        }
+    }
+
     pub fn has_sub(&self) -> bool {
         !self.live_url.trim().is_empty()
     }
@@ -2173,6 +2194,22 @@ mod tests {
     fn at(day: u32, h: u32, m: u32) -> NaiveDateTime {
         // 2026-11-02 is a Monday.
         NaiveDate::from_ymd_opt(2026, 11, day).unwrap().and_hms_opt(h, m, 0).unwrap()
+    }
+
+    #[test]
+    fn a_sub_stream_mode_that_would_record_hd_says_why() {
+        let mut c = CameraConfig { url: "rtsp://10.0.0.5/main".into(), live_url: String::new(), record_mode: RecordMode::SubPlusEvents, ..Default::default() };
+        assert!(c.sub_recording_problem((None, None)).unwrap().contains("No sub-stream address"));
+        c.live_url = " rtsp://10.0.0.5/main ".into();
+        assert!(c.sub_recording_problem((None, None)).unwrap().contains("same as the main"));
+        c.live_url = "rtsp://10.0.0.5/sub".into();
+        assert_eq!(c.sub_recording_problem((None, None)), None, "sizes not known yet");
+        assert_eq!(c.sub_recording_problem((Some(1080), Some(360))), None, "a real sub-stream");
+        assert!(c.sub_recording_problem((Some(1080), Some(1080))).unwrap().contains("1080p"));
+        // HD modes record HD on purpose.
+        c.record_mode = RecordMode::ContinuousPlusEvents;
+        c.live_url.clear();
+        assert_eq!(c.sub_recording_problem((None, None)), None);
     }
 
     #[test]

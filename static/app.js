@@ -8242,6 +8242,7 @@ function renderCameras(body) {
     el.innerHTML = `<div class="surface camprev"><img alt=""><div class="msg">${cfg.enabled ? 'Connecting…' : 'Camera off'}</div><div class="st">${c ? pillHtml(c) : ''}</div></div>
       <div class="cam-body"><div class="cam-name"><b>${esc(cfg.name)}</b></div>
         <div class="cam-sub">${esc(MODE_TEXT[cfg.record_mode] || '')}</div>
+        ${c && c.record_check ? `<div class="warnc small">⚠ ${esc(c.record_check)}</div>` : ''}
         <div class="cam-chips">${feats}${sched}</div>
         <div class="cam-url sub" title="${esc(c ? c.url : '')}">${esc(c ? c.url : '')}</div>
         <div class="cam-err">${c ? camErr(c) : ''}</div>
@@ -8529,6 +8530,7 @@ async function openCameraDialog(id, clone) {
              ['off', 'Off', 'Live view (and alerts) only, nothing recorded.']]
             .map(([v, t, d]) => `<label><input type="radio" name="c-mode" value="${v}" ${c.record_mode === v ? 'checked' : ''}><b>${t}</b><small>${d}</small></label>`).join('')}
         </div>
+        <span></span><div class="hint warnc" id="c-mode-warn" hidden></div>
         <span></span><div class="hint" id="c-mode-hint">Alert modes keep a rolling buffer of full-quality video, so each clip includes the seconds <i>before</i> the alert (set under Motion &amp; AI).</div>
         <span></span><label class="check"><input type="checkbox" id="c-sched-on" ${c.schedule_enabled ? 'checked' : ''}> Only record on a schedule</label>
         <label class="sched">Schedule</label>
@@ -8838,6 +8840,21 @@ async function openCameraDialog(id, clone) {
     const p = await pickFolder(val('c-dir') || (settings ? settings.storage.dir : ''), 'Storage folder for this camera');
     if (p) { $('c-dir').value = p; $('c-dir').oninput(); }
   };
+  // A sub-stream 24/7 mode that would record HD: said as it's chosen (the server's record_check also knows the
+  // picture sizes the camera sends, for a camera already running in that mode).
+  const modeWarn = () => {
+    const m = (f.querySelector('input[name=c-mode]:checked') || {}).value;
+    const live = val('c-live').trim(), st = id && !clone ? cam(id) : null;
+    const t = m !== 'continuous_sub' && m !== 'sub_plus_events' ? ''
+      : !live ? 'No sub-stream address is set, so the 24/7 recording would be the main stream (HD). Add the sub-stream under General.'
+      : live === val('c-url').trim() ? 'The sub-stream address is the same as the main stream\u2019s, so the 24/7 recording would be HD. Use the camera\u2019s second stream under General.'
+      : (st && st.record_mode === m && st.record_check) || '';
+    $('c-mode-warn').textContent = t ? '⚠ ' + t : ''; $('c-mode-warn').hidden = !t;
+  };
+  f.querySelectorAll('input[name=c-mode]').forEach(r => r.addEventListener('change', modeWarn));
+  for (const k of ['c-url', 'c-live', 'q-ip', 'q-user', 'q-pass']) $(k).addEventListener('input', modeWarn);
+  $('q-brand').addEventListener('change', modeWarn);
+  modeWarn();
   f.onsubmit = saveCamera;
   // Previous / next camera without closing the editor (same tab stays open).
   // (Cleared by Save, so moving on after saving doesn't ask again.)
@@ -11736,7 +11753,11 @@ applyDataSaver();
       + item('cpu', 'CPU', s.cpu.toFixed(0) + '%', s.cpu, `${c.cpu_name || 'CPU'} — GAZE: ${s.nvr_cpu.toFixed(1)}%`)
       + item('gpu', 'GPU', s.gpu != null ? s.gpu.toFixed(0) + '%' : '–', s.gpu, c.gpu_name || 'No GPU readings')
       + item('ram', 'Memory', s.ram.toFixed(0) + '%', s.ram, `${fmtBytes(c.ram_used)} of ${fmtBytes(c.ram_total)}`)
-      + item('disk', 'Storage free', c.disk_free != null ? fmtBytes(c.disk_free) : '–', used, c.disk_total ? `${fmtBytes(c.disk_free)} free of ${fmtBytes(c.disk_total)} on the recordings drive` : '');
+      + item('disk', 'Storage free', c.disk_free != null ? fmtBytes(c.disk_free) : '–', used, c.disk_total ? `${fmtBytes(c.disk_free)} free of ${fmtBytes(c.disk_total)} on the recordings drive` : '')
+      // Deep storage (a NAS) and a backup folder, when they're used: "not reachable" when they don't answer.
+      + (c.other_disks || []).map((d, i) => d.reachable && d.total
+        ? item('disk' + i, d.label + ' free', fmtBytes(d.free), 100 * (1 - d.free / d.total), `${fmtBytes(d.free)} free of ${fmtBytes(d.total)} — ${d.path}`)
+        : item('disk' + i, d.label + ' free', '<span class="err">not reachable</span>', null, `${d.path} can't be reached right now (GAZE keeps trying)`)).join('');
     bar.innerHTML = html; drawer.innerHTML = html;
   };
   let busy = false;
@@ -11748,7 +11769,7 @@ applyDataSaver();
     busy = true;
     try { paint(await api('api/monitor/now')); } catch (_) {} finally { busy = false; }
   };
-  window.hwPaint = (st) => { if (!bar || !st || !st.monitor) return; bar.hidden = !me || wall; document.body.classList.toggle('has-hw-bar', !bar.hidden); if (!me || document.hidden) return; paint({...st.monitor, disk_free: st.disk ? st.disk.free : null, disk_total: st.disk ? st.disk.total : null}); };
+  window.hwPaint = (st) => { if (!bar || !st || !st.monitor) return; bar.hidden = !me || wall; document.body.classList.toggle('has-hw-bar', !bar.hidden); if (!me || document.hidden) return; paint({...st.monitor, disk_free: st.disk ? st.disk.free : null, disk_total: st.disk ? st.disk.total : null, other_disks: st.other_disks}); };
   // Asked for only while the live socket isn't bringing the status (which has these numbers in it).
   setInterval(() => { if (!Live.statusFresh()) tick(); }, 1000); setTimeout(tick, 500);
   // Full screen: up near the bottom edge, away again when the mouse leaves.

@@ -124,6 +124,12 @@ deep storage <archive dir>/<camera folder>/*.mp4     archive::retention (days, G
   (registry kept by `archive::sync_registry` and `library::timeline`), so
   playback, thumbnails, HLS, exports find moved files; `library::recordings_all`
   merges both lists for the Alerts/Recordings list.
+* `archive::move_one` returns `Ok(false)` for a recording that left the local
+  disk after it was listed (nothing to move: skipped, not a failure that stops
+  the mover); every step of `cloud::copy_local` names its file in its error.
+* The hardware bar shows deep storage's and a folder backup's free space
+  (`web::other_disks`): read in the background (`disk_known`), never waited for,
+  "not reachable" while the folder isn't there.
 * Backup (`cloud.rs`) *copies* alerts or recordings to a folder/FTP/rclone and
   keeps the originals; deep storage *moves*.
 * Evidence Locker (`cases.rs`): copies of footage in `nvr-data/cases/`;

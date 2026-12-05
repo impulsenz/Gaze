@@ -77,16 +77,32 @@ pub fn copy_previews(from_dir: &Path, to_dir: &Path, name: &str) -> usize {
 }
 
 /// Move one recording: copied and checked, then taken off the local disk.
-pub fn move_one(dir: &Path, plan: &ArchivePlan, r: &Recording) -> anyhow::Result<()> {
+/// Move one recording to deep storage. `Ok(false)`: it was no longer on the local disk (taken off since the folder
+/// was listed: a recording that held no video is removed when its recorder stops, the clean-up, a delete), so there
+/// was nothing to move. That stopped the mover for every camera with a bare "file not found", and it waited longer
+/// each time (up to half an hour) before trying again.
+pub fn move_one(dir: &Path, plan: &ArchivePlan, r: &Recording) -> anyhow::Result<bool> {
     let src = dir.join(&r.name);
     let dest = plan.dest.join(&r.name);
+    let gone = || {
+        storage::list_removed(dir, &r.name);
+        tracing::info!("deep storage: {} is no longer on the local disk: nothing to move", src.display());
+        Ok(false)
+    };
+    if !src.exists() {
+        return gone();
+    }
     // A copy that was finished before (the local file couldn't be removed
     // then) is only checked for its size.
     let have = std::fs::metadata(&dest).map(|m| m.len() == r.size).unwrap_or(false);
     // Indexed here, where reading is quick, before it goes: the saved index is found again at its new place.
     let _ = crate::hls::index_cached(&src);
-    if !have {
-        crate::cloud::copy_local(&src, &dest)?;
+    if !have && let Err(e) = crate::cloud::copy_local(&src, &dest) {
+        // (Taken off while it was being copied: the half-made copy is already removed.)
+        if !src.exists() {
+            return gone();
+        }
+        return Err(e);
     }
     // Its time-lapse previews go with it (they are tiny next to the video): deleting them here made every
     // moved file's previews be decoded again from the NAS. A preview that can't be copied is made again later.
@@ -104,7 +120,7 @@ pub fn move_one(dir: &Path, plan: &ArchivePlan, r: &Recording) -> anyhow::Result
     {
         warn!("deep storage: {} is copied but could not be taken off the local disk yet: {e}", r.name);
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Deep storage's own clean-up: older than its keep time, then the oldest
@@ -260,7 +276,9 @@ pub async fn run(mgr: Arc<Manager>) {
                 let (d2, p2, r2) = (dir.clone(), plan.clone(), r.clone());
                 let res = tokio::task::spawn_blocking(move || move_one(&d2, &p2, &r2)).await.map_err(anyhow::Error::from).and_then(|x| x);
                 match res {
-                    Ok(()) => {
+                    // Gone from the local disk since it was listed: on to the next.
+                    Ok(false) => job.done_one(),
+                    Ok(true) => {
                         fails = 0;
                         done_bytes += r.size;
                         job.done_one();
@@ -305,6 +323,30 @@ pub async fn run(mgr: Arc<Manager>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_recording_gone_from_the_local_disk_is_skipped_not_an_error() {
+        let base = std::env::temp_dir().join(format!("nvr-arch-gone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (local, deep) = (base.join("local"), base.join("deep"));
+        std::fs::create_dir_all(&local).unwrap();
+        let name = "cam_2026-11-19_10-00-00.mp4";
+        std::fs::write(local.join(name), b"video").unwrap();
+        let r = storage::list(&local).into_iter().find(|r| r.name == name).unwrap();
+        // Taken off the disk after the folder was listed.
+        std::fs::remove_file(local.join(name)).unwrap();
+        let plan = ArchivePlan { after_hours: 24, retention_days: 0, dest: deep.clone() };
+        assert!(!move_one(&local, &plan, &r).unwrap(), "nothing to move, and no error");
+        assert!(!deep.join(name).exists());
+        assert!(!storage::list(&local).iter().any(|x| x.name == name), "forgotten from the list");
+        // A real failure names the file: a destination that is a file, not a folder.
+        std::fs::write(local.join(name), b"video").unwrap();
+        std::fs::write(base.join("notafolder"), b"").unwrap();
+        let bad = ArchivePlan { dest: base.join("notafolder").join("cam"), ..plan };
+        let e = format!("{:#}", move_one(&local, &bad, &r).unwrap_err());
+        assert!(e.contains("notafolder"), "{e}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn previews_go_with_the_recording_and_are_complete_when_they_arrive() {
@@ -356,7 +398,7 @@ mod tests {
         let names: Vec<&str> = due_now.iter().map(|r| r.name.as_str()).collect();
         assert!(names.contains(&day_old.as_str()) && names.contains(&two_days.as_str()) && !names.contains(&newest.as_str()), "{names:?}");
         for r in &due_now {
-            move_one(&local, &plan, r).unwrap();
+            assert!(move_one(&local, &plan, r).unwrap());
         }
         assert!(local.join(&newest).exists());
         // The copy has the recording's own time, not the time of the move.
