@@ -1,14 +1,16 @@
-# Quality gates: run on pull requests and by hand (not on every push to the
-# default branch: the release workflow builds there).
+# Quality gates: run on every push, on pull requests and by hand.
 #
 # - tests (GAZE and the watchdog) and clippy's correctness / suspicious lints
 #   on Linux;
+# - the page smoke test: every page and settings section in both themes, no
+#   script errors (tools/e2e/smoke.js, with Playwright's Chromium);
 # - a Windows compile check: the service, tray, watchdog and updater code only
 #   compiles on Windows, and until now was first built by the release.
 # (Dependency advisories: security.yml.)
 name: Quality
 
 on:
+  push:
   pull_request:
   workflow_dispatch:
 
@@ -30,6 +32,14 @@ jobs:
         run: cargo test --locked
       - name: Clippy (correctness and suspicious code)
         run: cargo clippy --locked --all-targets -- -D clippy::correctness -D clippy::suspicious
+      - name: Page script syntax
+        run: node --check static/app.js
+      - name: Page smoke test (every page, both themes)
+        run: |
+          cargo build --locked
+          npm install --no-save --no-package-lock playwright@1
+          npx playwright install --with-deps chromium
+          node tools/e2e/smoke.js
 
   windows:
     runs-on: windows-latest

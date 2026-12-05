@@ -18,6 +18,11 @@ the page. Findings and history: `AUDIT-2026-11.md` (section E).
 - [ ] No shell strings: processes get an argument list.
 - [ ] Anything shown back to the page goes through `esc()` in the page, or
       `textContent`; never raw into `innerHTML`.
+- [ ] No inline event handlers (`onclick="…"`, `onerror="…"`) or
+      `javascript:` links: the Content-Security-Policy (`web.rs` `CSP`)
+      blocks them. Bind handlers in `app.js`; for `<img>` failures use
+      `data-err="hide"` / `"drop"`. A new outside host the page talks to
+      (fetch, WebSocket) must be added to `connect-src`.
 - [ ] Responses don't contain passwords/tokens (`mask_url`, `has_password`).
 
 ## Anything that reaches ffmpeg, go2rtc or a URL

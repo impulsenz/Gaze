@@ -116,32 +116,6 @@ pub fn meta(path: &Path) -> std::io::Result<(u64, SystemTime)> {
     Ok((m.len, m.modified))
 }
 
-/// Read whole files into memory in the background (footage behind the
-/// playhead, for going back): one file after another, never while the
-/// memory is nearly full of other footage, at most one warm-up at a time.
-pub fn warm(files: &[PathBuf]) {
-    static BUSY: Mutex<bool> = Mutex::new(false);
-    {
-        let mut b = BUSY.locked();
-        if *b {
-            return;
-        }
-        *b = true;
-    }
-    for p in files {
-        if ST.locked().bytes > BUDGET * 7 / 10 {
-            break;
-        }
-        let Ok((len, modified)) = meta(p) else { continue };
-        for n in 0..=(len.saturating_sub(1) / BLOCK) {
-            if block(p, n, len, modified).is_err() {
-                break;
-            }
-        }
-    }
-    *BUSY.locked() = false;
-}
-
 /// Size and time of a file, as a folder listing told them.
 pub fn seed(path: &Path, len: u64, modified: SystemTime) {
     let mut st = ST.locked();

@@ -302,7 +302,7 @@ function boxesHtml(ev, labels) {
   return '<div class="bxs">' + ev.boxes.map(b => {
     const motion = b.label === 'motion';
     const tip = motion ? 'motion' : `${b.label} ${Math.round(b.score * 100)}%`;
-    return `<div class="bx ${motion ? 'motion' : ''} ${b.y < 0.07 ? 'top' : ''} ${b.x + b.w > 0.6 ? 'right' : ''}" title="${esc(tip)}" style="left:${(b.x * 100).toFixed(2)}%;top:${(b.y * 100).toFixed(2)}%;width:${(b.w * 100).toFixed(2)}%;height:${(b.h * 100).toFixed(2)}%">${labels ? `<span>${motion ? labelIcon('motion') + ' motion' : labelIcon(b.label) + ' ' + esc(tip)}</span>` : ''}</div>`;
+    return `<div class="bx ${motion ? 'motion' : ''} ${b.y < 0.07 ? 'top' : ''} ${b.x + b.w > 0.6 ? 'right' : ''}" title="${esc(tip)}" style="left:${(b.x * 100).toFixed(2)}%;top:${(b.y * 100).toFixed(2)}%;width:${(b.w * 100).toFixed(2)}%;height:${(b.h * 100).toFixed(2)}%">${labels ? `<span><i>${labelIcon(motion ? 'motion' : b.label)}</i>${motion ? '' : `<b>${Math.round(b.score * 100)}%</b>`}</span>` : ''}</div>`;
   }).join('') + '</div>';
 }
 function labelTags(labels, motion) {
@@ -310,6 +310,14 @@ function labelTags(labels, motion) {
   return motion ? '<span class="tag motion">motion</span>' : '';
 }
 
+// Pictures that fail to load (no inline handlers: the page's security policy allows no inline script):
+// data-err="hide" hides the picture, "drop" removes its box.
+document.addEventListener('error', (e) => {
+  const t = e.target;
+  if (!(t instanceof HTMLImageElement) || !t.dataset.err) return;
+  if (t.dataset.err === 'hide') t.style.visibility = 'hidden';
+  else if (t.parentElement) t.parentElement.remove();
+}, true);
 // Close popovers when clicking elsewhere.
 document.addEventListener('click', (e) => {
   document.querySelectorAll('.popover').forEach(p => {
@@ -995,9 +1003,8 @@ function overlayHtml(c, q, noFs, opts = {}) {
     : `<span class="ovtext ov-clock" data-osd="clock" data-fmt="${esc(fmt)}">${esc(fmtDate(new Date(), fmt || undefined))}</span>`);
   if (o.show_fps && !rec) parts[o.fps_corner].push('<span class="ovtext ov-fps" data-osd="fps"></span>');
   if (o.show_res && !rec) parts[o.res_corner || 'tl'].push('<span class="ovtext ov-res" data-osd="res"></span>');
-  // The buttons: the first full-screen corner (top right unless chosen otherwise).
-  const corners = noFs ? [] : d.fullscreen_corners;
-  const sc = corners[0] || 'tr';
+  // The buttons: top right.
+  const sc = 'tr';
   // One row of buttons, in the same order everywhere.
   const row = [];
   if (opts.tools) row.push(opts.tools);
@@ -1067,6 +1074,7 @@ function wireOverlay(surface) {
     b.onpointerdown = (e) => e.stopPropagation();
     b.ondblclick = (e) => e.stopPropagation();
     b.onclick = (e) => { e.stopPropagation(); soundCam === b.dataset.cam ? stopSound() : startSound(b.dataset.cam); };
+    b.onpointerenter = () => warmSound(b.dataset.cam);
   });
   surface.querySelectorAll('.snd-wrap:not(.p-tools) .snd-vol').forEach(r => {
     r.onpointerdown = (e) => e.stopPropagation();
@@ -1115,7 +1123,7 @@ function paintStreamBtns(c) {
 function updateOverlay(surface, c, q) {
   // Rebuild when the camera's or the global on-screen display settings changed.
   const focus = surface.id === 'focus-surface';
-  const sig = JSON.stringify([osdFor(c), status.display.fullscreen_corners, c.name, q, ...(focus ? ['focus'] : [])]);
+  const sig = JSON.stringify([osdFor(c), c.name, q, ...(focus ? ['focus'] : [])]);
   if (surface.dataset.osd !== sig) {
     surface.querySelectorAll(':scope > .ov').forEach(o => o.remove());
     surface.insertAdjacentHTML('beforeend', focus ? overlayHtml(c, q, true, {tools: ''}) : overlayHtml(c, q));
@@ -2155,8 +2163,8 @@ async function refreshStatus(pushed) {
         : letter ? ` <span class="muted">On a NAS, its network address (e.g. <code>\\\\NAS\\cameras</code>) is more reliable than a mapped drive letter.</span>` : '');
   } else if (status.new_cameras && !store.get('newcam-dismissed-' + status.new_cameras, false)) {
     gb.hidden = false;
-    gb.innerHTML = `<b>📷 New camera${status.new_cameras > 1 ? 's' : ''} found on your network</b> (${status.new_cameras}) — <a href="#settings/cameras">add ${status.new_cameras > 1 ? 'them' : 'it'}</a> · <a href="javascript:void 0" id="gb-x">dismiss</a>`;
-    $('gb-x').onclick = () => { store.set('newcam-dismissed-' + status.new_cameras, true); gb.hidden = true; };
+    gb.innerHTML = `<b>📷 New camera${status.new_cameras > 1 ? 's' : ''} found on your network</b> (${status.new_cameras}) — <a href="#settings/cameras">add ${status.new_cameras > 1 ? 'them' : 'it'}</a> · <a href="#" id="gb-x">dismiss</a>`;
+    $('gb-x').onclick = (e) => { e.preventDefault(); store.set('newcam-dismissed-' + status.new_cameras, true); gb.hidden = true; };
   } else gb.hidden = true;
   // Only errors count, until dismissed.
   const seen = store.get('errors-seen', 0), fresh = (status.problems.error_ids || []).filter(i => i > seen);
@@ -3168,6 +3176,7 @@ function renderDash() {
   toggleEditButtons();
 }
 // Before the first camera: scan the network right from the Live page.
+$('nc-add').onclick = () => openCameraDialog();
 $('nc-scan').onclick = () => scanNetwork({btn: 'nc-scan', out: 'nc-out', nets: 'nc-nets'});
 // The first time the page shows no cameras, look for them straight away.
 let ncScanned = false;
@@ -3447,7 +3456,7 @@ function openGroupDialog() {
       <div class="foot"><button type="button" data-close>Cancel</button><button class="primary">Save groups</button></div>`;
     f.querySelectorAll('[data-close]').forEach(b => b.onclick = () => $('grp-dialog').close());
     f.querySelectorAll('[data-del]').forEach(b => b.onclick = () => { collect(); list.splice(+b.dataset.del, 1); render(); });
-    $('g-add').onclick = () => { collect(); list.push({id: 'g' + Date.now().toString(36), name: '', cameras: [], tiles: [], fullscreen_tiles: []}); render(); const names = f.querySelectorAll('.g-name'); names[names.length - 1].focus(); };
+    $('g-add').onclick = () => { collect(); list.push({id: 'g' + Date.now().toString(36), name: '', cameras: [], tiles: []}); render(); const names = f.querySelectorAll('.g-name'); names[names.length - 1].focus(); };
   };
   // Read the form back into `list`; a changed camera set resets that group's layouts.
   const collect = () => f.querySelectorAll('.grp-row').forEach(row => {
@@ -3576,7 +3585,8 @@ function showLive(id) {
     catch (e) { toast(e.message, true); }
   };
   $('focus-title').textContent = c.name;
-  if (soundCam && soundCam !== c.id) stopSound();
+  if ((soundCam && soundCam !== c.id) || (soundWarm && soundWarm.cam !== c.id)) stopSound();
+  warmSound(c.id);
   setupPtz(c);
   camTl.open(c.id);
   buildInlineBar();
@@ -3592,7 +3602,7 @@ function bindFocusImage(c) {
   // The camera's on-screen display (name, clock …) without buttons: the
   // controls are under the picture, as in Recordings.
   surf.insertAdjacentHTML('beforeend', overlayHtml(c, q, true, {tools: ''}));
-  surf.dataset.osd = JSON.stringify([osdFor(c), status.display.fullscreen_corners, c.name, q, 'focus']);
+  surf.dataset.osd = JSON.stringify([osdFor(c), c.name, q, 'focus']);
   wireOverlay(surf);
   // The picture fills its box edge to edge: the box takes the camera's own
   // shape (from its main stream), so nothing is stretched or cut off.
@@ -4130,28 +4140,97 @@ function paintSound() {
     b.title = on ? 'Sound on — click to mute' : 'Sound off — click to hear this camera';
   });
 }
-let soundCatchUp = null;
+let soundCatchUp = null, soundAbort = null;
+// Sound got ready before it's asked for: a camera's sound starts playing muted when its big picture
+// opens or the pointer comes to its speaker, so the speaker only unmutes it (starting it on the click
+// meant waiting for GAZE to start converting it and for the browser to build up a cushion). One
+// camera at a time; it stops a minute later if the speaker isn't used. Not for cameras without sound,
+// nor with the data saver on.
+let soundWarm = null;
+function warmSound(camId) {
+  const c = cam(camId);
+  if (!c || c.sound === false || c.has_sound === false || soundCam || dataSaver) return;
+  if (soundWarm && soundWarm.cam === camId) { clearTimeout(soundWarm.timer); soundWarm.timer = setTimeout(() => { if (!soundCam) stopSound(); }, 60000); return; }
+  stopSound();
+  soundWarm = {cam: camId, timer: setTimeout(() => { if (!soundCam) stopSound(); }, 60000)};
+  playSound(camId, true);
+}
 function startSound(camId) {
   const a = $('focus-audio');
+  const warm = soundWarm && soundWarm.cam === camId && a.getAttribute('src') && !a.error;
+  if (soundWarm) { clearTimeout(soundWarm.timer); soundWarm = null; }
   soundCam = camId;
   a.volume = soundVolume();
-  a.src = `live/${enc(camId)}/audio.mp3?t=${Date.now()}`;
-  // Live sound: the player builds up a cushion and falls behind. Cameras
-  // send sound in bursts, so keep about 0.8 s in hand (less runs dry and
-  // the sound stops and starts) and catch up by playing a touch faster —
-  // inaudible — rather than jumping, which clicks. Only a big lag (after
-  // the tab was in the background) is skipped.
+  if (warm) {
+    // Already playing (muted): straight to the newest sound, and on.
+    if (a.buffered.length) { const end = a.buffered.end(a.buffered.length - 1); if (end - a.currentTime > 0.6) a.currentTime = end - 0.4; }
+    a.muted = false; a.play().catch(() => {});
+    paintSound();
+    return;
+  }
+  playSound(camId, false);
+}
+function playSound(camId, quiet) {
+  const a = $('focus-audio');
+  const mine = () => soundCam === camId || (soundWarm && soundWarm.cam === camId);
+  a.muted = quiet;
+  const url = `live/${enc(camId)}/audio.mp3?t=${Date.now()}`;
+  // The sound is handed to the player piece by piece as it arrives (Media Source), so it starts as
+  // soon as there's a little: given the address, the browser first collects about 4 s of it.
+  // (Browsers that can't take MP3 that way get the address.)
+  if (soundAbort) soundAbort.abort();
+  if (window.MediaSource && MediaSource.isTypeSupported('audio/mpeg')) {
+    const ms = new MediaSource(), ctl = new AbortController(); soundAbort = ctl;
+    a.src = URL.createObjectURL(ms);
+    ms.addEventListener('sourceopen', async () => {
+      URL.revokeObjectURL(a.src);
+      let sb; try { sb = ms.addSourceBuffer('audio/mpeg'); } catch (_) { fail(); return; }
+      const queue = [];
+      const pump = () => {
+        if (sb.updating || ms.readyState !== 'open') return;
+        try {
+          // Only the last ~10 s are kept (it's live: nothing goes back).
+          if (a.buffered.length && a.currentTime - a.buffered.start(0) > 30) { sb.remove(0, a.currentTime - 10); return; }
+          if (queue.length) sb.appendBuffer(queue.shift());
+        } catch (_) { fail(); }
+      };
+      sb.addEventListener('updateend', pump);
+      let r; try { r = await fetch(url, { signal: ctl.signal }); } catch (_) { return; }
+      if (!r.ok) { const j = await r.json().catch(() => ({})); fail(j.error); return; }
+      const rd = r.body.getReader();
+      for (;;) {
+        let c; try { c = await rd.read(); } catch (_) { return; }
+        if (c.done || ctl.signal.aborted) break;
+        queue.push(c.value); pump();
+      }
+      if (!ctl.signal.aborted && mine()) stopSound();
+    }, { once: true });
+  } else a.src = url;
+  // Live sound: kept between about ¼ s and 1 s behind. Cameras send sound in
+  // bursts: running dry makes it stop and start, so it plays a touch slower
+  // when nearly out, and a touch faster when it falls behind — inaudible —
+  // rather than jumping, which clicks. Only a big lag (after the tab was in
+  // the background) is skipped.
   clearInterval(soundCatchUp);
   a.preservesPitch = true; a.playbackRate = 1;
   soundCatchUp = setInterval(() => {
-    if (soundCam !== camId || a.paused || !a.buffered.length) return;
+    if (!mine() || a.paused || !a.buffered.length) return;
     const lag = a.buffered.end(a.buffered.length - 1) - a.currentTime;
     if (lag > 4) { a.currentTime = a.buffered.end(a.buffered.length - 1) - 0.8; a.playbackRate = 1; }
-    else a.playbackRate = lag > 1.6 ? 1.08 : lag > 1.1 ? 1.03 : 1;
+    else a.playbackRate = lag > 1.6 ? 1.08 : lag > 1.1 ? 1.03 : lag < 0.25 ? 0.97 : 1;
   }, 400);
+  // GAZE said why there's no sound (or nothing came).
+  const fail = (msg) => {
+    if (!mine()) return;
+    const loud = soundCam === camId;
+    stopSound();
+    if (loud) toast(msg || 'No sound from this camera.', true);
+  };
   // The browser only says "no supported source"; ask GAZE why.
   const why = async () => {
-    if (soundCam !== camId) return;
+    // (Getting ready quietly: no message, just stop.)
+    if (!mine()) return;
+    if (soundCam !== camId) { stopSound(); return; }
     stopSound();
     let msg = 'No sound from this camera.';
     try {
@@ -4163,13 +4242,16 @@ function startSound(camId) {
     toast(msg, true);
   };
   a.onerror = why;
-  a.onended = () => { if (soundCam !== camId) return; if (a.currentTime < 0.5) why(); else stopSound(); };
-  a.play().then(paintSound).catch(e => { if (e && e.name === 'NotAllowedError') { toast('Could not play sound: ' + e.message, true); stopSound(); } else why(); });
+  a.onended = () => { if (!mine()) return; if (a.currentTime < 0.5) why(); else stopSound(); };
+  a.play().then(paintSound).catch(e => { if (e && e.name === 'NotAllowedError') { if (quiet) stopSound(); else { toast('Could not play sound: ' + e.message, true); stopSound(); } } else why(); });
   paintSound();
 }
 function stopSound() {
   const a = $('focus-audio'); if (!a) return;
   soundCam = null; clearInterval(soundCatchUp);
+  if (soundAbort) { soundAbort.abort(); soundAbort = null; }
+  if (soundWarm) { clearTimeout(soundWarm.timer); soundWarm = null; }
+  a.muted = false;
   a.onerror = a.onended = null;
   a.pause(); a.removeAttribute('src'); a.load();
   paintSound();
@@ -4479,7 +4561,7 @@ async function loadActivity() {
     const row = document.createElement('div');
     row.className = 'act';
     const dur = (new Date(it.end) - new Date(it.start)) / 1000;
-    row.innerHTML = `<img loading="lazy" src="${esc(it.thumb || '')}" alt="" onerror="this.style.visibility='hidden'">
+    row.innerHTML = `<img loading="lazy" src="${esc(it.thumb || '')}" alt="" data-err="hide">
       <div class="meta"><div>${labelTags(it.event.labels, it.event.motion)}</div>
       <div class="muted">${fmtDate(it.start)} · ${fmtDur(dur)}</div></div>`;
     row.onclick = () => { box.querySelectorAll('.act').forEach(a => a.classList.remove('active')); row.classList.add('active'); playInFocus(it); };
@@ -4950,9 +5032,9 @@ function renderRecordings() {
     const tags = it.kind === 'event' ? labelTags(it.event.labels, it.event.motion) : '<span class="tag">recording</span>';
     // Top left: a symbol for each thing found (how sure, in the tip).
     const icons = it.kind === 'event' ? (it.event.labels.length ? [...new Map(it.event.labels.map(l => [l.label, l])).values()].map(l => `<span class="sym ${LABEL_GROUP[l.label] || ''} ${hdClass(l)}" title="${esc(l.label)} ${Math.round(l.score * 100)}% — ${hdTip(l)}">${labelIcon(l.label)}</span>`).join('') : `<span class="sym motion" title="Motion">${labelIcon('motion')}</span>`) : '<span class="tag">recording</span>';
-    card.innerHTML = `<div class="thumb">${it.thumb ? `<div class="zw"><img loading="lazy" src="${esc(it.thumb)}" alt="" onerror="this.parentElement.remove()">${boxesHtml(it.event, false)}</div>` : ''}
+    card.innerHTML = `<div class="thumb">${it.thumb ? `<div class="zw"><img loading="lazy" src="${esc(it.thumb)}" alt="" data-err="drop">${boxesHtml(it.event, false)}</div>` : ''}
         <div class="tags">${icons}</div>${isNew ? '<span class="newb">NEW</span>' : ''}${whoTag(it.event)}
-        <div class="tools">${it.download ? `<a class="btn small" href="${esc(it.download)}" title="Download" onclick="event.stopPropagation()">⇩</a>` : ''}<button type="button" class="small admin-only" data-a="del" title="Delete this alert and its clip">✕</button></div>
+        <div class="tools">${it.download ? `<a class="btn small" href="${esc(it.download)}" title="Download" data-stop>⇩</a>` : ''}<button type="button" class="small admin-only" data-a="del" title="Delete this alert and its clip">✕</button></div>
         <div class="play">${it.play ? '▶' : it.pending ? '⏳' : ''}</div>
         <div class="cap"><span class="l">${hdAi(it.event)}<b>${esc(it.camera_name)}</b><span class="ago" data-t="${esc(it.start)}">${cardAgo(it.start)}</span></span><span class="t">${fmtDay(it.start)}<br>${fmtTime(it.start)} · ${fmtDur(dur)}</span></div></div>`;
     // What the alert shows, in words (the same words the description search reads), and, in a search,
@@ -4963,6 +5045,7 @@ function renderRecordings() {
     }
     card.title = `${it.camera_name} — ${fmtDate(it.start)}${it.size ? ' — ' + fmtBytes(it.size) : ''}${it.event && it.event.notes && it.event.notes.length ? '\n' + it.event.notes.join('\n') : ''}`;
     card.onclick = () => playItem(it, card);
+    card.querySelectorAll('[data-stop]').forEach(x => x.onclick = (e) => e.stopPropagation());
     card.querySelector('[data-a=del]').onclick = async (e) => {
       e.stopPropagation();
       const what = it.kind === 'event' ? 'this alert' + (it.event.clip ? ' and its clip' : '') : 'this recording';
@@ -5141,7 +5224,8 @@ async function playItem(it, card) {
     <dl><dt>Camera</dt><dd>${esc(it.camera_name)}</dd><dt>Time</dt><dd>${fmtDate(it.start)}</dd><dt>Length</dt><dd>${fmtDur(dur)}</dd>
     ${e ? `<dt>Detected</dt><dd>${labelTags(e.labels, e.motion) || '–'}</dd><dt>Video</dt><dd>${e.clip ? 'Full-quality clip' : it.pending ? 'Standard quality until its full-quality clip is saved' : 'From continuous recording'}</dd>` : ''}
     ${it.size ? `<dt>Size</dt><dd>${fmtBytes(it.size)}</dd>` : ''}</dl>
-    <div class="actions"><a class="btn small" href="#recordings/${enc(it.camera)}/timeline" onclick="tl.jump='${it.start}'">Open in timeline</a></div>`;
+    <div class="actions"><a class="btn small" href="#recordings/${enc(it.camera)}/timeline" data-jump="${esc(it.start)}">Open in timeline</a></div>`;
+  $('rp-info').querySelectorAll('[data-jump]').forEach(a => a.onclick = () => { tl.jump = a.dataset.jump; });
   const t = $('rp-info').querySelector('.bx-toggle');
   if (t) t.onchange = () => { showBoxes = t.checked; store.set('show-boxes', showBoxes); document.body.classList.toggle('no-boxes', !showBoxes); };
   // "Who is this?": name a face; GAZE learns it.
@@ -5781,23 +5865,9 @@ function hlsReady() {
   }
   return hlsLib || null;
 }
-// Opening GAZE (or refreshing the page) anywhere but Recordings: its
-// timeline is loaded in the background — footage, each camera's stream at
-// the moment it opens on, and the time-lapse pictures — so it's ready when
-// you go there (it then carries on as loaded, see resumeTimeline). Leaving
-// for another page stops its downloads as usual.
 // The video player for Recordings (a script, no footage) is fetched while
 // the page is idle, so Recordings opens without waiting for it.
 setTimeout(() => (window.requestIdleCallback || ((f) => setTimeout(f, 0)))(() => { if (!dataSaver) hlsReady(); }), 4000);
-async function preloadRecordings() {
-  // (Not with the data saver on: nothing is fetched until it's asked for.)
-  if (page === 'recordings' || tl.key || document.hidden || dataSaver) return;
-  hlsReady(); await hlsLoaded;
-  if (page === 'recordings' || tl.key) return;
-  const mode = rec.mode;
-  rec.mode = 'timeline';
-  try { await loadTimeline(); } finally { if (page !== 'recordings') rec.mode = mode; }
-}
 // A playlist covers half an hour either side: a recent one is asked for
 // again every few seconds, for every camera (1½ hours either side made
 // each one ~0.5 MB, most of what was downloaded).
@@ -6676,11 +6746,13 @@ function paintLoaded() {
     if (!has || tl.live) { srcMark(el, null); continue; }
     // (A moment's pause while the next piece arrives isn't loading: the
     // outline stays as it was for 1½ s without a picture.)
-    const pic = v && v.readyState >= 2 && v.style.visibility !== 'hidden';
+    const pic = hasPic(el);
     if (pic) el._picAt = Date.now();
-    // No picture yet (opening the page, or since the slider was moved), or none for 1½ s: red, loading.
-    const fresh = el._seekAt && (el._picAt || 0) < el._seekAt;
-    srcMark(el, sp && !sp.hidden ? 'tl' : pic ? 'rec' : !fresh && Date.now() - (el._picAt || 0) < 1500 && (el.classList.contains('src-hd') || el.classList.contains('src-sub')) ? (el.classList.contains('src-hd') ? 'hd' : 'sub') : 'load');
+    // No picture yet (opening the page, or since the slider was let go — the time-lapse picture
+    // left showing meanwhile counts as loading too), or none for 1½ s: red, loading.
+    const fresh = seekFresh(el);
+    // (A time-lapse picture still fading out over a video that has its picture is the video: green.)
+    srcMark(el, sp && !sp.hidden && !fresh && !pic ? 'tl' : pic ? 'rec' : !fresh && Date.now() - (el._picAt || 0) < 1500 && (el.classList.contains('src-hd') || el.classList.contains('src-sub')) ? (el.classList.contains('src-hd') ? 'hd' : 'sub') : 'load');
   }
 }
 setInterval(paintLoaded, 400);
@@ -7542,8 +7614,8 @@ function hideSpritesWhenReady() {
 }
 // Pointer moves come faster than the screen redraws: show the pictures
 // once per frame, for the newest position.
-let previewQueued = false;
-function previewSoon() { if (previewQueued) return; previewQueued = true; requestAnimationFrame(() => { previewQueued = false; if (tl.dragging || tl.T != null) previewAll(); }); }
+let previewQueued = 0;
+function previewSoon() { if (previewQueued) return; previewQueued = requestAnimationFrame(() => { previewQueued = 0; if (tl.dragging || tl.T != null) previewAll(); }); }
 function previewOne(el, T) {
   const c = tl.data.find(x => x.camera === el.dataset.cam), sp = el.querySelector('.sprite');
   if (!c) return;
@@ -7580,7 +7652,11 @@ function previewAll() {
     // The last moments (newer than the preview): the live picture.
     if (Date.now() - T < 15000) { liveStill(sp, c.camera); sp.hidden = false; srcMark(el, 'tl'); continue; }
     scrubShow(sp, c.camera, T, el.clientWidth, el.clientHeight, true).then(r => {
-      if (r && tl.T === T) { sp.hidden = false; srcMark(el, 'tl'); }
+      // (A time-lapse picture arriving after the slider was let go only stands in while the video has no
+      // picture yet, and goes when it has: it never covers a loaded video again.)
+      if (!r || tl.T !== T || (!tl.dragging && hasPic(el))) return;
+      sp.hidden = false; srcMark(el, 'tl');
+      if (!tl.dragging) hideSpritesWhenReady();
     });
   }
 }
@@ -7591,6 +7667,11 @@ function previewAll() {
 // playback), which stays.
 const LOADED_SHOWN_MS = 2000;
 function srcMark(el, what) {
+  // Just let go of the slider and no video picture yet: loading (red), even while the time-lapse picture stays up.
+  if ((what === 'tl' || what === 'rec') && seekFresh(el) && !hasPic(el)) what = 'load';
+  // Once loaded it stays loaded (then fades): a late time-lapse picture doesn't turn it blue again.
+  // (Blue again only while scrubbing, or when fast playback outruns the video.)
+  if (what === 'tl' && !tl.dragging && !el.classList.contains('stalled') && el._loadedAt && hasPic(el)) return;
   if (what === 'rec') what = recKind(el);
   const video = what === 'hd' || what === 'sub';
   if (!video) el._loadedAt = 0;
@@ -7598,9 +7679,28 @@ function srcMark(el, what) {
   for (const k of ['tl', 'load', 'hd', 'sub']) el.classList.toggle('src-' + k, what === k);
   el.classList.toggle('src-quiet', video && Date.now() - el._loadedAt > LOADED_SHOWN_MS);
 }
-// The slider was moved: every camera loads again (red), then shows "loaded".
+// The slider was let go: every camera loads again (red at once), then shows "loaded".
+// (Painted once the videos have been sent to the new moment, not before: until then
+// they still show the old one.)
 function srcSeeked() {
-  for (const el of document.querySelectorAll('#tl-videos .surface')) { el._seekAt = Date.now(); el._loadedAt = 0; }
+  for (const el of document.querySelectorAll('#tl-videos .surface')) {
+    el._seekAt = Date.now(); el._loadedAt = 0;
+    // Red at once on a camera with footage there (the rest is sorted out by paintLoaded).
+    const c = tl.data.find(x => x.camera === el.dataset.cam);
+    if (c && tl.T != null && !tl.live && segAt(c, tl.T)) srcMark(el, 'load');
+  }
+  // (A time-lapse picture still queued from the last move would show again over the video as it loads.)
+  if (previewQueued) { cancelAnimationFrame(previewQueued); previewQueued = 0; }
+  setTimeout(paintLoaded, 0);
+}
+// A camera's video has a picture on screen.
+function hasPic(el) {
+  const v = activeVideo(el);
+  return !!(v && v.readyState >= 2 && v.style.visibility !== 'hidden');
+}
+// The slider was let go and this camera has shown no video picture since.
+function seekFresh(el) {
+  return !!el._seekAt && !tl.dragging && (el._picAt || 0) < el._seekAt;
 }
 // The stream of the video a camera shows right now.
 function recKind(el) {
@@ -8247,11 +8347,9 @@ function renderCameras(body) {
     const sched = cfg.schedule_enabled ? `<span class="chip">🕒 ${cfg.schedule.days.map(d => DAYS[d]).join(', ')} ${esc(cfg.schedule.start)}–${esc(cfg.schedule.end)}</span>` : '';
     const feats = [cfg.detect.ai ? '<span class="chip ai">AI</span>' : cfg.detect.motion ? '<span class="chip">Motion</span>' : '', cfg.ptz && cfg.ptz.enabled ? '<span class="chip">PTZ</span>' : '', cfg.talk ? '<span class="chip">🎙 Talk</span>' : '', cfg.sound && cfg.sound.enabled ? '<span class="chip">🔊 Sound</span>' : '', (cfg.privacy || []).length ? '<span class="chip">🙈 Privacy</span>' : ''].join('');
     el.innerHTML = `<div class="surface camprev"><img alt=""><div class="msg">${cfg.enabled ? 'Connecting…' : 'Camera off'}</div><div class="st">${c ? pillHtml(c) : ''}</div></div>
-      <div class="cam-body"><div class="cam-name"><b>${esc(cfg.name)}</b></div>
-        <div class="cam-sub">${esc(MODE_TEXT[cfg.record_mode] || '')}</div>
+      <div class="cam-body"><div class="cam-name"><b>${esc(cfg.name)}</b><span class="cam-sub" title="${esc(MODE_TEXT[cfg.record_mode] || '')}">${esc(MODE_TEXT[cfg.record_mode] || '')}</span></div>
         ${c && c.record_check ? `<div class="warnc small">⚠ ${esc(c.record_check)}</div>` : ''}
         <div class="cam-chips">${feats}${sched}</div>
-        <div class="cam-url sub" title="${esc(c ? c.url : '')}">${esc(c ? c.url : '')}</div>
         <div class="cam-err">${c ? camErr(c) : ''}</div>
         <div class="cam-acts"><button class="small primary" data-a="edit">✎ Edit</button><button class="small" data-a="live">▶ Live</button><span style="flex:1"></span><button class="small" data-a="clone">Clone</button><button class="small danger" data-a="del">Delete</button></div></div>`;
     const img = el.querySelector('img');
@@ -9275,10 +9373,10 @@ function collectCamera() {
       speed: num('p-speed') / 100, invert_pan: chk('p-inv-pan'), invert_tilt: chk('p-inv-tilt'),
       patrol: $('p-patrol').dataset.loaded ? [...document.querySelectorAll('#p-patrol input:checked')].map(i => i.value) : ((cameraCfgs.find(x => x.id === editingId) || {ptz: {}}).ptz.patrol || []), patrol_seconds: Math.max(0, Math.round(num('p-patrol-s')) || 0), roam: chk('p-roam'),
       follow: chk('p-follow'), follow_objects: [...document.querySelectorAll('#p-follow-objs input:checked')].map(i => i.value)},
-    detect: {defaults_version: 1, motion: chk('d-motion'), min_contrast: num('d-contrast'), min_object_px: Math.round(num('d-objpx')),
+    detect: {motion: chk('d-motion'), min_contrast: num('d-contrast'), min_object_px: Math.round(num('d-objpx')),
       make_time_ms: Math.round(num('d-make') * 1000), min_travel_px: Math.round(num('d-travel')), mask: maskValue(), ai: chk('d-ai'), objects, min_confidence: num('d-conf') / 100,
       trigger: val('d-trig'), pre_seconds: Math.round(num('d-pre')), post_seconds: Math.round(num('d-post')), join_seconds: Math.max(0, Math.round(num('d-join')) || 0), fps: Math.round(num('d-fps')), ai_interval: num('d-int'), ignore_parked: chk('d-parked'), ignore_animals: chk('d-animals'), ignore_pets: chk('d-pets'), hd_check: val('d-hdcheck'), hd_frames: Math.max(1, Math.min(8, Math.round(num('d-hdframes')) || 4)), ai_ignores_mask: chk('d-mask-ai'), parked_seconds: Math.max(10, Math.round(num('d-parked-s')) || 60),
-      parked_objects: [...document.querySelectorAll('#d-parked-objs input:checked, #d-parked-more input:checked')].map(i => i.value), packages: camPkgKeep.packages, package_mask: camPkgKeep.package_mask, package_area: []},
+      parked_objects: [...document.querySelectorAll('#d-parked-objs input:checked, #d-parked-more input:checked')].map(i => i.value), packages: camPkgKeep.packages, package_mask: camPkgKeep.package_mask},
   };
 }
 // ---------- restart the camera over ONVIF ----------
@@ -9352,7 +9450,7 @@ async function loadDeviceTab() {
       <label for="dv-ntp">Time server</label><div><input type="text" id="dv-ntp" value="${esc((t.ntp || []).join(', '))}" placeholder="pool.ntp.org"></div>
       <label for="dv-mode">Keep time from</label><div><select id="dv-mode"><option value="NTP" ${t.mode !== 'Manual' ? 'selected' : ''}>The time server (recommended)</option><option value="Manual" ${t.mode === 'Manual' ? 'selected' : ''}>Its own clock</option></select></div>
       <label for="dv-tz">Time zone</label><div><input type="text" id="dv-tz" value="${esc(t.tz)}" placeholder="e.g. NZST-12NZDT,M9.5.0,M4.1.0/3">
-        <div class="hint">In the camera's format (POSIX). Common: <a href="javascript:void 0" data-tz="NZST-12NZDT,M9.5.0,M4.1.0/3">New Zealand</a> · <a href="javascript:void 0" data-tz="AEST-10AEDT,M10.1.0,M4.1.0/3">Sydney</a> · <a href="javascript:void 0" data-tz="GMT0BST,M3.5.0/1,M10.5.0">UK</a> · <a href="javascript:void 0" data-tz="EST5EDT,M3.2.0,M11.1.0">US Eastern</a> · <a href="javascript:void 0" data-tz="PST8PDT,M3.2.0,M11.1.0">US Pacific</a> · <a href="javascript:void 0" data-tz="CET-1CEST,M3.5.0,M10.5.0/3">Central Europe</a></div></div>
+        <div class="hint">In the camera's format (POSIX). Common: <a href="#" data-tz="NZST-12NZDT,M9.5.0,M4.1.0/3">New Zealand</a> · <a href="#" data-tz="AEST-10AEDT,M10.1.0,M4.1.0/3">Sydney</a> · <a href="#" data-tz="GMT0BST,M3.5.0/1,M10.5.0">UK</a> · <a href="#" data-tz="EST5EDT,M3.2.0,M11.1.0">US Eastern</a> · <a href="#" data-tz="PST8PDT,M3.2.0,M11.1.0">US Pacific</a> · <a href="#" data-tz="CET-1CEST,M3.5.0,M10.5.0/3">Central Europe</a></div></div>
       <span></span><div class="row"><button type="button" id="dv-time-sync">Set camera clock to this computer's time now</button></div></div>`;
   }
   h += '</div>';
@@ -9387,7 +9485,7 @@ async function loadDeviceTab() {
   const url = (p) => `api/cameras/${enc(editingId)}/device/${p}`;
   $('dv-reload').onclick = loadDeviceTab;
   $('dv-reboot').onclick = () => { if (confirm('Restart the camera now? It will be offline for about a minute.')) busy($('dv-reboot'), async () => { await api(url('reboot'), {method: 'POST'}); toast('The camera is restarting.'); }); };
-  box.querySelectorAll('[data-tz]').forEach(a => a.onclick = () => $('dv-tz').value = a.dataset.tz);
+  box.querySelectorAll('[data-tz]').forEach(a => a.onclick = (e) => { e.preventDefault(); $('dv-tz').value = a.dataset.tz; });
   box.querySelectorAll('input[type=range]').forEach(el => el.oninput = () => { const v = $(el.id + '-v'); if (v) v.textContent = el.value; });
   const syncDhcp = () => { const d = document.querySelector('input[name=dv-dhcp]:checked'); if (!d) return; ['dv-ip', 'dv-prefix', 'dv-gw', 'dv-dns'].forEach(x => $(x).disabled = d.value === '1'); };
   box.querySelectorAll('input[name=dv-dhcp]').forEach(x => x.onchange = syncDhcp); syncDhcp();
@@ -9685,13 +9783,54 @@ async function renderStorage(body) {
       <div class="sc-deep"><div class="sc-h">Deep storage</div><div class="sc-v" data-k="deep">–</div><div class="sub" data-k="deepn"></div><button type="button" class="small sc-browse" hidden>Browse…</button></div>
       <div class="sc-wait"><div class="sc-h">Waiting to move</div><div class="sc-v" data-k="wait">–</div></div></div>`).join('')}</div>
     <div class="hint">Changing a folder can move the camera's existing recordings too. Moving to another drive copies the files, which can take a while; the camera pauses recording during the move.</div></div>`;
-  // The path of footage, as a picture: record → local → deep storage → gone.
+  // The path of footage, as a picture: record → local disk → deep storage → deleted, drawn from the
+  // settings on this page as they're typed (and from each camera's own rule), with what's on disk now.
+  const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+  const flowNode = (cls, icon, title, value, lines) => `<div class="fl ${cls}"><div class="fl-h"><span class="fl-i">${icon}</span>${title}</div><div class="fl-v">${value}</div>${lines.filter(Boolean).map(l => `<div class="fl-d">${l}</div>`).join('')}</div>`;
+  const flowArrow = (label) => `<div class="fl-a"><span>${label}</span></div>`;
   const flow = () => {
     const deep = chk('a-on');
-    const keep = deep ? `${num('s-keepn') || 24} ${val('s-keepu') === '24' ? 'day' : 'hour'}${(num('s-keepn') || 24) === 1 ? '' : 's'}` : (num('s-ret') ? `${num('s-ret')} day${num('s-ret') === 1 ? '' : 's'}` : 'for ever');
-    const dk = num('a-ret') ? `${num('a-ret')} day${num('a-ret') === 1 ? '' : 's'}` : (num('a-max') ? `until ${num('a-max')} GB` : 'for ever');
-    $('stor-flow').innerHTML = `<div class="fl"><b>🎥 Record</b><span>every camera</span></div><i>→</i><div class="fl"><b>💾 Local disk</b><span>${keep}</span></div>`
-      + (deep ? `<i>→ moves →</i><div class="fl deep"><b>🗄 Deep storage</b><span>${dk}</span></div>` : '') + `<i>→</i><div class="fl gone"><b>🗑 Deleted</b><span>${deep ? 'after deep storage' : 'after ' + keep}</span></div>`;
+    const on = cameraCfgs.filter(c => c.enabled && c.record_mode !== 'off');
+    const modes = {};
+    on.forEach(c => { const t = MODE_TEXT[c.record_mode] || c.record_mode; modes[t] = (modes[t] || 0) + 1; });
+    const modeLines = Object.entries(modes).sort((a, b) => b[1] - a[1]).map(([t, n]) => `${n} × ${esc(t)}`);
+    const idle = cameraCfgs.length - on.length;
+    const segSel = $('s-seg'), seg = segSel && segSel.selectedOptions[0] ? segSel.selectedOptions[0].textContent : '';
+    // Local disk: how long, the limits, and what it holds now.
+    const keepN = num('s-keepn') || 24, keepUnit = val('s-keepu') === '24' ? 'day' : 'hour';
+    const ret = num('s-ret'), maxGb = num('s-max'), freeGb = num('s-free');
+    const keep = deep ? plural(keepN, keepUnit) : ret ? plural(ret, 'day') : 'Until full';
+    const cams = usage ? usage.cameras : [];
+    const usedB = cams.reduce((a, u) => a + (u.used_bytes || 0), 0), dayB = cams.reduce((a, u) => a + (u.bytes_per_day || 0), 0);
+    const local = [
+      usage ? `${fmtBytes(usedB)} used now${dayB ? ` · ${fmtBytes(dayB)} a day` : ''}` : '',
+      maxGb ? `At most ${maxGb} GB${dayB && !deep ? ` (about ${plural(Math.max(1, Math.floor(maxGb * 1e9 / dayB)), 'day')})` : ''}` : '',
+      freeGb ? `${freeGb} GB always kept free` : '',
+    ];
+    // Deep storage, and the cameras that don't follow the general rule.
+    const stay = cameraCfgs.filter(c => c.archive_mode === 'off').length, own = cameraCfgs.filter(c => c.archive_mode === 'custom').length;
+    const aRet = num('a-ret'), aMax = num('a-max'), aDir = val('a-dir').trim();
+    const dirShort = aDir ? esc(aDir.length > 28 ? '…' + aDir.slice(-27) : aDir) : '<span class="err">No folder chosen</span>';
+    // Gone: whichever limit comes first.
+    const goneWhen = deep
+      ? [aRet ? `After ${plural(aRet, 'day')} in deep storage` : '', aMax ? `Oldest first above ${aMax} GB` : '', !aRet && !aMax ? 'Only when deep storage is full' : '']
+      : [ret ? `After ${plural(ret, 'day')}` : '', maxGb ? `Oldest first above ${maxGb} GB` : '', freeGb ? `Or when the disk has under ${freeGb} GB free` : '', !ret && !maxGb && !freeGb ? 'Only when the disk is full' : ''];
+    const aRetAlerts = num('s-aret');
+    const cloud = settings.cloud || {};
+    const extras = [
+      aRetAlerts ? `<span class="fl-x">🔔 Alerts and their clips kept ${plural(aRetAlerts, 'day')}</span>` : '',
+      cloud.enabled && cloud.remote ? `<span class="fl-x">☁ Backup copies ${({ai: 'AI alerts', events: 'every alert', all: 'every recording'})[cloud.upload] || 'alerts'} to ${esc(cloud.remote.length > 30 ? '…' + cloud.remote.slice(-29) : cloud.remote)}</span>` : '',
+      deep && stay ? `<span class="fl-x">📌 ${plural(stay, 'camera')} stay${stay === 1 ? 's' : ''} on the local disk</span>` : '',
+      deep && own ? `<span class="fl-x">⏱ ${plural(own, 'camera')} with ${own === 1 ? 'its' : 'their'} own times</span>` : '',
+    ].filter(Boolean);
+    $('stor-flow').innerHTML = `<div class="fl-row">`
+      + flowNode('rec', '🎥', 'Record', on.length ? plural(on.length, 'camera') : 'No cameras', [...modeLines.slice(0, 3), idle ? `${idle} not recording` : '', seg ? `Files of ${esc(seg.toLowerCase())}` : ''])
+      + flowArrow('writes to')
+      + flowNode('local', '💾', 'Local disk', esc(keep), local)
+      + (deep ? flowArrow(`moves after ${plural(keepN, keepUnit)}`) + flowNode('deep', '🗄', 'Deep storage', aRet ? plural(aRet, 'day') : aMax ? `Up to ${aMax} GB` : 'No time limit', [dirShort, 'Each file checked after moving']) : '')
+      + flowArrow('then')
+      + flowNode('gone', '🗑', 'Deleted', '', goneWhen)
+      + `</div>` + (extras.length ? `<div class="fl-extra">${extras.join('')}</div>` : '');
     $('tier2').classList.toggle('off', !deep);
     $('s-keep-deep').hidden = !deep; $('s-keep-del').hidden = deep;
     $('s-keep-l').firstChild.textContent = deep ? 'Keep on the local disk for' : 'Keep recordings for';
@@ -9714,7 +9853,7 @@ async function renderStorage(body) {
       const c = cameraCfgs.find(x => x.id === id);
       try {
         await api(`api/cameras/${enc(id)}`, {method: 'PUT', json: {...c, archive_mode: mode.value, archive_after_hours: Math.max(1, Math.round(+row.querySelector('.sc-h-n').value) || 24), archive_retention_days: Math.max(0, Math.round(+row.querySelector('.sc-d-n').value) || 0)}});
-        await loadSettings(); toast('Saved'); paintArchive();
+        await loadSettings(); toast('Saved'); paintArchive(); flow();
       } catch (e) { toast(e.message, true); }
     };
     mode.onchange = save; row.querySelectorAll('.sc-custom input').forEach(i => i.onchange = save);
@@ -9757,7 +9896,7 @@ async function renderStorage(body) {
     const remake = tlRemake; tlAsked = false; tlRemake = false;
     const moving = false;
     if (moving) toast('Saving and moving recordings… this can take a while for large folders.');
-    await saveSettings({move_recordings: moving, storage: {files_version: 1, dir: val('s-dir').trim(), segment_seconds: num('s-seg'), retention_days: Math.round(num('s-ret')), alert_retention_days: Math.max(0, Math.round(num('s-aret')) || 0), max_storage_gb: num('s-max'), min_free_gb: num('s-free'), timelapse: chk('s-tlon'), timelapse_seconds: Math.min(120, Math.max(1, Math.round(num('s-tlsec')) || 10)), timelapse_width: +val('s-tlw') || 256,
+    await saveSettings({move_recordings: moving, storage: {dir: val('s-dir').trim(), segment_seconds: num('s-seg'), retention_days: Math.round(num('s-ret')), alert_retention_days: Math.max(0, Math.round(num('s-aret')) || 0), max_storage_gb: num('s-max'), min_free_gb: num('s-free'), timelapse: chk('s-tlon'), timelapse_seconds: Math.min(120, Math.max(1, Math.round(num('s-tlsec')) || 10)), timelapse_width: +val('s-tlw') || 256,
       archive: {enabled: chk('a-on'), dir: val('a-dir').trim(), user: val('a-user').trim(), password: val('a-pass'), after_hours: Math.max(1, Math.round((num('s-keepn') || 24) * (+val('s-keepu') || 1))), retention_days: Math.max(0, Math.round(num('a-ret')) || 0), max_gb: Math.max(0, num('a-max') || 0)}}});
     if (remake) await remakeTimelapse();
     renderStorage(body);
@@ -9965,7 +10104,7 @@ function renderDisplay(body) {
     e.preventDefault();
     saveSettings({
       live: {fps: num('l-fps'), width: num('l-width'), quality: num('l-q'), hd_fps: num('l-hd'), preload_hd_streams: chk('l-pre')},
-      display: {fullscreen_corners: d.fullscreen_corners, clock_format: fmt() || 'DD/MM/YYYY HH:mm:ss',
+      display: {clock_format: fmt() || 'DD/MM/YYYY HH:mm:ss',
         osd: {...readOsdItems('go'), custom: false, clock_format: ''}},
     }, 'Saved').then(() => renderDash());
   };
@@ -11132,7 +11271,7 @@ function renderHeat() {
     if (c.has_ignore && pct > 0) chips.push(`<span class="heat-stat ign" title="${heat.incl ? 'This part of the heat is inside the areas painted as ignore in this camera’s Motion settings (counted, because “Include ignored areas” is ticked).' : 'This part of the heat was inside the areas painted as ignore in this camera’s Motion settings, and is left out. It is still logged: tick “Include areas ignored in the Motion settings” to see it.'}">${pct}% in ignored areas ${heat.incl ? '(included)' : '(left out)'}</span>`);
     return chips.join('');
   };
-  const stage = (c) => `<div class="heat-stage ${heat.cam ? '' : 'openable'}" ${heat.cam ? '' : `data-open="${esc(c.camera)}" title="Click to open ${esc(c.name)}"`}><img alt="" src="live/${enc(c.camera)}/frame.jpg?t=${Date.now()}" onerror="this.style.visibility='hidden'"><canvas class="heat-cv" data-i="${esc(c.camera)}"></canvas>${heat.mask && c.has_ignore ? `<canvas class="heat-mask" width="${MASK_W}" height="${MASK_H}" data-m="${esc(c.camera)}"></canvas>` : ''}${c.heat.detections ? '' : `<div class="heat-empty">${c.heat.ignored_share > 0 && !heat.incl ? 'Everything logged here was inside an ignored area.<br>Tick “Include areas ignored in the Motion settings” to see it.' : 'Nothing logged for this yet.'}</div>`}</div>`;
+  const stage = (c) => `<div class="heat-stage ${heat.cam ? '' : 'openable'}" ${heat.cam ? '' : `data-open="${esc(c.camera)}" title="Click to open ${esc(c.name)}"`}><img alt="" src="live/${enc(c.camera)}/frame.jpg?t=${Date.now()}" data-err="hide"><canvas class="heat-cv" data-i="${esc(c.camera)}"></canvas>${heat.mask && c.has_ignore ? `<canvas class="heat-mask" width="${MASK_W}" height="${MASK_H}" data-m="${esc(c.camera)}"></canvas>` : ''}${c.heat.detections ? '' : `<div class="heat-empty">${c.heat.ignored_share > 0 && !heat.incl ? 'Everything logged here was inside an ignored area.<br>Tick “Include areas ignored in the Motion settings” to see it.' : 'Nothing logged for this yet.'}</div>`}</div>`;
   const actions = (c) => `${isAdmin() ? `<button type="button" class="small" data-ign="${esc(c.camera)}" title="Open this camera’s Motion settings to paint areas to ignore">Ignore areas…</button><button type="button" class="small" data-edit="${esc(c.camera)}" title="Open this camera’s settings">Edit camera</button>` : ''}`;
   const card = (c) => `<article class="heat-card ${c.heat.detections ? '' : 'quiet'}" data-cam="${esc(c.camera)}">
       <div class="heat-head"><b>${esc(c.name)}</b><span class="spacer"></span>${actions(c)}</div>

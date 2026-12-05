@@ -132,11 +132,16 @@ deep storage <archive dir>/<camera folder>/*.mp4     archive::retention (days, G
   "not reachable" while the folder isn't there.
 * GPU readings (`sysmon.rs`): the reader (nvidia-smi, Linux sysfs, Windows
   counters) is found at start and again every minute while it gives no
-  reading (`redetect_gpu`).
+  reading (`redetect_gpu`); a kept-running reader that nobody has read for
+  2 minutes stops (`STREAM_UNUSED`).
 * Recordings outlines (`srcMark` in `static/app.js`, kept up to date by
   `paintLoaded`): red *loading*, green *loaded* for 2 s then `src-quiet` (no
   outline), blue *time-lapse*. `srcSeeked` (slider let go) makes every camera
-  show loading → loaded again.
+  show loading → loaded again (`seekFresh`: no video picture since then, even
+  with the time-lapse picture still up); once loaded, a late time-lapse
+  picture neither covers the video nor turns the outline blue.
+* Storage diagram (`flow` in `renderStorage`): drawn from the form's fields as
+  they change, the cameras' own rules (`archive_mode`) and `/api/usage`.
 * Backup (`cloud.rs`) *copies* alerts or recordings to a folder/FTP/rclone and
   keeps the originals; deep storage *moves*.
 * Evidence Locker (`cases.rs`): copies of footage in `nvr-data/cases/`;
@@ -158,7 +163,9 @@ deep storage <archive dir>/<camera folder>/*.mp4     archive::retention (days, G
 
 ## Web layer (`src/web.rs`, 6,500 lines)
 
-axum router → `auth` middleware (origin check, security headers) →
+axum router → `auth` middleware (origin check, security headers: `harden`,
+including the Content-Security-Policy `CSP`, whose script hash for the inline
+theme script in `index.html` is worked out from the page at start) →
 `check_access` (open paths, private-link keys, bearer token or session cookie,
 `allowed()` role check, `camera_in_path()` camera check) → handler. Handlers
 that take a camera **also** check `visible(&user)` (35 do). Admin-only
@@ -182,6 +189,14 @@ work that can wait pauses for CPU (`load.rs`) and can be paused by the user
 Settings), `app.css` 1,700 lines, `index.html`. 38 timers; one WebSocket for
 live JPEG, one per watched video stream. Theme tokens in `:root` and the
 light override (including the `--tl-*` timeline tokens).
+
+Live sound (`warmSound` / `startSound` / `playSound`): opening a camera
+(or hovering its sound button) starts its MP3 stream muted, fed to the
+`<audio>` element through Media Source in small pieces (old sound trimmed);
+the sound button only unmutes and jumps to the newest sound, so it starts in
+about 0.1 s (about 1 s if not prepared). A 60 s timer stops prepared sound
+nobody turned on; data saver and cameras with no sound (`has_sound` in the
+status) prepare nothing.
 
 Only one design exists (the original); the 1.3.x "looks" (`skins.css`) were removed. Day / night is the only choice (`data-theme`, `um-theme`).
 

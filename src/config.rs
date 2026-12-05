@@ -233,23 +233,6 @@ impl DewarpConfig {
 
 static SAFE_MODE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
-/// Write a mask in the "160x90:" run-length form `decode_mask` reads.
-pub fn encode_mask(cells: &[bool]) -> String {
-    let mut runs = Vec::new();
-    let (mut on, mut n) = (false, 0usize);
-    for &c in cells {
-        if c == on {
-            n += 1;
-        } else {
-            runs.push(n.to_string());
-            on = c;
-            n = 1;
-        }
-    }
-    runs.push(n.to_string());
-    format!("{MASK_W}x{MASK_H}:{}", runs.join(","))
-}
-
 /// Places on the picture: top/middle/bottom × left/centre/right.
 pub const CORNERS: &[&str] = &["tl", "tc", "tr", "ml", "mc", "mr", "bl", "bc", "br"];
 
@@ -277,11 +260,6 @@ pub struct TtsConfig {
     pub volume: u32,
     /// Ready phrases shown under the text box.
     pub phrases: Vec<String>,
-    /// Which ready phrases have been added to this list already (see
-    /// `Config::migrate`: files from before have none, so they get the newer
-    /// ones once, and one that is deleted afterwards stays deleted).
-    #[serde(default)]
-    pub phrases_version: u32,
     /// A short chime before speaking, to get attention.
     pub chime: bool,
     /// Siren: how long it sounds (seconds).
@@ -291,15 +269,6 @@ pub struct TtsConfig {
     /// Siren: speak the warnings (off: only the alarm).
     pub siren_voice: bool,
 }
-
-/// Ready phrases added to everyone's list once (version 1: the four about private property, the police and recording).
-const PHRASES_VERSION: u32 = 1;
-/// 1 = recording files shorter than a minute (thousands of files a day: slow lists, timelines and moves) become 5 minutes, once.
-const STORAGE_FILES_VERSION: u32 = 1;
-/// Detection defaults: 1 = more AI looks (0.5 s, 8 full-quality pictures) and
-/// alerts joined for 120 s.
-const DETECT_DEFAULTS_VERSION: u32 = 1;
-const PHRASES_V1: [&str; 4] = ["This is private property.", "The police have been notified.", "This is private property, leave immediately.", "You're on video being recorded."];
 
 impl Default for TtsConfig {
     fn default() -> Self {
@@ -317,7 +286,6 @@ impl Default for TtsConfig {
                 "This is private property, leave immediately.".into(),
                 "You're on video being recorded.".into(),
             ],
-            phrases_version: PHRASES_VERSION,
             chime: false,
             siren_seconds: 60,
             siren_messages: vec!["Warning! You are being recorded. The homeowner has been notified.".into(), "Leave the property now. The police have been notified.".into()],
@@ -415,10 +383,6 @@ pub struct StorageConfig {
     pub dir: PathBuf,
     /// Default length of each recording file in seconds.
     pub segment_seconds: u64,
-    /// Which newer file-length default these settings have been moved to (see `Config::migrate`: files shorter than
-    /// a minute are moved to 5 minutes once; the length can be set to anything afterwards).
-    #[serde(default)]
-    pub files_version: u32,
     /// Delete recordings older than this (0 = keep forever).
     pub retention_days: u64,
     /// Keep alerts (their clips, pictures and the recordings they play
@@ -480,7 +444,6 @@ impl Default for StorageConfig {
         Self {
             dir: PathBuf::from("recordings"),
             segment_seconds: 300,
-            files_version: STORAGE_FILES_VERSION,
             retention_days: 14,
             alert_retention_days: 0,
             max_storage_gb: 0.0,
@@ -520,8 +483,6 @@ impl Default for LiveConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct DisplayConfig {
-    /// Corners with a fullscreen button: any of tl, tr, bl, br.
-    pub fullscreen_corners: Vec<String>,
     /// Tokens: YYYY YY MMMM MMM MM M DD D dddd ddd HH H hh h mm ss A a
     pub clock_format: String,
     /// The on-screen display of every camera without its own.
@@ -530,7 +491,7 @@ pub struct DisplayConfig {
 
 impl Default for DisplayConfig {
     fn default() -> Self {
-        Self { fullscreen_corners: vec!["tr".into(), "br".into()], clock_format: "DD/MM/YYYY HH:mm:ss".into(), osd: OsdConfig::default() }
+        Self { clock_format: "DD/MM/YYYY HH:mm:ss".into(), osd: OsdConfig::default() }
     }
 }
 
@@ -884,8 +845,6 @@ impl Default for CloudConfig {
 pub struct DashboardConfig {
     /// Layout of "All cameras".
     pub tiles: Vec<Tile>,
-    /// Layout of "All cameras" in full-screen (video wall) mode.
-    pub fullscreen_tiles: Vec<Tile>,
     pub groups: Vec<CameraGroup>,
 }
 
@@ -897,7 +856,6 @@ pub struct CameraGroup {
     pub name: String,
     pub cameras: Vec<String>,
     pub tiles: Vec<Tile>,
-    pub fullscreen_tiles: Vec<Tile>,
 }
 
 impl DashboardConfig {
@@ -911,7 +869,7 @@ impl DashboardConfig {
                 bail!("camera group \"{}\" has an invalid id", g.name);
             }
         }
-        let tiles = self.tiles.iter().chain(&self.fullscreen_tiles).chain(self.groups.iter().flat_map(|g| g.tiles.iter().chain(&g.fullscreen_tiles)));
+        let tiles = self.tiles.iter().chain(self.groups.iter().flat_map(|g| g.tiles.iter()));
         for t in tiles {
             if t.w == 0 || t.h == 0 || t.x + t.w > 12 || t.h > 48 || t.y > 200 {
                 bail!("invalid layout tile for camera {}", t.camera);
@@ -923,11 +881,9 @@ impl DashboardConfig {
     /// Forget a deleted camera everywhere.
     pub fn remove_camera(&mut self, id: &str) {
         self.tiles.retain(|t| t.camera != id);
-        self.fullscreen_tiles.retain(|t| t.camera != id);
         for g in &mut self.groups {
             g.cameras.retain(|c| c != id);
             g.tiles.retain(|t| t.camera != id);
-            g.fullscreen_tiles.retain(|t| t.camera != id);
         }
     }
 }
@@ -944,8 +900,11 @@ pub struct Tile {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum RecordMode {
-    /// Full-quality stream 24/7.
+    /// Full-quality stream 24/7. (`scheduled`, a mode retired in 1.2, still
+    /// reads as this: a settings file must never stop recording by failing
+    /// to load.)
     #[default]
+    #[serde(alias = "scheduled")]
     Continuous,
     /// Sub-stream 24/7 (saves space).
     ContinuousSub,
@@ -959,16 +918,13 @@ pub enum RecordMode {
     Events,
     /// No recording (live view and detection only).
     Off,
-    /// 0.2 format; converted to Continuous + schedule on load.
-    #[serde(skip_serializing)]
-    Scheduled,
 }
 
 impl RecordMode {
     /// Stream recorded around the clock, if any: (use sub-stream?).
     pub fn continuous_stream(self) -> Option<bool> {
         match self {
-            RecordMode::Continuous | RecordMode::ContinuousPlusEvents | RecordMode::Scheduled => Some(false),
+            RecordMode::Continuous | RecordMode::ContinuousPlusEvents => Some(false),
             RecordMode::ContinuousSub | RecordMode::SubPlusEvents => Some(true),
             RecordMode::Events | RecordMode::Off => None,
         }
@@ -1062,11 +1018,6 @@ pub struct DetectConfig {
     /// alert (one longer video instead of many short ones). The timer
     /// starts again with each new trigger. 0 = the "record after" time.
     pub join_seconds: u64,
-    /// Which newer defaults this camera's detection settings have been
-    /// moved to (see `Config::migrate`: a value still at the old default is
-    /// raised once; one the user changed is kept).
-    #[serde(default)]
-    pub defaults_version: u32,
     /// Frames per second analysed.
     pub fps: u32,
     /// Minimum seconds between AI checks for this camera.
@@ -1097,14 +1048,11 @@ pub struct DetectConfig {
     pub parked_seconds: u32,
     /// Kinds of objects that stop alerting while they stand still.
     pub parked_objects: Vec<String>,
-    /// Package delivery: watch `package_area` for parcels left or taken.
+    /// Package delivery: watch `package_mask` for parcels left or taken.
     pub packages: bool,
     /// Where parcels are left, painted on the picture: the same grid as
-    /// `mask` ('1' = part of the spot). Empty: `package_area` (older box).
+    /// `mask` ('1' = part of the spot).
     pub package_mask: String,
-    /// Where parcels are left (polygon, 0..1 of the picture), from older
-    /// versions (a box); replaced by `package_mask` once painted.
-    pub package_area: Vec<[f32; 2]>,
 }
 
 impl DetectConfig {
@@ -1131,7 +1079,6 @@ impl Default for DetectConfig {
             pre_seconds: 3,
             post_seconds: 15,
             join_seconds: 120,
-            defaults_version: DETECT_DEFAULTS_VERSION,
             fps: 5,
             ai_interval: 0.5,
             ignore_parked: true,
@@ -1144,7 +1091,6 @@ impl Default for DetectConfig {
             parked_objects: crate::stationary::PARKING.iter().map(|s| s.to_string()).collect(),
             packages: false,
             package_mask: String::new(),
-            package_area: Vec::new(),
         }
     }
 }
@@ -1292,26 +1238,14 @@ pub struct ZoneConfig {
     pub loiter_seconds: u32,
     /// Line: "any", "ab" or "ba".
     pub direction: String,
-    /// Area: report when something was left or taken (parcel, theft).
     /// Real length of the area's long side in metres (0 = off): GAZE then
     /// notes how fast things go through it.
     pub distance_m: f32,
-    pub watch_items: bool,
 }
 
 impl Default for ZoneConfig {
     fn default() -> Self {
-        Self {
-            name: String::new(),
-            kind: "area".into(),
-            points: vec![],
-            objects: vec![],
-            required: false,
-            loiter_seconds: 0,
-            direction: "any".into(),
-            distance_m: 0.0,
-            watch_items: false,
-        }
+        Self { name: String::new(), kind: "area".into(), points: vec![], objects: vec![], required: false, loiter_seconds: 0, direction: "any".into(), distance_m: 0.0 }
     }
 }
 
@@ -1471,9 +1405,6 @@ impl CameraConfig {
         }
         if !["tcp", "udp"].contains(&self.rtsp_transport.as_str()) {
             bail!("RTSP transport must be tcp or udp");
-        }
-        if self.record_mode == RecordMode::Scheduled {
-            bail!("unsupported recording mode");
         }
         if self.record_fps > 60 {
             bail!("recording frame rate must be 0 (camera default) to 60");
@@ -1730,16 +1661,6 @@ impl Config {
 
     fn migrate(&mut self) -> bool {
         let mut changed = false;
-        // 1.7.8: more ready phrases for the Say box (added once; deleting one afterwards sticks).
-        if self.tts.phrases_version < 1 {
-            for p in PHRASES_V1 {
-                if !self.tts.phrases.iter().any(|x| x == p) {
-                    self.tts.phrases.push(p.into());
-                }
-            }
-            self.tts.phrases_version = PHRASES_VERSION;
-            changed = true;
-        }
         // 0.5.9: object detection is off or built in (the AI servers and
         // cloud services are gone).
         if !AI_PROVIDERS.contains(&self.ai.provider.as_str()) {
@@ -1771,72 +1692,10 @@ impl Config {
                 }
             }
         }
-        // Very short recording files (10 seconds made 8,640 files a day for each camera) become 5 minutes, once; a camera
-        // with its own very short length uses the default. Any length can be chosen again afterwards.
-        if self.storage.files_version < 1 {
-            if self.storage.segment_seconds < 60 {
-                self.storage.segment_seconds = 300;
-            }
-            for c in &mut self.cameras {
-                if c.segment_seconds != 0 && c.segment_seconds < 60 {
-                    c.segment_seconds = 0;
-                }
-            }
-            self.storage.files_version = STORAGE_FILES_VERSION;
-            changed = true;
-        }
         for c in &mut self.cameras {
-            // Newer detection defaults: only values still at the old default move.
-            if c.detect.defaults_version < 1 {
-                let d = &mut c.detect;
-                if d.join_seconds == 30 {
-                    d.join_seconds = 120;
-                }
-                if d.ai_interval == 1.0 {
-                    d.ai_interval = 0.5;
-                }
-                if d.hd_frames == 4 {
-                    d.hd_frames = 8;
-                }
-                d.defaults_version = DETECT_DEFAULTS_VERSION;
-                changed = true;
-            }
             // Object recognition only runs on motion now.
             if c.detect.ai && !c.detect.motion {
                 c.detect.motion = true;
-                changed = true;
-            }
-            // 0.6.50: one place to watch for parcels — the painted package
-            // spot. Zones marked for packages and the older drawn box are
-            // painted into it.
-            let areas: Vec<Vec<[f32; 2]>> = c
-                .zones
-                .iter()
-                .filter(|z| z.watch_items && z.kind == "area" && z.points.len() >= 3)
-                .map(|z| z.points.clone())
-                .chain((c.detect.package_area.len() >= 3).then(|| c.detect.package_area.clone()))
-                .collect();
-            if !areas.is_empty() || c.zones.iter().any(|z| z.watch_items) {
-                let mut cells = decode_mask(&c.detect.package_mask).unwrap_or_else(|| vec![false; MASK_W * MASK_H]);
-                for (i, cell) in cells.iter_mut().enumerate() {
-                    let p = [((i % MASK_W) as f32 + 0.5) / MASK_W as f32, ((i / MASK_W) as f32 + 0.5) / MASK_H as f32];
-                    if areas.iter().any(|a| crate::zones::inside(a, p)) {
-                        *cell = true;
-                    }
-                }
-                if cells.iter().any(|x| *x) {
-                    c.detect.package_mask = encode_mask(&cells);
-                    c.detect.packages = true;
-                }
-                c.detect.package_area.clear();
-                for z in &mut c.zones {
-                    z.watch_items = false;
-                }
-                changed = true;
-            }
-            if c.record_mode == RecordMode::Scheduled {
-                c.record_mode = RecordMode::Continuous;
-                c.schedule_enabled = true;
                 changed = true;
             }
         }
@@ -1890,9 +1749,6 @@ impl Config {
             bail!("live view width is too large");
         }
         let d = &self.display;
-        if d.fullscreen_corners.iter().any(|c| !CORNERS.contains(&c.as_str())) {
-            bail!("positions must be one of {}", CORNERS.join(", "));
-        }
         let o = &d.osd;
         for c in [&o.name_corner, &o.clock_corner, &o.status_corner, &o.detections_corner, &o.fps_corner, &o.res_corner, &o.text_corner] {
             if !valid_position(c) {
@@ -2295,61 +2151,23 @@ mod tests {
     }
 
     #[test]
-    fn package_zones_become_the_painted_spot() {
+    fn retired_scheduled_mode_still_loads_and_records() {
         let mut cfg = Config::default();
-        let mut c = CameraConfig { id: "door".into(), name: "Door".into(), url: "rtsp://x".into(), ..Default::default() };
-        c.zones.push(ZoneConfig {
-            name: "Step".into(),
-            kind: "area".into(),
-            points: vec![[0.0, 0.5], [0.5, 0.5], [0.5, 1.0], [0.0, 1.0]],
-            watch_items: true,
-            ..Default::default()
-        });
-        cfg.cameras.push(c);
-        assert!(cfg.migrate());
-        let d = &cfg.cameras[0].detect;
-        assert!(d.packages && !cfg.cameras[0].zones[0].watch_items);
-        let cells = decode_mask(&d.package_mask).unwrap();
-        assert!(cells[(MASK_H * 3 / 4) * MASK_W + MASK_W / 4]); // inside the old zone
-        assert!(!cells[(MASK_H / 4) * MASK_W + MASK_W * 3 / 4]); // outside it
-        assert!(!cfg.migrate()); // only once
+        cfg.cameras.push(CameraConfig { id: "a".into(), url: "rtsp://10.0.0.5/main".into(), record_mode: RecordMode::ContinuousSub, ..Default::default() });
+        let text = toml::to_string(&cfg).unwrap().replace("\"continuous_sub\"", "\"scheduled\"");
+        assert!(text.contains("\"scheduled\""));
+        let (c, _) = Config::from_toml(&text).expect("loads");
+        assert_eq!(c.cameras[0].record_mode, RecordMode::Continuous);
+        // Other retired settings are simply ignored.
+        let text = text.replace("[display]", "[display]\nfullscreen_corners = [\"tl\"]").replace("[tts]", "[tts]\nphrases_version = 2");
+        assert!(text.contains("fullscreen_corners") && text.contains("phrases_version"));
+        assert!(Config::from_toml(&text).is_ok());
     }
 
     #[test]
-    fn new_ready_phrases_are_added_once_to_older_settings() {
-        // A file from before: its own phrases, no version.
-        let (mut cfg, _) = Config::from_toml("[tts]\nphrases = [\"Hello\", \"This is private property.\"]\n").unwrap();
-        assert_eq!(cfg.tts.phrases_version, 1, "from_toml migrates");
-        assert_eq!(cfg.tts.phrases[0], "Hello");
-        for p in PHRASES_V1 {
-            assert_eq!(cfg.tts.phrases.iter().filter(|x| *x == p).count(), 1, "{p} is there once");
-        }
-        // Deleted afterwards: stays deleted.
-        cfg.tts.phrases.retain(|x| x != "The police have been notified.");
-        let again = cfg.migrate();
-        assert!(!again && !cfg.tts.phrases.iter().any(|x| x == "The police have been notified."));
-        // A new install has them all, and a siren of 60 seconds.
+    fn new_install_has_the_ready_phrases_and_a_minute_of_siren() {
         let d = TtsConfig::default();
-        assert_eq!((d.siren_seconds, d.phrases.len(), d.phrases_version), (60, 8, 1));
-    }
-
-    #[test]
-    fn migrates_v2_scheduled_mode() {
-        let v2 = r#"
-            [[cameras]]
-            id = "garage"
-            name = "Garage"
-            url = "rtsp://x"
-            record_mode = "scheduled"
-            record_audio = false
-        "#;
-        let (cfg, migrated) = Config::from_toml(v2).unwrap();
-        assert!(migrated);
-        let c = &cfg.cameras[0];
-        assert_eq!(c.record_mode, RecordMode::Continuous);
-        assert!(c.schedule_enabled);
-        assert!(!c.record_audio); // explicit value kept
-        assert!(cfg.to_toml().unwrap().contains("record_mode = \"continuous\""));
+        assert_eq!((d.siren_seconds, d.phrases.len()), (60, 8));
     }
 
     #[test]

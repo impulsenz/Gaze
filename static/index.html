@@ -96,7 +96,7 @@
         <p>No cameras yet.</p>
         <div class="row" style="justify-content:center;gap:8px;flex-wrap:wrap">
           <button class="primary" id="nc-scan" title="Look for cameras on this computer's network (ONVIF and RTSP)">🔍 Scan network for cameras</button>
-          <button onclick="openCameraDialog()">+ Add a camera by hand</button>
+          <button type="button" id="nc-add">+ Add a camera by hand</button>
         </div>
         <details class="nc-more"><summary class="muted small">Cameras on another network?</summary>
           <input type="text" id="nc-nets" placeholder="Also search e.g. 192.168.5.0/24" title="Networks this computer isn't directly on (behind a router), separated by commas" style="width:260px;margin-top:6px"></details>
