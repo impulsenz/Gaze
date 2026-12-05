@@ -302,7 +302,7 @@ function boxesHtml(ev, labels) {
   return '<div class="bxs">' + ev.boxes.map(b => {
     const motion = b.label === 'motion';
     const tip = motion ? 'motion' : `${b.label} ${Math.round(b.score * 100)}%`;
-    return `<div class="bx ${motion ? 'motion' : ''} ${b.y < 0.07 ? 'top' : ''} ${b.x + b.w > 0.6 ? 'right' : ''}" title="${esc(tip)}" style="left:${(b.x * 100).toFixed(2)}%;top:${(b.y * 100).toFixed(2)}%;width:${(b.w * 100).toFixed(2)}%;height:${(b.h * 100).toFixed(2)}%">${labels ? `<span>${motion ? labelIcon('motion') + ' motion' : labelIcon(b.label) + ' ' + esc(tip)}</span>` : ''}</div>`;
+    return `<div class="bx ${motion ? 'motion' : ''} ${b.y < 0.07 ? 'top' : ''} ${b.x + b.w > 0.6 ? 'right' : ''}" title="${esc(tip)}" style="left:${(b.x * 100).toFixed(2)}%;top:${(b.y * 100).toFixed(2)}%;width:${(b.w * 100).toFixed(2)}%;height:${(b.h * 100).toFixed(2)}%">${labels ? `<span><i>${labelIcon(motion ? 'motion' : b.label)}</i>${motion ? '' : `<b>${Math.round(b.score * 100)}%</b>`}</span>` : ''}</div>`;
   }).join('') + '</div>';
 }
 function labelTags(labels, motion) {
@@ -5781,23 +5781,9 @@ function hlsReady() {
   }
   return hlsLib || null;
 }
-// Opening GAZE (or refreshing the page) anywhere but Recordings: its
-// timeline is loaded in the background — footage, each camera's stream at
-// the moment it opens on, and the time-lapse pictures — so it's ready when
-// you go there (it then carries on as loaded, see resumeTimeline). Leaving
-// for another page stops its downloads as usual.
 // The video player for Recordings (a script, no footage) is fetched while
 // the page is idle, so Recordings opens without waiting for it.
 setTimeout(() => (window.requestIdleCallback || ((f) => setTimeout(f, 0)))(() => { if (!dataSaver) hlsReady(); }), 4000);
-async function preloadRecordings() {
-  // (Not with the data saver on: nothing is fetched until it's asked for.)
-  if (page === 'recordings' || tl.key || document.hidden || dataSaver) return;
-  hlsReady(); await hlsLoaded;
-  if (page === 'recordings' || tl.key) return;
-  const mode = rec.mode;
-  rec.mode = 'timeline';
-  try { await loadTimeline(); } finally { if (page !== 'recordings') rec.mode = mode; }
-}
 // A playlist covers half an hour either side: a recent one is asked for
 // again every few seconds, for every camera (1½ hours either side made
 // each one ~0.5 MB, most of what was downloaded).
@@ -6676,11 +6662,13 @@ function paintLoaded() {
     if (!has || tl.live) { srcMark(el, null); continue; }
     // (A moment's pause while the next piece arrives isn't loading: the
     // outline stays as it was for 1½ s without a picture.)
-    const pic = v && v.readyState >= 2 && v.style.visibility !== 'hidden';
+    const pic = hasPic(el);
     if (pic) el._picAt = Date.now();
-    // No picture yet (opening the page, or since the slider was moved), or none for 1½ s: red, loading.
-    const fresh = el._seekAt && (el._picAt || 0) < el._seekAt;
-    srcMark(el, sp && !sp.hidden ? 'tl' : pic ? 'rec' : !fresh && Date.now() - (el._picAt || 0) < 1500 && (el.classList.contains('src-hd') || el.classList.contains('src-sub')) ? (el.classList.contains('src-hd') ? 'hd' : 'sub') : 'load');
+    // No picture yet (opening the page, or since the slider was let go — the time-lapse picture
+    // left showing meanwhile counts as loading too), or none for 1½ s: red, loading.
+    const fresh = seekFresh(el);
+    // (A time-lapse picture still fading out over a video that has its picture is the video: green.)
+    srcMark(el, sp && !sp.hidden && !fresh && !pic ? 'tl' : pic ? 'rec' : !fresh && Date.now() - (el._picAt || 0) < 1500 && (el.classList.contains('src-hd') || el.classList.contains('src-sub')) ? (el.classList.contains('src-hd') ? 'hd' : 'sub') : 'load');
   }
 }
 setInterval(paintLoaded, 400);
@@ -7542,8 +7530,8 @@ function hideSpritesWhenReady() {
 }
 // Pointer moves come faster than the screen redraws: show the pictures
 // once per frame, for the newest position.
-let previewQueued = false;
-function previewSoon() { if (previewQueued) return; previewQueued = true; requestAnimationFrame(() => { previewQueued = false; if (tl.dragging || tl.T != null) previewAll(); }); }
+let previewQueued = 0;
+function previewSoon() { if (previewQueued) return; previewQueued = requestAnimationFrame(() => { previewQueued = 0; if (tl.dragging || tl.T != null) previewAll(); }); }
 function previewOne(el, T) {
   const c = tl.data.find(x => x.camera === el.dataset.cam), sp = el.querySelector('.sprite');
   if (!c) return;
@@ -7580,7 +7568,11 @@ function previewAll() {
     // The last moments (newer than the preview): the live picture.
     if (Date.now() - T < 15000) { liveStill(sp, c.camera); sp.hidden = false; srcMark(el, 'tl'); continue; }
     scrubShow(sp, c.camera, T, el.clientWidth, el.clientHeight, true).then(r => {
-      if (r && tl.T === T) { sp.hidden = false; srcMark(el, 'tl'); }
+      // (A time-lapse picture arriving after the slider was let go only stands in while the video has no
+      // picture yet, and goes when it has: it never covers a loaded video again.)
+      if (!r || tl.T !== T || (!tl.dragging && hasPic(el))) return;
+      sp.hidden = false; srcMark(el, 'tl');
+      if (!tl.dragging) hideSpritesWhenReady();
     });
   }
 }
@@ -7591,6 +7583,11 @@ function previewAll() {
 // playback), which stays.
 const LOADED_SHOWN_MS = 2000;
 function srcMark(el, what) {
+  // Just let go of the slider and no video picture yet: loading (red), even while the time-lapse picture stays up.
+  if ((what === 'tl' || what === 'rec') && seekFresh(el) && !hasPic(el)) what = 'load';
+  // Once loaded it stays loaded (then fades): a late time-lapse picture doesn't turn it blue again.
+  // (Blue again only while scrubbing, or when fast playback outruns the video.)
+  if (what === 'tl' && !tl.dragging && !el.classList.contains('stalled') && el._loadedAt && hasPic(el)) return;
   if (what === 'rec') what = recKind(el);
   const video = what === 'hd' || what === 'sub';
   if (!video) el._loadedAt = 0;
@@ -7598,9 +7595,28 @@ function srcMark(el, what) {
   for (const k of ['tl', 'load', 'hd', 'sub']) el.classList.toggle('src-' + k, what === k);
   el.classList.toggle('src-quiet', video && Date.now() - el._loadedAt > LOADED_SHOWN_MS);
 }
-// The slider was moved: every camera loads again (red), then shows "loaded".
+// The slider was let go: every camera loads again (red at once), then shows "loaded".
+// (Painted once the videos have been sent to the new moment, not before: until then
+// they still show the old one.)
 function srcSeeked() {
-  for (const el of document.querySelectorAll('#tl-videos .surface')) { el._seekAt = Date.now(); el._loadedAt = 0; }
+  for (const el of document.querySelectorAll('#tl-videos .surface')) {
+    el._seekAt = Date.now(); el._loadedAt = 0;
+    // Red at once on a camera with footage there (the rest is sorted out by paintLoaded).
+    const c = tl.data.find(x => x.camera === el.dataset.cam);
+    if (c && tl.T != null && !tl.live && segAt(c, tl.T)) srcMark(el, 'load');
+  }
+  // (A time-lapse picture still queued from the last move would show again over the video as it loads.)
+  if (previewQueued) { cancelAnimationFrame(previewQueued); previewQueued = 0; }
+  setTimeout(paintLoaded, 0);
+}
+// A camera's video has a picture on screen.
+function hasPic(el) {
+  const v = activeVideo(el);
+  return !!(v && v.readyState >= 2 && v.style.visibility !== 'hidden');
+}
+// The slider was let go and this camera has shown no video picture since.
+function seekFresh(el) {
+  return !!el._seekAt && !tl.dragging && (el._picAt || 0) < el._seekAt;
 }
 // The stream of the video a camera shows right now.
 function recKind(el) {
@@ -8247,11 +8263,9 @@ function renderCameras(body) {
     const sched = cfg.schedule_enabled ? `<span class="chip">🕒 ${cfg.schedule.days.map(d => DAYS[d]).join(', ')} ${esc(cfg.schedule.start)}–${esc(cfg.schedule.end)}</span>` : '';
     const feats = [cfg.detect.ai ? '<span class="chip ai">AI</span>' : cfg.detect.motion ? '<span class="chip">Motion</span>' : '', cfg.ptz && cfg.ptz.enabled ? '<span class="chip">PTZ</span>' : '', cfg.talk ? '<span class="chip">🎙 Talk</span>' : '', cfg.sound && cfg.sound.enabled ? '<span class="chip">🔊 Sound</span>' : '', (cfg.privacy || []).length ? '<span class="chip">🙈 Privacy</span>' : ''].join('');
     el.innerHTML = `<div class="surface camprev"><img alt=""><div class="msg">${cfg.enabled ? 'Connecting…' : 'Camera off'}</div><div class="st">${c ? pillHtml(c) : ''}</div></div>
-      <div class="cam-body"><div class="cam-name"><b>${esc(cfg.name)}</b></div>
-        <div class="cam-sub">${esc(MODE_TEXT[cfg.record_mode] || '')}</div>
+      <div class="cam-body"><div class="cam-name"><b>${esc(cfg.name)}</b><span class="cam-sub" title="${esc(MODE_TEXT[cfg.record_mode] || '')}">${esc(MODE_TEXT[cfg.record_mode] || '')}</span></div>
         ${c && c.record_check ? `<div class="warnc small">⚠ ${esc(c.record_check)}</div>` : ''}
         <div class="cam-chips">${feats}${sched}</div>
-        <div class="cam-url sub" title="${esc(c ? c.url : '')}">${esc(c ? c.url : '')}</div>
         <div class="cam-err">${c ? camErr(c) : ''}</div>
         <div class="cam-acts"><button class="small primary" data-a="edit">✎ Edit</button><button class="small" data-a="live">▶ Live</button><span style="flex:1"></span><button class="small" data-a="clone">Clone</button><button class="small danger" data-a="del">Delete</button></div></div>`;
     const img = el.querySelector('img');
@@ -9685,13 +9699,54 @@ async function renderStorage(body) {
       <div class="sc-deep"><div class="sc-h">Deep storage</div><div class="sc-v" data-k="deep">–</div><div class="sub" data-k="deepn"></div><button type="button" class="small sc-browse" hidden>Browse…</button></div>
       <div class="sc-wait"><div class="sc-h">Waiting to move</div><div class="sc-v" data-k="wait">–</div></div></div>`).join('')}</div>
     <div class="hint">Changing a folder can move the camera's existing recordings too. Moving to another drive copies the files, which can take a while; the camera pauses recording during the move.</div></div>`;
-  // The path of footage, as a picture: record → local → deep storage → gone.
+  // The path of footage, as a picture: record → local disk → deep storage → deleted, drawn from the
+  // settings on this page as they're typed (and from each camera's own rule), with what's on disk now.
+  const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+  const flowNode = (cls, icon, title, value, lines) => `<div class="fl ${cls}"><div class="fl-h"><span class="fl-i">${icon}</span>${title}</div><div class="fl-v">${value}</div>${lines.filter(Boolean).map(l => `<div class="fl-d">${l}</div>`).join('')}</div>`;
+  const flowArrow = (label) => `<div class="fl-a"><span>${label}</span></div>`;
   const flow = () => {
     const deep = chk('a-on');
-    const keep = deep ? `${num('s-keepn') || 24} ${val('s-keepu') === '24' ? 'day' : 'hour'}${(num('s-keepn') || 24) === 1 ? '' : 's'}` : (num('s-ret') ? `${num('s-ret')} day${num('s-ret') === 1 ? '' : 's'}` : 'for ever');
-    const dk = num('a-ret') ? `${num('a-ret')} day${num('a-ret') === 1 ? '' : 's'}` : (num('a-max') ? `until ${num('a-max')} GB` : 'for ever');
-    $('stor-flow').innerHTML = `<div class="fl"><b>🎥 Record</b><span>every camera</span></div><i>→</i><div class="fl"><b>💾 Local disk</b><span>${keep}</span></div>`
-      + (deep ? `<i>→ moves →</i><div class="fl deep"><b>🗄 Deep storage</b><span>${dk}</span></div>` : '') + `<i>→</i><div class="fl gone"><b>🗑 Deleted</b><span>${deep ? 'after deep storage' : 'after ' + keep}</span></div>`;
+    const on = cameraCfgs.filter(c => c.enabled && c.record_mode !== 'off');
+    const modes = {};
+    on.forEach(c => { const t = MODE_TEXT[c.record_mode] || c.record_mode; modes[t] = (modes[t] || 0) + 1; });
+    const modeLines = Object.entries(modes).sort((a, b) => b[1] - a[1]).map(([t, n]) => `${n} × ${esc(t)}`);
+    const idle = cameraCfgs.length - on.length;
+    const segSel = $('s-seg'), seg = segSel && segSel.selectedOptions[0] ? segSel.selectedOptions[0].textContent : '';
+    // Local disk: how long, the limits, and what it holds now.
+    const keepN = num('s-keepn') || 24, keepUnit = val('s-keepu') === '24' ? 'day' : 'hour';
+    const ret = num('s-ret'), maxGb = num('s-max'), freeGb = num('s-free');
+    const keep = deep ? plural(keepN, keepUnit) : ret ? plural(ret, 'day') : 'Until full';
+    const cams = usage ? usage.cameras : [];
+    const usedB = cams.reduce((a, u) => a + (u.used_bytes || 0), 0), dayB = cams.reduce((a, u) => a + (u.bytes_per_day || 0), 0);
+    const local = [
+      usage ? `${fmtBytes(usedB)} used now${dayB ? ` · ${fmtBytes(dayB)} a day` : ''}` : '',
+      maxGb ? `At most ${maxGb} GB${dayB && !deep ? ` (about ${plural(Math.max(1, Math.floor(maxGb * 1e9 / dayB)), 'day')})` : ''}` : '',
+      freeGb ? `${freeGb} GB always kept free` : '',
+    ];
+    // Deep storage, and the cameras that don't follow the general rule.
+    const stay = cameraCfgs.filter(c => c.archive_mode === 'off').length, own = cameraCfgs.filter(c => c.archive_mode === 'custom').length;
+    const aRet = num('a-ret'), aMax = num('a-max'), aDir = val('a-dir').trim();
+    const dirShort = aDir ? esc(aDir.length > 28 ? '…' + aDir.slice(-27) : aDir) : '<span class="err">No folder chosen</span>';
+    // Gone: whichever limit comes first.
+    const goneWhen = deep
+      ? [aRet ? `After ${plural(aRet, 'day')} in deep storage` : '', aMax ? `Oldest first above ${aMax} GB` : '', !aRet && !aMax ? 'Only when deep storage is full' : '']
+      : [ret ? `After ${plural(ret, 'day')}` : '', maxGb ? `Oldest first above ${maxGb} GB` : '', freeGb ? `Or when the disk has under ${freeGb} GB free` : '', !ret && !maxGb && !freeGb ? 'Only when the disk is full' : ''];
+    const aRetAlerts = num('s-aret');
+    const cloud = settings.cloud || {};
+    const extras = [
+      aRetAlerts ? `<span class="fl-x">🔔 Alerts and their clips kept ${plural(aRetAlerts, 'day')}</span>` : '',
+      cloud.enabled && cloud.remote ? `<span class="fl-x">☁ Backup copies ${({ai: 'AI alerts', events: 'every alert', all: 'every recording'})[cloud.upload] || 'alerts'} to ${esc(cloud.remote.length > 30 ? '…' + cloud.remote.slice(-29) : cloud.remote)}</span>` : '',
+      deep && stay ? `<span class="fl-x">📌 ${plural(stay, 'camera')} stay${stay === 1 ? 's' : ''} on the local disk</span>` : '',
+      deep && own ? `<span class="fl-x">⏱ ${plural(own, 'camera')} with ${own === 1 ? 'its' : 'their'} own times</span>` : '',
+    ].filter(Boolean);
+    $('stor-flow').innerHTML = `<div class="fl-row">`
+      + flowNode('rec', '🎥', 'Record', on.length ? plural(on.length, 'camera') : 'No cameras', [...modeLines.slice(0, 3), idle ? `${idle} not recording` : '', seg ? `Files of ${esc(seg.toLowerCase())}` : ''])
+      + flowArrow('writes to')
+      + flowNode('local', '💾', 'Local disk', esc(keep), local)
+      + (deep ? flowArrow(`moves after ${plural(keepN, keepUnit)}`) + flowNode('deep', '🗄', 'Deep storage', aRet ? plural(aRet, 'day') : aMax ? `Up to ${aMax} GB` : 'No time limit', [dirShort, 'Each file checked after moving']) : '')
+      + flowArrow('then')
+      + flowNode('gone', '🗑', 'Deleted', '', goneWhen)
+      + `</div>` + (extras.length ? `<div class="fl-extra">${extras.join('')}</div>` : '');
     $('tier2').classList.toggle('off', !deep);
     $('s-keep-deep').hidden = !deep; $('s-keep-del').hidden = deep;
     $('s-keep-l').firstChild.textContent = deep ? 'Keep on the local disk for' : 'Keep recordings for';
@@ -9714,7 +9769,7 @@ async function renderStorage(body) {
       const c = cameraCfgs.find(x => x.id === id);
       try {
         await api(`api/cameras/${enc(id)}`, {method: 'PUT', json: {...c, archive_mode: mode.value, archive_after_hours: Math.max(1, Math.round(+row.querySelector('.sc-h-n').value) || 24), archive_retention_days: Math.max(0, Math.round(+row.querySelector('.sc-d-n').value) || 0)}});
-        await loadSettings(); toast('Saved'); paintArchive();
+        await loadSettings(); toast('Saved'); paintArchive(); flow();
       } catch (e) { toast(e.message, true); }
     };
     mode.onchange = save; row.querySelectorAll('.sc-custom input').forEach(i => i.onchange = save);

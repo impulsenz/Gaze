@@ -265,12 +265,8 @@ button.dayhead.fold.shut { opacity: .85; }
 .tl-grid i { position: absolute; top: 0; bottom: 0; width: 1px; background: rgba(255,255,255,.06); }
 .tl-grid i.now { width: 2px; background: #ef4444; opacity: .8; }
 /* Time-lapse previews loaded under each lane */
-.tlp { position: relative; height: 13px; background: var(--panel2); border-top: 1px solid var(--border); cursor: crosshair; }
-.tlp i { position: absolute; top: 3px; bottom: 3px; }
-.tlp i.s-ready { background: #38bdf8; opacity: .85; }
-.tlp i.s-loading { background: repeating-linear-gradient(45deg, rgba(56,189,248,.65) 0 4px, rgba(56,189,248,.18) 4px 8px); background-size: 11px 11px; animation: tlp-load 0.8s linear infinite; }
-.tlp i.s-wait { background: rgba(255,255,255,.08); }
-.tlp i.s-none { background: rgba(239,68,68,.35); }
+.tlp { position: relative; height: 10px; background: var(--tl-wait); border-top: 0; border-radius: 0 0 4px 4px; cursor: crosshair; }
+.tlp i { position: absolute; top: 2px; bottom: 2px; border-radius: 0; }
 @keyframes tlp-load { to { background-position: 11px 0; } }
 .tl-row .label { width: var(--tl-label); flex: none; padding-right: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
 .tl-row .lane { position: relative; flex: 1; height: 100%; background: var(--panel); cursor: crosshair; }
@@ -412,7 +408,6 @@ button.save-bad { animation: savebad .6s ease; border-color: var(--red, #e74c3c)
 .ctl-lane { position: relative; height: 60px; background: var(--panel); border-radius: 6px 6px 0 0; cursor: crosshair; touch-action: none; }
 .ctl-lane .seg { position: absolute; top: 34px; height: 14px; background: #2d5a3a; border-radius: 2px; }
 .ctl-lane .seg.clip { background: #5b3f8f; }
-.ctl-lane .mo { position: absolute; top: 32px; width: 2px; height: 18px; background: var(--amber); opacity: .8; }
 .ctl-lane .ic { position: absolute; top: 2px; transform: translateX(-50%); font-size: 16px; line-height: 20px; cursor: pointer; }
 .ctl-lane .head { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: #fff; pointer-events: none; z-index: 3; box-shadow: 0 0 4px rgba(0,0,0,.6); }
 .ctl-lane .preview { bottom: 52px; }
@@ -437,7 +432,6 @@ button.label { background: none; border: 0; border-radius: 4px; color: inherit; 
 .tl-row.solo .label { color: var(--accent); font-weight: 600; }
 .tl-videos.solo { grid-template-columns: 1fr; }
 .tl-videos.solo .surface:not(.solo) { display: none; }
-.ctl-lane .mo { cursor: pointer; }
 .ctl-lane .ic:hover { transform: translateX(-50%) scale(1.3); }
 /* compact recording cards: mostly picture */
 .rc .thumb .cap { position: absolute; left: 0; right: 0; bottom: 0; padding: 18px 8px 5px; background: linear-gradient(transparent, rgba(0,0,0,.8));
@@ -464,7 +458,6 @@ button.label { background: none; border: 0; border-radius: 4px; color: inherit; 
 .lg-bar.rec { background: #2d5a3a; }
 .lg-bar.clip { background: #5b3f8f; }
 .lg-bar.ev { background: rgba(167,139,250,.55); }
-.lg-bar.mo { background: rgba(245,158,11,.55); }
 .rc .thumb img { transition: transform .2s; }
 .tl-videos.solo .surface.solo { width: min(100%, calc(62vh * 16 / 9)); margin: 0 auto; }
 #sys-legend span { cursor: pointer; user-select: none; padding: 2px 6px; border-radius: 4px; border: 1px solid var(--border); }
@@ -540,12 +533,17 @@ button.label { background: none; border: 0; border-radius: 4px; color: inherit; 
 .rc .thumb .zw { position: absolute; inset: 0; transition: transform .2s; }
 .rc .thumb .zw img { object-fit: fill; transition: none; transform: none !important; }
 .bxs { position: absolute; inset: 0; pointer-events: none; }
-.bx { position: absolute; border: 2px solid #22c55e; border-radius: 3px; box-shadow: 0 0 0 1px rgba(0,0,0,.5); }
+/* Detection boxes: a thin outline with a small tab on its corner — the kind's icon and the
+   confidence (the name is in the tooltip). */
+.bx { position: absolute; border: 1.5px solid var(--green); border-radius: 2px; box-shadow: 0 0 0 1px rgba(0,0,0,.45); }
 .bx.motion { border-color: var(--amber); border-style: dashed; }
-.bx span { position: absolute; left: -2px; bottom: 100%; background: #22c55e; color: #04130a; font-size: 12px; font-weight: 700;
-  padding: 1px 6px; border-radius: 3px 3px 3px 0; white-space: nowrap; }
+.bx span { position: absolute; left: -1.5px; bottom: 100%; display: inline-flex; align-items: center; gap: 3px; height: 15px; padding: 0 4px 0 3px;
+  background: var(--green); color: #fff; font: 700 10px/1 var(--font, system-ui, sans-serif); font-variant-numeric: tabular-nums; letter-spacing: .02em;
+  border-radius: 2px 2px 0 0; white-space: nowrap; text-shadow: 0 1px 1px rgba(0,0,0,.35); }
+.bx span i { font-style: normal; font-size: 9.5px; line-height: 1; }
+.bx span b { font-weight: 700; }
 .bx.motion span { background: var(--amber); }
-.bx.top span { bottom: auto; top: 0; border-radius: 0 0 3px 0; }
+.bx.top span { bottom: auto; top: 0; border-radius: 0 0 2px 0; }
 .review { position: relative; margin-bottom: 8px; border-radius: 6px; overflow: hidden; }
 .review img { width: 100%; display: block; }
 body.no-boxes .bxs { display: none; }
@@ -553,8 +551,8 @@ body.no-boxes .bxs { display: none; }
 /* Camera settings (ONVIF) tab */
 .spinner.small { width: 14px; height: 14px; border-width: 2px; display: inline-block; vertical-align: -2px; }
 
-.bx.right span { left: auto; right: -2px; border-radius: 3px 3px 0 3px; }
-.bx.top.right span { border-radius: 0 0 0 3px; }
+.bx.right span { left: auto; right: -1.5px; border-radius: 2px 2px 0 0; }
+.bx.top.right span { border-radius: 0 0 0 2px; }
 .surface > img.fill { object-fit: fill; }
 /* Timeline: stream 2 recordings fill the box like stream 1 */
 .tl-videos video { object-fit: fill; }
@@ -564,7 +562,7 @@ body.no-boxes .bxs { display: none; }
 .seg button.on { background: var(--accent); color: #fff; }
 
 /* Zoomed alert pictures: detection boxes keep a thin line */
-.zw .bx { border-width: calc(2px / var(--z, 1)); border-radius: calc(3px / var(--z, 1)); box-shadow: 0 0 0 calc(1px / var(--z, 1)) rgba(0,0,0,.5); }
+.zw .bx { border-width: calc(1.5px / var(--z, 1)); border-radius: calc(2px / var(--z, 1)); box-shadow: 0 0 0 calc(1px / var(--z, 1)) rgba(0,0,0,.5); }
 /* Camera offline */
 .msg.offline { color: #fecaca; display: flex; flex-direction: column; align-items: center; gap: 4px; text-align: center; }
 .msg.offline small { color: var(--muted); font-size: 12px; }
@@ -885,7 +883,6 @@ table.where td:first-child { width: 44px; }
 .pov-osdbox .ov { transition: bottom .25s ease; }
 .surface.has-pov:not(.pov-idle) .pov-osdbox .ov.bl, .surface.has-pov:not(.pov-idle) .pov-osdbox .ov.br,
 .surface.has-pov:not(.pov-idle) .pov-osdbox .ov.bc { bottom: 92px; }
-.pov-osdbox .p-rec { color: #fca5a5; }
 .surface:fullscreen.has-pov .pov { padding-bottom: 14px; }
 @media (max-width: 680px) { .surface.has-pov .pov .controls .p-back, .surface.has-pov .pov .controls .p-fwd { display: none; } }
 
@@ -1045,8 +1042,6 @@ dialog.wn-dlg ul { margin: 0; padding-left: 20px; display: grid; gap: 8px; line-
 .tl-row .ev.hot, .ctl-lane .ev.hot, .tl-row .ev.motion.hot { background: color-mix(in srgb, var(--evc) 55%, transparent); outline: 2px solid #fff; outline-offset: 1px; z-index: 3; }
 .tl-row .ev.hot .ic, .ctl-lane .ev.hot .ic { transform: translateX(-50%) scale(1.25); }
 /* time-lapse line: a labelled track under each lane */
-.tlp { height: 10px; background: var(--tl-wait); border-top: 0; border-radius: 0 0 4px 4px; }
-.tlp i { top: 2px; bottom: 2px; border-radius: 3px; }
 .tlp i.s-ready { background: linear-gradient(90deg, var(--tl-lapse), var(--tl-lapse2)); opacity: 1; box-shadow: 0 0 6px var(--tl-lapse-glow); }
 .tlp i.s-loading { background: linear-gradient(90deg, color-mix(in srgb, var(--tl-lapse) 12%, transparent) 0%, color-mix(in srgb, var(--tl-lapse) 85%, transparent) 50%, color-mix(in srgb, var(--tl-lapse) 12%, transparent) 100%);
   background-size: 200% 100%; animation: tlp-shimmer 1.1s linear infinite; }
@@ -1124,7 +1119,6 @@ dialog.wn-dlg ul { margin: 0; padding-left: 20px; display: grid; gap: 8px; line-
 /* Recordings: the playhead's time sits just under the time scale (clear of
    the NOW mark), the hover time a little lower. */
 .tl-head em { top: 35px; z-index: 5; }
-.tlp i { border-radius: 0; }
 .tl-row .seg.clip.live::after, .ctl-lane .seg.clip.live::after { background: repeating-linear-gradient(45deg, rgba(196,170,255,.9) 0 4px, rgba(84,60,150,.4) 4px 8px); background-size: 11px 11px; }
 .kbar { display: flex; height: 10px; border-radius: 5px; overflow: hidden; background: var(--panel2); margin: 6px 0 2px; min-width: 120px; }
 .kbar i { display: block; height: 100%; }
@@ -1186,7 +1180,6 @@ dialog.wn-dlg ul { margin: 0; padding-left: 20px; display: grid; gap: 8px; line-
 .fspov.tl-panel #cam-tl > .row { display: none; }
 .fspov.tl-panel #cam-tl .legend { display: none; }
 /* a clip mark on its own (start or end set, not yet both) */
-.tl-mark1 { position: absolute; top: 0; bottom: 0; width: 3px; margin-left: -1px; background: var(--amber); box-shadow: 0 0 8px rgba(245,158,11,.7); z-index: 3; pointer-events: none; }
 /* Recordings: filters in a column on the left, the video gets the height */
 @media (min-width: 900px) {
   #page-recordings.tl-mode { display: grid; grid-template-columns: 140px minmax(0, 1fr); column-gap: 10px; align-items: start; }
@@ -1429,7 +1422,7 @@ label .pw-wrap, .form .pw-wrap { display: flex; }
 /* Drop-down lists: their options always readable, in day and night colours
    and over pictures (full screen), where the text is light. */
 select option, select optgroup { background-color: var(--panel); color: var(--text); }
-#focus-sprite, .tl-sprite, .sprite { background-repeat: no-repeat; }
+#focus-sprite, .sprite { background-repeat: no-repeat; }
 .bk-what { display: flex; flex-direction: column; gap: 2px; margin: 4px 0 8px; }
 
 .cpu-where { margin-top: 4px; font-size: 12px; }
@@ -1677,35 +1670,48 @@ body.has-hw-bar main { padding-bottom: 52px; }
 .cams-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
 .cams-tools { display: flex; align-items: center; gap: 14px; margin-bottom: 14px; flex-wrap: wrap; }
 .cams-tools input[type=search] { width: 260px; max-width: 100%; }
-.cam-grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
-.cam-grid.sz-m { grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
-.cam-grid.sz-l { grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); }
-.cam-grid.sz-xl { grid-template-columns: repeat(auto-fill, minmax(520px, 1fr)); }
-.cam-card { background: var(--panel2); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; transition: border-color .15s, box-shadow .15s; }
+/* Settings → Cameras: compact cards. Extra large is the old Large; Large and Medium step down from it. */
+.cam-grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
+.cam-grid.sz-m { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
+.cam-grid.sz-l { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
+.cam-grid.sz-xl { grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); }
+.cam-card { background: var(--panel2); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; display: flex; flex-direction: column; transition: border-color .15s, box-shadow .15s; }
 .cam-card:hover { border-color: var(--accent); box-shadow: 0 4px 18px rgba(0,0,0,.25); }
 .cam-card[hidden] { display: none; }
 .cam-card.off { opacity: .7; }
 .cam-card .camprev { width: 100%; border-radius: 0; cursor: pointer; border: 0; }
 .cam-card .camprev .st { position: absolute; left: 8px; top: 8px; z-index: 3; }
-.cam-body { padding: 12px 14px 14px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.cam-name b { font-size: 16px; }
-.cam-sub { color: var(--muted); font-size: 13px; }
-.cam-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.cam-body { padding: 7px 9px 8px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.cam-name { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.cam-name b { font-size: 14px; flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cam-sub { color: var(--muted); font-size: 12px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cam-chips { display: flex; flex-wrap: wrap; gap: 4px; }
 .cam-chips:empty { display: none; }
-.cam-chips .chip { font-size: 11.5px; padding: 2px 8px; border-radius: 10px; background: var(--panel); border: 1px solid var(--border); color: var(--muted); }
+.cam-chips .chip { font-size: 11px; padding: 1px 7px; border-radius: 10px; background: var(--panel); border: 1px solid var(--border); color: var(--muted); }
 .cam-chips .chip.ai { color: #4ade80; border-color: rgba(34,197,94,.4); }
-.cam-url { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; }
 .cam-err:empty { display: none; }
-.cam-acts { display: flex; gap: 6px; margin-top: 6px; align-items: center; }
+.cam-acts { display: flex; gap: 4px; margin-top: 2px; align-items: center; }
+.cam-acts button.small { padding: 3px 8px; }
 @media (max-width: 680px) { .cam-grid, .cam-grid.sz-l, .cam-grid.sz-xl { grid-template-columns: minmax(0, 1fr); } }
 
 /* Settings → Recording & storage: tiers */
-.stor-flow { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; padding: 14px 16px; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; }
-.stor-flow i { font-style: normal; color: var(--muted); font-size: 13px; }
-.stor-flow .fl { display: flex; flex-direction: column; padding: 8px 14px; border-radius: 10px; background: var(--panel2); border: 1px solid var(--border); min-width: 120px; }
-.stor-flow .fl b { font-size: 14px; } .stor-flow .fl span { font-size: 12px; color: var(--muted); }
-.stor-flow .fl.deep { border-color: rgba(139,111,214,.6); background: rgba(139,111,214,.1); }
-.stor-flow .fl.gone { opacity: .7; }
+/* Settings → Recording & storage: where footage goes, drawn from the settings (`flow` in app.js). */
+.stor-flow { margin-bottom: 14px; padding: 14px 16px; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; }
+.stor-flow .fl-row { display: flex; align-items: stretch; flex-wrap: wrap; gap: 0; row-gap: 10px; }
+.stor-flow .fl { flex: 1 1 150px; max-width: 260px; display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border-radius: 10px;
+  background: var(--panel2); border: 1px solid var(--border); border-top: 3px solid var(--flc, var(--border)); min-width: 0; }
+.stor-flow .fl.rec { --flc: var(--accent); } .stor-flow .fl.local { --flc: var(--green); } .stor-flow .fl.deep { --flc: var(--purple); } .stor-flow .fl.gone { --flc: var(--red); }
+.stor-flow .fl-h { display: flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+.stor-flow .fl-i { font-size: 13px; letter-spacing: 0; }
+.stor-flow .fl-v { font-size: 17px; font-weight: 700; color: var(--text); margin: 2px 0 3px; }
+.stor-flow .fl-v:empty { display: none; }
+.stor-flow .fl-d { font-size: 12px; color: var(--muted); line-height: 1.35; overflow-wrap: anywhere; }
+.stor-flow .fl-a { position: relative; flex: 0 0 auto; align-self: center; min-width: 72px; padding: 0 10px 6px 6px; font-size: 11px; color: var(--muted); text-align: center; white-space: nowrap; }
+.stor-flow .fl-a::after { content: ''; position: absolute; left: 6px; right: 10px; bottom: 0; height: 1.5px; background: var(--muted); }
+.stor-flow .fl-a::before { content: ''; position: absolute; right: 4px; bottom: -4.25px; border: 5px solid transparent; border-left: 7px solid var(--muted); border-right: 0; }
+.stor-flow .fl-extra { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--border); }
+.stor-flow .fl-x { font-size: 12px; padding: 3px 9px; border-radius: 999px; background: var(--panel2); border: 1px solid var(--border); color: var(--text); }
+@media (max-width: 680px) { .stor-flow .fl { max-width: none; flex-basis: 100%; } .stor-flow .fl-a { flex-basis: 100%; } .stor-flow .fl-a::after, .stor-flow .fl-a::before { display: none; } .stor-flow .fl-a span::after { content: ' ↓'; } }
 .stor-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; align-items: start; }
 @media (max-width: 1100px) { .stor-cols { grid-template-columns: minmax(0, 1fr); } }
 .stor-tier { background: var(--panel2); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }

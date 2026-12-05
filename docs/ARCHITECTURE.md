@@ -136,7 +136,11 @@ deep storage <archive dir>/<camera folder>/*.mp4     archive::retention (days, G
 * Recordings outlines (`srcMark` in `static/app.js`, kept up to date by
   `paintLoaded`): red *loading*, green *loaded* for 2 s then `src-quiet` (no
   outline), blue *time-lapse*. `srcSeeked` (slider let go) makes every camera
-  show loading → loaded again.
+  show loading → loaded again (`seekFresh`: no video picture since then, even
+  with the time-lapse picture still up); once loaded, a late time-lapse
+  picture neither covers the video nor turns the outline blue.
+* Storage diagram (`flow` in `renderStorage`): drawn from the form's fields as
+  they change, the cameras' own rules (`archive_mode`) and `/api/usage`.
 * Backup (`cloud.rs`) *copies* alerts or recordings to a folder/FTP/rclone and
   keeps the originals; deep storage *moves*.
 * Evidence Locker (`cases.rs`): copies of footage in `nvr-data/cases/`;
