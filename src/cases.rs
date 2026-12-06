@@ -409,7 +409,7 @@ pub struct Prepared {
 /// Everything in `cases` as one ZIP, for handing to somebody else.
 ///
 /// ```text
-/// index.html            open it: filter by day, time, camera and type; play each video with its notes
+/// index.html            open it: items by day; watch each large, take pictures, notes and clips
 /// <Case>/               (only with several cases; with one, its files are at the top)
 ///   case-notes.txt      the notes about the case as a whole
 ///   manifest.txt        SHA-256 of every file

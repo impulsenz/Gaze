@@ -123,6 +123,8 @@ The page asks which footage (`exportVideo` in `app.js`: HD, sub-stream, or HD wi
 ## Evidence Locker export (`cases.rs`, `src/case_viewer.html`)
 `export_zip` writes one ZIP: each item's files (SHA-256 computed while streaming), notes, `manifest.txt`, and a single root `index.html` = `case_viewer.html` with the cases' data embedded as JSON (times as text, so filters have no time-zone surprises). With a password every entry is AES-256 (`zip` crate `aes-crypto`); the export form is POSTed so the browser streams the file and the password never appears in an address.
 
+The page has a list (cards grouped by day) and a viewer (`#item=<id>`, so Back returns to the list) with its own controls. Pictures and clips are drawn from the `<video>` onto a canvas (stamped with camera and time); clips are the canvas's `captureStream` plus the video's audio through `MediaRecorder` (MP4 where the browser can, else WebM), played once at 1×. A page opened from `file://` gets a tainted canvas and no `video.captureStream`, so the page asks for its folder once (`<input webkitdirectory>`) and plays the files from same-origin `blob:` URLs. The reviewer's notes are kept in `localStorage` and pictures in IndexedDB (key: export time + case names), and *My notes & pictures* saves them as one self-contained HTML report or text.
+
 ## Storage tiers
 
 ```
