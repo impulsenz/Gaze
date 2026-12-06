@@ -202,9 +202,10 @@ pub struct Detector {
     /// Things the full-quality check didn't confirm: (label, box, when).
     /// The same thing at the same spot isn't alerted on again for a while.
     rejected: Mutex<Vec<(String, [f32; 4], Instant)>>,
-    /// What the camera itself reported (ONVIF events): (label, note), to
-    /// start or extend an alert on the next analysed frame.
-    external: Mutex<Vec<(String, String)>>,
+    /// What the camera itself reported (ONVIF events), or a sound heard:
+    /// (label, note, reported by the camera), to start or extend an alert on
+    /// the next analysed frame.
+    external: Mutex<Vec<(String, String, bool)>>,
 }
 
 /// What the full-quality picture showed for an object the AI found.
@@ -448,11 +449,12 @@ impl Detector {
     }
 
     /// The camera itself detected something (its own motion, person or
-    /// vehicle detection, a doorbell press): an alert, as if GAZE had seen it.
-    pub fn external(&self, label: &str, note: &str) {
+    /// vehicle detection, a doorbell press; `by_camera`), or GAZE heard a
+    /// sound: an alert, as if GAZE had seen it.
+    pub fn external(&self, label: &str, note: &str, by_camera: bool) {
         let mut q = self.external.locked();
         if q.len() < 20 {
-            q.push((label.to_string(), note.to_string()));
+            q.push((label.to_string(), note.to_string(), by_camera));
         }
     }
 
@@ -745,8 +747,8 @@ impl Detector {
                 }
 
                 // What the camera itself reported.
-                let ext: Vec<(String, String)> = std::mem::take(&mut *self.external.locked());
-                for (label, note) in ext {
+                let ext: Vec<(String, String, bool)> = std::mem::take(&mut *self.external.locked());
+                for (label, note, by_camera) in ext {
                     // (Only the camera's own motion detection counts as
                     // motion; a sound or a doorbell press doesn't.)
                     if label == "motion" && (active.is_none() || active.as_ref().is_some_and(|a| a.thumb_score < 0.0)) {
@@ -754,6 +756,9 @@ impl Detector {
                     }
                     let a = active.get_or_insert_with(|| self.new_event(now));
                     a.last_activity = now;
+                    if by_camera {
+                        a.event.from_camera = true;
+                    }
                     if label != "motion" && !a.event.labels.iter().any(|l| l.label == label) {
                         a.event.labels.push(Label { label: label.clone(), score: 1.0, color: None, hd: None });
                     }
@@ -850,6 +855,7 @@ impl Detector {
                 notified: 0,
                 suspicious: String::new(),
                 hd_checking: false,
+                from_camera: false,
                 hd_snap: None,
                 meaning: None,
                 seen: String::new(),

@@ -203,7 +203,7 @@
     <div class="filters">
       <h2 class="page-title" id="rec-title">Alerts</h2>
       <div class="tl-backrow"><button id="tl-back" hidden title="Back to the cameras you were looking at">← Back</button><button id="tl-allcams" hidden title="Show every camera again">▦ All cameras</button></div>
-      <select id="f-seen" class="list-only" title="Show new (not yet viewed) or viewed alerts"><option value="">All alerts</option><option value="new">New only</option><option value="viewed">Viewed only</option></select>
+      <select id="f-seen" class="list-only" title="Show new (not yet viewed) or viewed alerts, or only the alerts the cameras themselves reported (ONVIF)"><option value="">All alerts</option><option value="new">New only</option><option value="viewed">Viewed only</option><option value="src:camera">Camera’s own (ONVIF) only</option><option value="src:gaze">Without camera’s own (ONVIF)</option></select>
       <button id="f-seen-all" class="list-only" title="Mark every new alert as viewed">✓ Dismiss all new</button>
       <select id="f-who" class="list-only" title="Only alerts with this person or vehicle (People &amp; vehicles)" hidden><option value="">Anyone</option></select>
       <span class="spacer"></span>

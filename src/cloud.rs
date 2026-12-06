@@ -334,6 +334,7 @@ mod tests {
             notified: 0,
             suspicious: String::new(),
             hd_checking: false,
+            from_camera: false,
             hd_snap: None,
             meaning: None,
             seen: String::new(),

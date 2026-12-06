@@ -76,6 +76,9 @@ pub struct Event {
     /// (notifications wait for it).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hd_checking: bool,
+    /// The camera itself reported it (its own detection, over ONVIF).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_camera: bool,
     /// A full-quality (HD) picture taken when a person was first seen, for
     /// face recognition when no full-quality video of the alert is kept
     /// (cameras recording only their sub-stream). File in the events folder.
@@ -189,6 +192,14 @@ pub struct SeenBox {
 }
 
 impl Event {
+    /// Reported by the camera itself (ONVIF). Alerts saved before this was
+    /// marked: what the camera reports is given a score of exactly 1, which
+    /// GAZE's own AI never gives, and isn't checked in HD (sounds and
+    /// packages, GAZE's own, also get 1).
+    pub fn by_camera(&self) -> bool {
+        self.from_camera || self.labels.iter().any(|l| l.score >= 1.0 && l.hd.is_none() && !matches!(l.label.as_str(), "sound" | "package"))
+    }
+
     #[cfg(test)]
     pub fn has_label(&self, l: &str) -> bool {
         self.labels.iter().any(|x| x.label == l)
@@ -496,6 +507,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn which_alerts_the_camera_reported() {
+        let ev = |v: serde_json::Value| serde_json::from_value::<Event>(v).unwrap();
+        let base = serde_json::json!({"id": "e", "camera": "c", "start": "2026-12-06T10:00:00Z", "end": "2026-12-06T10:00:10Z"});
+        let with = |k: &str, v: serde_json::Value| {
+            let mut b = base.clone();
+            b[k] = v;
+            ev(b)
+        };
+        assert!(!ev(base.clone()).by_camera());
+        assert!(with("from_camera", true.into()).by_camera());
+        // Before the mark: the camera's own report has a score of exactly 1.
+        assert!(with("labels", serde_json::json!([{"label": "person", "score": 1.0}])).by_camera());
+        assert!(!with("labels", serde_json::json!([{"label": "person", "score": 0.91}])).by_camera());
+        // GAZE's own sounds and packages also have 1.
+        assert!(!with("labels", serde_json::json!([{"label": "sound", "score": 1.0}])).by_camera());
+        assert!(!with("labels", serde_json::json!([{"label": "package", "score": 1.0}])).by_camera());
+    }
+
+    #[test]
     fn save_update_reload_remove() {
         let dir = std::env::temp_dir().join(format!("nvr-ev-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -522,6 +552,7 @@ mod tests {
             notified: 0,
             suspicious: String::new(),
             hd_checking: false,
+            from_camera: false,
             hd_snap: None,
             meaning: None,
             seen: String::new(),

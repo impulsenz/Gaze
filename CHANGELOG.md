@@ -22,6 +22,7 @@
   - With two graphics cards, every card's line from nvidia-smi is read and the busiest counts. Before, only the last line was read, and a card answering "[N/A]" made the reading come and go.
   - When readings stop, GAZE now only goes back to nvidia-smi if its answer can actually be read, and the log says when readings stop and when they come back.
   - On the graph, a stretch with no GPU reading is a break in the line, not a straight line across it or a dip to 0 %.
+- **Alerts: show or hide the cameras' own (ONVIF) alerts.** The *All alerts / New only / Viewed only* list also has *Camera's own (ONVIF) only* and *Without camera's own (ONVIF)*, for cameras with *Use what the camera itself detects* turned on. New alerts are marked when the camera reports them; older ones are recognised by the camera's 100 %-sure label.
 ## 1.7.47 — December 2026
 - **Recordings: alert pictures on the timeline no longer overlap.** Each picture sits as near its alert as there's room for, and a thin line in the alert's colour joins it to its moment on the bar. Down the side, the pictures are as big as fits without overlapping, in up to three columns. Alerts too close together to show apart share one tile: up to four of their pictures as a mosaic, with how many there are, and a line to each alert. Click it to choose one.
 - **Recordings: every control in one bar at the top.** *Recordings*, the cameras, the day and *Time-lapse video* on the left; zoom − / + and ◀ ▶ (earlier / later) on the right, above the play buttons, in both the horizontal and the vertical timeline.

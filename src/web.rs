@@ -2661,6 +2661,9 @@ struct SearchQuery {
     /// "new" or "viewed" alerts only.
     #[serde(default)]
     seen: String,
+    /// "camera": only alerts the camera itself reported (ONVIF); "gaze": none of those.
+    #[serde(default)]
+    source: String,
     limit: Option<usize>,
     /// The timeline only: just what ended after this time (ms since 1970): the page asks for newer footage and alerts
     /// every few seconds and used to be sent the whole day again each time.
@@ -2714,6 +2717,11 @@ async fn search(State(m): App, user: Option<axum::Extension<CurrentUser>>, Query
             "viewed" => Some(true),
             _ => None,
         },
+        by_camera: match q.source.as_str() {
+            "camera" => Some(true),
+            "gaze" => Some(false),
+            _ => None,
+        },
         limit: q.limit.unwrap_or(500).min(5000),
     };
     let limit = lq.limit;
@@ -2739,6 +2747,9 @@ async fn search(State(m): App, user: Option<axum::Extension<CurrentUser>>, Query
         }
         if !q.seen.is_empty() {
             p.push(("seen", q.seen.clone()));
+        }
+        if !q.source.is_empty() {
+            p.push(("source", q.source.clone()));
         }
         format!("api/recordings?{}", p.iter().map(|(k, v)| format!("{k}={}", library::enc(v))).collect::<Vec<_>>().join("&"))
     };

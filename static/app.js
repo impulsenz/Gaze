@@ -4752,7 +4752,7 @@ function resetAlertFilters() {
   rec.cameras = new Set(); rec.prevCameras = null; rec.backView = null;
   rec.from = last24From(); rec.to = endOfDay(new Date()); rec.todFrom = ''; rec.todTo = ''; rec.today = false; rec.last24 = true;
   rec.types = new Set(DEFAULT_TYPES); saveTypes();
-  rec.seen = ''; rec.who = ''; rec.fromHeat = null;
+  rec.seen = ''; rec.src = ''; rec.who = ''; rec.fromHeat = null;
   if ($('f-seen')) $('f-seen').value = '';
   if ($('f-who')) $('f-who').value = '';
 }
@@ -4852,7 +4852,9 @@ function tlDeepPoll() {
   if (tlDeepTries++ === 0) toast('Older footage on deep storage is still being listed — it appears in a moment');
   if (tlDeepTries < 120) setTimeout(() => { if (page === 'recordings') refreshTimelineData(); }, 5000);
 }
-$('f-seen').onchange = () => { rec.seen = val('f-seen'); loadRecordings(); };
+// One list for new / viewed, and for who reported the alert: the camera
+// itself (ONVIF, Settings → camera → AI → Camera's own detection) or GAZE.
+$('f-seen').onchange = () => { const v = val('f-seen'); rec.src = v.startsWith('src:') ? v.slice(4) : ''; rec.seen = rec.src ? '' : v; loadRecordings(); };
 // People and vehicles taught in People & vehicles: only their alerts.
 async function fillWhoFilter() {
   const sel = $('f-who'); if (!sel) return;
@@ -5066,6 +5068,7 @@ function recQuery() {
   if (rec.todFrom) q.set('tod_from', rec.todFrom);
   if (rec.todTo) q.set('tod_to', rec.todTo);
   if (rec.seen) q.set('seen', rec.seen);
+  if (rec.src) q.set('source', rec.src);
   if (rec.who && rec.who !== '__new') q.set('who', rec.who);
   return q;
 }

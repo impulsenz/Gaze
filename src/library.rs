@@ -60,6 +60,9 @@ pub struct Query {
     pub who: Option<Who>,
     /// Only viewed (Some(true)) or only new (Some(false)) alerts.
     pub seen: Option<bool>,
+    /// Only alerts the camera itself reported (Some(true), ONVIF), or only
+    /// GAZE's own (Some(false)).
+    pub by_camera: Option<bool>,
     pub limit: usize,
 }
 
@@ -208,6 +211,9 @@ pub fn search(mgr: &Manager, q: &Query) -> Vec<Item> {
             if let Some(want) = q.seen
                 && mgr.seen.is_seen(&e.id, e.start) != want
             {
+                continue;
+            }
+            if q.by_camera.is_some_and(|want| e.by_camera() != want) {
                 continue;
             }
             if let Some(w) = &q.who

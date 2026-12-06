@@ -244,7 +244,7 @@ async fn listen(mgr: &Arc<Manager>, cam: &CameraConfig) -> Result<()> {
                     s.last_at = Some(chrono::Local::now());
                 });
                 if let Some(d) = rt.detector() {
-                    d.external("sound", &note);
+                    d.external("sound", &note, false);
                 }
             }
         }

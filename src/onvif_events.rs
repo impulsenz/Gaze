@@ -180,7 +180,7 @@ async fn watch(mgr: &Arc<Manager>, cam: &CameraConfig) -> Result<()> {
             });
             crate::camlog::add(&cam.id, "camera", Some(&topic), &camera_said(label, note));
             if let Some(d) = mgr.camera(&cam.id).and_then(|r| r.detector()) {
-                d.external(label, note);
+                d.external(label, note, true);
             }
         }
     }
