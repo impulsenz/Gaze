@@ -5408,7 +5408,7 @@ function exportCaseDialog(action, name) {
 // Something this page asked for is being made (a ZIP, a video): download it when it's ready, wherever you are
 // in GAZE. It also stays in System → Downloads.
 const dlWatching = new Set();
-function watchDownload(id, quiet) {
+function watchDownload(id) {
   if (dlWatching.has(id)) return; dlWatching.add(id);
   const poll = async () => {
     let l; try { l = (await api('api/downloads')).downloads; } catch (_) { setTimeout(poll, 5000); return; }
@@ -5416,9 +5416,9 @@ function watchDownload(id, quiet) {
     if (!d) { dlWatching.delete(id); return; }
     if (d.state === 'making') { setTimeout(poll, 2000); return; }
     dlWatching.delete(id);
-    if (d.state === 'failed') { if (!quiet) toast(`Not made: ${d.title}: ${d.error}`, true); return; }
+    if (d.state === 'failed') { toast(`Not made: ${d.title}: ${d.error}`, true); return; }
     location.href = `api/downloads/${enc(id)}`;
-    if (!quiet) toast(`Ready: ${d.title} — downloading (also in System → Downloads)`);
+    toast(`Ready: ${d.title} — downloading (also in System → Downloads)`);
   };
   setTimeout(poll, 1500);
 }
