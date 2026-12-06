@@ -384,10 +384,14 @@ button.save-bad { animation: savebad .6s ease; border-color: var(--red, #e74c3c)
 #live-grid.wall .wall-only { display: inline-flex !important; }
 #live-grid.wall #dash { width: 100vw; height: 100vh; }
 #live-grid.wall .tile { border-radius: 0; border-color: #111; }
-#live-grid.wall .dash-bar { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); z-index: 60; margin: 0 !important;
-  background: rgba(22,25,32,.92); border: 1px solid var(--border); border-radius: 10px; padding: 6px 10px; flex-wrap: nowrap;
-  max-width: calc(100vw - 16px); overflow-x: auto; opacity: 0; transition: opacity .3s; pointer-events: none; }
-#live-grid.wall.show-bar .dash-bar, #live-grid.wall.editing-wall .dash-bar { opacity: 1; pointer-events: auto; }
+/* Full screen: the toolbar is a drawer that slides down from the top edge, the
+   twin of the readings drawer at the bottom (.hw-drawer): near the top it comes
+   down, away again when the mouse leaves (showWallBar in app.js). */
+#live-grid.wall .dash-bar { position: absolute; top: 0; left: 50%; transform: translate(-50%, -100%); z-index: 60; margin: 0 !important;
+  background: rgba(18, 20, 26, .88); border: 1px solid var(--border); border-top: 0; border-radius: 0 0 12px 12px; padding: 8px 14px; color: #e6e8ec;
+  backdrop-filter: blur(8px); box-shadow: 0 6px 24px rgba(0,0,0,.35); flex-wrap: nowrap;
+  max-width: calc(100vw - 16px); overflow-x: auto; transition: transform .22s ease; pointer-events: none; }
+#live-grid.wall.show-bar .dash-bar, #live-grid.wall.editing-wall .dash-bar { transform: translate(-50%, 0); pointer-events: auto; }
 #live-grid.wall.hide-cursor { cursor: none; }
 .grp-row { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; background: var(--panel2); }
 .fs-list { max-height: 50vh; overflow-y: auto; border: 1px solid var(--border); border-radius: 6px; }

@@ -3530,15 +3530,33 @@ document.addEventListener('fullscreenchange', () => {
   if (!document.fullscreenElement && wall) leaveWall();
   else if (wall) placeTiles();
 });
-// The toolbar appears when the mouse moves and hides again after 3 s.
-let wallBarTimer;
+// Full screen: the toolbar slides down from the top edge when the mouse comes
+// near it (or over it), and back up a moment after it moves away, like the
+// readings drawer at the bottom; it also shows for 3 s on entering full
+// screen, so it can be found. The pointer hides after 3 s without moving.
+let wallBarTimer, wallCursorTimer;
 function showWallBar() {
   const el = $('live-grid');
   el.classList.add('show-bar'); el.classList.remove('hide-cursor');
   clearTimeout(wallBarTimer);
-  wallBarTimer = setTimeout(() => { if (!editing) { el.classList.remove('show-bar'); el.classList.add('hide-cursor'); } }, 3000);
+  wallBarTimer = setTimeout(() => { wallBarTimer = null; hideWallBar(); }, 3000);
 }
-$('live-grid').addEventListener('pointermove', () => { if (wall) showWallBar(); });
+function hideWallBar() {
+  const el = $('live-grid'), bar = el.querySelector('.dash-bar');
+  // Not while editing, or while one of its lists is open.
+  if (editing || (bar && bar.contains(document.activeElement) && document.activeElement.matches('select, input'))) return;
+  el.classList.remove('show-bar');
+}
+$('live-grid').addEventListener('pointermove', (e) => {
+  if (!wall) return;
+  const el = $('live-grid');
+  el.classList.remove('hide-cursor');
+  clearTimeout(wallCursorTimer);
+  wallCursorTimer = setTimeout(() => { if (!editing && !el.classList.contains('show-bar')) el.classList.add('hide-cursor'); }, 3000);
+  const near = e.clientY < 70 || e.target.closest('.dash-bar, .popover');
+  if (near) { clearTimeout(wallBarTimer); wallBarTimer = null; el.classList.add('show-bar'); }
+  else if (el.classList.contains('show-bar') && !wallBarTimer) wallBarTimer = setTimeout(() => { wallBarTimer = null; hideWallBar(); }, 400);
+});
 document.addEventListener('keydown', (e) => {
   if (!wall || editing || e.target.matches('input, select, textarea')) return;
   if (e.key === 'ArrowRight') stepGroup(1);
