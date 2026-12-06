@@ -1396,6 +1396,14 @@ label .pw-wrap, .form .pw-wrap { display: flex; }
 }
 
 #cam-dialog .foot .c-err { flex: 1; margin: 0 8px 0 0; font-size: 13px; text-align: left; }
+/* The camera window is one size, whichever camera (◀ ▶) and whichever tab:
+   it doesn't jump about. The tabs stay at the top; only the settings scroll. */
+#cam-dialog { width: min(1000px, calc(100vw - 16px)); height: min(860px, calc(100vh - 16px)); }
+#cam-dialog[open] #f-cam { display: flex; flex-direction: column; height: 100%; }
+#cam-dialog .body { flex: 1; min-height: 0; max-height: none; padding-top: 0; scrollbar-gutter: stable; }
+#cam-dialog #c-tabs { position: sticky; top: 0; z-index: 5; background: var(--panel); margin: 0 0 16px; padding-top: 8px; }
+#cam-dialog .form { max-width: none; grid-template-columns: 200px minmax(0, 1fr); }
+#cam-dialog .form > h3.first { border-top: 0; padding-top: 0; margin-top: 0; }
 
 /* The update rings glide from one reading to the next (progress comes every
    ~2 s): the percentage is a real CSS value the browser animates smoothly. */

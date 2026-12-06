@@ -1260,6 +1260,9 @@ pub struct CameraConfig {
     pub url: String,
     /// Optional sub-stream (lower resolution).
     pub live_url: String,
+    /// The brand chosen in the camera window ("hikvision", "tapo" …; empty =
+    /// not chosen): only shown there again, it changes nothing by itself.
+    pub brand: String,
     /// "tcp" (reliable, recommended) or "udp".
     pub rtsp_transport: String,
     pub record_mode: RecordMode,
@@ -1344,6 +1347,7 @@ impl Default for CameraConfig {
             enabled: true,
             url: String::new(),
             live_url: String::new(),
+            brand: String::new(),
             rtsp_transport: "tcp".into(),
             record_mode: RecordMode::Continuous,
             schedule_enabled: false,
@@ -1492,6 +1496,8 @@ impl CameraConfig {
             ptz: PtzConfig::default(),
             // Deep storage rules apply without reconnecting the camera.
             archive_mode: String::new(),
+            // Only a label in the camera window.
+            brand: String::new(),
             archive_after_hours: 0,
             archive_retention_days: 0,
             ..c.clone()

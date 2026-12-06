@@ -11,6 +11,12 @@
 - **Daily summaries have their own tab, *Summaries*** (🎬, next to Recordings; on phones under *More*), with bigger cards, instead of a box at the top of Alerts. The *Daily summary* button on Alerts moved there too (*＋ Make summaries…*).
 - **Every tab fits on a laptop screen.** Below 1500 pixels wide the header buttons (Away, Full screen, Delete footage, Updates) show only their symbols, with the words in their tips, and the version number is left out (it's in Settings → About), so tabs no longer run off the edge.
 - **Live, full screen: the toolbar is a drawer at the top**, the twin of the readings drawer at the bottom: it slides down when the mouse comes near the top edge and back up when the mouse moves away (and shows for a moment when you enter full screen, so you know it's there). The mouse pointer still hides after 3 seconds without moving.
+- **The camera window, tidied:**
+  - It stays the same size whichever camera (◀ ▶) and whichever tab you're on; the tabs stay at the top and only the settings scroll.
+  - *General* is split in two. **Connection** has the name, the brand, address and login, the video streams, *Test connection* and *Broadcast live*. **Picture** has rotation, fisheye, privacy areas and live smoothness.
+  - The tabs are in a more natural order (Zones next to AI); *Audio* is now *Sound*. The fisheye sliders only show when fisheye is ticked.
+- **The camera brand stays chosen.** It used to go back to *Choose brand…*; now the brand you picked is shown whenever you open the camera. Cameras added before show the brand their stream address matches.
+- **Removed *Picture in the grid* from the camera window**: which stream the Live page shows is chosen on the Live page (Stream 1 / Stream 2). The setting had stopped doing anything.
 ## 1.7.47 — December 2026
 - **Recordings: alert pictures on the timeline no longer overlap.** Each picture sits as near its alert as there's room for, and a thin line in the alert's colour joins it to its moment on the bar. Down the side, the pictures are as big as fits without overlapping, in up to three columns. Alerts too close together to show apart share one tile: up to four of their pictures as a mosaic, with how many there are, and a line to each alert. Click it to choose one.
 - **Recordings: every control in one bar at the top.** *Recordings*, the cameras, the day and *Time-lapse video* on the left; zoom − / + and ◀ ▶ (earlier / later) on the right, above the play buttons, in both the horizontal and the vertical timeline.

@@ -1,7 +1,7 @@
 # Configuration inventory
 
 **Where a setting lives.** Settings are one TOML file (`nvr.toml`) parsed into
-`src/config.rs` (`Config` and 31 other structs, **260 settings**). There are
+`src/config.rs` (`Config` and 31 other structs, **261 settings**). There are
 no environment-variable settings for the program itself; a few variables
 exist for tests and the build (`GAZE_UPDATE_REPO`, `GAZE_UPDATE_WEB`,
 `GAZE_UPDATE_API`, `RUST_LOG`). The watchdog has its own file
@@ -25,8 +25,8 @@ address is entered (`stream_url_ok`).
 
 ## Audit result (1.7.43) — `python3 tools/audit/config_usage.py`
 
-* **Mentioned only by the page:** the on-screen display layout (`OsdConfig.*`),
-  `DisplayConfig.clock_format`, `ViewConfig.grid_quality`,
+* **Mentioned only by the page:** the camera's `brand` (1.7.48: a label in the camera window, so the chosen brand is shown again), the on-screen display layout (`OsdConfig.*`),
+  `DisplayConfig.clock_format`, `ViewConfig.grid_quality` (no longer offered in the camera window since 1.7.48 — the Live page's Stream 1 / Stream 2 decides — and kept as it was),
   `LiveConfig.preload_hd_streams`, dewarp view (`yaw/pitch/lens`),
   `ModesConfig.auto_night`, schedule, deep-storage and privacy-mode fields.
   These are stored by the server for the page to apply; not dead.
