@@ -1224,7 +1224,7 @@ dialog.wn-dlg ul { margin: 0; padding-left: 20px; display: grid; gap: 8px; line-
 /* a clip mark on its own (start or end set, not yet both) */
 /* Recordings: one bar at the top of the timeline's controls — the title and filters (app.js moves .filters
    there) on the left, zoom and earlier / later on the right — so every control is to hand. */
-.tl-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 8px 0 6px; padding: 5px 8px 5px 12px; position: relative; z-index: 8;
+.tl-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 8px; padding: 5px 8px 5px 12px; position: relative; z-index: 8;
   background: var(--panel); border: 1px solid var(--border); border-radius: 10px; }
 .tl-top-l, .tl-top-r { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
 .tl-top .filters { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 0; padding: 0; }
@@ -1647,6 +1647,7 @@ body.has-hw-bar main { padding-bottom: 52px; }
   /* The controls, key and hint sit under the pictures (left); the timeline runs down the whole right side. */
   #rec-timeline.vert > .tl-top, #rec-timeline.vert > .controls, #rec-timeline.vert > .legend, #rec-timeline.vert > .hint { grid-column: 1; min-width: 0; }
   #rec-timeline.vert > .controls { flex-wrap: wrap; }
+  #rec-timeline.vert > .tl-top { margin: 8px 0 6px; }
   #rec-timeline.vert > #tl { display: none; }
 }
 @media (max-width: 900px) { #tl-orient { display: none !important; } }

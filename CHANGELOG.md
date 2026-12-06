@@ -1,5 +1,7 @@
 # What's new in GAZE
 
+## 1.7.48 — December 2026
+- **Recordings: the bar with *Recordings*, the cameras, the day, *Time-lapse video*, zoom and ◀ ▶ is at the top of the page again** (under the menu, above the camera pictures) with the timeline along the bottom; with the timeline down the side it stays under the pictures.
 ## 1.7.47 — December 2026
 - **Recordings: alert pictures on the timeline no longer overlap.** Each picture sits as near its alert as there's room for, and a thin line in the alert's colour joins it to its moment on the bar. Down the side, the pictures are as big as fits without overlapping, in up to three columns. Alerts too close together to show apart share one tile: up to four of their pictures as a mosaic, with how many there are, and a line to each alert. Click it to choose one.
 - **Recordings: every control in one bar at the top.** *Recordings*, the cameras, the day and *Time-lapse video* on the left; zoom − / + and ◀ ▶ (earlier / later) on the right, above the play buttons, in both the horizontal and the vertical timeline.

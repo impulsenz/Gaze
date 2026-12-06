@@ -232,14 +232,14 @@
     </div>
 
     <div id="rec-timeline" hidden>
-      <div class="tl-videos" id="tl-videos"></div>
-      <div class="vtl" id="vtl" hidden></div>
-      <!-- The top bar: what is shown (app.js moves the page's title and filters into its left) and moving
+      <!-- The top bar (above the camera pictures; down the side, below them): what is shown (app.js moves the page's title and filters into its left) and moving
            through time (zoom, earlier / later). -->
       <div class="tl-top" id="tl-top"><div class="tl-top-l" id="tl-top-l"></div><span class="spacer"></span>
         <div class="tl-top-r"><span class="tl-zoom-btns"><button type="button" id="tl-zout" title="Zoom out: see more time">−</button><button type="button" id="tl-zin" title="Zoom in: see less time, in more detail">+</button></span>
           <select id="tl-zoom" hidden><option value="604800">7 days</option><option value="172800">48 h</option><option value="86400">24 h</option><option value="21600">6 h</option><option value="3600" selected>1 h</option><option value="900">15 min</option><option value="300">5 min</option></select>
           <button id="tl-left" title="Earlier">◀</button><button id="tl-right" title="Later">▶</button></div></div>
+      <div class="tl-videos" id="tl-videos"></div>
+      <div class="vtl" id="vtl" hidden></div>
       <div class="controls">
         <button id="tl-play" class="primary">▶ Play</button>
         <button id="tl-back10" title="Back one frame (pauses)">−1 frame</button>
