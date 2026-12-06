@@ -12,6 +12,11 @@
 //! limits). Deleting it there says which case holds it; it is unprotected
 //! in the case first. A protected item can't be removed from its case, and
 //! a case with protected items can't be deleted.
+//!
+//! Copying a long clip takes a while, so an item is listed (and protects
+//! its footage) at once, marked `copying`; the copy is made in the
+//! background (`web.rs` `case_copy`, a System → Tasks job) and
+//! [`finish_copy`] fills in its files, or the reason it failed.
 
 use crate::sync::MutexExt;
 use anyhow::{Context, Result, bail};
@@ -68,6 +73,12 @@ pub struct Item {
     pub added_by: String,
     /// Locks the footage it came from against deletion.
     pub protected: bool,
+    /// Still being copied into the case: its files aren't there yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub copying: bool,
+    /// Why copying it failed (the footage it came from stays protected).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub error: String,
 }
 
 struct Locker {
@@ -81,7 +92,7 @@ static LOCKER: LazyLock<Mutex<Option<Locker>>> = LazyLock::new(|| Mutex::new(Non
 pub fn init(data_dir: &Path) {
     let dir = data_dir.join("cases");
     let file = dir.join("cases.json");
-    let cases = match std::fs::read_to_string(&file) {
+    let mut cases = match std::fs::read_to_string(&file) {
         Err(_) => Vec::new(),
         Ok(t) => match serde_json::from_str::<Vec<Case>>(&t) {
             Ok(c) => c,
@@ -98,7 +109,18 @@ pub fn init(data_dir: &Path) {
         let n: usize = cases.iter().map(|c| c.items.iter().filter(|i| i.protected).count()).sum();
         tracing::info!("Evidence Locker: {} case(s), {n} protected item(s)", cases.len());
     }
-    *LOCKER.locked() = Some(Locker { dir, cases });
+    // A copy GAZE stopped in the middle of won't finish by itself.
+    let mut broken = false;
+    for i in cases.iter_mut().flat_map(|c| c.items.iter_mut()).filter(|i| i.copying) {
+        i.copying = false;
+        i.error = "GAZE stopped while this was being copied: remove it and add it again".into();
+        broken = true;
+    }
+    let l = Locker { dir, cases };
+    if broken && let Err(e) = save(&l) {
+        tracing::warn!("Evidence Locker: {e:#}");
+    }
+    *LOCKER.locked() = Some(l);
 }
 
 fn with<R>(f: impl FnOnce(&mut Locker) -> Result<R>) -> Result<R> {
@@ -189,6 +211,20 @@ pub fn add(case: &str, mut item: Item) -> Result<Item> {
         c.items.push(item.clone());
         save(l)?;
         Ok(item)
+    })
+}
+
+/// A background copy ended: its files, or why it failed.
+pub fn finish_copy(case: &str, item: &str, files: std::result::Result<(Option<String>, Option<String>), String>) -> Result<()> {
+    with(|l| {
+        let c = l.cases.iter_mut().find(|c| c.id == case).context("no such case")?;
+        let it = c.items.iter_mut().find(|i| i.id == item).context("no such item in this case")?;
+        it.copying = false;
+        match files {
+            Ok((video, picture)) => (it.video, it.picture) = (video, picture),
+            Err(e) => it.error = e,
+        }
+        save(l)
     })
 }
 
@@ -409,7 +445,7 @@ pub fn export_zip(cases: &[Case], out: &Path, allow: &dyn Fn(&str) -> bool, pass
             root = format!("{root}-2");
         }
         let prefix = if many { format!("{root}/") } else { String::new() };
-        let items: Vec<&Item> = c.items.iter().filter(|i| allow(&i.camera)).collect();
+        let items: Vec<&Item> = c.items.iter().filter(|i| allow(&i.camera) && !i.copying).collect();
         let mut manifest = String::new();
         let mut vitems = Vec::new();
         z.start_file(format!("{prefix}case-notes.txt"), text)?;
@@ -533,6 +569,8 @@ mod tests {
                 added: t,
                 added_by: "admin".into(),
                 protected: true,
+                copying: false,
+                error: String::new(),
             },
         )
         .unwrap();

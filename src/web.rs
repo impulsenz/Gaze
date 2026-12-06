@@ -3790,50 +3790,131 @@ async fn cases_add_item(State(m): App, user: Option<axum::Extension<CurrentUser>
         Kind::Clip => format!("{} — {} to {}", c.cfg.name, from.format("%d %b %Y %H:%M:%S"), to.format("%H:%M:%S")),
         Kind::Image => format!("{} — picture at {}", c.cfg.name, from.format("%d %b %Y %H:%M:%S")),
     });
+    // What the copy is made from, worked out now so "nothing there" is said
+    // at once (the copying itself happens in the background).
+    let alert_clip = r.kind == Kind::Alert && ev.as_ref().is_some_and(|e| e.clip.is_some());
+    let parts = match r.kind {
+        Kind::Alert | Kind::Clip => library::export_parts(&c, from, to),
+        Kind::Image if ev.as_ref().is_none_or(|e| e.thumb.is_none()) => library::export_parts(&c, from, from + chrono::Duration::seconds(2)),
+        Kind::Image => Vec::new(),
+    };
+    if parts.is_empty() {
+        match r.kind {
+            Kind::Clip => return err(StatusCode::NOT_FOUND, "no recordings in that time range"),
+            Kind::Image if ev.as_ref().is_none_or(|e| e.thumb.is_none()) => return err(StatusCode::NOT_FOUND, "no recording at that moment"),
+            Kind::Alert if !alert_clip && ev.as_ref().is_none_or(|e| e.thumb.is_none()) => return err(StatusCode::NOT_FOUND, "no footage found to add"),
+            _ => {}
+        }
+    }
+    // Listed at once, and protecting its footage from now on.
+    let item = crate::cases::Item {
+        id: String::new(),
+        kind: r.kind,
+        title: title.clone(),
+        camera: c.cfg.id.clone(),
+        camera_name: c.cfg.name.clone(),
+        event: r.event.clone(),
+        from,
+        to,
+        video: None,
+        picture: None,
+        notes: r.notes.trim().to_string(),
+        added: Local::now(),
+        added_by: user.map(|u| u.0.0.username.clone()).unwrap_or_default(),
+        protected: true,
+        copying: true,
+        error: String::new(),
+    };
+    let it = match crate::cases::add(&id, item) {
+        Ok(it) => it,
+        Err(e) => return bad(e),
+    };
+    tracing::info!("Evidence Locker: “{}” added to a case (protected); copying it", it.title);
+    let (case, item_id, kind, data_dir) = (id.clone(), it.id.clone(), r.kind, m.data_dir.clone());
+    tokio::spawn(async move {
+        let job = crate::jobs::start("export", format!("Evidence Locker: copying “{title}”"));
+        job.step(format!("{} · {}", c.cfg.name, if parts.len() > 1 { format!("{} recordings", parts.len()) } else { "1 file".into() }));
+        let got = case_copy(&ffmpeg_path, &data_dir, &dir, &c, ev.as_ref(), kind, &title, parts).await;
+        match &got {
+            Ok(_) => tracing::info!("Evidence Locker: “{title}” copied into its case"),
+            Err(e) => {
+                tracing::warn!("Evidence Locker: “{title}” couldn't be copied: {e}");
+                job.fail(e);
+            }
+        }
+        if let Err(e) = crate::cases::finish_copy(&case, &item_id, got) {
+            tracing::warn!("Evidence Locker: {e:#}");
+        }
+    });
+    Json(it).into_response()
+}
+
+/// Copy an item's footage into its case's folder `dir`: the alert's own
+/// picture and clip as they are, otherwise from the recordings (`parts`).
+/// Returns the (video, picture) file names; on failure, files it made are
+/// deleted.
+#[allow(clippy::too_many_arguments)]
+async fn case_copy(
+    ffmpeg_path: &str,
+    data_dir: &std::path::Path,
+    dir: &std::path::Path,
+    c: &Arc<crate::manager::CameraRuntime>,
+    ev: Option<&crate::events::Event>,
+    kind: crate::cases::Kind,
+    title: &str,
+    parts: Vec<(PathBuf, f64, f64)>,
+) -> Result<(Option<String>, Option<String>), String> {
+    use crate::cases::Kind;
     let (mut video, mut picture) = (None, None);
     // The alert's own picture and clip, copied as they are.
-    if let Some(e) = &ev {
+    if let Some(e) = ev {
         if let Some(t) = &e.thumb {
-            let name = crate::cases::file_name(&title, "jpg");
+            let name = crate::cases::file_name(title, "jpg");
             if tokio::fs::copy(c.events.dir().join(t), dir.join(&name)).await.is_ok() {
                 picture = Some(name);
             }
         }
-        if r.kind == Kind::Alert
+        if kind == Kind::Alert
             && let Some(clip) = &e.clip
         {
-            let name = crate::cases::file_name(&title, "mp4");
+            let name = crate::cases::file_name(title, "mp4");
             if tokio::fs::copy(c.events.dir().join(clip), dir.join(&name)).await.is_ok() {
                 video = Some(name);
             }
         }
     }
+    let made = |v: &Option<String>, p: &Option<String>| {
+        for f in [v, p].into_iter().flatten() {
+            let _ = std::fs::remove_file(dir.join(f));
+        }
+    };
     // Otherwise from the recordings.
-    if video.is_none() && matches!(r.kind, Kind::Alert | Kind::Clip) {
-        let parts = library::export_parts(&c, from, to);
+    if video.is_none() && matches!(kind, Kind::Alert | Kind::Clip) {
         if !parts.is_empty() {
-            let name = crate::cases::file_name(&title, "mp4");
-            if let Err(e) = ffmpeg::export(&ffmpeg_path, &parts, &dir.join(&name)).await {
-                return bad(e);
+            let name = crate::cases::file_name(title, "mp4");
+            if let Err(e) = ffmpeg::export(ffmpeg_path, &parts, &dir.join(&name)).await {
+                let _ = std::fs::remove_file(dir.join(&name));
+                made(&video, &picture);
+                return Err(format!("{e:#}"));
             }
             video = Some(name);
-        } else if r.kind == Kind::Clip {
-            return err(StatusCode::NOT_FOUND, "no recordings in that time range");
+        } else if kind == Kind::Clip {
+            return Err("no recordings in that time range".into());
         }
     }
-    if picture.is_none() && r.kind == Kind::Image {
+    if picture.is_none() && kind == Kind::Image {
         // One frame from the recording at that moment.
-        let parts = library::export_parts(&c, from, from + chrono::Duration::seconds(2));
         if parts.is_empty() {
-            return err(StatusCode::NOT_FOUND, "no recording at that moment");
+            return Err("no recording at that moment".into());
         }
-        let tmp = m.data_dir.join("tmp").join(crate::cases::file_name("frame", "mp4"));
-        let _ = std::fs::create_dir_all(m.data_dir.join("tmp"));
-        if let Err(e) = ffmpeg::export(&ffmpeg_path, &parts, &tmp).await {
-            return bad(e);
+        let _ = std::fs::create_dir_all(data_dir.join("tmp"));
+        let tmp = data_dir.join("tmp").join(crate::cases::file_name("frame", "mp4"));
+        if let Err(e) = ffmpeg::export(ffmpeg_path, &parts, &tmp).await {
+            let _ = tokio::fs::remove_file(&tmp).await;
+            return Err(format!("{e:#}"));
         }
-        let name = crate::cases::file_name(&title, "jpg");
-        let ok = crate::load::cmd(&ffmpeg_path)
+        let name = crate::cases::file_name(title, "jpg");
+        let ok = crate::load::cmd(ffmpeg_path)
             .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
             .arg(&tmp)
             .args(["-frames:v", "1", "-q:v", "2"])
@@ -3843,7 +3924,8 @@ async fn cases_add_item(State(m): App, user: Option<axum::Extension<CurrentUser>
             .is_ok_and(|s| s.success());
         let _ = tokio::fs::remove_file(&tmp).await;
         if !ok {
-            return err(StatusCode::INTERNAL_SERVER_ERROR, "the picture couldn't be taken from the recording");
+            let _ = std::fs::remove_file(dir.join(&name));
+            return Err("the picture couldn't be taken from the recording".into());
         }
         picture = Some(name);
     }
@@ -3851,9 +3933,9 @@ async fn cases_add_item(State(m): App, user: Option<axum::Extension<CurrentUser>
     if picture.is_none()
         && let Some(v) = &video
     {
-        let name = crate::cases::file_name(&title, "jpg");
+        let name = crate::cases::file_name(title, "jpg");
         for ss in ["1", "0"] {
-            let ok = crate::load::cmd(&ffmpeg_path)
+            let ok = crate::load::cmd(ffmpeg_path)
                 .args(["-hide_banner", "-loglevel", "error", "-y", "-ss", ss, "-i"])
                 .arg(dir.join(v))
                 .args(["-frames:v", "1", "-vf", "scale=640:-2", "-q:v", "3"])
@@ -3868,31 +3950,9 @@ async fn cases_add_item(State(m): App, user: Option<axum::Extension<CurrentUser>
         }
     }
     if video.is_none() && picture.is_none() {
-        return err(StatusCode::NOT_FOUND, "no footage found to add");
+        return Err("no footage found to add".into());
     }
-    let item = crate::cases::Item {
-        id: String::new(),
-        kind: r.kind,
-        title,
-        camera: c.cfg.id.clone(),
-        camera_name: c.cfg.name.clone(),
-        event: r.event.clone(),
-        from,
-        to,
-        video,
-        picture,
-        notes: r.notes.trim().to_string(),
-        added: Local::now(),
-        added_by: user.map(|u| u.0.0.username.clone()).unwrap_or_default(),
-        protected: true,
-    };
-    match crate::cases::add(&id, item) {
-        Ok(it) => {
-            tracing::info!("Evidence Locker: “{}” added to a case (protected)", it.title);
-            Json(it).into_response()
-        }
-        Err(e) => bad(e),
-    }
+    Ok((video, picture))
 }
 
 #[derive(Deserialize)]

@@ -12202,7 +12202,8 @@ async function showEvidence() {
         <textarea class="ev-ta ev-case-ta" rows="2" placeholder="Write notes about this case…" ${op ? '' : 'readonly'}>${esc(c.notes || '')}</textarea></div>
       <div class="ev-filter seg">${chip('all', 'All', c.items.length)}${chip('videos', '🎞 Videos', vids)}${chip('pictures', '🖼 Pictures', pics)}${chip('protected', '🔒 Protected', prot)}</div>
       <div class="ev-items">${shown.length ? shown.map(i => `<div class="ev-item ${i.protected ? 'prot' : ''}" data-item="${esc(i.id)}">
-          <div class="ev-media">${i.video ? `<video controls preload="metadata" playsinline ${i.picture ? `poster="${f(i.picture)}" src="${f(i.video)}"` : `src="${f(i.video)}#t=0.5"`}></video>` : i.picture ? `<img alt="" loading="lazy" src="${f(i.picture)}">` : ''}
+          <div class="ev-media">${i.copying ? '<div class="ev-busy"><span class="spinner"></span>Copying into the case…<span class="muted small">It is already protected. This page updates by itself.</span></div>'
+            : i.error ? `<div class="ev-busy ev-failed">Copying failed<span class="small">${esc(i.error)}</span></div>` : i.video ? `<video controls preload="metadata" playsinline ${i.picture ? `poster="${f(i.picture)}" src="${f(i.video)}"` : `src="${f(i.video)}#t=0.5"`}></video>` : i.picture ? `<img alt="" loading="lazy" src="${f(i.picture)}">` : ''}
             <button type="button" class="ev-lock ${i.protected ? 'on' : ''}" ${!i.protected && !op ? 'disabled' : ''} ${i.protected && !admin ? 'disabled title="Only an administrator can unprotect evidence"' : `title="${i.protected ? 'Protected: the original footage can\'t be deleted. Click to unprotect.' : 'Not protected: click to protect the original footage.'}"`}>${i.protected ? '🔒' : '🔓'}</button></div>
           <div class="ev-meta"><b class="ev-title">${esc(i.title)}</b>
             <div class="muted small">${esc(i.camera_name || i.camera)} · ${i.kind === 'image' ? t(i.from) : `${t(i.from)} – ${fmtTime(new Date(i.to))}`}${i.added_by ? ` · added by ${esc(i.added_by)}` : ''}</div>
@@ -12254,6 +12255,22 @@ async function showEvidence() {
     });
   };
   drawEvSide(); drawEvMain();
+  evWatchCopies();
+}
+// Items still being copied into a case: asked about every few seconds while
+// the Evidence Locker is open, and the page redrawn once one is finished
+// (not before, so notes being typed and videos playing aren't disturbed).
+let evCopyTimer = null;
+function evWatchCopies() {
+  clearTimeout(evCopyTimer);
+  const busy = () => evCases.flatMap(c => c.items.filter(i => i.copying).map(i => i.id));
+  if (!busy().length) return;
+  evCopyTimer = setTimeout(async () => {
+    if (page !== 'evidence') return;
+    let fresh; try { fresh = await api('api/cases'); } catch (_) { return evWatchCopies(); }
+    const was = busy(), still = new Set(fresh.flatMap(c => c.items.filter(i => i.copying).map(i => i.id)));
+    if (was.some(id => !still.has(id))) showEvidence(); else evWatchCopies();
+  }, 3000);
 }
 // A notes field that saves itself a moment after typing stops (no re-draw,
 // so a video playing next to it carries on).
@@ -12302,7 +12319,7 @@ async function addToCase(items) {
     e.preventDefault();
     const go = dlg.querySelector('#evc-go'), errEl = dlg.querySelector('#evc-err');
     let id = (dlg.querySelector('input[name=evc]:checked') || {}).value || '';
-    go.disabled = true; go.textContent = 'Copying…'; errEl.hidden = true;
+    go.disabled = true; go.textContent = 'Adding…'; errEl.hidden = true;
     try {
       if (!id) {
         const name = dlg.querySelector('#evc-name').value.trim();
@@ -12312,7 +12329,9 @@ async function addToCase(items) {
       const notes = dlg.querySelector('#evc-notes').value;
       let ok = 0;
       for (const it of items) { await api(`api/cases/${enc(id)}/items`, {method: 'POST', json: {...it, notes}}); ok++; }
-      close(); toast(`Added to the case (${ok}) — protected`);
+      // The copying carries on in the background (System → Tasks); the
+      // Evidence Locker shows each item as "Copying…" until it's done.
+      close(); toast(`Added to the case (${ok}) and protected. Copying in the background: the Evidence Locker shows it when it's ready.`);
     } catch (err) { errEl.hidden = false; errEl.textContent = err.message; go.disabled = false; go.textContent = 'Add to case'; }
   };
   dlg.showModal();

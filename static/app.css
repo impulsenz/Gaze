@@ -2090,6 +2090,11 @@ dialog.syn-dlg { width: min(860px, 96vw); }
 .ev-tools { display: flex; gap: 6px; flex-wrap: wrap; }
 .ev-filter { margin: 8px 0; }
 .ev-media { position: relative; }
+/* An item still being copied into its case, or whose copy failed (showEvidence). */
+.ev-busy { aspect-ratio: 16/9; border-radius: 6px; background: var(--panel2); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 10px; text-align: center; font-weight: 600; }
+.ev-busy .spinner { width: 26px; height: 26px; border-width: 3px; border-color: var(--border); border-top-color: var(--accent); }
+.ev-busy.ev-failed { color: var(--red); }
+.ev-busy.ev-failed .small { color: var(--text); font-weight: 400; }
 .ev-lock { position: absolute; top: 6px; right: 6px; width: 32px; height: 32px; padding: 0; border-radius: 50%; background: rgba(10, 12, 16, .72); border: 1px solid rgba(255, 255, 255, .25); font-size: 15px; }
 .ev-lock.on { background: var(--amber); border-color: var(--amber); }
 .ev-note summary { cursor: pointer; font-size: 12.5px; color: var(--muted); }
