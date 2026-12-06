@@ -774,6 +774,11 @@ table.users .chips { margin: 0; }
 .job:first-child { border-top: 0; }
 .job .ji { width: 22px; }
 .job .bar { margin-top: 6px; }
+/* System → Downloads */
+.dl-row { display: flex; gap: 10px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); }
+.dl-row:first-child { border-top: 0; }
+.dl-row .dl-main { flex: 1; min-width: 0; }
+.dl-row.failed .ji { opacity: .5; }
 .jobs-done summary { cursor: pointer; color: var(--muted); padding: 8px 0 4px; }
 .errc { color: var(--red, #e5484d); } .okc { color: var(--green, #3dd68c); }
 .spin-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent, #4c8dff); animation: talkpulse 1s ease-in-out infinite; display: inline-block; }

@@ -1054,6 +1054,11 @@ impl Manager {
             let _ = tokio::task::spawn_blocking(move || {
                 if n.is_multiple_of(5) {
                     storage::cleanup(&cfg, &stores);
+                    // Downloads kept to download again (System → Downloads): past their days or over their size.
+                    let n = crate::downloads::tidy(cfg.storage.downloads_keep_days, (cfg.storage.downloads_max_gb * 1e9) as u64);
+                    if n > 0 {
+                        tracing::info!("Downloads: removed {n} old file(s)");
+                    }
                     // Exports older than an hour.
                     if let Ok(rd) = std::fs::read_dir(me.data_dir.join("tmp")) {
                         for e in rd.flatten() {

@@ -206,6 +206,8 @@ pub fn router(mgr: Arc<Manager>) -> Router {
         .route("/api/timeline", get(timeline))
         .route("/api/export", get(export_clip).post(export_start))
         .route("/api/export/{id}", get(export_status))
+        .route("/api/downloads", get(downloads_list))
+        .route("/api/downloads/{id}", get(downloads_file).delete(downloads_delete))
         .route("/api/cases", get(cases_list).post(cases_create))
         .route("/api/cases/export", get(cases_export_all).post(cases_export_all_post))
         .route("/api/cases/{id}/export", get(cases_export).post(cases_export_post))
@@ -3287,26 +3289,6 @@ struct ExportQuery {
     to: DateTime<chrono::FixedOffset>,
 }
 
-/// A video being made for download (`POST /api/export`): its task, and the
-/// file once it's ready. Forgotten an hour after it was started (the file
-/// itself goes with the other temporary files, `Manager::housekeeping`).
-struct ExportTask {
-    camera: String,
-    name: String,
-    path: PathBuf,
-    started: std::time::Instant,
-    /// Seconds of video in it, and done so far.
-    total: f64,
-    done: f64,
-    /// Re-encoding (the main stream and the sub-stream mixed), not just joining.
-    encoding: bool,
-    /// None while it's being made; then Ok or the reason it failed.
-    result: Option<Result<(), String>>,
-}
-
-static EXPORTS: std::sync::LazyLock<std::sync::Mutex<HashMap<u64, ExportTask>>> = std::sync::LazyLock::new(Default::default);
-static EXPORT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-
 #[derive(Deserialize)]
 struct ExportStart {
     camera: String,
@@ -3368,42 +3350,33 @@ async fn export_start(State(m): App, user: Option<axum::Extension<CurrentUser>>,
         library::ExportQuality::Mixed => "",
     };
     let name = format!("{}{kind} {} to {}.mp4", file_safe(&c.cfg.name), from.format("%Y-%m-%d %H-%M-%S"), to.format("%H-%M-%S"));
-    let _ = std::fs::create_dir_all(m.data_dir.join("tmp"));
-    let id = EXPORT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let path = m.data_dir.join("tmp").join(format!("export-{id}.mp4"));
     let total: f64 = plan.parts.iter().map(|p| (p.2 - p.1).max(0.0)).sum();
-    {
-        let mut all = EXPORTS.locked();
-        all.retain(|_, t| t.started.elapsed() < Duration::from_secs(3600));
-        all.insert(
-            id,
-            ExportTask {
-                camera: c.cfg.id.clone(),
-                name: name.clone(),
-                path: path.clone(),
-                started: std::time::Instant::now(),
-                total,
-                done: 0.0,
-                encoding: size.is_some(),
-                result: None,
-            },
-        );
-    }
     let title = format!("Video of {}, {} to {}", c.cfg.name, from.format("%H:%M:%S"), to.format("%H:%M:%S"));
+    // Kept in System → Downloads, to download again later.
+    let (id, path) = match crate::downloads::begin(
+        "video",
+        format!("{}, {} to {}{kind}", c.cfg.name, from.format("%d %b %Y %H:%M:%S"), to.format("%H:%M:%S")),
+        name.clone(),
+        vec![c.cfg.id.clone()],
+        who(&user).0,
+    ) {
+        Ok(x) => x,
+        Err(e) => return bad(e),
+    };
+    crate::downloads::progress(&id, 0.0, total);
+    let id_reply = id.clone();
     let cam_name = c.cfg.name.clone();
     tokio::spawn(async move {
         let job = crate::jobs::start("export", title);
         job.total(total.ceil() as u64);
-        job.step(match (&size, &gpu) {
+        let what = match (&size, &gpu) {
             (Some(_), Some(enc)) => format!("Re-encoding HD and sub-stream into one video (graphics card: {enc})"),
             (Some(_), None) => "Re-encoding HD and sub-stream into one video (processor)".to_string(),
             _ => "Joining the recordings".to_string(),
-        });
-        let set = |d: f64| {
-            if let Some(t) = EXPORTS.locked().get_mut(&id) {
-                t.done = d;
-            }
         };
+        job.step(what.clone());
+        crate::downloads::step(&id, what);
+        let set = |d: f64| crate::downloads::progress(&id, d, total);
         let mut setter = job.setter();
         let res = ffmpeg::export_progress(&ffmpeg, &plan.parts, &path, size, gpu.as_deref().map(|e| (&hw, e)), |d| {
             set(d);
@@ -3417,11 +3390,9 @@ async fn export_start(State(m): App, user: Option<axum::Extension<CurrentUser>>,
                 job.fail(format!("{e:#}"));
             }
         }
-        if let Some(t) = EXPORTS.locked().get_mut(&id) {
-            t.result = Some(res.map_err(|e| format!("{e:#}")));
-        }
+        crate::downloads::finish(&id, res.map_err(|e| format!("{e:#}")));
     });
-    Json(json!({"id": id, "encoding": size.is_some(), "gpu": gpu_reply, "seconds": total})).into_response()
+    Json(json!({"id": id_reply, "encoding": size.is_some(), "gpu": gpu_reply, "seconds": total})).into_response()
 }
 
 #[derive(Deserialize)]
@@ -3431,29 +3402,69 @@ struct ExportStatusQuery {
 }
 
 /// How far a video being made is; with `?download=1` (once it's ready) the
-/// file itself.
-async fn export_status(user: Option<axum::Extension<CurrentUser>>, Path(id): Path<u64>, Query(q): Query<ExportStatusQuery>, req: Request) -> Response {
-    let Some((camera, name, path, total, done, encoding, result)) =
-        EXPORTS.locked().get(&id).map(|t| (t.camera.clone(), t.name.clone(), t.path.clone(), t.total, t.done, t.encoding, t.result.clone()))
-    else {
+/// file itself (also `GET /api/downloads/{id}`).
+async fn export_status(user: Option<axum::Extension<CurrentUser>>, Path(id): Path<String>, Query(q): Query<ExportStatusQuery>, req: Request) -> Response {
+    let Some((d, path)) = download_for(&user, &id) else {
         return err(StatusCode::NOT_FOUND, "that video is no longer here: make it again");
     };
-    if let Some(denied) = camera_denied(&user, &camera) {
-        return denied;
-    }
     if q.download.is_some() {
-        return match result {
-            Some(Ok(())) => serve_file(path, req, Some(name), true).await,
-            Some(Err(e)) => err(StatusCode::INTERNAL_SERVER_ERROR, &e),
-            None => err(StatusCode::CONFLICT, "the video isn't ready yet"),
-        };
+        return serve_download(d, path, req).await;
     }
-    let state = match &result {
-        None => "running",
-        Some(Ok(())) => "done",
-        Some(Err(_)) => "failed",
+    let state = match d.state.as_str() {
+        "making" => "running",
+        "ready" => "done",
+        _ => "failed",
     };
-    Json(json!({"state": state, "seconds": total, "done": done, "encoding": encoding, "name": name, "error": result.and_then(|r| r.err())})).into_response()
+    Json(json!({"state": state, "seconds": d.total, "done": d.done, "name": d.name, "error": Some(d.error).filter(|e| !e.is_empty())})).into_response()
+}
+
+/// Who is asking: their account name ("" with sign-in off) and whether they're an administrator.
+fn who(user: &Option<axum::Extension<CurrentUser>>) -> (String, bool) {
+    match user {
+        Some(u) => (u.0.0.username.clone(), u.0.0.role == crate::users::Role::Admin),
+        None => (String::new(), true),
+    }
+}
+
+/// A kept download this account may see (`downloads::may_see`), with its file's path.
+fn download_for(user: &Option<axum::Extension<CurrentUser>>, id: &str) -> Option<(crate::downloads::Download, PathBuf)> {
+    let (name, admin) = who(user);
+    let vis = visible(user);
+    crate::downloads::get(id).filter(|(d, _)| crate::downloads::may_see(d, &name, admin, vis.as_deref()))
+}
+
+async fn serve_download(d: crate::downloads::Download, path: PathBuf, req: Request) -> Response {
+    match d.state.as_str() {
+        "ready" => serve_file(path, req, Some(d.name), true).await,
+        "making" => err(StatusCode::CONFLICT, "it isn't ready yet"),
+        _ => err(StatusCode::INTERNAL_SERVER_ERROR, &d.error),
+    }
+}
+
+/// System → Downloads: the files made for download that this account may see, newest first.
+async fn downloads_list(State(m): App, user: Option<axum::Extension<CurrentUser>>) -> Response {
+    let (name, admin) = who(&user);
+    let vis = visible(&user);
+    let list: Vec<_> = crate::downloads::list().into_iter().filter(|d| crate::downloads::may_see(d, &name, admin, vis.as_deref())).collect();
+    let s = &m.config().storage;
+    Json(json!({"downloads": list, "keep_days": s.downloads_keep_days, "max_gb": s.downloads_max_gb})).into_response()
+}
+
+async fn downloads_file(user: Option<axum::Extension<CurrentUser>>, Path(id): Path<String>, req: Request) -> Response {
+    match download_for(&user, &id) {
+        Some((d, path)) => serve_download(d, path, req).await,
+        None => err(StatusCode::NOT_FOUND, "that download is no longer here"),
+    }
+}
+
+async fn downloads_delete(user: Option<axum::Extension<CurrentUser>>, Path(id): Path<String>) -> Response {
+    if download_for(&user, &id).is_none() {
+        return err(StatusCode::NOT_FOUND, "that download is no longer here");
+    }
+    match crate::downloads::remove(&id) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => err(StatusCode::CONFLICT, format!("{e:#}")),
+    }
 }
 
 /// Cut a time range out of the recordings and download it as one MP4 (HD
@@ -4011,33 +4022,25 @@ async fn cases_remove_item(user: Option<axum::Extension<CurrentUser>>, Path((id,
     }
 }
 
-/// One case, or all of them, as a ZIP to hand to somebody.
-async fn cases_zip(
-    m: &Manager,
-    user: &Option<axum::Extension<CurrentUser>>,
+/// One case, or all of them, as a ZIP to hand to somebody, written to `out`: each video's format checked and,
+/// with `playable`, a copy any web browser can play made of those that aren't. Progress goes to `job` and, for a
+/// kept download, to `dl`.
+#[allow(clippy::too_many_arguments)]
+async fn make_evidence_zip(
+    ffmpeg_path: String,
+    tmpdir: PathBuf,
+    vis: Option<Vec<String>>,
     cases: Vec<crate::cases::Case>,
-    name: String,
-    req: Request,
+    out: PathBuf,
     password: Option<String>,
     playable: bool,
-) -> Response {
-    let vis = visible(user);
-    let tmpdir = m.data_dir.join("tmp");
+    job: &crate::jobs::Job,
+    dl: Option<&str>,
+) -> std::result::Result<(), String> {
     let _ = std::fs::create_dir_all(&tmpdir);
-    // Old exports (an hour or more) are cleared away.
-    if let Ok(rd) = std::fs::read_dir(&tmpdir) {
-        for e in rd.flatten() {
-            let n = e.file_name().to_string_lossy().to_string();
-            if n.starts_with("evidence-") && n.ends_with(".zip") && e.metadata().and_then(|x| x.modified()).is_ok_and(|t| t.elapsed().unwrap_or_default().as_secs() > 3600) {
-                let _ = std::fs::remove_file(e.path());
-            }
-        }
-    }
-    let out = tmpdir.join(format!("evidence-{}.zip", Local::now().format("%Y%m%d%H%M%S%3f")));
     // Each video's format; with "playable", a copy any web browser can play of those that aren't (H.265 is not
     // played by Chrome or Firefox: the review page's videos stayed empty). The original stays in the ZIP too.
     let mut prep = crate::cases::Prepared::default();
-    let ffmpeg_path = m.config().server.ffmpeg_path;
     let tmp_copies: Vec<PathBuf> = {
         let mut todo = Vec::new();
         for c in &cases {
@@ -4055,11 +4058,14 @@ async fn cases_zip(
         }
         let mut made = Vec::new();
         if !todo.is_empty() {
-            let job = crate::jobs::start("maintenance", format!("Evidence export: making {} video(s) playable in any browser", todo.len()));
             let total = todo.len();
             job.total(total as u64);
             for (n, (cid, file, src)) in todo.into_iter().enumerate() {
-                job.step(format!("{file} ({} of {total})", n + 1));
+                job.step(format!("Making videos play in any browser: {file} ({} of {total})", n + 1));
+                if let Some(id) = dl {
+                    crate::downloads::step(id, format!("Making videos play in any browser ({} of {total})", n + 1));
+                    crate::downloads::progress(id, n as f64, total as f64 + 1.0);
+                }
                 let dst = tmpdir.join(format!("evidence-web-{}-{n}.mp4", Local::now().format("%H%M%S%3f")));
                 let ok = crate::load::cmd(&ffmpeg_path)
                     .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
@@ -4108,37 +4114,51 @@ async fn cases_zip(
         }
         made
     };
-    let o2 = out.clone();
-    let locked = password.is_some();
-    let pw = password;
+    if let Some(id) = dl {
+        crate::downloads::step(id, "Packing the files into the ZIP");
+    }
+    job.step("Packing the files into the ZIP");
     let res =
-        tokio::task::spawn_blocking(move || crate::cases::export_zip(&cases, &o2, &|cam| vis.as_ref().is_none_or(|v| v.iter().any(|x| x == cam)), pw.as_deref(), &prep)).await;
+        tokio::task::spawn_blocking(move || crate::cases::export_zip(&cases, &out, &|cam| vis.as_ref().is_none_or(|v| v.iter().any(|x| x == cam)), password.as_deref(), &prep))
+            .await;
     for t in &tmp_copies {
         let _ = std::fs::remove_file(t);
     }
     match res {
-        Ok(Ok(())) => {
-            tracing::info!("Evidence Locker: exported “{name}”{}", if locked { " (password protected)" } else { "" });
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(e)) => Err(format!("{e:#}")),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// One case, or all of them, as a ZIP straight to the browser (`GET /api/cases/{id}/export`): the page makes
+/// them in the background instead (`POST`, kept in System → Downloads).
+async fn cases_zip(m: &Manager, user: &Option<axum::Extension<CurrentUser>>, cases: Vec<crate::cases::Case>, name: String, req: Request) -> Response {
+    let tmpdir = m.data_dir.join("tmp");
+    let out = tmpdir.join(format!("evidence-{}.zip", Local::now().format("%Y%m%d%H%M%S%3f")));
+    let job = crate::jobs::start("export", format!("Evidence Locker: “{name}” as a ZIP"));
+    match make_evidence_zip(m.config().server.ffmpeg_path, tmpdir, visible(user), cases, out.clone(), None, true, &job, None).await {
+        Ok(()) => {
+            tracing::info!("Evidence Locker: exported “{name}”");
             let mut req = req;
             // Always a download.
             if let Ok(u) = format!("{}?download=1", req.uri().path()).parse() {
                 *req.uri_mut() = u;
             }
-            let fname = format!("{}.zip", crate::cases::safe_part(&name));
-            serve_file(out, req, Some(fname), true).await
+            serve_file(out, req, Some(format!("{}.zip", crate::cases::safe_part(&name))), true).await
         }
-        Ok(Err(e)) => {
+        Err(e) => {
             let _ = std::fs::remove_file(&out);
-            bad(e)
+            job.fail(&e);
+            err(StatusCode::INTERNAL_SERVER_ERROR, &e)
         }
-        Err(e) => bad(anyhow::anyhow!("{e}")),
     }
 }
 
 async fn cases_export(State(m): App, user: Option<axum::Extension<CurrentUser>>, Path(id): Path<String>, req: Request) -> Response {
     let Some(c) = crate::cases::get(&id) else { return err(StatusCode::NOT_FOUND, "no such case") };
     let name = c.name.clone();
-    cases_zip(&m, &user, vec![c], name, req, None, true).await
+    cases_zip(&m, &user, vec![c], name, req).await
 }
 
 async fn cases_export_all(State(m): App, user: Option<axum::Extension<CurrentUser>>, req: Request) -> Response {
@@ -4146,61 +4166,66 @@ async fn cases_export_all(State(m): App, user: Option<axum::Extension<CurrentUse
     if all.is_empty() {
         return err(StatusCode::NOT_FOUND, "no cases to export");
     }
-    cases_zip(&m, &user, all, "Evidence Locker".into(), req, None, true).await
+    cases_zip(&m, &user, all, "Evidence Locker".into(), req).await
 }
 
-/// The export form's fields: the password the ZIP is locked with (the page posts a form, so the browser streams
-/// the download itself; the password is never in an address).
+/// How the page asks for a ZIP: the password it is locked with (never kept), and whether to make videos a web
+/// browser can't play (H.265) playable.
 #[derive(Deserialize)]
-struct ExportForm {
+struct ExportOptions {
     #[serde(default)]
     password: String,
-    /// "1": make videos a web browser can't play (H.265) playable.
     #[serde(default)]
-    playable: String,
-    /// Chosen by the page: a cookie of this name is set when the ZIP is ready, so the page knows the download began.
-    #[serde(default)]
-    token: String,
+    playable: bool,
 }
 
-/// Mark a finished export for the page that asked (see `ExportForm::token`).
-fn export_ready(mut r: Response, token: &str) -> Response {
-    if r.status().is_success()
-        && !token.is_empty()
-        && token.len() <= 40
-        && token.chars().all(|c| c.is_ascii_alphanumeric())
-        && let Ok(v) = header::HeaderValue::from_str(&format!("gaze-export-{token}=1; Path=/; Max-Age=120; SameSite=Lax"))
-    {
-        r.headers_mut().append(header::SET_COOKIE, v);
+/// Make the ZIP in the background (System → Tasks), kept in System → Downloads to download (again) when it's
+/// ready. Replies at once with its id in the downloads.
+async fn cases_export_start(m: &Manager, user: &Option<axum::Extension<CurrentUser>>, cases: Vec<crate::cases::Case>, name: String, o: ExportOptions) -> Response {
+    let password = Some(o.password).filter(|p| !p.is_empty());
+    if password.as_ref().is_some_and(|p| p.chars().count() < 6) {
+        return err(StatusCode::BAD_REQUEST, "use a password of at least 6 characters");
     }
-    r
+    let vis = visible(user);
+    let mut cameras: Vec<String> = cases.iter().flat_map(|c| c.items.iter().map(|i| i.camera.clone())).filter(|c| vis.as_ref().is_none_or(|v| v.contains(c))).collect();
+    cameras.sort();
+    cameras.dedup();
+    let items: usize = cases.iter().map(|c| c.items.iter().filter(|i| vis.as_ref().is_none_or(|v| v.contains(&i.camera))).count()).sum();
+    let title = format!("Evidence: {name} ({items} item{}){}", if items == 1 { "" } else { "s" }, if password.is_some() { ", password protected" } else { "" });
+    let (id, out) = match crate::downloads::begin("evidence", title, format!("{}.zip", crate::cases::safe_part(&name)), cameras, who(user).0) {
+        Ok(x) => x,
+        Err(e) => return bad(e),
+    };
+    let (ffmpeg_path, tmpdir) = (m.config().server.ffmpeg_path, m.data_dir.join("tmp"));
+    let id2 = id.clone();
+    tokio::spawn(async move {
+        let job = crate::jobs::start("export", format!("Evidence Locker: “{name}” as a ZIP"));
+        let locked = password.is_some();
+        let res = make_evidence_zip(ffmpeg_path, tmpdir, vis, cases, out, password, o.playable, &job, Some(&id2)).await;
+        match &res {
+            Ok(()) => tracing::info!("Evidence Locker: exported “{name}”{}", if locked { " (password protected)" } else { "" }),
+            Err(e) => {
+                tracing::warn!("Evidence Locker: exporting “{name}” failed: {e}");
+                job.fail(e);
+            }
+        }
+        crate::downloads::finish(&id2, res);
+    });
+    Json(json!({"id": id})).into_response()
 }
 
-/// A GET request for the same address, for serving the finished file.
-fn download_request(uri: &axum::http::Uri) -> Request {
-    Request::builder().uri(uri.clone()).body(Body::empty()).unwrap_or_default()
-}
-
-async fn cases_export_post(
-    State(m): App,
-    user: Option<axum::Extension<CurrentUser>>,
-    Path(id): Path<String>,
-    uri: axum::http::Uri,
-    axum::Form(f): axum::Form<ExportForm>,
-) -> Response {
+async fn cases_export_post(State(m): App, user: Option<axum::Extension<CurrentUser>>, Path(id): Path<String>, Json(o): Json<ExportOptions>) -> Response {
     let Some(c) = crate::cases::get(&id) else { return err(StatusCode::NOT_FOUND, "no such case") };
     let name = c.name.clone();
-    let r = cases_zip(&m, &user, vec![c], name, download_request(&uri), Some(f.password).filter(|p| !p.is_empty()), f.playable == "1").await;
-    export_ready(r, &f.token)
+    cases_export_start(&m, &user, vec![c], name, o).await
 }
 
-async fn cases_export_all_post(State(m): App, user: Option<axum::Extension<CurrentUser>>, uri: axum::http::Uri, axum::Form(f): axum::Form<ExportForm>) -> Response {
+async fn cases_export_all_post(State(m): App, user: Option<axum::Extension<CurrentUser>>, Json(o): Json<ExportOptions>) -> Response {
     let all = crate::cases::list();
     if all.is_empty() {
         return err(StatusCode::NOT_FOUND, "no cases to export");
     }
-    let r = cases_zip(&m, &user, all, "Evidence Locker".into(), download_request(&uri), Some(f.password).filter(|p| !p.is_empty()), f.playable == "1").await;
-    export_ready(r, &f.token)
+    cases_export_start(&m, &user, all, "Evidence Locker".into(), o).await
 }
 
 /// A file kept in a case (only the case's own files, by name).
@@ -6415,7 +6440,11 @@ fn allowed(role: crate::users::Role, method: &axum::http::Method, path: &str) ->
     if role == Operator && path.starts_with("/api/cases") && method != axum::http::Method::DELETE {
         return true;
     }
-    // Exporting a case (the export form posts, so the password isn't in the address): anyone who may read it.
+    // Deleting a kept download: the handler checks it is the account's own (or it's an administrator).
+    if path.starts_with("/api/downloads/") && method == axum::http::Method::DELETE {
+        return true;
+    }
+    // Exporting a case (made in the background; the password isn't in the address): anyone who may read it.
     if path.starts_with("/api/cases/") && (path.ends_with("/export") || path == "/api/cases/export") {
         return true;
     }
@@ -6953,7 +6982,8 @@ mod tests {
             "/api/cases/{id}/files/{name}",
             "/api/cases/{id}/items",
             "/api/cases/{id}/items/{item}",
-            "/api/export/{id}",            // handler: camera_denied() on the export's camera
+            "/api/export/{id}",            // handler: download_for() = downloads::may_see (owner, visible cameras)
+            "/api/downloads/{id}",         // handler: download_for()
             "/api/longlapse/{id}/capture", // handler: longlapse_entry() = camera_denied() on the entry's camera
             "/api/longlapse/{id}/video",
             "/api/longlapse/{id}/pic/{name}",

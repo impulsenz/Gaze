@@ -401,6 +401,11 @@ pub struct StorageConfig {
     pub timelapse_width: u32,
     /// Deep storage: recordings move there after a while.
     pub archive: ArchiveConfig,
+    /// Videos and Evidence Locker ZIPs made for download are kept this many
+    /// days (System → Downloads) to download again, then deleted (1 or more).
+    pub downloads_keep_days: u64,
+    /// …and the oldest go first when they take more than this (0 = no limit).
+    pub downloads_max_gb: f64,
 }
 
 /// Deep storage (a NAS or a big drive). Recordings stay on the local disk
@@ -452,6 +457,8 @@ impl Default for StorageConfig {
             timelapse_seconds: 10,
             timelapse_width: 256,
             archive: ArchiveConfig::default(),
+            downloads_keep_days: 7,
+            downloads_max_gb: 20.0,
         }
     }
 }
@@ -1738,7 +1745,7 @@ impl Config {
         if s.segment_seconds < 1 || s.segment_seconds > MAX_SEGMENT_SECONDS {
             bail!("file length must be between 1 second and 24 hours");
         }
-        if s.max_storage_gb < 0.0 || s.min_free_gb < 0.0 {
+        if s.max_storage_gb < 0.0 || s.min_free_gb < 0.0 || s.downloads_max_gb < 0.0 {
             bail!("storage limits cannot be negative");
         }
         if s.dir.as_os_str().is_empty() {

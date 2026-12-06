@@ -5376,55 +5376,75 @@ async function playItem(it, card) {
     api('api/alerts/seen', {method: 'POST', json: {ids: [e.id]}}).then(refreshStatus).catch(() => {});
   }
 }
-// Safe mode: fix the settings file by hand (GAZE checks it before saving).
-// Export a case as a ZIP, optionally locked with a password. The dialog posts a plain form, so the
-// browser streams the download itself (a multi-gigabyte ZIP never sits in this page's memory) and the
-// password never appears in an address.
+// Export a case (or every case) as a ZIP, optionally locked with a password. It is made in the background
+// (System → Tasks), downloads by itself when ready, and stays in System → Downloads to download again.
 function exportCaseDialog(action, name) {
   const dlg = document.createElement('dialog'); dlg.className = 'wn-dlg';
-  dlg.innerHTML = `<form method="post" action="${esc(action)}">
+  dlg.innerHTML = `<form>
     <div class="head"><h2>Export “${esc(name)}”</h2><span class="spacer"></span><button type="button" class="small" data-x>✕</button></div>
-    <div class="body"><p class="muted small" style="margin-top:0">One ZIP: every video and picture, the notes, a list of checksums, and <b>index.html</b>: a page anyone can open to review the case by day, time and camera, with nothing to install.</p>
-      <label class="ck"><input type="checkbox" name="playable" value="1" checked> Make the videos play in any web browser <span class="muted small">(many cameras record H.265, which Chrome and Firefox can\'t play; a copy is made for the review page and the original stays beside it. Takes longer.)</span></label>
+    <div class="body"><p class="muted small" style="margin-top:0">One ZIP: every video and picture, the notes, a list of checksums, and <b>index.html</b>: a page anyone can open to watch the footage, take pictures, write notes and save clips, with nothing to install.</p>
+      <label class="ck"><input type="checkbox" id="ex-play" checked> Make the videos play in any web browser <span class="muted small">(many cameras record H.265, which Chrome and Firefox can't play; a copy is made for the review page and the original stays beside it. Takes longer.)</span></label>
       <label class="ck"><input type="checkbox" id="ex-lock"> Lock the ZIP with a password</label>
-      <div id="ex-pw" hidden><input type="password" name="password" id="ex-pass" autocomplete="new-password" placeholder="Password" disabled style="width:100%;margin-top:8px">
+      <div id="ex-pw" hidden><input type="password" id="ex-pass" autocomplete="new-password" placeholder="Password" style="width:100%;margin-top:8px">
         <p class="muted small">Everything in the ZIP is encrypted (AES-256): the videos, the pictures and the review page. Whoever receives it needs the password and a program that opens AES ZIP files, such as <b>7-Zip</b>, WinRAR or Keka (Windows' own “Extract all” can't). Send the password another way, not with the file. GAZE does not keep it: <b>if it is lost, the ZIP cannot be opened.</b> Once someone extracts the files, they are ordinary files again.</p></div>
-      <div class="actions"><button type="button" data-x>Cancel</button><button type="submit" class="primary">⇩ Export</button></div></div></form>`;
+      <p class="hint">The ZIP is made in the background: you can close this window and carry on. It downloads by itself when it's ready, and stays in <b>System → Downloads</b> to download again.</p>
+      <div class="actions"><button type="button" data-x>Cancel</button><button type="submit" class="primary">⇩ Make the ZIP</button></div></div></form>`;
   document.body.appendChild(dlg); dlg.showModal();
   const close = () => { dlg.close(); dlg.remove(); };
   dlg.querySelectorAll('[data-x]').forEach(b => b.onclick = close);
   const lock = dlg.querySelector('#ex-lock'), pw = dlg.querySelector('#ex-pass');
-  lock.onchange = () => { dlg.querySelector('#ex-pw').hidden = !lock.checked; pw.disabled = !lock.checked; if (lock.checked) pw.focus(); };
-  // The ZIP is built before the download starts (H.265 videos are converted first), which can take minutes:
-  // the dialog stays, says so, and closes when the browser has the file (or shows what went wrong).
-  const form = dlg.querySelector('form');
-  const frame = document.createElement('iframe'); frame.name = 'ex-frame-' + Date.now(); frame.hidden = true; dlg.appendChild(frame);
-  form.target = frame.name;
-  let poll = null;
-  const busy = (on) => {
-    const go = form.querySelector('button[type=submit]'); go.disabled = on;
-    let st = dlg.querySelector('.ex-state');
-    if (!on) { if (st) st.remove(); return; }
-    if (!st) { st = document.createElement('div'); st.className = 'ex-state muted small'; st.style.marginTop = '8px'; form.querySelector('.actions').before(st); }
-    st.innerHTML = '<i class="spinner small"></i> Preparing the ZIP… converting videos and packing the files can take a few minutes (progress under System → Tasks). The download starts by itself; keep this page open.';
+  lock.onchange = () => { dlg.querySelector('#ex-pw').hidden = !lock.checked; if (lock.checked) pw.focus(); };
+  dlg.querySelector('form').onsubmit = async (e) => {
+    e.preventDefault();
+    if (lock.checked && pw.value.length < 6) { toast('Use a password of at least 6 characters', true); return; }
+    const go = dlg.querySelector('button[type=submit]'); go.disabled = true;
+    try {
+      const r = await api(action, {method: 'POST', json: {password: lock.checked ? pw.value : '', playable: dlg.querySelector('#ex-play').checked}});
+      close(); toast('Making the ZIP in the background: it downloads when ready (System → Downloads)');
+      watchDownload(r.id);
+    } catch (err) { go.disabled = false; toast(err.message, true); }
   };
-  frame.addEventListener('load', () => {
-    let t = ''; try { t = (frame.contentDocument.body.textContent || '').trim(); } catch (_) {}
-    if (!t) return;
-    clearInterval(poll); busy(false); toast(t.slice(0, 300), true);
+}
+// Something this page asked for is being made (a ZIP, a video): download it when it's ready, wherever you are
+// in GAZE. It also stays in System → Downloads.
+const dlWatching = new Set();
+function watchDownload(id, quiet) {
+  if (dlWatching.has(id)) return; dlWatching.add(id);
+  const poll = async () => {
+    let l; try { l = (await api('api/downloads')).downloads; } catch (_) { setTimeout(poll, 5000); return; }
+    const d = l.find(x => x.id === id);
+    if (!d) { dlWatching.delete(id); return; }
+    if (d.state === 'making') { setTimeout(poll, 2000); return; }
+    dlWatching.delete(id);
+    if (d.state === 'failed') { if (!quiet) toast(`Not made: ${d.title}: ${d.error}`, true); return; }
+    location.href = `api/downloads/${enc(id)}`;
+    if (!quiet) toast(`Ready: ${d.title} — downloading (also in System → Downloads)`);
+  };
+  setTimeout(poll, 1500);
+}
+// ---------- System → Downloads ----------
+async function loadDownloads() {
+  const box = $('sys-downloads'); if (!box) return;
+  let r; try { r = await api('api/downloads'); } catch (_) { return; }
+  $('dl-keep').textContent = `Kept for ${r.keep_days} day${r.keep_days === 1 ? '' : 's'}${r.max_gb ? `, ${r.max_gb} GB at most` : ''}`;
+  if (!r.downloads.length) { box.innerHTML = '<div class="hint">Nothing yet. Videos you download from Recordings and Alerts, and Evidence Locker ZIPs, are kept here to download again.</div>'; return; }
+  box.innerHTML = r.downloads.map(d => {
+    const pct = d.total ? Math.min(100, 100 * d.done / d.total) : 0;
+    const left = Math.max(0, r.keep_days * 86400000 - (Date.now() - new Date(d.made)));
+    const sub = d.state === 'making' ? `<span class="spin-dot"></span> ${esc(d.step || 'Being made…')}`
+      : d.state === 'failed' ? `<span class="errc">Not made: ${esc(d.error)}</span>`
+      : `${fmtBytes(d.size)} · kept ${left > 86400000 ? 'for ' + Math.ceil(left / 86400000) + ' more days' : 'until ' + fmtTime(new Date(new Date(d.made).getTime() + r.keep_days * 86400000))}`;
+    return `<div class="dl-row ${d.state}" data-id="${esc(d.id)}"><span class="ji">${d.kind === 'evidence' ? '🗂️' : '🎬'}</span>
+      <div class="dl-main"><b>${esc(d.title)}</b><div class="muted small">${esc(fmtDate(new Date(d.made)))}${d.by && me && me.role === 'admin' && d.by !== me.username ? ` · by ${esc(d.by)}` : ''} · ${sub}</div>
+        ${d.state === 'making' ? `<div class="bar"><div style="width:${pct.toFixed(1)}%"></div></div>` : ''}</div>
+      ${d.state === 'ready' ? `<a class="btn small primary" href="api/downloads/${enc(d.id)}" title="${esc(d.name)}">⇩ Download</a>` : ''}
+      ${d.state !== 'making' ? `<button type="button" class="small dl-del" title="Delete it now">🗑</button>` : ''}</div>`;
+  }).join('');
+  box.querySelectorAll('.dl-del').forEach(b => b.onclick = async () => {
+    const id = b.closest('.dl-row').dataset.id;
+    try { await api(`api/downloads/${enc(id)}`, {method: 'DELETE'}); } catch (e) { toast(e.message, true); }
+    loadDownloads();
   });
-  form.onsubmit = (e) => {
-    if (lock.checked && pw.value.length < 6) { e.preventDefault(); toast('Use a password of at least 6 characters', true); return; }
-    const token = Math.random().toString(36).slice(2, 12);
-    let tk = form.querySelector('input[name=token]'); if (!tk) { tk = document.createElement('input'); tk.type = 'hidden'; tk.name = 'token'; form.appendChild(tk); }
-    tk.value = token;
-    busy(true);
-    const t0 = Date.now();
-    poll = setInterval(() => {
-      if (document.cookie.includes('gaze-export-' + token + '=1')) { clearInterval(poll); document.cookie = `gaze-export-${token}=; Max-Age=0; Path=/`; toast('The download has started'); close(); }
-      else if (Date.now() - t0 > 30 * 60000 || !dlg.isConnected) { clearInterval(poll); busy(false); }
-    }, 500);
-  };
 }
 async function openSafeEditor() {
   let r; try { r = await api('api/safe-mode/config'); } catch (e) { toast(e.message, true); return; }
@@ -6746,16 +6766,16 @@ function exportVideo(camId, a, b) {
     dlg.querySelector('.body').innerHTML = `<p style="margin-top:0"><b id="ex-what">${r.encoding ? `Re-encoding HD and sub-stream into one video${r.gpu ? ' on the graphics card' : ''}` : 'Joining the recordings into one video'}</b></p>
       <div class="bar ex-bar"><div style="width:0%"></div></div>
       <p class="muted small" id="ex-pct">Starting…</p>
-      <p class="hint">${r.encoding ? `Mixing the two streams means re-encoding the video: this takes a while${r.gpu ? '' : ' (on the processor: set up the graphics card in Settings → Hardware to make it faster)'}. It runs gently, so recording and live view carry on. ` : ''}You can close this window: it carries on (System → Tasks) and downloads when it's ready.</p>
+      <p class="hint">${r.encoding ? `Mixing the two streams means re-encoding the video: this takes a while${r.gpu ? '' : ' (on the processor: set up the graphics card in Settings → Hardware to make it faster)'}. It runs gently, so recording and live view carry on. ` : ''}You can close this window: it carries on (System → Tasks), downloads when it's ready, and stays in <b>System → Downloads</b> to download again.</p>
       <div class="actions"><button type="button" data-x>Close</button></div>`;
     dlg.querySelectorAll('[data-x]').forEach(x => x.onclick = close);
     const t0 = Date.now();
     const poll = async () => {
       let st;
-      try { st = await api(`api/export/${r.id}`); } catch (e) { if (open) $('ex-pct').textContent = e.message; else toast(e.message, true); return; }
+      try { st = await api(`api/export/${enc(r.id)}`); } catch (e) { if (open) $('ex-pct').textContent = e.message; else toast(e.message, true); return; }
       if (st.state === 'failed') { if (open) { $('ex-what').textContent = 'The video could not be made'; $('ex-pct').textContent = st.error || ''; } else toast('Video not made: ' + (st.error || ''), true); return; }
       if (st.state === 'done') {
-        location.href = `api/export/${r.id}?download=1`;
+        location.href = `api/export/${enc(r.id)}?download=1`;
         if (open) { $('ex-what').textContent = 'Ready ✓ — downloading'; dlg.querySelector('.ex-bar > div').style.width = '100%'; $('ex-pct').textContent = st.name; setTimeout(() => { if (open) close(); }, 2000); }
         else toast('Video ready — downloading');
         return;
@@ -8217,9 +8237,10 @@ function renderTasks(body) {
 }
 
 function showSystem() {
-  loadSystem(); loadJobs();
+  loadSystem(); loadJobs(); loadDownloads();
   clearInterval(jobsTimer);
-  jobsTimer = setInterval(() => { if (page === 'system') loadJobs(); else clearInterval(jobsTimer); }, 2000);
+  let dn = 0;
+  jobsTimer = setInterval(() => { if (page === 'system') { loadJobs(); if (++dn % 2 === 0) loadDownloads(); } else clearInterval(jobsTimer); }, 2000);
   clearInterval(sysTimer);
   sysTimer = setInterval(() => { if (page === 'system') loadSystem(); else clearInterval(sysTimer); }, 5000);
   clearInterval(sysNowTimer);
@@ -10040,6 +10061,9 @@ async function renderStorage(body) {
       <select id="s-tlw">${[[256, 'Standard (256 × 144)'], [384, 'Sharp (384 × 216)'], [512, 'Sharpest (512 × 288)']].map(([w, t]) => `<option value="${w}" ${w === (s.timelapse_width || 256) ? 'selected' : ''}>${t}</option>`).join('')}</select>
       <div class="hint" id="s-tlsec-info"></div></div>
     <div class="sf-row sf-btns"><button type="button" class="small" id="s-tlremake">🖼️ Remake time-lapse…</button></div>
+    <div class="sf"><label for="s-dlkeep">Keep downloads for${tip('Videos made from Recordings and Alerts, and Evidence Locker ZIPs, are kept in System → Downloads to download again, then deleted. They are kept in GAZE’s data folder.')}</label>
+      <div class="sf-row"><input type="number" id="s-dlkeep" min="1" value="${s.downloads_keep_days || 7}"><span class="muted">days</span></div>
+      <div class="sf-row"><input type="number" id="s-dlmax" min="0" step="1" value="${s.downloads_max_gb ?? 20}"><span class="muted">GB at most (0 = no limit)</span></div></div>
    </section></div>
   <div id="a-stat" class="a-stat"></div>
   <div class="actions"><button class="primary">Save</button><a class="btn" href="#system">See space &amp; days of recording →</a></div></form>
@@ -10169,6 +10193,7 @@ async function renderStorage(body) {
     const moving = false;
     if (moving) toast('Saving and moving recordings… this can take a while for large folders.');
     await saveSettings({move_recordings: moving, storage: {dir: val('s-dir').trim(), segment_seconds: num('s-seg'), retention_days: Math.round(num('s-ret')), alert_retention_days: Math.max(0, Math.round(num('s-aret')) || 0), max_storage_gb: num('s-max'), min_free_gb: num('s-free'), timelapse: chk('s-tlon'), timelapse_seconds: Math.min(120, Math.max(1, Math.round(num('s-tlsec')) || 10)), timelapse_width: +val('s-tlw') || 256,
+      downloads_keep_days: Math.max(1, Math.round(num('s-dlkeep')) || 7), downloads_max_gb: Math.max(0, num('s-dlmax') || 0),
       archive: {enabled: chk('a-on'), dir: val('a-dir').trim(), user: val('a-user').trim(), password: val('a-pass'), after_hours: Math.max(1, Math.round((num('s-keepn') || 24) * (+val('s-keepu') || 1))), retention_days: Math.max(0, Math.round(num('a-ret')) || 0), max_gb: Math.max(0, num('a-max') || 0)}}});
     if (remake) await remakeTimelapse();
     renderStorage(body);
@@ -12345,6 +12370,7 @@ $('ev-list').addEventListener('play', (e) => {
   if (!(e.target instanceof HTMLVideoElement)) return;
   $('ev-list').querySelectorAll('video').forEach(v => { if (v !== e.target && !v.paused) v.pause(); });
 }, true);
+$('ev-export-all').onclick = () => exportCaseDialog('api/cases/export', 'every case');
 $('ev-new').onclick = async () => {
   const name = prompt('Name of the new case (e.g. “Break-in 12 March”):'); if (!name || !name.trim()) return;
   try { const c = await api('api/cases', {method: 'POST', json: {name, notes: ''}}); evSel = c.id; store.set('ev-sel', evSel); evShow = 'all'; showEvidence(); toast('Case made'); } catch (e) { toast(e.message, true); }

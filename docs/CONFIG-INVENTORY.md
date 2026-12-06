@@ -1,7 +1,7 @@
 # Configuration inventory
 
 **Where a setting lives.** Settings are one TOML file (`nvr.toml`) parsed into
-`src/config.rs` (`Config` and 31 other structs, **261 settings**). There are
+`src/config.rs` (`Config` and 31 other structs, **263 settings**). There are
 no environment-variable settings for the program itself; a few variables
 exist for tests and the build (`GAZE_UPDATE_REPO`, `GAZE_UPDATE_WEB`,
 `GAZE_UPDATE_API`, `RUST_LOG`). The watchdog has its own file
@@ -48,7 +48,7 @@ another. Defaults were not re-evaluated one by one (not done).
 |---|---|---|
 | Server (listen, https, ffmpeg path, update repo) | `ServerConfig`, `UpdateConfig` | `main.rs`, `tls.rs`, `update.rs` |
 | Long-term time-lapse (`longlapse`: camera, time, on) | `LongLapse` | `longlapse.rs` |
-| Storage (folders, retention, limits, time-lapse) | `StorageConfig` | `storage.rs`, `picturelog.rs` |
+| Storage (folders, retention, limits, time-lapse; how long downloads are kept: `downloads_keep_days` 7, `downloads_max_gb` 20) | `StorageConfig` | `storage.rs`, `picturelog.rs`, `downloads.rs` (`Manager::housekeeping` → `downloads::tidy`) |
 | Deep storage | `StorageConfig.archive` (`ArchiveConfig`), `CameraConfig.archive_*` | `archive.rs`, `Config::archive_for` |
 | Backup | `CloudConfig` | `cloud.rs` |
 | Cameras (stream, recording, detection, PTZ, privacy, audio) | `CameraConfig` and children | `manager.rs` → `recorder.rs`, `relay.rs`, `detect.rs` … |

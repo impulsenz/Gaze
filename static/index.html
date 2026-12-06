@@ -278,12 +278,18 @@
   </section>
   <section id="page-evidence" hidden>
     <div class="row" style="margin-bottom:10px"><h2 style="margin:0">Evidence Locker</h2><span class="muted small" id="ev-sub"></span><span class="spacer" style="flex:1"></span>
-      <a class="btn" id="ev-export-all" href="api/cases/export" title="Every case in one ZIP: a folder per case, a folder per video with its notes">⇩ Export all</a> <button type="button" class="primary op-only" id="ev-new">＋ New case</button></div>
+      <button type="button" id="ev-export-all" title="Every case in one ZIP: a folder per case, a folder per video with its notes">⇩ Export all</button> <button type="button" class="primary op-only" id="ev-new">＋ New case</button></div>
     <details class="ev-how" id="ev-how"><summary>How the Evidence Locker works</summary><div id="ev-how-body"></div></details>
     <div id="ev-list"></div>
   </section>
   <section id="page-system" hidden>
     <div class="grid2" id="sys-cards"></div>
+    <div class="card" id="sys-dl-card">
+      <div class="row" style="margin-bottom:6px"><h2 style="margin:0;flex:1">Downloads</h2><span class="muted small" id="dl-keep"></span>
+        <a class="btn small admin-only" href="#settings/storage">Change →</a></div>
+      <div class="hint" style="margin-top:0">Videos and Evidence Locker ZIPs you made, to download again. Being made, they show how far they are.</div>
+      <div id="sys-downloads"></div>
+    </div>
     <div class="card" id="sys-tasks-card">
       <div class="row" style="margin-bottom:6px"><h2 style="margin:0;flex:1">Tasks</h2>
         <a class="btn small admin-only" href="#settings/tasks">Manage tasks →</a></div>
