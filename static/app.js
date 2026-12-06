@@ -519,7 +519,10 @@ function paintMode() {
   $('mode-btn').disabled = !can;
   $('mode-pop').innerHTML = Object.entries(MODE_INFO).map(([k, [i, t, d]]) => `<button type="button" data-mode="${k}" class="${k === m.current ? 'on' : ''}"><b>${i} ${t}</b><small>${d}</small></button>`).join('')
     + (me && me.role === 'admin' ? '<a href="#settings/notify" class="small muted" style="padding:6px 10px;display:block">Choose the cameras for each mode…</a>' : '');
-  $('mode-pop').querySelectorAll('[data-mode]').forEach(b => b.onclick = async () => {
+  // The same choice in the phone "More" sheet, as three buttons side by side.
+  $('um-mode-box').hidden = false;
+  $('um-mode').innerHTML = Object.entries(MODE_INFO).map(([k, [i, t]]) => `<button type="button" data-mode="${k}" class="${k === m.current ? 'on' : ''}" ${can ? '' : 'disabled'}><i>${i}</i>${t}</button>`).join('');
+  document.querySelectorAll('#mode-pop [data-mode], #um-mode [data-mode]').forEach(b => b.onclick = async () => {
     $('mode-pop').hidden = true;
     try { await api('api/mode', {method: 'POST', json: {mode: b.dataset.mode}}); toast(`${MODE_INFO[b.dataset.mode][0]} ${MODE_INFO[b.dataset.mode][1]} mode`); await refreshStatus(); }
     catch (e) { toast(e.message, true); }
@@ -1939,7 +1942,9 @@ function route() {
   else if (page === 'plan') showPlan();
   else if (page === 'heat') showHeat(sub ? decodeURIComponent(sub) : null);
   else if (page === 'evidence') showEvidence();
-  else showSettings(sub || 'cameras');
+  // Phones: Settings opens on the list of sections; each opens on its own screen (‹ Settings goes back).
+  else if (!sub && narrow()) { $('page-settings').classList.add('set-index'); document.querySelectorAll('#side a').forEach(a => a.classList.remove('active')); }
+  else { $('page-settings').classList.remove('set-index'); showSettings(sub || 'cameras'); }
   updateSubscriptions();
 }
 window.addEventListener('hashchange', route);
@@ -2485,6 +2490,8 @@ function convertedAt(url, t) {
 // as small low-bitrate video. Settings → Live view & display, per browser:
 // "auto" is on for phone browsers (mobile data), off on computers.
 let dataSaver = false, dsMode = store_get('data-saver', 'auto');
+// The phone layout (the CSS's max-width: 760px).
+const narrow = () => matchMedia('(max-width: 760px)').matches;
 const isPhone = () => matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 820;
 // Live picture bytes received (for the bandwidth shown in the header).
 let liveBytes = 0;
@@ -7988,7 +7995,10 @@ function waitForGazeRestart() {
 }
 // Phones: the account menu has System, Logs and the update check.
 if ($('um-upd')) $('um-upd').onclick = () => { $('um-pop').hidden = true; $('upd-btn').click(); };
-document.querySelectorAll('.um-links a').forEach(a => a.addEventListener('click', () => { $('um-pop').hidden = true; }));
+// The phone "More" sheet: its links close it; its buttons stand in for the header's (hidden on phones).
+document.querySelectorAll('.um-more a').forEach(a => a.addEventListener('click', () => { $('um-pop').hidden = true; }));
+$('um-fs').onclick = () => { $('um-pop').hidden = true; $('app-fs').click(); };
+$('um-wipe').onclick = () => { $('um-pop').hidden = true; $('wipe-btn').click(); };
 // After an update: once, a window saying which version is now running and
 // what's new in it (from the changelog built into GAZE).
 async function showWhatsNew() {
@@ -8405,6 +8415,7 @@ async function goToSetting([sec, name, tab]) {
 })();
 
 async function showSettings(sec) {
+  $('page-settings').classList.remove('set-index');
   section = SECTIONS.includes(sec) ? sec : 'cameras';
   document.querySelectorAll('#side a').forEach(a => a.classList.toggle('active', a.dataset.s === section));
   // Drawn at once from the settings already here (fetched fresh behind,
@@ -10877,7 +10888,7 @@ function watchIdle(minutes) {
 }
 for (const ev of ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart']) addEventListener(ev, () => { idleLast = Date.now(); }, {passive: true, capture: true});
 const isAdmin = () => me && me.role === 'admin';
-$('um-btn').onclick = (e) => { e.stopPropagation(); $('um-ds').value = dsMode; $('um-pop').hidden = !$('um-pop').hidden; };
+$('um-btn').onclick = (e) => { e.stopPropagation(); $('um-ds').value = dsMode; $('um-fs').hidden = $('app-fs').hidden; $('um-pop').hidden = !$('um-pop').hidden; };
 // Day / night colours on this device (Automatic follows the device).
 function applyTheme(t) {
   document.documentElement.dataset.theme = t;

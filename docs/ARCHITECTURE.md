@@ -204,6 +204,8 @@ about 0.1 s (about 1 s if not prepared). A 60 s timer stops prepared sound
 nobody turned on; data saver and cameras with no sound (`has_sound` in the
 status) prepare nothing.
 
+Phones (`max-width: 760px`, `narrow()` in `app.js`): the header becomes a bottom tab bar of five (Live, Alerts, Recordings, Settings, More); *More* is the account menu (`#um-pop`) with a phone-only part (`.um-more`: Heat map, Plan, Evidence, System, Home / Away / Night, full screen, updates, delete footage — buttons that stand in for the header's, hidden there). The readings bar is hidden. `#settings` with no section shows the section list (`.set-index`); a section has `‹ Settings` (`#set-back`). Wide tables scroll inside themselves.
+
 Only one design exists (the original); the 1.3.x "looks" (`skins.css`) were removed. Day / night is the only choice (`data-theme`, `um-theme`).
 
 ## Updates and installation (Windows)

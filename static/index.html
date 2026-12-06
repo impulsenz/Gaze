@@ -44,13 +44,24 @@
   <button type="button" id="wipe-btn" class="small admin-only danger" title="Delete all saved data: recordings, alerts, time-lapse, heat maps, summaries (settings stay)">🗑 <span class="hide-sm">Delete footage</span></button>
   <button type="button" id="upd-btn" class="small admin-only" title="Check for updates"><span class="upd-ic" aria-hidden="true"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 0 0-14.3-4.9L4 8"/><path d="M4 3v5h5"/><path d="M4 13a8 8 0 0 0 14.3 4.9L20 16"/><path d="M20 21v-5h-5"/></svg><i class="upd-ring"></i></span> <span class="hide-sm upd-label">Updates</span></button>
   <div class="dropdown user-menu" id="user-menu" hidden>
-    <button type="button" id="um-btn" class="small" title="Your account"><i class="ni">👤</i> <span id="um-name"></span><span class="hide-sm"> ▾</span></button>
+    <button type="button" id="um-btn" class="small" title="Your account"><i class="ni">👤</i><i class="ni ni-more" aria-hidden="true">☰</i> <span id="um-name"></span><span class="hide-sm"> ▾</span></button>
     <div class="popover" id="um-pop" hidden>
-      <div class="muted small" id="um-role"></div>
-      <div class="phone-only um-links">
-        <a href="#system" class="btn">📊 System</a>
-        <button type="button" class="admin-only" id="um-upd">⟳ Check for updates</button>
+      <!-- Phones: this is the "More" sheet — the pages and buttons the tab bar has no room for. -->
+      <div class="phone-only um-more">
+        <div class="um-grid">
+          <a href="#heat" class="um-tile"><i>🔥</i>Heat map</a>
+          <a href="#plan" class="um-tile"><i>🗺️</i>Plan</a>
+          <a href="#evidence" class="um-tile"><i>🗄️</i>Evidence</a>
+          <a href="#system" class="um-tile"><i>📊</i>System</a>
+        </div>
+        <div class="um-sec" id="um-mode-box" hidden><div class="muted small">Notifications</div><div class="um-mode" id="um-mode"></div></div>
+        <div class="um-row">
+          <button type="button" id="um-fs">⛶ Full screen</button>
+          <button type="button" class="admin-only" id="um-upd">⟳ Updates</button>
+          <button type="button" class="admin-only danger" id="um-wipe">🗑 Delete footage</button>
+        </div>
       </div>
+      <div class="muted small" id="um-role"></div>
       <label class="small muted" style="display:block;margin:6px 0 2px">Data saver on this device</label>
       <select id="um-ds"><option value="auto">Automatic (on for phones)</option><option value="on">Always on</option><option value="off">Off</option></select>
       <label class="small muted" style="display:block;margin:6px 0 2px">Colours on this device</label>
@@ -340,6 +351,7 @@
         <a href="#settings/logs" data-s="logs">Logs</a>
         <a href="#settings/info" data-s="info">About</a>
       </div>
+      <a href="#settings" class="set-back phone-only" id="set-back">‹ Settings</a>
       <div id="settings-body"></div>
     </div>
   </section>

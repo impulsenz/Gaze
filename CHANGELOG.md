@@ -1,5 +1,9 @@
 # What's new in GAZE
 
+## 1.7.46 — December 2026
+- **Phones: rebuilt navigation.** The bar at the bottom now has five big tabs — **Live, Alerts, Recordings, Settings, More** — instead of seven squeezed links plus the mode, full screen, delete and account buttons. **More** opens a sheet with Heat map, Plan, Evidence and System as big tiles, Home / Away / Night as three buttons, Full screen, Updates and Delete footage, then your account settings. The CPU / memory / network bar is no longer shown on phones (System has it), which leaves more room for the cameras.
+- **Phones: Settings is a list.** Settings opens on a list of its sections (with the search above); tapping one opens it full screen with **‹ Settings** to go back, instead of a sideways strip of buttons.
+- **Phones: nothing runs off the side of the screen.** Toolbars on Live and Alerts wrap onto a second line instead of hiding buttons off the right edge; wide tables (System, Users) scroll inside their own box instead of pushing the whole page sideways; the Recordings controls card fits the screen.
 ## 1.7.45 — December 2026
 - **Recordings: the timeline opens on now.** The newest footage is at the right-hand end and older footage trails to the left (it used to open with now near the middle).
 - **Recordings: horizontal by default, with more room for the cameras.** The camera / day / time-lapse controls are a small card above the timeline on the right instead of a column beside the cameras, so the cameras and the time-lapse get the whole width. The camera and day lists open up or down, whichever has room. *(The page's layout choice was reset to horizontal once for everyone.)*
