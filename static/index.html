@@ -189,7 +189,7 @@
   <section id="page-recordings" hidden>
     <div class="filters">
       <h2 class="page-title" id="rec-title">Alerts</h2>
-      <div class="tl-backrow"><button id="tl-back" hidden title="Back to all the cameras you were looking at">← All cameras</button></div>
+      <div class="tl-backrow"><button id="tl-back" hidden title="Back to the cameras you were looking at">← Back</button><button id="tl-allcams" hidden title="Show every camera again">▦ All cameras</button></div>
       <select id="f-seen" class="list-only" title="Show new (not yet viewed) or viewed alerts"><option value="">All alerts</option><option value="new">New only</option><option value="viewed">Viewed only</option></select>
       <button id="f-seen-all" class="list-only" title="Mark every new alert as viewed">✓ Dismiss all new</button>
       <select id="f-who" class="list-only" title="Only alerts with this person or vehicle (People &amp; vehicles)" hidden><option value="">Anyone</option></select>
@@ -229,6 +229,7 @@
         <button id="tl-fwd10" title="Forward one frame (pauses)">+1 frame</button>
         <button id="tl-in" title="The clip starts here">[ Clip start</button>
         <button id="tl-out" title="The clip ends here">Clip end ]</button>
+        <span id="tl-export1" class="row"></span>
         <button id="tl-clear" hidden>Clear</button>
         <span class="timecode" id="tl-sel-info"></span>
         <button id="tl-prev-ev" title="Previous alert">⏮ Alert</button>

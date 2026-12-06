@@ -395,51 +395,156 @@ pub fn segment_path(camera_dir: &std::path::Path, s: &Segment) -> PathBuf {
     dir.join(&s.name)
 }
 
-/// Pieces of files covering `[from, to)`: (path, seconds in, seconds out).
-pub fn export_parts(rt: &Arc<CameraRuntime>, from: DateTime<Local>, to: DateTime<Local>) -> Vec<(PathBuf, f64, f64)> {
-    let secs = |a: DateTime<Local>, b: DateTime<Local>| (b - a).num_milliseconds() as f64 / 1000.0;
-    // (Footage that moved to deep storage is part of an export too.)
-    let mut recs: Vec<(Recording, PathBuf)> = storage::list(&rt.dir)
-        .into_iter()
-        .map(|r| (r, rt.dir.clone()))
-        .chain(storage::archive_of(&rt.dir).into_iter().flat_map(|d| storage::list(&d).into_iter().map(move |r| (r, d.clone()))))
-        .filter(|(r, _)| r.end > from && r.start < to)
-        .collect();
-    recs.sort_by_key(|(r, _)| r.start);
-    let mut parts: Vec<(PathBuf, f64, f64)> = recs.iter().map(|(r, d)| (d.join(&r.name), secs(r.start, from).max(0.0), secs(r.start, to.min(r.end)))).collect();
-    // Always the higher quality: when the continuous recording is the
-    // sub-stream, use the full-quality alert clips where there are any.
-    let main_recordings = rt.cfg.record_mode.continuous_stream() == Some(false);
-    let rec_parts = std::mem::take(&mut parts);
-    {
-        // Full-quality clips. Back-to-back clips
-        // overlap (each includes its pre-event buffer), so each clip only
-        // adds the time not already covered.
-        let post = chrono::Duration::seconds(rt.cfg.detect.post_seconds as i64 + 2);
-        let mut clips: Vec<_> = rt
-            .events
-            .between(from, to)
+/// Which footage an export is cut from (the user chooses in the page).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ExportQuality {
+    /// The main stream (HD): 24/7 recordings, and full-quality alert clips
+    /// where there are none.
+    Main,
+    /// The sub-stream: its 24/7 recordings or the timeline's sub-stream copy.
+    Sub,
+    /// HD wherever there is any, the sub-stream filling the gaps.
+    #[default]
+    Mixed,
+}
+
+impl ExportQuality {
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "main" | "hd" => Self::Main,
+            "sub" => Self::Sub,
+            _ => Self::Mixed,
+        }
+    }
+}
+
+/// A piece of one file in an export.
+#[derive(Debug, Clone)]
+struct Piece {
+    path: PathBuf,
+    /// When the file starts.
+    file_start: DateTime<Local>,
+    from: DateTime<Local>,
+    to: DateTime<Local>,
+    main: bool,
+}
+
+/// What an export is made of: pieces of files, (path, seconds in, seconds
+/// out) in time order, and whether they mix the two streams (different
+/// picture sizes, so they can't simply be joined: `ffmpeg::export_mixed`).
+#[derive(Debug, Default)]
+pub struct ExportPlan {
+    pub parts: Vec<(PathBuf, f64, f64)>,
+    pub mixed: bool,
+    /// A main-stream file in it (its picture size is the export's when mixed).
+    pub hd_file: Option<PathBuf>,
+}
+
+/// One source's files in time order, each only adding the time not already
+/// covered (back-to-back alert clips overlap: each has its pre-event buffer).
+fn cover(mut list: Vec<Piece>, from: DateTime<Local>, to: DateTime<Local>) -> Vec<Piece> {
+    list.sort_by_key(|p| p.from);
+    let mut out = Vec::new();
+    let mut covered = from;
+    for mut p in list {
+        p.from = p.from.max(covered).max(from);
+        p.to = p.to.min(to);
+        if p.to > p.from {
+            covered = p.to;
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// `base`, with `extra` filling the times `base` doesn't cover (both in time
+/// order, without overlaps).
+fn fill(base: Vec<Piece>, extra: Vec<Piece>) -> Vec<Piece> {
+    let mut out = base.clone();
+    let mut j = 0;
+    for e in extra {
+        while j < base.len() && base[j].to <= e.from {
+            j += 1;
+        }
+        let mut at = e.from;
+        for b in base[j..].iter().take_while(|b| b.from < e.to) {
+            if b.from > at {
+                out.push(Piece { from: at, to: b.from, ..e.clone() });
+            }
+            at = at.max(b.to);
+        }
+        if at < e.to {
+            out.push(Piece { from: at, ..e });
+        }
+    }
+    out.sort_by_key(|p| p.from);
+    out
+}
+
+/// Pieces of files covering `[from, to)` in the chosen quality.
+pub fn export_plan(rt: &Arc<CameraRuntime>, from: DateTime<Local>, to: DateTime<Local>, quality: ExportQuality) -> ExportPlan {
+    // A folder's recordings and those that moved from it to deep storage.
+    let files = |dir: &std::path::Path| -> Vec<(Recording, PathBuf)> {
+        storage::list(dir)
             .into_iter()
-            .filter_map(|e| {
-                let (clip, cs) = (e.clip.clone()?, e.clip_start?);
-                let p = rt.events.dir().join(clip);
-                p.exists().then_some((p, cs, e.end + post))
-            })
-            .collect();
-        clips.sort_by_key(|c| c.1);
-        let mut covered = from;
-        for (p, cs, ce) in clips {
-            let start = covered.max(cs);
-            let end = to.min(ce);
-            if end > start {
-                parts.push((p, secs(cs, start), secs(cs, end)));
-                covered = end;
+            .map(|r| (r, dir.to_path_buf()))
+            .chain(storage::archive_of(dir).into_iter().flat_map(|d| storage::list(&d).into_iter().map(move |r| (r, d.clone()))))
+            .filter(|(r, _)| r.end > from && r.start < to)
+            .collect()
+    };
+    let piece = |r: &Recording, d: &std::path::Path, main: bool| Piece { path: d.join(&r.name), file_start: r.start, from: r.start, to: r.end, main };
+    let (mut main, mut sub) = (Vec::new(), Vec::new());
+    let recs = files(&rt.dir);
+    // The picture sizes that tell the streams apart, read now if not known
+    // (as the timeline does, so both agree).
+    let mut by_dir: std::collections::HashMap<PathBuf, Vec<String>> = std::collections::HashMap::new();
+    for (r, d) in &recs {
+        by_dir.entry(d.clone()).or_default().push(r.name.clone());
+    }
+    for (d, names) in by_dir {
+        prefetch_heights(&d, &names);
+    }
+    for (r, d) in recs {
+        // (A recording's stream is told by its picture size: the recording
+        // mode may have changed since.)
+        let is_main = recording_stream_in(rt, &d, &r.name) == "main";
+        if is_main { &mut main } else { &mut sub }.push(piece(&r, &d, is_main));
+    }
+    if quality != ExportQuality::Main {
+        for (r, d) in files(&storage::timeline_dir(&rt.dir)) {
+            sub.push(piece(&r, &d, false));
+        }
+    }
+    let mut clips = Vec::new();
+    if quality != ExportQuality::Sub {
+        let post = chrono::Duration::seconds(rt.cfg.detect.post_seconds as i64 + 2);
+        for e in rt.events.between(from, to) {
+            let (Some(clip), Some(cs)) = (e.clip.clone(), e.clip_start) else { continue };
+            let p = rt.events.dir().join(clip);
+            if p.exists() {
+                clips.push(Piece { path: p, file_start: cs, from: cs, to: e.end + post, main: true });
             }
         }
     }
-    parts.retain(|p| p.2 > p.1);
-    let clip_parts = parts;
-    if main_recordings && !rec_parts.is_empty() || clip_parts.is_empty() { rec_parts.into_iter().filter(|p| p.2 > p.1).collect() } else { clip_parts }
+    let hd = || fill(cover(main.clone(), from, to), cover(clips.clone(), from, to));
+    let pieces = match quality {
+        ExportQuality::Main => hd(),
+        ExportQuality::Sub => cover(sub.clone(), from, to),
+        ExportQuality::Mixed => fill(hd(), cover(sub.clone(), from, to)),
+    };
+    let secs = |a: DateTime<Local>, b: DateTime<Local>| (b - a).num_milliseconds() as f64 / 1000.0;
+    ExportPlan {
+        mixed: pieces.iter().any(|p| p.main) && pieces.iter().any(|p| !p.main),
+        hd_file: pieces.iter().find(|p| p.main).map(|p| p.path.clone()),
+        parts: pieces.iter().map(|p| (p.path.clone(), secs(p.file_start, p.from).max(0.0), secs(p.file_start, p.to))).filter(|p| p.2 > p.1).collect(),
+    }
+}
+
+/// HD where there is any (no mixing of picture sizes: those pieces that
+/// can be joined as they are), for the Evidence Locker and alert videos.
+pub fn export_parts(rt: &Arc<CameraRuntime>, from: DateTime<Local>, to: DateTime<Local>) -> Vec<(PathBuf, f64, f64)> {
+    let hd = export_plan(rt, from, to, ExportQuality::Main);
+    if hd.parts.is_empty() { export_plan(rt, from, to, ExportQuality::Sub).parts } else { hd.parts }
 }
 
 /// New (not yet viewed) alerts in the last week. Plain motion (nothing
@@ -750,6 +855,38 @@ pub fn space_use(rt: &CameraRuntime) -> SpaceUse {
         }
     }
     u
+}
+
+#[cfg(test)]
+mod export_tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    fn p(name: &str, a: u32, b: u32, main: bool) -> Piece {
+        let t = |m| Local.with_ymd_and_hms(2026, 12, 1, 10, m, 0).unwrap();
+        Piece { path: PathBuf::from(name), file_start: t(a), from: t(a), to: t(b), main }
+    }
+    fn mins(v: &[Piece]) -> Vec<(String, u32, u32)> {
+        v.iter().map(|x| (x.path.display().to_string(), x.from.format("%M").to_string().parse().unwrap(), x.to.format("%M").to_string().parse().unwrap())).collect()
+    }
+
+    #[test]
+    fn hd_first_and_the_sub_stream_fills_only_the_gaps() {
+        let t = |m| Local.with_ymd_and_hms(2026, 12, 1, 10, m, 0).unwrap();
+        // HD 10:05-10:10 and 10:20-10:25; sub-stream all the way 10:00-10:30.
+        let hd = cover(vec![p("hd2", 20, 25, true), p("hd1", 5, 10, true)], t(0), t(30));
+        let sub = cover(vec![p("s1", 0, 15, false), p("s2", 15, 30, false)], t(0), t(30));
+        let got = mins(&fill(hd, sub));
+        let want = [("s1", 0, 5), ("hd1", 5, 10), ("s1", 10, 15), ("s2", 15, 20), ("hd2", 20, 25), ("s2", 25, 30)];
+        assert_eq!(got, want.iter().map(|(n, a, b)| (n.to_string(), *a, *b)).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn overlapping_alert_clips_add_only_new_time_and_are_cut_to_the_range() {
+        let t = |m| Local.with_ymd_and_hms(2026, 12, 1, 10, m, 0).unwrap();
+        let got = mins(&cover(vec![p("a", 0, 8, true), p("b", 6, 12, true), p("c", 9, 11, true)], t(2), t(10)));
+        assert_eq!(got, vec![("a".into(), 2, 8), ("b".into(), 8, 10)]);
+    }
 }
 
 #[cfg(test)]

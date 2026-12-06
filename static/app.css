@@ -578,8 +578,8 @@ body.no-boxes .bxs { display: none; }
 /* Alerts page */
 .page-title { margin: 0 6px 0 0; font-size: 18px; }
 /* Recordings: the Back button sits under the title, above the camera selection, on a row of its own. */
-.tl-backrow { flex-basis: 100%; margin: -4px 0 0; }
-.tl-backrow:has(#tl-back[hidden]) { display: none; }
+.tl-backrow { flex-basis: 100%; margin: -4px 0 0; display: flex; gap: 8px; }
+.tl-backrow:has(#tl-back[hidden]):has(#tl-allcams[hidden]) { display: none; }
 .rc.new { box-shadow: 0 0 0 2px var(--accent); }
 .tag.newtag { background: var(--accent) !important; color: #fff; border-color: var(--accent) !important; font-weight: 700; letter-spacing: .5px; }
 /* The alert window: most of the screen, and always the same size (stepping
@@ -1004,6 +1004,18 @@ dialog.wn-dlg .head { display: flex; align-items: center; gap: 8px; padding: 12p
 dialog.wn-dlg .head h2 { margin: 0; font-size: 17px; }
 dialog.wn-dlg .body { padding: 14px 18px; max-height: 70vh; overflow-y: auto; }
 dialog.wn-dlg ul { margin: 0; padding-left: 20px; display: grid; gap: 8px; line-height: 1.45; }
+/* Download video: which footage, then how far it is. */
+.ex-opts { display: grid; gap: 8px; }
+.ex-opt { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; cursor: pointer; margin: 0; }
+.ex-opt:has(input:checked) { border-color: var(--accent); background: var(--panel2); }
+.ex-opt:has(input:disabled) { opacity: .55; cursor: default; }
+.ex-opt input { margin-top: 3px; }
+.ex-cov { font-size: 12px; margin-left: 6px; }
+.ex-cov.full { color: var(--green); }
+.ex-cov.part { color: var(--amber); }
+.ex-cov.none { color: var(--muted); }
+.ex-bar { height: 10px; border-radius: 5px; }
+.ex-bar > div { transition: width .5s; }
 
 /* ===================================================================
    Timelines — Recordings and the camera view share one look.
@@ -1305,7 +1317,6 @@ table.modes tr.mode-on td { border-bottom: 1px solid var(--border); }
 #tl-videos .tl-livebox.mse > video.live-v { opacity: 1; }
 
 /* One look for every picture's on-screen display (live or playback). */
-.ov-tag.pb-tag { display: inline-block; background: rgba(79,140,255,.9); color: #fff; font-size: 11px; font-weight: 700; letter-spacing: .03em; padding: 2px 7px; border-radius: 4px; }
 .ov .snd-wrap.p-tools { display: inline-flex; align-items: center; }
 .ov .ov-btns { display: inline-flex; gap: 4px; align-items: center; flex-direction: row; }
 .ov.tr .ov-btns, .ov.mr .ov-btns, .ov.br .ov-btns { justify-content: flex-end; }
@@ -1530,8 +1541,7 @@ body.has-hw-bar main { padding-bottom: 52px; }
 .hw-drawer.open { transform: translate(-50%, 0); }
 #live-grid:not(.wall) .hw-drawer { display: none; }
 
-/* Recordings watching live: the LIVE label instead of PLAYBACK. */
-#tl-videos.tl-is-live .pb-tag { display: none; }
+/* Recordings watching live: the LIVE label. */
 #tl-videos:not(.tl-is-live) .tl-livetag { display: none; }
 
 /* A clip with only its start (or end) set: one edge, looking exactly like

@@ -204,7 +204,8 @@ pub fn router(mgr: Arc<Manager>) -> Router {
         .route("/api/cameras/{id}/events/{eid}", axum::routing::delete(delete_event))
         .route("/api/recordings", get(search))
         .route("/api/timeline", get(timeline))
-        .route("/api/export", get(export_clip))
+        .route("/api/export", get(export_clip).post(export_start))
+        .route("/api/export/{id}", get(export_status))
         .route("/api/cases", get(cases_list).post(cases_create))
         .route("/api/cases/export", get(cases_export_all).post(cases_export_all_post))
         .route("/api/cases/{id}/export", get(cases_export).post(cases_export_post))
@@ -3275,7 +3276,168 @@ struct ExportQuery {
     to: DateTime<chrono::FixedOffset>,
 }
 
-/// Cut a time range out of the recordings and download it as one MP4.
+/// A video being made for download (`POST /api/export`): its task, and the
+/// file once it's ready. Forgotten an hour after it was started (the file
+/// itself goes with the other temporary files, `Manager::housekeeping`).
+struct ExportTask {
+    camera: String,
+    name: String,
+    path: PathBuf,
+    started: std::time::Instant,
+    /// Seconds of video in it, and done so far.
+    total: f64,
+    done: f64,
+    /// Re-encoding (the main stream and the sub-stream mixed), not just joining.
+    encoding: bool,
+    /// None while it's being made; then Ok or the reason it failed.
+    result: Option<Result<(), String>>,
+}
+
+static EXPORTS: std::sync::LazyLock<std::sync::Mutex<HashMap<u64, ExportTask>>> = std::sync::LazyLock::new(Default::default);
+static EXPORT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+#[derive(Deserialize)]
+struct ExportStart {
+    camera: String,
+    from: DateTime<chrono::FixedOffset>,
+    to: DateTime<chrono::FixedOffset>,
+    /// "main" (HD), "sub", or "mixed" (HD, the sub-stream filling the gaps).
+    #[serde(default)]
+    quality: String,
+}
+
+/// Start making a video of a time range in the chosen quality, as a task
+/// (System → Tasks, and a progress bar in the page): joining pieces takes a
+/// moment, re-encoding a mix of HD and sub-stream takes a while, and the page
+/// shows how far it is instead of a download that seems stuck.
+async fn export_start(State(m): App, user: Option<axum::Extension<CurrentUser>>, Json(q): Json<ExportStart>) -> Response {
+    if let Some(denied) = camera_denied(&user, &q.camera) {
+        return denied;
+    }
+    let (from, to) = (q.from.with_timezone(&Local), q.to.with_timezone(&Local));
+    // A camera from another GAZE: its own export, through the usual link.
+    if crate::remote::find(&m.config(), &q.camera).is_some() {
+        let direct = format!("api/export?camera={}&from={}&to={}", library::enc(&q.camera), library::enc(&q.from.to_rfc3339()), library::enc(&q.to.to_rfc3339()));
+        return Json(json!({"direct": direct})).into_response();
+    }
+    let c = camera!(m, q.camera);
+    if to <= from {
+        return err(StatusCode::BAD_REQUEST, "the end must be after the start");
+    }
+    if (to - from).num_hours() > 24 {
+        return err(StatusCode::BAD_REQUEST, "exports are limited to 24 hours");
+    }
+    let quality = library::ExportQuality::parse(&q.quality);
+    let c2 = c.clone();
+    let Ok(plan) = tokio::task::spawn_blocking(move || library::export_plan(&c2, from, to, quality)).await else {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, "could not list the recordings");
+    };
+    if plan.parts.is_empty() {
+        let what = match quality {
+            library::ExportQuality::Main => "no main-stream (HD) recordings in that time range",
+            library::ExportQuality::Sub => "no sub-stream recordings in that time range",
+            library::ExportQuality::Mixed => "no recordings in that time range",
+        };
+        return err(StatusCode::NOT_FOUND, what);
+    }
+    let ffmpeg = m.config().server.ffmpeg_path;
+    // Mixed streams: re-encoded to the HD picture's size.
+    let size = match (&plan.hd_file, plan.mixed) {
+        (Some(f), true) => Some(ffmpeg::video_size(&ffmpeg, f).await.unwrap_or((1920, 1080))),
+        _ => None,
+    };
+    let kind = match quality {
+        library::ExportQuality::Main => " HD",
+        library::ExportQuality::Sub => " sub-stream",
+        library::ExportQuality::Mixed => "",
+    };
+    let name = format!("{}{kind} {} to {}.mp4", file_safe(&c.cfg.name), from.format("%Y-%m-%d %H-%M-%S"), to.format("%H-%M-%S"));
+    let _ = std::fs::create_dir_all(m.data_dir.join("tmp"));
+    let id = EXPORT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = m.data_dir.join("tmp").join(format!("export-{id}.mp4"));
+    let total: f64 = plan.parts.iter().map(|p| (p.2 - p.1).max(0.0)).sum();
+    {
+        let mut all = EXPORTS.locked();
+        all.retain(|_, t| t.started.elapsed() < Duration::from_secs(3600));
+        all.insert(
+            id,
+            ExportTask {
+                camera: c.cfg.id.clone(),
+                name: name.clone(),
+                path: path.clone(),
+                started: std::time::Instant::now(),
+                total,
+                done: 0.0,
+                encoding: size.is_some(),
+                result: None,
+            },
+        );
+    }
+    let title = format!("Video of {}, {} to {}", c.cfg.name, from.format("%H:%M:%S"), to.format("%H:%M:%S"));
+    let cam_name = c.cfg.name.clone();
+    tokio::spawn(async move {
+        let job = crate::jobs::start("export", title);
+        job.total(total.ceil() as u64);
+        job.step(if size.is_some() { "Re-encoding HD and sub-stream into one video" } else { "Joining the recordings" });
+        let set = |d: f64| {
+            if let Some(t) = EXPORTS.locked().get_mut(&id) {
+                t.done = d;
+            }
+        };
+        let mut setter = job.setter();
+        let res = ffmpeg::export_progress(&ffmpeg, &plan.parts, &path, size, |d| {
+            set(d);
+            setter(d as u64);
+        })
+        .await;
+        match &res {
+            Ok(()) => tracing::info!("[{cam_name}] exported clip {name}{}", if size.is_some() { " (re-encoded: HD and sub-stream)" } else { "" }),
+            Err(e) => {
+                tracing::warn!("[{cam_name}] export failed: {e:#}");
+                job.fail(format!("{e:#}"));
+            }
+        }
+        if let Some(t) = EXPORTS.locked().get_mut(&id) {
+            t.result = Some(res.map_err(|e| format!("{e:#}")));
+        }
+    });
+    Json(json!({"id": id, "encoding": size.is_some(), "seconds": total})).into_response()
+}
+
+#[derive(Deserialize)]
+struct ExportStatusQuery {
+    #[serde(default)]
+    download: Option<String>,
+}
+
+/// How far a video being made is; with `?download=1` (once it's ready) the
+/// file itself.
+async fn export_status(user: Option<axum::Extension<CurrentUser>>, Path(id): Path<u64>, Query(q): Query<ExportStatusQuery>, req: Request) -> Response {
+    let Some((camera, name, path, total, done, encoding, result)) =
+        EXPORTS.locked().get(&id).map(|t| (t.camera.clone(), t.name.clone(), t.path.clone(), t.total, t.done, t.encoding, t.result.clone()))
+    else {
+        return err(StatusCode::NOT_FOUND, "that video is no longer here: make it again");
+    };
+    if let Some(denied) = camera_denied(&user, &camera) {
+        return denied;
+    }
+    if q.download.is_some() {
+        return match result {
+            Some(Ok(())) => serve_file(path, req, Some(name), true).await,
+            Some(Err(e)) => err(StatusCode::INTERNAL_SERVER_ERROR, &e),
+            None => err(StatusCode::CONFLICT, "the video isn't ready yet"),
+        };
+    }
+    let state = match &result {
+        None => "running",
+        Some(Ok(())) => "done",
+        Some(Err(_)) => "failed",
+    };
+    Json(json!({"state": state, "seconds": total, "done": done, "encoding": encoding, "name": name, "error": result.and_then(|r| r.err())})).into_response()
+}
+
+/// Cut a time range out of the recordings and download it as one MP4 (HD
+/// where there is any; alert videos shared from the page).
 async fn export_clip(State(m): App, user: Option<axum::Extension<CurrentUser>>, Query(q): Query<ExportQuery>, req: Request) -> Response {
     // The camera is in the query here, not the path: check it's one this
     // account may see.
@@ -6165,7 +6327,7 @@ fn allowed(role: crate::users::Role, method: &axum::http::Method, path: &str) ->
         return true;
     }
     // Changes anyone signed in may make.
-    if path.starts_with("/api/alerts/") || path == "/api/dashboard" || path.starts_with("/api/auth/") {
+    if path.starts_with("/api/alerts/") || path == "/api/dashboard" || path.starts_with("/api/auth/") || path == "/api/export" {
         return true;
     }
     // Operators may keep evidence: make cases and add to them (deleting a
@@ -6711,6 +6873,7 @@ mod tests {
             "/api/cases/{id}/files/{name}",
             "/api/cases/{id}/items",
             "/api/cases/{id}/items/{item}",
+            "/api/export/{id}",            // handler: camera_denied() on the export's camera
             "/api/longlapse/{id}/capture", // handler: longlapse_entry() = camera_denied() on the entry's camera
             "/api/longlapse/{id}/video",
             "/api/longlapse/{id}/pic/{name}",

@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[derive(Debug, Clone, Serialize)]
 pub struct JobInfo {
     pub id: u64,
-    /// "ai", "download", "previews", "cloud", "archive", "scan", "maintenance".
+    /// "ai", "download", "previews", "cloud", "archive", "scan", "maintenance", "export" (a video being made for download).
     pub kind: &'static str,
     pub title: String,
     /// What it's on right now ("Front Door, 14:02").

@@ -909,8 +909,8 @@ function osdFor(c) {
 // The same on-screen display on every picture, live or recorded: the
 // camera's items where its display settings put them, and one cluster of
 // buttons in one corner — stream (live only), sound with volume, full
-// screen. `opts.rec`: a recording (the clock shows its time and a ▶
-// PLAYBACK tag stands where live shows REC); `opts.tools`: that view's own
+// screen. `opts.rec`: a recording (the clock shows its time; no live state
+// tag: the outline says loading / loaded / time-lapse); `opts.tools`: that view's own
 // sound button(s) instead of the live one; `opts.extra`: a class for the boxes.
 // ---------- Controls on each live tile ----------
 // A camera that pans / tilts / zooms gets its controls on its tile (and in full
@@ -994,9 +994,8 @@ function overlayHtml(c, q, noFs, opts = {}) {
   for (const k of ['name_corner', 'text_corner', 'status_corner', 'detections_corner', 'clock_corner', 'fps_corner', 'res_corner']) if (o[k] && !parts[o[k]]) parts[o[k]] = [];
   if (o.show_name) parts[o.name_corner].push(`<span class="ovtext name" data-osd="name">${esc(c.name)}</span>`);
   if (o.text) parts[o.text_corner].push(`<span class="ovtext" data-osd="text">${esc(o.text)}</span>`);
-  // Live: the camera's state (REC / armed / offline); a recording: ▶ PLAYBACK, always.
-  if (rec) parts[o.status_corner || 'tl'].push('<span class="ov-tag pb-tag">▶ PLAYBACK</span>');
-  else if (o.show_status) parts[o.status_corner].push(`<span class="ov-pill" data-osd="status">${pillHtml(c)}</span>`);
+  // Live: the camera's state (REC / armed / offline); a recording: none.
+  if (!rec && o.show_status) parts[o.status_corner].push(`<span class="ov-pill" data-osd="status">${pillHtml(c)}</span>`);
   if (o.show_detections && !rec) parts[o.detections_corner].push('<span class="ov-alert" data-osd="detections"></span>');
   const fmt = o.clock_format || d.clock_format || '';
   if (o.show_clock) parts[o.clock_corner].push(rec ? `<span class="ovtext ov-rclock tl-t p-clock" data-fmt="${esc(fmt)}"></span>`
@@ -1941,15 +1940,18 @@ function route() {
   updateSubscriptions();
 }
 window.addEventListener('hashchange', route);
-// Clicking Recordings while it's open loads it afresh: newest footage,
-// every camera's video reloaded at the same moment (cameras chosen stay),
-// time-lapse pictures that failed asked for again.
+// Clicking Recordings while it's open loads it afresh: every camera (a
+// choice of some cameras is let go), newest footage, every camera's video
+// reloaded at the same moment, time-lapse pictures that failed asked for
+// again.
 document.querySelector('nav a[data-page="recordings"]').addEventListener('click', (e) => {
   if (page !== 'recordings' || rec.mode !== 'timeline') return;
   e.preventDefault();
   if (location.hash !== '#recordings' && !location.hash.startsWith('#recordings/timeline')) { location.hash = '#recordings'; return; }
   cutScrubDownloads();
   scrub.cams.clear();
+  // Some cameras chosen: every camera again (as ▦ All cameras does).
+  if (rec.cameras.size || tl.solo) { tlAllCameras(); toast('All cameras'); return; }
   tl.hd = null;
   loadTimeline();
   toast('Recordings reloaded');
@@ -2923,9 +2925,7 @@ class Player {
   }
   downloadClip() {
     if (this.inT == null || this.outT == null) return;
-    const from = this.wallAt(this.inT).toISOString(), to = this.wallAt(this.outT).toISOString();
-    toast('Preparing clip…');
-    location.href = `api/export?camera=${enc(this.item.camera)}&from=${enc(from)}&to=${enc(to)}`;
+    exportVideo(this.item.camera, this.wallAt(this.inT).getTime(), this.wallAt(this.outT).getTime());
   }
   // Continue with the camera's next recording when a file ends.
   async next() {
@@ -5774,7 +5774,7 @@ async function loadTimeline() {
 function centerWindow() { tl.winStart = tl.T - tl.zoom / 2 * 1000; }
 
 // A Recordings picture's on-screen display: the same as live (the camera's
-// display settings), with the recording's time, ▶ PLAYBACK, and its sound.
+// display settings), with the recording's time and its sound.
 function tlOverlay(c) {
   const tools = '<button type="button" class="small solo-off" hidden>▦ All cameras</button><button type="button" class="fsbtn tl-snd" title="Hear this camera">🔈</button>';
   const sc = cam(c.camera);
@@ -6161,7 +6161,7 @@ function tlGoLive() {
   const tick = () => { tl.T = Date.now(); if (tl.T > tl.winStart + tl.zoom * 1000 * 0.95) { centerWindow(); tl.winStart = Math.min(tl.winStart, Date.now() - tl.zoom * 1000 * 0.9); drawTimeline(); } else drawHead(); document.querySelectorAll('#tl-videos .tl-t').forEach(t => t.textContent = fmtDate(new Date(), t.dataset.fmt || undefined)); };
   clearInterval(tlLiveTimer); tlLiveTimer = setInterval(tick, 1000); tick();
   $('tl-live').classList.add('live-on');
-  // Live: the ● LIVE label shows and ▶ PLAYBACK hides (and back again).
+  // Live: the ● LIVE label shows (and hides again).
   $('tl-videos').classList.add('tl-is-live');
   updateSubscriptions();
   tlApplySound(); paintTlBar();
@@ -6513,7 +6513,7 @@ async function tlShowEvent(camId, T) {
   tlPlay(true);
 }
 // Click a camera's name on the timeline: show just that camera, at the same
-// moment ("← All cameras" goes back).
+// moment ("← Back" goes back).
 function tlOnlyCamera(camId) {
   if (rec.cameras.size === 1 && rec.cameras.has(camId)) return;
   if (!rec.prevCameras) rec.prevCameras = new Set(rec.cameras);
@@ -6522,7 +6522,7 @@ function tlOnlyCamera(camId) {
   renderFilters(); loadTimeline();
 }
 // Click a camera's picture on the Recordings page: the same as choosing just
-// that camera in the list ("← All cameras" goes back to what you were doing).
+// that camera in the list ("← Back" goes back to what you were doing).
 // A double-click (full screen) is left alone.
 (function wireQuickSelect() {
   let t = null;
@@ -6553,6 +6553,7 @@ async function tlBackToAll() {
   }
   rec.cameras = rec.prevCameras || new Set();
   rec.prevCameras = null; tl.hd = null;
+  if (tl.T != null) tl.jump = tl.T + 3000;
   renderFilters(); loadTimeline();
 }
 function tlSolo(camId) {
@@ -6574,6 +6575,90 @@ $('tl-in').onclick = () => { tl.inT = tl.T; if (tl.outT != null && tl.outT <= tl
 $('tl-out').onclick = () => { tl.outT = tl.T; if (tl.inT == null || tl.inT >= tl.outT) tl.inT = tl.outT - 30000; drawTimeline(); };
 $('tl-clear').onclick = () => { tl.inT = tl.outT = null; drawTimeline(); };
 $('tl-back').onclick = tlBackToAll;
+$('tl-allcams').onclick = tlAllCameras;
+// Download a clip as one video. Asks which footage: HD (main stream), the
+// sub-stream, or HD with the sub-stream filling the gaps (joined into one
+// video; mixing the two re-encodes, which takes a while). The server makes
+// it as a task (System → Tasks); this window shows how far it is, and it
+// downloads when ready, even if the window was closed.
+function exportVideo(camId, a, b) {
+  if (a == null || b == null || b <= a) return;
+  const len = b - a, c = tl.data.find(x => x.camera === camId), info = cam(camId);
+  // How much of the clip each stream has (from the timeline, when it's there).
+  const covered = (want) => {
+    if (!c) return null;
+    const iv = c.segments.filter(want).map(s => { segMs(s); return [Math.max(a, s._a), Math.min(b, s._b, Date.now())]; }).filter(x => x[1] > x[0]).sort((x, y) => x[0] - y[0]);
+    let sum = 0, end = a;
+    for (const [x, y] of iv) { const from = Math.max(x, end); if (y > from) { sum += y - from; end = y; } }
+    return sum;
+  };
+  const hd = covered(s => streamOf(s) === 'main'), sub = covered(s => streamOf(s) === 'sub'), all = covered(() => true);
+  const part = (ms) => ms == null ? '' : ms >= len - 1500 ? 'all of the clip' : ms < 1000 ? 'none of the clip' : `${fmtClock(ms / 1000)} of ${fmtClock(len / 1000)}`;
+  const q = tlQ(camId) === 'sub' ? 'sub' : 'main';
+  const opts = [
+    ['main', 'Main stream (HD)', 'Full quality. Only the times recorded in HD.', hd],
+    ['sub', 'Sub-stream', 'Lighter and smaller. Only the times recorded in the sub-stream.', sub],
+    ['mixed', 'HD, sub-stream filling the gaps', 'HD wherever there is any, the sub-stream where there is no HD, joined into one video. If both are used it is re-encoded, which takes a while.', all],
+  ];
+  const dlg = document.createElement('dialog'); dlg.className = 'wn-dlg ex-dlg';
+  dlg.innerHTML = `<div class="head"><h2>⇩ Download video</h2><span class="spacer"></span><button type="button" class="small" data-x>✕</button></div>
+    <div class="body">
+      <p class="muted" style="margin-top:0">${esc(info ? info.name : camId)} · ${esc(fmtDate(new Date(a)))} – ${esc(fmtTime(new Date(b)))} (${fmtClock(len / 1000)})</p>
+      <div class="ex-opts">${opts.map(([v, t, d, ms]) => `<label class="ex-opt"><input type="radio" name="ex-q" value="${v}" ${v === q ? 'checked' : ''} ${ms === 0 ? 'disabled' : ''}>
+        <span><b>${t}</b>${ms != null ? ` <span class="ex-cov ${ms === 0 ? 'none' : ms >= len - 1500 ? 'full' : 'part'}">${part(ms)}</span>` : ''}<br><span class="muted small">${d}</span></span></label>`).join('')}</div>
+      <div class="actions"><button type="button" data-x>Cancel</button><button type="button" class="primary" id="ex-go">⇩ Make the video</button></div>
+    </div>`;
+  (document.fullscreenElement || document.body).appendChild(dlg); dlg.showModal();
+  // The stream chosen has nothing here: the first that has something.
+  const pick = dlg.querySelector('input[name="ex-q"]:checked');
+  if (!pick || pick.disabled) { const f = dlg.querySelector('input[name="ex-q"]:not(:disabled)'); if (f) f.checked = true; }
+  let open = true;
+  const close = () => { open = false; dlg.close(); dlg.remove(); };
+  dlg.querySelectorAll('[data-x]').forEach(x => x.onclick = close);
+  dlg.addEventListener('cancel', close);
+  $('ex-go').onclick = async () => {
+    const quality = (dlg.querySelector('input[name="ex-q"]:checked') || {}).value || 'mixed';
+    $('ex-go').disabled = true; $('ex-go').textContent = 'Starting…';
+    let r;
+    try { r = await api('api/export', {method: 'POST', json: {camera: camId, from: new Date(a).toISOString(), to: new Date(b).toISOString(), quality}}); }
+    catch (e) { $('ex-go').disabled = false; $('ex-go').textContent = '⇩ Make the video'; toast(e.message, true); return; }
+    if (r.direct) { location.href = r.direct; toast('Making the video — it downloads in a moment'); close(); return; }
+    dlg.querySelector('.body').innerHTML = `<p style="margin-top:0"><b id="ex-what">${r.encoding ? 'Re-encoding HD and sub-stream into one video' : 'Joining the recordings into one video'}</b></p>
+      <div class="bar ex-bar"><div style="width:0%"></div></div>
+      <p class="muted small" id="ex-pct">Starting…</p>
+      <p class="hint">${r.encoding ? 'Mixing the two streams means re-encoding the video: this takes a while (it runs gently, so recording and live view carry on). ' : ''}You can close this window: it carries on (System → Tasks) and downloads when it's ready.</p>
+      <div class="actions"><button type="button" data-x>Close</button></div>`;
+    dlg.querySelectorAll('[data-x]').forEach(x => x.onclick = close);
+    const t0 = Date.now();
+    const poll = async () => {
+      let st;
+      try { st = await api(`api/export/${r.id}`); } catch (e) { if (open) $('ex-pct').textContent = e.message; else toast(e.message, true); return; }
+      if (st.state === 'failed') { if (open) { $('ex-what').textContent = 'The video could not be made'; $('ex-pct').textContent = st.error || ''; } else toast('Video not made: ' + (st.error || ''), true); return; }
+      if (st.state === 'done') {
+        location.href = `api/export/${r.id}?download=1`;
+        if (open) { $('ex-what').textContent = 'Ready ✓ — downloading'; dlg.querySelector('.ex-bar > div').style.width = '100%'; $('ex-pct').textContent = st.name; setTimeout(() => { if (open) close(); }, 2000); }
+        else toast('Video ready — downloading');
+        return;
+      }
+      if (open) {
+        const f = st.seconds ? Math.min(1, st.done / st.seconds) : 0, el = (Date.now() - t0) / 1000;
+        dlg.querySelector('.ex-bar > div').style.width = (f * 100).toFixed(1) + '%';
+        $('ex-pct').textContent = `${Math.round(f * 100)}% · ${fmtClock(st.done)} of ${fmtClock(st.seconds)} done` + (f > 0.03 && el > 4 ? ` · about ${fmtDur(el / f - el)} left` : '');
+      }
+      setTimeout(poll, 1000);
+    };
+    poll();
+  };
+}
+// Every camera again (▦ All cameras, or Recordings clicked again), at the
+// same moment.
+function tlAllCameras() {
+  rec.cameras = new Set();
+  rec.prevCameras = null; rec.backView = null; tl.hd = null;
+  if (tl.solo) tlSolo(null);
+  if (tl.T != null) tl.jump = tl.T + 3000;
+  renderFilters(); loadTimeline();
+}
 
 function selStyle(pct) {
   return `left:calc(var(--tl-label) + (100% - var(--tl-label)) * ${pct(tl.inT) / 100});width:calc((100% - var(--tl-label)) * ${(pct(tl.outT) - pct(tl.inT)) / 100})`;
@@ -6650,11 +6735,19 @@ function drawTimeline() {
   const has = tl.inT != null && tl.outT != null;
   $('tl-clear').hidden = !has;
   $('tl-case-clip').hidden = !has;
+  // ← Back: to the cameras (or the view) you came from; ▦ All cameras:
+  // every camera again, whenever only some are shown.
   $('tl-back').hidden = !rec.prevCameras && !rec.backView;
-  $('tl-back').textContent = rec.backView ? '← Back' : '← All cameras';
-  $('tl-back').title = rec.backView ? 'Back to where you were before opening the alert (same cameras, filters, time and zoom)' : 'Back to all the cameras you were looking at';
+  $('tl-back').title = rec.backView ? 'Back to where you were before opening the alert (same cameras, filters, time and zoom)' : 'Back to the cameras you were looking at';
+  $('tl-allcams').hidden = !rec.cameras.size;
   $('tl-sel-info').textContent = has ? `Clip ${fmtTime(new Date(tl.inT))} – ${fmtTime(new Date(tl.outT))} (${fmtClock((tl.outT - tl.inT) / 1000)})` : '';
-  $('tl-export').innerHTML = has ? tl.data.map(c => `<a class="btn small" href="api/export?camera=${enc(c.camera)}&from=${enc(new Date(tl.inT).toISOString())}&to=${enc(new Date(tl.outT).toISOString())}">⇩ ${esc(c.name)}</a>`).join('') : '';
+  // Download the clip: one camera shown, one Download button next to Clip
+  // end; several, a button per camera (each asks which stream, then makes
+  // the video with its progress shown).
+  const one = tl.data.length === 1;
+  $('tl-export1').innerHTML = has && one ? `<button type="button" data-cam="${esc(tl.data[0].camera)}" title="Download this clip as a video">⇩ Download</button>` : '';
+  $('tl-export').innerHTML = has && !one ? tl.data.map(c => `<button type="button" class="small" data-cam="${esc(c.camera)}" title="Download this camera's clip as a video">⇩ ${esc(c.name)}</button>`).join('') : '';
+  for (const b of document.querySelectorAll('#tl-export1 [data-cam], #tl-export [data-cam]')) b.onclick = () => exportVideo(b.dataset.cam, tl.inT, tl.outT);
   drawHead();
   drawVTimeline();
   layoutSoon();
@@ -6897,6 +6990,7 @@ function paintTlBar() {
   clip.hidden = !has;
   if (has) {
     clip.href = fsClipHref(bar.parentElement.dataset.cam, tl.inT, tl.outT);
+    clip.onclick = (e) => { e.preventDefault(); exportVideo(bar.parentElement.dataset.cam, tl.inT, tl.outT); };
     clip.textContent = `⇩ Download clip (${fmtClock((tl.outT - tl.inT) / 1000)})`;
   }
 }
@@ -6979,7 +7073,7 @@ function liveFsBar(el, camId, inline = false) {
   };
   q('.p-in').onclick = () => { if (playing()) { pq('.p-in').click(); return paintClip(); } a = Date.now(); b = null; paintClip(); toast(`Clip start marked — press ${CLIP_OUT} to finish it`); };
   q('.p-out').onclick = () => { if (playing()) { pq('.p-out').click(); return paintClip(); } if (!a) a = Date.now() - 30000; b = Date.now(); paintClip(); };
-  clip.onclick = (e) => { if (playing()) { e.preventDefault(); focusPlayer.downloadClip(); } };
+  clip.onclick = (e) => { e.preventDefault(); if (playing()) focusPlayer.downloadClip(); else exportVideo(camId, a, b); };
   const refresh = () => {
     const pl = playing();
     bar.classList.toggle('playing', pl);
@@ -7748,7 +7842,7 @@ async function setPaused(kind, paused) {
   try { await api('api/jobs/pause', {method: 'POST', json: {kind, paused}}); } catch (e) { toast(e.message, true); }
   loadJobs();
 }
-const JOB_ICON = {ai: '🧠', download: '⬇️', previews: '🖼️', cloud: '☁️', archive: '🗄️', scan: '📡', maintenance: '🛠️'};
+const JOB_ICON = {ai: '🧠', download: '⬇️', export: '🎬', previews: '🖼️', cloud: '☁️', archive: '🗄️', scan: '📡', maintenance: '🛠️'};
 let jobsTimer = null, showDoneJobs = false;
 function fmtAgo(t) {
   const s = Math.max(0, (Date.now() - new Date(t)) / 1000);

@@ -880,35 +880,91 @@ pub fn concat_path(path: &std::path::Path) -> String {
     full.display().to_string().replace('\\', "/").replace('\'', "'\\''")
 }
 
-/// Cut `[from, to)` seconds out of a sequence of files into one MP4
-/// (without re-encoding, so cuts snap to the nearest keyframe).
+/// Join pieces of recordings into one MP4 as they are (no re-encoding, so
+/// cuts snap to the nearest keyframe).
 pub async fn export(ffmpeg: &str, parts: &[(std::path::PathBuf, f64, f64)], out: &std::path::Path) -> Result<()> {
+    export_progress(ffmpeg, parts, out, None, |_| {}).await
+}
+
+/// Join pieces of recordings into one MP4, telling `progress` how many
+/// seconds of video are done. With `size` the pieces are re-encoded to that
+/// picture size (H.264 + AAC), so the main stream and the sub-stream can be
+/// mixed: they can't simply be joined, their picture sizes differ (the
+/// sub-stream is stretched to fill, as the pages show it). Re-encoding runs
+/// at low priority so that it never slows recording or live view.
+pub async fn export_progress(ffmpeg: &str, parts: &[(std::path::PathBuf, f64, f64)], out: &std::path::Path, size: Option<(u32, u32)>, mut progress: impl FnMut(f64)) -> Result<()> {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
     let list = out.with_extension("txt");
     let mut text = String::new();
     for (path, inpoint, outpoint) in parts {
         text.push_str(&format!("file '{}'\ninpoint {inpoint:.3}\noutpoint {outpoint:.3}\n", concat_path(path)));
     }
     std::fs::write(&list, text)?;
-    let tag = match parts.first() {
-        Some(p) => hevc_tag(ffmpeg, &p.0).await,
-        None => vec![],
-    };
-    let o = run(
-        crate::load::cmd(ffmpeg)
-            .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i"])
-            .arg(&list)
-            .args(["-c", "copy", "-movflags", "+faststart", "-avoid_negative_ts", "make_zero"])
-            .args(&tag)
-            .arg(out),
-        600,
-    )
+    let total: f64 = parts.iter().map(|p| (p.2 - p.1).max(0.0)).sum();
+    let mut cmd = crate::load::cmd(ffmpeg);
+    cmd.args(["-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-y", "-f", "concat", "-safe", "0", "-i"]).arg(&list);
+    match size {
+        Some((w, h)) => {
+            crate::load::background(&mut cmd);
+            cmd.args(["-map", "0:v:0", "-map", "0:a:0?", "-vf", &format!("scale={w}:{h},setsar=1")])
+                .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p"])
+                .args(["-c:a", "aac", "-b:a", "96k", "-af", "aresample=async=1"]);
+        }
+        None => {
+            let tag = match parts.first() {
+                Some(p) => hevc_tag(ffmpeg, &p.0).await,
+                None => vec![],
+            };
+            cmd.args(["-c", "copy", "-avoid_negative_ts", "make_zero"]).args(&tag);
+        }
+    }
+    cmd.args(["-movflags", "+faststart"]).arg(out);
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    let res = async {
+        let mut child = cmd.spawn().context("could not run ffmpeg")?;
+        let (stdout, mut stderr) = (child.stdout.take().context("no output")?, child.stderr.take().context("no output")?);
+        let errs = tokio::spawn(async move {
+            let mut b = Vec::new();
+            let _ = stderr.read_to_end(&mut b).await;
+            b
+        });
+        // Copying is quick; re-encoding takes about as long as the video on
+        // a slow computer: the time limit allows for that.
+        let limit = Duration::from_secs(600 + if size.is_some() { (total * 3.0) as u64 } else { 0 });
+        let read = async {
+            let mut lines = BufReader::new(stdout).lines();
+            while let Ok(Some(l)) = lines.next_line().await {
+                if let Some(us) = l.strip_prefix("out_time_us=").and_then(|v| v.trim().parse::<i64>().ok()) {
+                    progress((us as f64 / 1e6).clamp(0.0, total));
+                }
+            }
+            child.wait().await
+        };
+        let status = tokio::time::timeout(limit, read).await.context("timed out")?.context("ffmpeg stopped")?;
+        let stderr = errs.await.unwrap_or_default();
+        if !status.success() {
+            bail!("{}", first_error(&stderr));
+        }
+        progress(total);
+        Ok(())
+    }
     .await;
     let _ = std::fs::remove_file(&list);
-    let o = o?;
-    if !o.status.success() {
-        bail!("{}", first_error(&o.stderr));
+    if res.is_err() {
+        let _ = std::fs::remove_file(out);
     }
-    Ok(())
+    res
+}
+
+/// A video file's picture size (width, height).
+pub async fn video_size(ffmpeg: &str, file: &std::path::Path) -> Option<(u32, u32)> {
+    let o = run(crate::load::cmd(ffprobe_path(ffmpeg)).args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0:s=x"]).arg(file), 30)
+        .await
+        .ok()?;
+    let t = String::from_utf8_lossy(&o.stdout);
+    let (w, h) = t.trim().lines().next()?.split_once('x')?;
+    let (w, h): (u32, u32) = (w.trim().parse().ok()?, h.trim().parse().ok()?);
+    (w > 0 && h > 0).then_some((w & !1, h & !1))
 }
 
 fn parse_rate(r: &str) -> Option<f64> {
