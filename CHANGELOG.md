@@ -17,6 +17,11 @@
   - The tabs are in a more natural order (Zones next to AI); *Audio* is now *Sound*. The fisheye sliders only show when fisheye is ticked.
 - **The camera brand stays chosen.** It used to go back to *Choose brand…*; now the brand you picked is shown whenever you open the camera. Cameras added before show the brand their stream address matches.
 - **Removed *Picture in the grid* from the camera window**: which stream the Live page shows is chosen on the Live page (Stream 1 / Stream 2). The setting had stopped doing anything.
+- **Fixed: the GPU reading sometimes dropped out** (the bar along the bottom showed – and the System graph had holes or dips to 0 %).
+  - A short gap (on Windows the counter program restarts every minute) now keeps the last reading for up to 20 seconds.
+  - With two graphics cards, every card's line from nvidia-smi is read and the busiest counts. Before, only the last line was read, and a card answering "[N/A]" made the reading come and go.
+  - When readings stop, GAZE now only goes back to nvidia-smi if its answer can actually be read, and the log says when readings stop and when they come back.
+  - On the graph, a stretch with no GPU reading is a break in the line, not a straight line across it or a dip to 0 %.
 ## 1.7.47 — December 2026
 - **Recordings: alert pictures on the timeline no longer overlap.** Each picture sits as near its alert as there's room for, and a thin line in the alert's colour joins it to its moment on the bar. Down the side, the pictures are as big as fits without overlapping, in up to three columns. Alerts too close together to show apart share one tile: up to four of their pictures as a mosaic, with how many there are, and a line to each alert. Click it to choose one.
 - **Recordings: every control in one bar at the top.** *Recordings*, the cameras, the day and *Time-lapse video* on the left; zoom − / + and ◀ ▶ (earlier / later) on the right, above the play buttons, in both the horizontal and the vertical timeline.

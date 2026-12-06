@@ -16,6 +16,8 @@ use tracing::{info, warn};
 const FINE_SECS: i64 = 1;
 const FINE_KEEP: usize = 6 * 3600 / FINE_SECS as usize;
 const MINUTE_KEEP: usize = 30 * 24 * 60;
+/// A GPU reading stands for this long when the next ones don't come.
+const GPU_HOLD: Duration = Duration::from_secs(20);
 
 #[derive(Debug, Clone, Copy, Serialize, Default)]
 pub struct Sample {
@@ -114,6 +116,7 @@ enum GpuSource {
     None,
 }
 
+#[derive(Clone)]
 struct GpuReading {
     util: f32,
     mem: Option<f32>,
@@ -193,6 +196,7 @@ impl Monitor {
         #[cfg(not(windows))]
         let card_name: Option<String> = None;
         let mut minute: Vec<Sample> = Vec::new();
+        let mut held_gpu: Option<(std::time::Instant, GpuReading)> = None;
         // Network traffic: what every network adapter (not the computer
         // talking to itself) sent and received since the last reading.
         // (None where the network counters can't be read: shown as 0.)
@@ -236,9 +240,18 @@ impl Monitor {
                 }
             }
             let source = gpu.locked().0;
-            let last_gpu = read_gpu(source).await;
-            if last_gpu.is_some() {
+            let mut last_gpu = read_gpu(source).await;
+            if let Some(g) = &last_gpu {
                 gpu.locked().1 = std::time::Instant::now();
+                held_gpu = Some((std::time::Instant::now(), g.clone()));
+            } else if let Some((at, g)) = &held_gpu
+                && at.elapsed() < GPU_HOLD
+            {
+                // A moment without a reading (the Windows counter program
+                // is restarted every minute and takes a few seconds to
+                // answer): the last one stands, rather than "–" and a hole
+                // in the graph.
+                last_gpu = Some(g.clone());
             }
             let total = sys.total_memory().max(1);
             // Windows' Task Manager shows "% Processor Utility" (it counts
@@ -458,7 +471,8 @@ fn bucketize(raw: &[Point], from: i64, now: i64, points: usize, step: i64) -> Ve
                 nvr_cpu: c.iter().map(|p| p.nvr_cpu).sum::<f32>() / k,
                 ram: c.iter().map(|p| p.ram).sum::<f32>() / k,
                 nvr_ram: c.iter().map(|p| p.nvr_ram).sum::<f32>() / k,
-                gpu: (!gpus.is_empty()).then(|| gpus.iter().sum::<f32>() / gpus.len() as f32).or(has_gpu.then_some(0.0)),
+                // (No reading in this stretch: none, so the graph shows a break, not an idle GPU.)
+                gpu: (!gpus.is_empty()).then(|| gpus.iter().sum::<f32>() / gpus.len() as f32),
                 gpu_max: c.iter().filter_map(|p| p.gpu_max).reduce(f32::max),
                 gpu_mem: c.iter().filter_map(|p| p.gpu_mem).reduce(f32::max),
                 net_in: c.iter().map(|p| p.net_in).sum::<f32>() / k,
@@ -476,6 +490,8 @@ fn bucketize(raw: &[Point], from: i64, now: i64, points: usize, step: i64) -> Ve
 struct Stream {
     header: Option<String>,
     last: Option<(std::time::Instant, String)>,
+    /// The last few lines (nvidia-smi prints one per graphics card each second).
+    recent: VecDeque<(std::time::Instant, String)>,
     /// When a reading was last asked for: a counter program nobody reads
     /// any more (another GPU reader took over) is stopped.
     read_at: std::time::Instant,
@@ -483,7 +499,7 @@ struct Stream {
 
 impl Default for Stream {
     fn default() -> Self {
-        Self { header: None, last: None, read_at: std::time::Instant::now() }
+        Self { header: None, last: None, recent: VecDeque::new(), read_at: std::time::Instant::now() }
     }
 }
 
@@ -526,6 +542,10 @@ fn stream(name: &'static str, cmd: &'static str, args: Vec<String>, restart_ever
                     s.header = Some(l);
                     continue;
                 }
+                s.recent.push_back((std::time::Instant::now(), l.clone()));
+                while s.recent.len() > 16 {
+                    s.recent.pop_front();
+                }
                 s.last = Some((std::time::Instant::now(), l));
                 let unused = s.read_at.elapsed() > STREAM_UNUSED;
                 drop(s);
@@ -555,6 +575,14 @@ fn latest(s: &StreamRef) -> Option<String> {
     })
 }
 
+/// The lines a stream printed in the last `within` (newest last).
+fn recent_lines(s: &StreamRef, within: Duration) -> Option<String> {
+    let mut s = s.locked();
+    s.read_at = std::time::Instant::now();
+    let lines: Vec<&str> = s.recent.iter().filter(|(at, _)| at.elapsed() <= within).map(|(_, l)| l.as_str()).collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
 static STREAMS: std::sync::OnceLock<Mutex<std::collections::HashMap<&'static str, StreamRef>>> = std::sync::OnceLock::new();
 
 fn named_stream(name: &'static str, cmd: &'static str, args: &[&str], restart_every: Option<Duration>) -> StreamRef {
@@ -570,7 +598,8 @@ async fn run_cmd(cmd: &str, args: &[&str], secs: u64) -> Option<String> {
 const NVSMI_ARGS: &[&str] = &["--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu", "--format=csv,noheader,nounits"];
 
 async fn detect_gpu() -> GpuSource {
-    if run_cmd("nvidia-smi", NVSMI_ARGS, 10).await.is_some() {
+    // (Only when its answer can be read: a card that answers "[N/A]" isn't a reading.)
+    if run_cmd("nvidia-smi", NVSMI_ARGS, 10).await.is_some_and(|t| parse_nvidia_smi(&t).is_some()) {
         return GpuSource::NvidiaSmi;
     }
     if cfg!(target_os = "linux") && sysfs_busy().is_some() {
@@ -585,16 +614,24 @@ async fn detect_gpu() -> GpuSource {
 /// Every minute while the GPU has given no reading for half a minute: look
 /// for a way to read it again (it is logged when that changes).
 async fn redetect_gpu(gpu: std::sync::Arc<Mutex<(GpuSource, std::time::Instant)>>) {
+    let mut stalled = false;
     loop {
         tokio::time::sleep(Duration::from_secs(60)).await;
         let (was, seen) = *gpu.locked();
         if seen.elapsed() < Duration::from_secs(30) {
+            if stalled {
+                info!("system monitor: GPU readings are back ({was:?})");
+                stalled = false;
+            }
             continue;
         }
         let now = detect_gpu().await;
         if now != was {
             info!("system monitor: GPU readings now via {now:?} (were {was:?})");
             gpu.locked().0 = now;
+        } else if was != GpuSource::None && !stalled {
+            warn!("system monitor: no GPU reading from {was:?} for {} s; still trying", seen.elapsed().as_secs());
+            stalled = true;
         }
     }
 }
@@ -605,7 +642,10 @@ async fn read_gpu(source: GpuSource) -> Option<GpuReading> {
             let mut a = NVSMI_ARGS.to_vec();
             a.extend(["-l", "1"]);
             let st = named_stream("nvsmi", "nvidia-smi", &a, None);
-            parse_nvidia_smi(&latest(&st)?)
+            // Every card's line of the last moment: the busiest one counts
+            // (only the very last line was read, and with two cards that could
+            // be the one answering "[N/A]": the reading came and went).
+            parse_nvidia_smi(&recent_lines(&st, Duration::from_millis(2500))?)
         }
         GpuSource::Sysfs => sysfs_busy().map(|util| GpuReading { util, mem: None, name: Some("GPU".into()), temp: None }),
         GpuSource::WindowsCounters => {
@@ -621,16 +661,20 @@ async fn read_gpu(source: GpuSource) -> Option<GpuReading> {
     }
 }
 
-/// First GPU line of `nvidia-smi --query-gpu=... --format=csv,noheader,nounits`.
+/// The busiest readable card in `nvidia-smi --query-gpu=... --format=csv,noheader,nounits`
+/// output (one line per card; a card answering "[N/A]" is skipped).
 fn parse_nvidia_smi(text: &str) -> Option<GpuReading> {
-    let line = text.lines().find(|l| !l.trim().is_empty())?;
-    let f: Vec<&str> = line.split(',').map(str::trim).collect();
-    let num = |i: usize| f.get(i).and_then(|s| s.parse::<f32>().ok());
-    let mem = match (num(2), num(3)) {
-        (Some(u), Some(t)) if t > 0.0 => Some(u * 100.0 / t),
-        _ => None,
-    };
-    Some(GpuReading { util: num(1)?, mem, name: f.first().map(|s| s.to_string()), temp: num(4) })
+    text.lines()
+        .filter_map(|line| {
+            let f: Vec<&str> = line.split(',').map(str::trim).collect();
+            let num = |i: usize| f.get(i).and_then(|s| s.parse::<f32>().ok());
+            let mem = match (num(2), num(3)) {
+                (Some(u), Some(t)) if t > 0.0 => Some(u * 100.0 / t),
+                _ => None,
+            };
+            Some(GpuReading { util: num(1)?, mem, name: f.first().map(|s| s.to_string()), temp: num(4) })
+        })
+        .reduce(|a, b| if b.util > a.util { b } else { a })
 }
 
 /// AMD (and some Intel) GPUs on Linux expose a busy percentage.
@@ -795,6 +839,15 @@ mod tests {
         assert_eq!(g.name.as_deref(), Some("NVIDIA GeForce RTX 3060"));
         assert!((g.mem.unwrap() - 8.33).abs() < 0.1);
         assert_eq!(g.temp, Some(54.0));
+    }
+    #[test]
+    fn nvidia_smi_two_cards_busiest_readable_one_counts() {
+        // A card answering [N/A] is skipped, whichever line comes last.
+        let g = parse_nvidia_smi("NVIDIA GeForce RTX 3060, 37, 1024, 12288, 54\nNVIDIA T400, [N/A], 10, 2048, [N/A]\n").unwrap();
+        assert_eq!(g.util, 37.0);
+        let g = parse_nvidia_smi("A, 12, 1, 2, 30\nB, 64, 1, 2, 40\n").unwrap();
+        assert_eq!((g.util, g.name.as_deref()), (64.0, Some("B")));
+        assert!(parse_nvidia_smi("NVIDIA T400, [N/A], 10, 2048, [N/A]\n").is_none());
     }
 
     #[test]

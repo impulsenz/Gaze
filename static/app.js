@@ -8334,8 +8334,12 @@ function drawGraph() {
   const line = (pts) => pts.map((q, i) => i === 0 ? `M${q[0].toFixed(1)},${q[1].toFixed(1)}` : `Q${pts[i - 1][0].toFixed(1)},${pts[i - 1][1].toFixed(1)} ${((pts[i - 1][0] + q[0]) / 2).toFixed(1)},${((pts[i - 1][1] + q[1]) / 2).toFixed(1)}`).join('') + (pts.length > 1 ? `T${pts[pts.length - 1][0].toFixed(1)},${pts[pts.length - 1][1].toFixed(1)}` : '');
   const shown = SERIES.filter(([k]) => !graphHidden.has(k) && live.some(p => p[k] != null));
   for (const [k, , c, peak] of shown) {
-    for (const run of runs) {
-      const pts = run.filter(p => p[k] != null).map(p => [X(p.t), Y(p[k])]);
+    // A stretch without this reading (the GPU not answering for a while) is a
+    // break in its line, not a straight line drawn across it.
+    const parts = [];
+    for (const run of runs) { let seg = []; for (const p of run) { if (p[k] == null) { if (seg.length) parts.push(seg); seg = []; } else seg.push(p); } if (seg.length) parts.push(seg); }
+    for (const run of parts) {
+      const pts = run.map(p => [X(p.t), Y(p[k])]);
       if (pts.length < 2) continue;
       // Peaks as a faint band above the average.
       if (peak) { const top = run.filter(p => p[peak] != null).map(p => [X(p.t), Y(p[peak])]); if (top.length > 1) g += `<path d="${line(top)}L${pts[pts.length - 1][0]},${pts[pts.length - 1][1]}${pts.slice().reverse().map(q => `L${q[0].toFixed(1)},${q[1].toFixed(1)}`).join('')}Z" fill="${c}" fill-opacity=".10"/>`; }
