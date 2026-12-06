@@ -1081,7 +1081,7 @@ async fn synopsis_poster(State(m): App, Path(id): Path<String>, Query(q): Query<
     }
 }
 
-/// The finished summaries (cards for the Alerts page) and what is being made.
+/// The finished summaries (cards for the Summaries tab) and what is being made.
 async fn summaries_list(State(m): App, user: Option<axum::Extension<CurrentUser>>) -> Response {
     let vis = visible(&user);
     let (cards, active) = crate::synopsis::list(&m, vis.as_deref(), 60);

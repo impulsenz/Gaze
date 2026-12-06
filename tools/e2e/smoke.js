@@ -19,7 +19,7 @@ const PORT = process.env.GAZE_PORT || '18181';
 const BASE = `http://127.0.0.1:${PORT}`;
 const SHOTS = process.env.SHOTS;
 const PASS = 'smoke-test-password-1';
-const PAGES = ['live', 'alerts', 'recordings', 'heat', 'plan', 'evidence', 'system', 'settings'];
+const PAGES = ['live', 'alerts', 'recordings', 'summaries', 'heat', 'plan', 'evidence', 'system', 'settings'];
 // Keep in step with SECTIONS in static/app.js (the test reads it from there).
 const sections = () => {
   const js = fs.readFileSync(path.join(__dirname, '..', '..', 'static', 'app.js'), 'utf8');
@@ -99,15 +99,15 @@ const EXPECTED = [/\/live\/[^/]+\/(frame\.jpg|stream\.mjpeg)/, /\/snapshot\// /*
     if (covered) problems.push(`${where}: ${covered}`);
     visited++;
   }
-  // The Alerts page has its own, clearly labelled Daily summaries section, and its dialog opens.
+  // The Summaries tab shows its section, and its dialog opens.
   for (const theme of ['dark', 'light']) {
     await page.emulateMedia({ colorScheme: theme });
     where = `${theme} daily summaries`;
-    await page.goto(`${BASE}/?syn=${theme}#alerts`);
+    await page.goto(`${BASE}/?syn=${theme}#summaries`);
     await page.waitForTimeout(1500);
     const sec = (await page.locator('#rec-sums').innerText().catch(() => '')).trim();
-    if (!/Daily summaries/.test(sec) || !/not alerts/i.test(sec)) problems.push(`${where}: the section is missing or not labelled as not-an-alert: ${sec.slice(0, 100)}`);
-    await page.locator('#f-syn').click();
+    if (!/Daily summaries/.test(sec)) problems.push(`${where}: the section is missing: ${sec.slice(0, 100)}`);
+    await page.locator('#sum-new').click();
     await page.waitForSelector('dialog.syn-dlg[open]', { timeout: 5000 }).catch(() => problems.push(`${where}: the dialog did not open`));
     await page.waitForTimeout(600);
     const txt = await page.locator('dialog.syn-dlg').innerText().catch(() => '');

@@ -25,6 +25,7 @@
     <a href="#live" data-page="live"><i class="ni">📹</i><span>Live</span></a>
     <a href="#alerts" data-page="alerts"><i class="ni">🔔</i><span>Alerts</span> <span class="badge" id="alert-badge" hidden></span></a>
     <a href="#recordings" data-page="recordings"><i class="ni">🎞️</i><span>Recordings</span></a>
+    <a href="#summaries" data-page="summaries"><i class="ni">🎬</i><span>Summaries</span></a>
     <a href="#heat" data-page="heat"><i class="ni">🔥</i><span>Heat map</span></a>
     <a href="#plan" data-page="plan"><i class="ni">🗺️</i><span>Plan</span></a>
     <a href="#evidence" data-page="evidence"><i class="ni">🗄️</i><span>Evidence</span></a>
@@ -49,6 +50,7 @@
       <!-- Phones: this is the "More" sheet — the pages and buttons the tab bar has no room for. -->
       <div class="phone-only um-more">
         <div class="um-grid">
+          <a href="#summaries" class="um-tile"><i>🎬</i>Summaries</a>
           <a href="#heat" class="um-tile"><i>🔥</i>Heat map</a>
           <a href="#plan" class="um-tile"><i>🗺️</i>Plan</a>
           <a href="#evidence" class="um-tile"><i>🗄️</i>Evidence</a>
@@ -215,13 +217,11 @@
       </div>
       <button id="f-refresh" class="list-only" title="Load the list again">↻ <span class="rf-t">Refresh</span></button>
       <button id="f-tlx" class="tl-only" title="Download a sped-up video of a camera's day (or any time), made from its time-lapse pictures">🎞 <span class="rf-t">Time-lapse video</span></button>
-      <button id="f-syn" class="list-only" title="Make a short video of a camera's day, showing the objects the AI recognised">🎬 <span class="rf-t">Daily summary</span></button>
     </div>
     <div class="chips" id="f-types" style="margin-bottom:12px"></div>
 
 
     <div id="rec-list">
-      <section id="rec-sums" class="sum-sec" hidden aria-label="Daily summaries (not alerts)"></section>
       <form class="row ds-bar" id="ds-bar" hidden><input type="search" id="ds-q" placeholder="🔎 Describe what you're looking for — e.g. a red car, someone carrying a box, a dog at night" autocomplete="off"><button class="primary" id="ds-go">Search</button><button type="button" id="ds-clear" hidden>✕ Clear</button><span class="muted small" id="ds-info"></span></form>
       <div class="row rec-grouping" style="margin-bottom:8px"><span class="muted" id="rec-count"></span><button type="button" class="small" id="rec-key-btn" title="What the badges and symbols on the alerts mean">ⓘ What these mean</button><span class="spacer"></span>
         <label class="muted small" style="margin:0" title="How many alerts side by side: fewer columns, bigger pictures">Columns <select id="rec-cols" class="small"><option value="">Auto</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option>7</option><option>8</option><option>9</option><option>10</option></select></label>
@@ -272,6 +272,10 @@
   <!-- ============ SYSTEM ============ -->
   <section id="page-heat" hidden><div id="heat-root"></div></section>
   <section id="page-plan" hidden><div id="plan-root"></div></section>
+  <!-- Daily summaries (app.js loadSummaries): each camera's day in a short video. -->
+  <section id="page-summaries" hidden>
+    <section id="rec-sums" class="sum-sec" aria-label="Daily summaries"></section>
+  </section>
   <section id="page-evidence" hidden>
     <div class="row" style="margin-bottom:10px"><h2 style="margin:0">Evidence Locker</h2><span class="muted small" id="ev-sub"></span><span class="spacer" style="flex:1"></span>
       <a class="btn" id="ev-export-all" href="api/cases/export" title="Every case in one ZIP: a folder per case, a folder per video with its notes">⇩ Export all</a> <button type="button" class="primary op-only" id="ev-new">＋ New case</button></div>

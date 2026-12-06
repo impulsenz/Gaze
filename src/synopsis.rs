@@ -1591,7 +1591,7 @@ pub fn status(mgr: &Manager, camera: &str, id: &str) -> serde_json::Value {
     }
 }
 
-/// A finished summary as the card on the Alerts page shows it.
+/// A finished summary as its card on the Summaries tab shows it.
 #[derive(Serialize)]
 pub struct Card {
     pub camera: String,

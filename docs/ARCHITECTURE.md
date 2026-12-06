@@ -92,7 +92,7 @@ detect.rs handle_ai ──▶ tracks::observe (no-op unless switched on)
 
 ## Daily summary (`synopsis.rs`)
 
-A camera's day or last N hours as a short video of **AI-recognised** objects. Asked for from the Alerts page (`POST /api/summaries/make`, one or all cameras, or `POST /api/cameras/{id}/synopsis?when=`) or by `synopsis::run` at the time set in `[summary]` (Settings → Daily summary; marker `nvr-data/summary-last`, up to 6 h catch-up like the digest). A summary is named by an **id**: a day (`2026-11-18`) or a window (`2026-11-19_0630_24h`), checked by `parse_id` so ids are always safe file names. Requests join `QUEUE`; one worker thread makes them one after another at low priority (`nice` / below-normal class; waits while `load::cpu()` is high).
+A camera's day or last N hours as a short video of **AI-recognised** objects. Shown and asked for on the Summaries tab (`#summaries`, `loadSummaries` in app.js; `POST /api/summaries/make`, one or all cameras, or `POST /api/cameras/{id}/synopsis?when=`) or by `synopsis::run` at the time set in `[summary]` (Settings → Daily summary; marker `nvr-data/summary-last`, up to 6 h catch-up like the digest). A summary is named by an **id**: a day (`2026-11-18`) or a window (`2026-11-19_0630_24h`), checked by `parse_id` so ids are always safe file names. Requests join `QUEUE`; one worker thread makes them one after another at low priority (`nice` / below-normal class; waits while `load::cpu()` is high).
 
 Footage is the light timeline copy where it covers a recording, else the recordings and deep storage (`pick_sources`); ffmpeg decodes to raw 640×360 pictures.
 

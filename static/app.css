@@ -912,7 +912,7 @@ table.where td:first-child { width: 44px; }
   body.has-hw-bar main { padding-bottom: 8px; }
   /* Nothing pushes the page sideways: a wide table scrolls inside its own box. */
   main table { display: block; max-width: 100%; overflow-x: auto; }
-  nav a[data-page=system], nav a[data-page=logs], nav a[data-page=heat], nav a[data-page=plan], nav a[data-page=evidence] { display: none; }
+  nav a[data-page=system], nav a[data-page=logs], nav a[data-page=heat], nav a[data-page=plan], nav a[data-page=evidence], nav a[data-page=summaries] { display: none; }
   nav { flex: 1; min-width: 0; }
   nav a { flex: 1 1 0; min-width: 0; min-height: 56px; font-size: 11.5px; }
   nav .ni { font-size: 22px; }
@@ -929,7 +929,7 @@ table.where td:first-child { width: 44px; }
     max-height: calc(100vh - 90px); overflow-y: auto; padding: 12px; border-radius: 14px; box-shadow: 0 -8px 30px var(--feed-shadow); z-index: 60; }
   #um-pop button, #um-pop .btn, #um-pop select { width: 100%; margin-top: 6px; min-height: 48px; justify-content: flex-start; }
   .um-more { padding-bottom: 10px; margin-bottom: 8px; border-bottom: 1px solid var(--border); }
-  .um-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+  .um-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
   .um-tile { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-height: 68px; padding: 6px 2px;
     border: 1px solid var(--border); border-radius: 12px; background: var(--panel2); color: var(--text); text-decoration: none; font-size: 12.5px; text-align: center; }
   .um-tile i { font-style: normal; font-size: 24px; line-height: 1; }
@@ -1010,7 +1010,8 @@ table.where td:first-child { width: 44px; }
 /* Full screen button in the header */
 #app-fs .ni { font-style: normal; }
 #app-fs.on { border-color: var(--accent); }
-@media (max-width: 1100px) { #app-fs .fs-label { display: none; } }
+/* Room for every tab on a laptop screen: the header buttons show only their symbols (the words are in their tips), tabs closer together. */
+@media (max-width: 1500px) { #app-fs .fs-label, header .hide-sm, header .brand-ver { display: none; } nav a { padding: 0 8px; } }
 @media (max-width: 760px) {
   #app-fs { flex: none; min-height: 56px; height: 100%; border: 0; border-radius: 0; background: none; padding: 0 10px; display: flex; flex-direction: column; align-items: center; justify-content: center; font-size: 11.5px; }
   #app-fs .ni { font-size: 20px; line-height: 1; }
@@ -1961,10 +1962,10 @@ dialog.syn-dlg { width: min(860px, 96vw); }
 .syn-list { display: flex; flex-wrap: wrap; gap: 6px; }
 
 /* Daily summaries on the Alerts page: their own kind of card, not alerts */
-.sum-sec { margin: 0 0 16px; padding: 12px 14px; border: 1px dashed var(--accent); border-radius: 10px; background: var(--accent2); }
+.sum-sec { margin: 0 0 16px; }
 .sum-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.sum-head h3 { margin: 0; font-size: 16px; }
-.sum-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; margin-top: 10px; }
+.sum-head h2 { margin: 0; }
+.sum-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px; margin-top: 14px; }
 .sum-card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; cursor: pointer; display: flex; flex-direction: column; }
 .sum-card:hover, .sum-card:focus-visible { border-color: var(--accent); outline: none; }
 .sum-card.pending { cursor: default; }

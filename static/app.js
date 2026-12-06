@@ -1914,7 +1914,7 @@ function planMapPicker() {
 // ======================================================================
 // Routing & status
 // ======================================================================
-const PAGES = ['live', 'recordings', 'heat', 'plan', 'evidence', 'system', 'settings'];
+const PAGES = ['live', 'recordings', 'summaries', 'heat', 'plan', 'evidence', 'system', 'settings'];
 // A notification link: #alerts?open=<camera>~<alert id> opens that alert.
 let openAlertId = null, lastNavPage = null, keepAlertFilters = false;
 function route() {
@@ -1954,6 +1954,7 @@ function route() {
   else if (page === 'plan') showPlan();
   else if (page === 'heat') showHeat(sub ? decodeURIComponent(sub) : null);
   else if (page === 'evidence') showEvidence();
+  else if (page === 'summaries') loadSummaries();
   // Phones: Settings opens on the list of sections; each opens on its own screen (‹ Settings goes back).
   else if (!sub && narrow()) { $('page-settings').classList.add('set-index'); document.querySelectorAll('#side a').forEach(a => a.classList.remove('active')); }
   else { $('page-settings').classList.remove('set-index'); showSettings(sub || 'cameras'); }
@@ -5052,7 +5053,6 @@ function recQuery() {
 }
 async function loadRecordings() {
   $('rec-count').textContent = 'Loading…';
-  loadSummaries();
   if (!(Date.now() - (loadRecordings.who || 0) < 60000)) { loadRecordings.who = Date.now(); fillWhoFilter(); }
   if (rec.who === '__new') return loadNewFaces();
   rec.loading = true;
@@ -5458,7 +5458,7 @@ $('f-tlx').onclick = () => {
 // ---------- daily summaries (synopsis.rs) ----------
 // A camera's day (or the last few hours) in a short video of the objects the AI
 // recognised, shown over the empty scene, each with its name and the time it was
-// really there. They show on the Alerts page as their own kind of card (they are
+// really there. They have their own tab, Summaries (they are
 // not alerts), are made on request for one camera or all, and by themselves at
 // a set time (Settings → Daily summary). Click an object to open the real footage.
 const sumNoun = (k, n) => k === 'person' ? (n === 1 ? 'person' : 'people') : (n === 1 ? k : k + 's');
@@ -5475,13 +5475,13 @@ function sumWhen(id, from, to) {
 const sumUrl = (cam, id, sfx = '') => `api/cameras/${enc(cam)}/synopsis${sfx}?when=${enc(id)}`;
 const sums = {data: null, timer: null};
 
-// The Alerts page: a clearly separate section above the alerts.
+// The Summaries tab (#summaries): the latest for each camera, and those being made.
 async function loadSummaries() {
   const box = $('rec-sums'); if (!box) return;
   try { sums.data = await api('api/summaries'); } catch (e) { box.hidden = true; return; }
   renderSummaries();
   clearTimeout(sums.timer);
-  if (sums.data.active.some(a => a.state !== 'failed') && page === 'recordings' && rec.mode === 'list') sums.timer = setTimeout(loadSummaries, 3000);
+  if (sums.data.active.some(a => a.state !== 'failed') && page === 'summaries') sums.timer = setTimeout(loadSummaries, 3000);
 }
 function renderSummaries() {
   const box = $('rec-sums'), d = sums.data; if (!box || !d) return;
@@ -5495,8 +5495,8 @@ function renderSummaries() {
       <div class="sum-pic"><img loading="lazy" alt="" src="${sumUrl(c.camera, c.id, '/poster')}&v=${enc(c.built_at)}"><span class="sum-badge">DAILY SUMMARY</span>${c.scheduled ? '<span class="sum-auto">made automatically</span>' : ''}<span class="sum-len">▶ ${fmtDur(c.seconds)}</span></div>
       <div class="sum-body"><b>${esc(c.camera_name)}</b><span>${esc(sumWhen(c.id, c.from, c.to))}</span>
       <span class="muted small">${esc(sumCounts(c.counts))}</span></div></article>`).join('');
-  box.innerHTML = `<div class="sum-head"><h3>🎬 Daily summaries</h3><span class="muted small">The latest video for each camera, showing only objects the AI recognised; a new one replaces it. They are not alerts.</span><span class="spacer"></span>
-      <button type="button" class="small primary" id="sum-new">＋ Make summaries…</button></div>
+  box.innerHTML = `<div class="sum-head"><h2>Daily summaries</h2><span class="muted small">Each camera's day in a short video: every object the AI recognised, shown together over the empty scene. The latest for each camera; a new one replaces it.</span><span class="spacer"></span>
+      <button type="button" class="primary" id="sum-new">＋ Make summaries…</button></div>
     ${live || cards ? `<div class="sum-cards">${live}${cards}</div>` : `<p class="muted small" style="margin:6px 0 0">None yet. Make one now, or set a time under Settings → Daily summary so a new one is waiting each morning.</p>`}`;
   $('sum-new').onclick = () => openSummaries();
   box.querySelectorAll('.sum-card:not(.pending)').forEach(c => { c.onclick = () => openSummaries({camera: c.dataset.cam, id: c.dataset.id}); c.onkeydown = (e) => { if (e.key === 'Enter') c.click(); }; });
@@ -5628,7 +5628,6 @@ function openSummaries(sel) {
   };
   api('api/summaries').then(d => { sums.data = d; showActive(d); if (sel) watch(sel); else showList(d); look(); }).catch(() => {});
 }
-$('f-syn').onclick = () => openSummaries();
 
 // ---------- sharing an alert ----------
 // The system share sheet (Messenger, WhatsApp, Facebook, email… whatever is
@@ -11660,7 +11659,7 @@ async function renderSummarySettings(body) {
   const rest = ALL.filter(o => !common.includes(o));
   const chip = (o) => `<label class="check"><input type="checkbox" class="sm-obj" value="${esc(o)}" ${picked.has(o) ? 'checked' : ''}> ${labelIcon(o)} ${esc(o)}</label>`;
   const cams = status.cameras, sel = new Set(sm.cameras.length ? sm.cameras : cams.map(c => c.id));
-  body.innerHTML = `<div class="card"><h2>Daily summary${tip('A short video of a camera’s day with only the objects the AI recognised, shown together over the empty scene. They appear at the top of the Alerts page as “Daily summary” cards, clearly separate from alerts: only the latest for each camera, replaced as soon as a new one is made.')}</h2>
+  body.innerHTML = `<div class="card"><h2>Daily summary${tip('A short video of a camera’s day with only the objects the AI recognised, shown together over the empty scene. They are on the Summaries tab: only the latest for each camera, replaced as soon as a new one is made.')}</h2>
       <p class="muted" style="margin-top:0">A short video of each camera’s day (or the last few hours) showing <b>only what the AI recognised</b>, with its name and the time it was there; click an object to open the real footage. Make them from the <b>Alerts</b> page whenever you like, or have one waiting every day.</p>
       <h3 style="margin:14px 0 6px">What to show</h3>
       <p class="muted small" style="margin:0 0 6px">Chosen kinds are shown <b>even if they never raised an alert or were never recorded as one</b>: the AI looks at the footage again for the summary. “vehicle” covers cars, trucks, buses and motorbikes.</p>
@@ -11677,7 +11676,7 @@ async function renderSummarySettings(body) {
         <label for="sm-keep">Keep for${tip('Each camera keeps only its latest summary (a new one replaces it). If no new one is made, it is deleted after this many days. The footage itself is not touched.')}</label><div class="row"><input type="number" id="sm-keep" min="1" max="365" value="${sm.keep_days}" style="width:90px"><span class="muted">days</span></div>
       </div>
       <p class="muted small">Needs object recognition (Settings → Object recognition) switched on. Summaries are made one after another when the computer is not busy; recording is never slowed.</p></div>
-    <div class="card"><div class="actions" style="margin:0"><button type="button" class="primary" id="sm-save">Save</button><a class="btn" href="#alerts">Open the Alerts page to make summaries now</a></div></div>`;
+    <div class="card"><div class="actions" style="margin:0"><button type="button" class="primary" id="sm-save">Save</button><a class="btn" href="#summaries">Open Summaries to make them now</a></div></div>`;
   $('sm-save').onclick = async () => {
     const objs = [...body.querySelectorAll('.sm-obj:checked')].map(c => c.value);
     if (!objs.length) return toast('Choose at least one kind of object to show', true);
