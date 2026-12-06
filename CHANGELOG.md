@@ -1,5 +1,8 @@
 # What's new in GAZE
 
+## 1.7.47 — December 2026
+- **Recordings: alert pictures on the timeline no longer overlap.** Each picture sits as near its alert as there's room for, and a thin line in the alert's colour joins it to its moment on the bar. Down the side, the pictures are as big as fits without overlapping, in up to three columns. Alerts too close together to show apart share one tile: up to four of their pictures as a mosaic, with how many there are, and a line to each alert. Click it to choose one.
+- **Recordings: every control in one bar at the top.** *Recordings*, the cameras, the day and *Time-lapse video* on the left; zoom − / + and ◀ ▶ (earlier / later) on the right, above the play buttons, in both the horizontal and the vertical timeline.
 ## 1.7.46 — December 2026
 - **Phones: rebuilt navigation.** The bar at the bottom now has five big tabs — **Live, Alerts, Recordings, Settings, More** — instead of seven squeezed links plus the mode, full screen, delete and account buttons. **More** opens a sheet with Heat map, Plan, Evidence and System as big tiles, Home / Away / Night as three buttons, Full screen, Updates and Delete footage, then your account settings. The CPU / memory / network bar is no longer shown on phones (System has it), which leaves more room for the cameras.
 - **Phones: Settings is a list.** Settings opens on a list of its sections (with the search above); tapping one opens it full screen with **‹ Settings** to go back, instead of a sideways strip of buttons.

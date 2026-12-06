@@ -3915,7 +3915,7 @@ function evCat(e) {
 // picture. Pictures too close to fit side by side are stacked into one with
 // a count; clicking it shows them all to choose from. `groups` collects the
 // alerts of each picture (for the click).
-function evMarks(events, pct, attrs = '', cam = '', lanePx = 800, groups = [], thumbW = 52) {
+function evMarks(events, pct, attrs = '', cam = '', lanePx = 800, groups = [], thumbW = 52, lineY = null) {
   let out = '';
   for (const e of events) {
     const a = pct(new Date(e.start).getTime()), b = pct(new Date(e.end).getTime());
@@ -3924,26 +3924,64 @@ function evMarks(events, pct, attrs = '', cam = '', lanePx = 800, groups = [], t
     const tip = e.labels.length ? e.labels.map(l => `${l.label} ${Math.round(l.score * 100)}%`).join(', ') : 'motion';
     out += `<div class="ev cat-${evCat(e)}" style="left:${x}%;width:${Math.max(0.25, Math.min(100, b) - x)}%" title="${esc(tip)} · ${fmtTime(e.start)} — click to watch" data-t="${new Date(e.start).getTime()}" ${e._cam ? `data-cam="${esc(e._cam)}"` : attrs}></div>`;
   }
-  // Pictures of AI alerts, grouped where they'd overlap (a picture is ~50 px).
-  const step = thumbW / Math.max(200, lanePx) * 100;
-  let group = null;
-  const flush = () => {
-    if (!group) return;
-    const e0 = group.evs[0], x = group.x, n = group.evs.length, gi = groups.push({cam: e0._cam || cam, evs: group.evs}) - 1;
-    const shift = x > 96 ? 'transform:translateX(-100%)' : '';
-    out += `<div class="evt cat-${evCat(e0)}" data-g="${gi}" style="left:${x}%;${shift}" title="${n > 1 ? n + ' alerts — click to see them all' : esc(e0.labels.map(l => l.label).join(', ')) + ' · ' + fmtTime(e0.start) + ' — click to watch'}">`
-      + `<img loading="lazy" decoding="async" fetchpriority="low" src="media/${enc(e0._cam || cam)}/events/${enc(e0.thumb)}" alt="">${n > 1 ? `<b class="n">${n}</b>` : `<span class="ic">${labelIcon(e0.labels[0].label)}</span>`}</div>`;
-    group = null;
-  };
-  for (const e of events.filter(e => e.labels.length && e.thumb).sort((p, q) => new Date(p.start) - new Date(q.start))) {
-    const x = pct(new Date(e.start).getTime());
-    if (x < 0 || x > 100) continue;
-    if (group && x - group.x < step) { group.evs.push(e); continue; }
-    flush();
-    group = {x, evs: [e]};
+  // Pictures of AI alerts, side by side without overlapping, each as near its alert as there's room for
+  // (a line joins a moved picture to its moment on the bar); alerts too close together share one tile.
+  const L = Math.max(200, lanePx), picW = thumbW - 6;
+  const items = events.filter(e => e.labels.length && e.thumb).map(e => ({p: pct(new Date(e.start).getTime()) / 100 * L, e})).filter(x => x.p >= 0 && x.p <= L);
+  const lay = layoutAlertPics(items, L, {sizes: [picW], gap: 6});
+  let lines = '';
+  for (const t of lay.tiles) {
+    const e0 = t.evs[0], gi = groups.push({cam: e0._cam || cam, evs: t.evs}) - 1;
+    out += `<div class="evt cat-${evCat(e0)} ${t.evs.length > 1 ? 'many' : ''}" data-g="${gi}" style="left:${t.at / L * 100}%">${alertTileHtml(t.evs, cam)}</div>`;
+    // A line to each alert's moment on the bar (for one alert, only where its picture had to move).
+    if (lineY) for (const e of t.evs.slice(0, 12)) {
+      const x = pct(new Date(e.start).getTime()) / 100 * L;
+      if (t.evs.length > 1 || Math.abs(t.at + picW / 2 - x) > 4) lines += `<path class="cat-${evCat(e)}" d="M${t.at + picW / 2} ${lineY[0]} L${x} ${lineY[1]}"/>`;
+    }
   }
-  flush();
+  if (lines) out += `<svg class="evt-lines" viewBox="0 0 ${L} 100" preserveAspectRatio="none">${lines}</svg>`;
   return out;
+}
+// Alert pictures along a timeline, tidy: none overlap; each sits as near its alert's moment as it can (the
+// page draws a line from a moved picture to its moment); with room, smaller pictures in up to 3 lines side by
+// side; alerts too close together to show apart share one tile (up to 4 pictures and a count: click to choose).
+// items: [{p: position along the axis in px, e}], L: the axis length in px; sizes: picture lengths along the
+// axis to try, biggest first; lanes(size): how many lines of pictures fit across.
+// → {s, k, tiles: [{at: start px, lane, p: the alerts' moment px, evs}]}
+function layoutAlertPics(items, L, {sizes, lanes = () => 1, gap = 6, maxShift = 2.5}) {
+  items = items.slice().sort((x, y) => x.p - y.p);
+  const place = (groups, s, k) => {
+    if (s > L) return null;
+    const free = new Array(k).fill(0), tiles = [];
+    for (const g of groups) {
+      let lane = 0, at = Infinity;
+      for (let i = 0; i < k; i++) { const a = Math.max(0, g.p - s / 2, free[i]); if (a < at - 0.5) { at = a; lane = i; } }
+      tiles.push({at, lane, p: g.p, evs: g.evs}); free[lane] = at + s + gap;
+    }
+    // Back from the far end: nothing runs past it.
+    for (let i = 0; i < k; i++) {
+      let limit = L;
+      for (const t of tiles.filter(t => t.lane === i).reverse()) { t.at = Math.min(t.at, limit - s); limit = t.at - gap; if (t.at < 0) return null; }
+    }
+    return tiles.every(t => Math.abs(t.at + s / 2 - t.p) <= maxShift * s) ? tiles : null;
+  };
+  const one = items.map(x => ({p: x.p, evs: [x.e]}));
+  for (const s of sizes) { const k = lanes(s), t = place(one, s, k); if (t) return {s, k, tiles: t}; }
+  // No room to show each apart: neighbours share a tile, as few as will do.
+  const s = sizes[sizes.length - 1], k = lanes(s);
+  for (let d = s / k; ; d *= 1.4) {
+    const groups = [];
+    for (const x of items) { const g = groups[groups.length - 1]; if (g && x.p - g.p0 < d) { g.evs.push(x.e); g.last = x.p; } else groups.push({p0: x.p, last: x.p, evs: [x.e]}); }
+    groups.forEach(g => { g.p = (g.p0 + g.last) / 2; });
+    const t = place(groups, s, k);
+    if (t || d > L) return {s, k, tiles: t || []};
+  }
+}
+// One tile's pictures: one alert's picture and its kind, or a mosaic of up to four with how many there are.
+function alertTileHtml(evs, cam) {
+  const src = (e) => `media/${enc(e._cam || cam)}/events/${enc(e.thumb)}`, e0 = evs[0], n = evs.length;
+  if (n === 1) return `<img loading="lazy" decoding="async" fetchpriority="low" src="${src(e0)}" alt="" title="${esc(e0.labels.map(l => l.label).join(', '))} · ${fmtTime(e0.start)} — click to watch"><span class="ic">${labelIcon(e0.labels[0].label)}</span>`;
+  return `<div class="mosaic m${Math.min(4, n)}" title="${n} alerts, ${fmtTime(e0.start)}–${fmtTime(evs[n - 1].start)} — click to choose">${evs.slice(0, 4).map(e => `<img loading="lazy" decoding="async" fetchpriority="low" src="${src(e)}" alt="">`).join('')}</div><b class="n">${n}</b>`;
 }
 // The alert pictures of one stacked marker, to choose from.
 function openAlertPicker(anchor, g, pick) {
@@ -4711,12 +4749,11 @@ function setRecMode(mode) {
   $('rec-list').hidden = mode !== 'list';
   $('rec-timeline').hidden = mode !== 'timeline';
   applyTlOrient();
-  // Recordings: the title and filters in a compact card just above the
-  // timeline, on the right (the cameras and the timeline get the whole
-  // width); Alerts keep them across the top.
+  // Recordings: the title and filters in the timeline's top bar, with the zoom and earlier / later buttons
+  // (the cameras and the timeline get the whole width); Alerts keep them across the top.
   $('page-recordings').classList.toggle('tl-mode', mode === 'timeline');
   const fl = document.querySelector('#page-recordings .filters');
-  if (mode === 'timeline') { const ctl = document.querySelector('#rec-timeline > .controls'); if (fl.nextElementSibling !== ctl) ctl.before(fl); }
+  if (mode === 'timeline') { if (fl.parentElement !== $('tl-top-l')) $('tl-top-l').appendChild(fl); }
   else if (fl.parentElement !== $('page-recordings')) $('page-recordings').prepend(fl);
   $('f-types').hidden = mode !== 'list';
   document.querySelectorAll('#page-recordings .list-only').forEach(e => e.hidden = mode !== 'list');
@@ -6743,7 +6780,7 @@ function drawTimeline() {
       const st = cam(c.camera); if (st && st.recorder && st.recorder.state === 'recording') recOn = true;
     }
     const nEv = evs.filter(e => { const t = new Date(e.start).getTime(); return t >= W0 && t <= W0 + span; }).length;
-    const lane = solidBars(pieces, 15000 / span * 100, 'div', 'seg') + evMarks(evs, pct, '', '', lanePx, tl.groups, 184);
+    const lane = solidBars(pieces, 15000 / span * 100, 'div', 'seg') + evMarks(evs, pct, '', '', lanePx, tl.groups, 184, [106 / 1.5, 123 / 1.5]);
     rows = `<div class="tl-row merged"><span class="label"><i class="dot ${recOn ? 'on' : ''}" title="${recOn ? 'Recording' : 'Not recording'}"></i><span class="nm">All cameras</span>${nEv ? `<span class="n" title="Alerts in view">${nEv}</span>` : ''}</span><div class="lanes"><div class="lane"><div class="tl-grid">${grid}</div>${lane}<div class="tl-buf"></div></div><div class="tlp" data-cam="*" title="Time-lapse previews of the cameras shown — blue: ready to scrub · striped: loading · grey: not loaded yet"></div></div></div>`;
   }
   for (const c of mergedNow ? [] : shownCams) {
@@ -7381,8 +7418,7 @@ function drawVTimeline() {
   // (Merged: one wide line; by camera: a narrow line each. The alert pictures take all the width left:
   // layoutTlVideos gives this panel every bit of the page the camera pictures can't use.)
   const geom = vtlGeom(), LW = geom.LW;
-  const TW = Math.max(60, Math.min(420, box.clientWidth - (58 + lanes.length * (LW + 4) + 8) - 12)), TH = Math.round(TW * 9 / 16);
-  box.style.setProperty('--vt-w', TW + 'px'); box.style.setProperty('--vt-h', TH + 'px');
+  const AW = Math.max(60, box.clientWidth - (58 + lanes.length * (LW + 4) + 8) - 12);
   const HEAD = merged ? 0 : 84, H = Math.max(200, box.clientHeight - HEAD - 28);
   const gap = 15000 / span * 100;
   // Time scale: bands, gridlines, minor ticks and labels.
@@ -7426,23 +7462,23 @@ function drawVTimeline() {
     heads += `<button type="button" class="vlab" ${merged ? '' : `data-cam="${esc(ln.camera)}"`} style="left:${58 + li * (LW + 4)}px;width:${LW}px" title="${esc(ln.name)}${merged ? '' : ' — show just this camera'}"><i class="dot ${recOn ? 'on' : ''}"></i><span>${esc(ln.name.length > 15 ? ln.name.slice(0, 14) + '…' : ln.name)}</span></button>`;
     for (const c of ln.list) for (const e of c.events) if (e.labels.length && e.thumb) { const y = pct(new Date(e.start).getTime()); if (y >= 0 && y <= 100) thumbs.push({y, cam: c.camera, e: {...e, _cam: c.camera}}); }
   });
-  // Pictures of AI alerts down the right, stacked where they'd touch.
-  thumbs.sort((x, y) => x.y - y.y);
-  let thumbHtml = '', g = null;
-  const flush = () => {
-    if (!g) return;
-    const n = g.evs.length, gi = tl.vgroups.push({cam: g.evs[0]._cam, evs: g.evs}) - 1, e0 = g.evs[0];
-    const nm = (cam(e0._cam) || {}).name || e0._cam;
-    const place = g.y > 94 ? 'transform:translateY(-100%)' : g.y < 4 ? 'transform:translateY(0)' : '';
-    thumbHtml += `<div class="vevt cat-${evCat(e0)}" data-g="${gi}" data-k="${esc(e0._cam + '|' + e0.id + '|' + n)}" style="top:${g.y}%;${place}" title="${esc(nm)} · ${n > 1 ? n + ' alerts — click to see them all' : esc(e0.labels.map(l => l.label).join(', ')) + ' · ' + fmtTime(e0.start) + ' — click to watch'}">`
-      + `<img loading="lazy" decoding="async" fetchpriority="low" src="media/${enc(e0._cam)}/events/${enc(e0.thumb)}" alt="">${n > 1 ? `<b class="n">${n}</b>` : `<span class="ic">${labelIcon(e0.labels[0].label)}</span>`}</div>`;
-    g = null;
-  };
-  for (const t of thumbs) {
-    if (g && (t.y - g.y) / 100 * H < TH + 4) { g.evs.push(t.e); continue; }
-    flush(); g = {y: t.y, evs: [t.e]};
+  // Pictures of AI alerts down the right (see layoutAlertPics): as big as they can be with none overlapping,
+  // in up to 3 columns, each joined by a line to its moment on the bar; alerts too close together share a tile.
+  const GAP = 6, sizes = [];
+  for (let h = Math.min(236, AW * 9 / 16); h >= 44; h *= 0.85) sizes.push(Math.round(h));
+  if (!sizes.length) sizes.push(44);
+  const across = (h) => Math.max(1, Math.min(3, Math.floor((AW + GAP) / (h * 16 / 9 + GAP))));
+  const lay = layoutAlertPics(thumbs.map(t => ({p: t.y / 100 * H, e: t.e})), H, {sizes, lanes: across, gap: GAP});
+  const TH = lay.s, TW = Math.round(TH * 16 / 9);
+  box.style.setProperty('--vt-w', TW + 'px'); box.style.setProperty('--vt-h', TH + 'px');
+  let thumbHtml = '', lines = '';
+  for (const t of lay.tiles) {
+    const e0 = t.evs[0], n = t.evs.length, gi = tl.vgroups.push({cam: e0._cam, evs: t.evs}) - 1;
+    const nm = (cam(e0._cam) || {}).name || e0._cam, x = t.lane * (TW + GAP), mid = t.at + TH / 2;
+    thumbHtml += `<div class="vevt cat-${evCat(e0)} ${n > 1 ? 'many' : ''}" data-g="${gi}" data-k="${esc(e0._cam + '|' + e0.id + '|' + n)}" style="top:${t.at / H * 100}%;left:${x}px" data-cam-name="${esc(nm)}">${alertTileHtml(t.evs, e0._cam)}</div>`;
+    for (const e of t.evs.slice(0, 12)) { const y = pct(new Date(e.start).getTime()); lines += `<path class="cat-${evCat(e)}" d="M0 ${y} L8 ${y} L${x + 10} ${mid / H * 100}"/>`; }
   }
-  flush();
+  if (lines) thumbHtml = `<svg class="vevt-lines" viewBox="0 0 ${AW + 10} 100" preserveAspectRatio="none" style="width:${AW + 10}px">${lines}</svg>` + thumbHtml;
   const lanesW = lanes.length * (LW + 4);
   const hasIn = tl.inT != null, hasOut = tl.outT != null;
   const sel = hasIn && hasOut ? `<div class="vsel" style="top:${pct(tl.inT)}%;height:${pct(tl.outT) - pct(tl.inT)}%;left:54px;width:${lanesW + 8}px"><div class="vh in" title="Drag to change the clip start"></div><div class="vh out" title="Drag to change the clip end"></div></div>`

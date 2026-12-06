@@ -905,7 +905,6 @@ table.where td:first-child { width: 44px; }
   body.has-hw-bar main { padding-bottom: 8px; }
   /* Nothing pushes the page sideways: a wide table scrolls inside its own box. */
   main table { display: block; max-width: 100%; overflow-x: auto; }
-  #rec-timeline > .filters { width: auto; max-width: 100%; margin: 6px 0; }
   nav a[data-page=system], nav a[data-page=logs], nav a[data-page=heat], nav a[data-page=plan], nav a[data-page=evidence] { display: none; }
   nav { flex: 1; min-width: 0; }
   nav a { flex: 1 1 0; min-width: 0; min-height: 56px; font-size: 11.5px; }
@@ -1223,18 +1222,19 @@ dialog.wn-dlg ul { margin: 0; padding-left: 20px; display: grid; gap: 8px; line-
 .fspov.tl-panel #cam-tl > .row { display: none; }
 .fspov.tl-panel #cam-tl .legend { display: none; }
 /* a clip mark on its own (start or end set, not yet both) */
-/* Recordings: the title and filters in a compact card just above the
-   timeline, on the right (app.js moves .filters there); the cameras and the
-   timeline get the whole width. */
-#rec-timeline > .filters { width: max-content; max-width: 100%; margin: 8px 0 6px auto; padding: 4px 6px 4px 12px; gap: 6px; flex-wrap: wrap; justify-content: flex-end; position: relative; z-index: 8;
+/* Recordings: one bar at the top of the timeline's controls — the title and filters (app.js moves .filters
+   there) on the left, zoom and earlier / later on the right — so every control is to hand. */
+.tl-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 8px 0 6px; padding: 5px 8px 5px 12px; position: relative; z-index: 8;
   background: var(--panel); border: 1px solid var(--border); border-radius: 10px; }
-#rec-timeline > .filters .page-title { font-size: 14px; margin: 0 4px 0 0; white-space: nowrap; }
-#rec-timeline > .filters .spacer { display: none; }
-#rec-timeline > .filters .tl-backrow { flex-basis: auto; margin: 0; }
-#rec-timeline > .filters button { padding: 4px 10px; font-size: 13px; white-space: nowrap; }
-/* (Near the bottom of the screen: the camera and date choices open upwards.) */
-#rec-timeline > .filters .popover { top: auto; bottom: calc(100% + 6px); right: 0; left: auto; overflow-y: auto; }
-#rec-timeline > .filters .popover.down { top: calc(100% + 6px); bottom: auto; }
+.tl-top-l, .tl-top-r { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.tl-top .filters { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 0; padding: 0; }
+.tl-top .filters .page-title { font-size: 14px; margin: 0 4px 0 0; white-space: nowrap; }
+.tl-top .filters .spacer { display: none; }
+.tl-top .filters .tl-backrow { flex-basis: auto; margin: 0; }
+.tl-top button { padding: 4px 10px; font-size: 13px; white-space: nowrap; }
+/* (The camera and date choices open down, or up when there's no room below: placeFilterPop.) */
+.tl-top .filters .popover { top: auto; bottom: calc(100% + 6px); left: 0; right: auto; overflow-y: auto; }
+.tl-top .filters .popover.down { top: calc(100% + 6px); bottom: auto; }
 
 /* Alerts: what the badges mean */
 .rec-key { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 8px 18px; padding: 12px 14px; margin-bottom: 12px;
@@ -1645,7 +1645,7 @@ body.has-hw-bar main { padding-bottom: 52px; }
   #rec-timeline.vert > .vtl { display: block; grid-column: 2; grid-row: 1 / span 8; position: sticky; top: 64px; height: calc(100vh - 80px); min-height: 420px; user-select: none; touch-action: none;
     background: var(--panel); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
   /* The controls, key and hint sit under the pictures (left); the timeline runs down the whole right side. */
-  #rec-timeline.vert > .controls, #rec-timeline.vert > .legend, #rec-timeline.vert > .hint { grid-column: 1; min-width: 0; }
+  #rec-timeline.vert > .tl-top, #rec-timeline.vert > .controls, #rec-timeline.vert > .legend, #rec-timeline.vert > .hint { grid-column: 1; min-width: 0; }
   #rec-timeline.vert > .controls { flex-wrap: wrap; }
   #rec-timeline.vert > #tl { display: none; }
 }
@@ -1697,10 +1697,20 @@ body.has-hw-bar main { padding-bottom: 52px; }
 .vh { position: absolute; left: -4px; right: -4px; height: 6px; background: var(--amber); border-radius: 3px; cursor: ns-resize; box-shadow: 0 0 0 1px rgba(0,0,0,.4); }
 .vh.in { top: -5px; } .vh.out { bottom: -5px; } .vsel1 .vh { top: -3px; }
 .vevs { position: absolute; top: 0; bottom: 0; right: 4px; pointer-events: none; }
-.vevt { position: absolute; left: 0; width: var(--vt-w, 84px); height: var(--vt-h, 48px); pointer-events: auto; cursor: pointer; border: 2px solid var(--evc, var(--cat-person)); border-radius: 6px; overflow: hidden; background: #000; transform: translateY(-50%); box-shadow: 0 2px 8px rgba(0,0,0,.4); }
+.vevt { position: absolute; left: 0; z-index: 2; width: var(--vt-w, 84px); height: var(--vt-h, 48px); pointer-events: auto; cursor: pointer; border: 2px solid var(--evc, var(--cat-person)); border-radius: 6px; overflow: hidden; background: var(--tl-thumb-bg); box-shadow: 0 2px 8px var(--tl-shadow); }
+/* The lines from each alert picture to its moment on the bar (behind the pictures). */
+.vevt-lines { position: absolute; left: -10px; top: 0; height: 100%; overflow: visible; pointer-events: none; z-index: 1; }
+.vevt-lines path, .evt-lines path { fill: none; stroke: var(--evc, var(--cat-person)); stroke-width: 1.5; opacity: .75; vector-effect: non-scaling-stroke; }
+.evt-lines { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 1; overflow: visible; }
+.vevt-lines .cat-person, .evt-lines .cat-person { --evc: var(--cat-person); } .vevt-lines .cat-vehicle, .evt-lines .cat-vehicle { --evc: #fbbf24; } .vevt-lines .cat-animal, .evt-lines .cat-animal { --evc: #34d399; } .vevt-lines .cat-package, .evt-lines .cat-package { --evc: #f472b6; }
+/* Alerts too close together to show apart: up to four pictures in one tile, and how many. */
+.mosaic { display: grid; width: 100%; height: 100%; gap: 1px; background: var(--tl-thumb-bg); }
+.mosaic.m2 { grid-template-columns: 1fr 1fr; } .mosaic.m3, .mosaic.m4 { grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; }
+.mosaic.m3 img:first-child { grid-row: span 2; }
+.mosaic img { width: 100%; height: 100%; min-height: 0; object-fit: cover; display: block; border-radius: 0; }
 .vevt img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .vevt .ic { position: absolute; left: 2px; bottom: 2px; font-size: 13px; background: rgba(0,0,0,.6); border-radius: 4px; padding: 0 3px; line-height: 1.3; }
-.vevt .n { position: absolute; right: 2px; bottom: 2px; font-size: 11px; background: var(--evc, var(--cat-person)); color: #111; border-radius: 8px; padding: 0 6px; }
+.vevt .n { position: absolute; right: 3px; bottom: 3px; font-size: 11.5px; font-weight: 700; background: var(--evc, var(--cat-person)); color: #111; border-radius: 9px; padding: 0 7px; line-height: 18px; box-shadow: 0 1px 4px var(--tl-shadow); }
 .vevt:hover { z-index: 5; box-shadow: 0 0 0 2px #fff, 0 4px 14px rgba(0,0,0,.6); }
 .vevt.cat-person { --evc: var(--cat-person); } .vevt.cat-vehicle { --evc: #fbbf24; } .vevt.cat-animal { --evc: #34d399; } .vevt.cat-package { --evc: #f472b6; } .vevt.cat-motion { --evc: #f59e0b; }
 .vnow { position: absolute; left: 50px; border-top: 1px dashed #ef4444; pointer-events: none; z-index: 2; }
