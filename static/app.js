@@ -387,7 +387,7 @@ const Live = {
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const ws = new WebSocket(`${proto}//${location.host}${location.pathname.replace(/[^/]*$/, '')}api/live/ws?device=${deviceKind()}`);
     ws.binaryType = 'arraybuffer';
-    ws.onopen = () => { this.connected = true; this.send(); };
+    ws.onopen = () => { this.connected = true; this.resumedAt = performance.now(); this.send(); };
     ws.onclose = () => { this.connected = false; this.statusRaw = null; setTimeout(() => this.connect(), 2000); };
     ws.onmessage = (ev) => typeof ev.data === 'string' ? this.onStatus(ev.data) : this.onFrame(ev.data);
     this.ws = ws;
@@ -433,6 +433,18 @@ const Live = {
     const s = this.stats.get(k); return s && performance.now() - s.last < 3000 ? s.fps : 0;
   },
   vstats: new Map(),
+  // When this camera's last picture arrived (performance.now(); 0 = none
+  // yet), from either stream: the HD tile shows sub-stream pictures while
+  // HD loads, and smooth video counts its frames in vstats.
+  lastFrame(id) {
+    let t = 0;
+    for (const q of ['main', 'sub']) {
+      const k = this.key(id, q), s = this.stats.get(k), v = this.vstats.get(k);
+      t = Math.max(t, s ? s.last : 0, v ? v.last : 0);
+    }
+    return t;
+  },
+  resumedAt: 0,
   // Show a camera in an <img>; returns an unbind function.
   bind(img, id, q) {
     const k = this.key(id, q);
@@ -451,7 +463,7 @@ const Live = {
   },
   send() { if (this.connected) this.ws.send(JSON.stringify({subs: document.hidden ? [] : this.wanted})); },
 };
-document.addEventListener('visibilitychange', () => Live.send());
+document.addEventListener('visibilitychange', () => { Live.resumedAt = performance.now(); Live.send(); });
 
 // Installing GAZE as an app (home screen / Start menu). Browsers allow it on
 // a secure (https) address; on iPhone it's Share → Add to Home Screen.
@@ -1002,7 +1014,7 @@ function overlayHtml(c, q, noFs, opts = {}) {
   if (o.show_detections && !rec) parts[o.detections_corner].push('<span class="ov-alert" data-osd="detections"></span>');
   const fmt = o.clock_format || d.clock_format || '';
   if (o.show_clock) parts[o.clock_corner].push(rec ? `<span class="ovtext ov-rclock tl-t p-clock" data-fmt="${esc(fmt)}"></span>`
-    : `<span class="ovtext ov-clock" data-osd="clock" data-fmt="${esc(fmt)}">${esc(fmtDate(new Date(), fmt || undefined))}</span>`);
+    : `<span class="ovtext ov-clock" data-osd="clock" data-cam="${esc(c.id)}" data-fmt="${esc(fmt)}">${esc(fmtDate(new Date(), fmt || undefined))}</span>`);
   if (o.show_fps && !rec) parts[o.fps_corner].push('<span class="ovtext ov-fps" data-osd="fps"></span>');
   if (o.show_res && !rec) parts[o.res_corner || 'tl'].push('<span class="ovtext ov-res" data-osd="res"></span>');
   // The buttons: live, bottom right (the top right is the recording state's:
@@ -1136,7 +1148,7 @@ function updateOverlay(surface, c, q) {
     surface.dataset.osd = sig;
   }
   const clock = surface.querySelector('.ov-clock');
-  if (clock) clock.textContent = fmtDate(new Date(), clock.dataset.fmt || undefined);
+  if (clock) tickLiveClock(clock);
   const p = surface.querySelector('.ov-pill');
   if (p) p.innerHTML = pillHtml(c);
   const fps = surface.querySelector('.ov-fps');
@@ -2617,6 +2629,11 @@ class Player {
     const on = (ev, f) => video.addEventListener(ev, (e) => { if (video === this.video) f(e); });
     video.controls = false;
     on('timeupdate', () => { this.paint(); this.prepareNext(); });
+    // Waiting for footage from the server: the clock (which follows the
+    // picture, so it has stopped) turns red until the picture moves again.
+    const stallClk = (yes) => { const k = this.osd && this.osd.querySelector('.p-clock'); if (k) k.classList.toggle('stalled', yes); };
+    on('waiting', () => { clearTimeout(this._stallT); this._stallT = setTimeout(() => stallClk(video === this.video && !video.paused && video.readyState < 3), 500); });
+    for (const ev of ['playing', 'canplaythrough', 'pause', 'emptied', 'seeked']) on(ev, () => { clearTimeout(this._stallT); stallClk(false); });
     on('play', () => this.paintButtons());
     on('pause', () => this.paintButtons());
     on('loadedmetadata', () => this.paint());
@@ -3546,9 +3563,27 @@ function dashSync() {
     if (c) updateOverlay(el, c, el.dataset.q || 'sub');
   }
 }
+// A live picture's clock: the time now while pictures keep arriving; when
+// none has come from the server for 4 s (connection lost, camera stopped
+// sending) it stops at the last picture's time and turns red, so a frozen
+// picture can't pass for a live one. A disabled camera isn't expected to
+// send, so it doesn't count.
+const LIVE_STALL_MS = 4000;
+function tickLiveClock(e, id = e.dataset.cam) {
+  const now = performance.now();
+  if (!e._since) e._since = now;
+  const c = id && status && cam(id), last = id ? Live.lastFrame(id) : 0;
+  const ref = Math.max(last, e._since, Live.resumedAt);
+  const stalled = !!(c && c.enabled) && !document.hidden && now - ref > LIVE_STALL_MS;
+  e.classList.toggle('stalled', stalled);
+  const at = stalled ? Date.now() - (now - (last || e._since)) : Date.now();
+  e.textContent = fmtDate(new Date(at), e.dataset.fmt || undefined);
+  e.title = !stalled ? '' : last ? `No picture from the server for ${Math.round((now - last) / 1000)} s: the time shown is the last picture's`
+    : 'No picture from the server yet';
+}
 setInterval(() => {
   // Clocks on overlays tick every second.
-  document.querySelectorAll('.ov-clock').forEach(e => e.textContent = fmtDate(new Date(), e.dataset.fmt || undefined));
+  document.querySelectorAll('.ov-clock').forEach(e => tickLiveClock(e));
   $('clock').textContent = status ? fmtDate(new Date()) : '';
 }, 1000);
 
@@ -6214,7 +6249,7 @@ function tlGoLive() {
     el._liveBox = box;
     el.querySelector('.sprite').hidden = true; el.querySelector('.msg').hidden = true;
   }
-  const tick = () => { tl.T = Date.now(); if (tl.T > tl.winStart + tl.zoom * 1000 * 0.95) { centerWindow(); tl.winStart = Math.min(tl.winStart, Date.now() - tl.zoom * 1000 * 0.9); drawTimeline(); } else drawHead(); document.querySelectorAll('#tl-videos .tl-t').forEach(t => t.textContent = fmtDate(new Date(), t.dataset.fmt || undefined)); };
+  const tick = () => { tl.T = Date.now(); if (tl.T > tl.winStart + tl.zoom * 1000 * 0.95) { centerWindow(); tl.winStart = Math.min(tl.winStart, Date.now() - tl.zoom * 1000 * 0.9); drawTimeline(); } else drawHead(); document.querySelectorAll('#tl-videos .surface').forEach(el => el.querySelectorAll('.tl-t').forEach(t => tickLiveClock(t, el.dataset.cam))); };
   clearInterval(tlLiveTimer); tlLiveTimer = setInterval(tick, 1000); tick();
   $('tl-live').classList.add('live-on');
   // Live: the ● LIVE label shows (and hides again).
@@ -6353,7 +6388,9 @@ function tlSync(force) {
     const c = tl.data.find(x => x.camera === el.dataset.cam);
     const msg = el.querySelector('.msg');
     let v = activeVideo(el);
-    el.querySelectorAll('.tl-t').forEach(t => t.textContent = fmtDate(new Date(tl.T), t.dataset.fmt || undefined));
+    // Waiting for footage from the server: the clock stops (and is red, see
+    // app.css) rather than run on over a picture that isn't moving.
+    if (!el.classList.contains('stalled')) el.querySelectorAll('.tl-t').forEach(t => { t.classList.remove('stalled'); t.textContent = fmtDate(new Date(tl.T), t.dataset.fmt || undefined); });
     // Hidden behind an enlarged camera: loads nothing until it's shown again.
     if (tl.solo && el.dataset.cam !== tl.solo) { if (el._mode === 'hls' || (el._h && el._h.started)) hlsWait(el, ''); el._vids.forEach(x => { if (!x.paused) x.pause(); }); continue; }
     const s = c && segAt(c, tl.T);
@@ -9448,7 +9485,7 @@ function setupOsdTab(c, camId) {
     prev.querySelectorAll('.ov-alert').forEach(a => a.innerHTML = `<span class="alertbadge">${labelIcon('person')} person</span>`);
     prev.querySelectorAll('[data-osd]').forEach(el => el.classList.add('osd-drag'));
     paintCorners();
-    if (live) updateOverlay(prev, fake, 'sub'); else prev.querySelectorAll('.ov-clock').forEach(e => e.textContent = fmtDate(new Date(), e.dataset.fmt || undefined));
+    if (live) updateOverlay(prev, fake, 'sub'); else prev.querySelectorAll('.ov-clock').forEach(e => tickLiveClock(e));
   };
   $('f-cam').querySelector('[data-tab=osd]').addEventListener('input', redraw);
   // Drag an item on the preview to place it.
