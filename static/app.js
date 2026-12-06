@@ -5117,7 +5117,7 @@ function renderRecordings() {
         <div class="tags">${icons}</div>${isNew ? '<span class="newb">NEW</span>' : ''}${whoTag(it.event)}
         <div class="tools">${it.download ? `<a class="btn small" href="${esc(it.download)}" title="Download" data-stop>⇩</a>` : ''}<button type="button" class="small admin-only" data-a="del" title="Delete this alert and its clip">✕</button></div>
         <div class="play">${it.play ? '▶' : it.pending ? '⏳' : ''}</div>
-        <div class="cap"><span class="l">${hdAi(it.event)}<b>${esc(it.camera_name)}</b><span class="ago" data-t="${esc(it.start)}">${cardAgo(it.start)}</span></span><span class="t">${fmtDay(it.start)}<br>${fmtTime(it.start)} · ${fmtDur(dur)}</span></div></div>`;
+        <div class="cap"><span class="l">${hdAi(it.event)}<b>${esc(it.camera_name)}</b><span class="ago" data-t="${esc(it.start)}">${cardAgo(it.start)}</span></span><span class="t">${fmtDay(it.start)}<br>${fmtTime(it.start)} · ${fmtDur(dur)}</span><button type="button" class="rc-dl" title="${it.download ? 'Download the video' : 'Download the video of this alert from the recordings'}">⇩</button></div></div>`;
     // What the alert shows, in words (the same words the description search reads), and, in a search,
     // which of them fit what was asked.
     {
@@ -5127,6 +5127,13 @@ function renderRecordings() {
     card.title = `${it.camera_name} — ${fmtDate(it.start)}${it.size ? ' — ' + fmtBytes(it.size) : ''}${it.event && it.event.notes && it.event.notes.length ? '\n' + it.event.notes.join('\n') : ''}`;
     card.onclick = () => playItem(it, card);
     card.querySelectorAll('[data-stop]').forEach(x => x.onclick = (e) => e.stopPropagation());
+    // Bottom right: the video in one click (the alert's own clip, or the
+    // recordings of its time, a few seconds either side).
+    card.querySelector('.rc-dl').onclick = (e) => {
+      e.stopPropagation();
+      if (it.download) { const l = document.createElement('a'); l.href = it.download; l.download = ''; document.body.appendChild(l); l.click(); l.remove(); }
+      else exportVideo(it.camera, new Date(it.start).getTime() - 5000, Math.max(new Date(it.end).getTime(), new Date(it.start).getTime() + 10000) + 5000);
+    };
     card.querySelector('[data-a=del]').onclick = async (e) => {
       e.stopPropagation();
       const what = it.kind === 'event' ? 'this alert' + (it.event.clip ? ' and its clip' : '') : 'this recording';

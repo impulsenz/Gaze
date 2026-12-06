@@ -245,6 +245,8 @@ dt { color: var(--muted); } dd { margin: 0; text-align: right; word-break: break
 button.dayhead.fold { display: flex; align-items: center; gap: 8px; text-align: left; background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; color: var(--text); cursor: pointer; }
 button.dayhead.fold .pm { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 5px; background: var(--panel); border: 1px solid var(--border); font-weight: 700; color: var(--accent); }
 button.dayhead.fold.shut { opacity: .85; }
+/* No shrink when pressed (the rule for every button): across the whole width it moved the −/+ box out from under the pointer, and the click was lost. */
+button.dayhead.fold:active { transform: none; background: var(--panel3); }
 .rec-grouping { gap: 8px; flex-wrap: wrap; }
 
 /* timeline */
@@ -446,6 +448,9 @@ button.label { background: none; border: 0; border-radius: 4px; color: inherit; 
   font-size: 12px; display: flex; gap: 6px; align-items: flex-end; }
 .rc .thumb .cap b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rc .thumb .cap .t { margin-left: auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
+/* Download, bottom right of each alert card (always shown: one click). */
+.rc .thumb .cap .rc-dl { flex: none; align-self: center; min-width: 30px; min-height: 28px; padding: 0 6px; font-size: 15px; line-height: 1; background: rgba(0,0,0,.65); border: 1px solid rgba(255,255,255,.3); color: #fff; border-radius: 6px; }
+.rc .thumb .cap .rc-dl:hover { background: var(--accent); border-color: var(--accent); }
 .rc .thumb .tags { position: absolute; left: 5px; top: 5px; display: flex; flex-wrap: wrap; gap: 3px; max-width: 75%; }
 .rc .thumb .tags .tag { margin: 0; background: rgba(0,0,0,.65); border-color: rgba(255,255,255,.2); }
 .rc .thumb .tools { position: absolute; right: 5px; top: 5px; display: flex; gap: 4px; opacity: 0; transition: opacity .15s; }
