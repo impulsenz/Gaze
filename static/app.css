@@ -1640,7 +1640,13 @@ body.has-hw-bar main { padding-bottom: 52px; }
 /* Recordings: the timeline down the side */
 .vtl { display: none; }
 @media (min-width: 901px) {
-  #rec-timeline.vert { display: grid; grid-template-columns: minmax(0, 1fr) var(--vtl-w, 260px); column-gap: 10px; align-items: start; }
+  #rec-timeline.vert { display: grid; grid-template-columns: minmax(0, 1fr) var(--vtl-w, 260px); column-gap: 10px; align-items: start; position: relative; }
+  /* The handle between the pictures and the timeline: drag left or right to make the timeline wider or
+     narrower (the pictures take what's left); double-click for the automatic width. */
+  .vtl-split { display: none; }
+  #rec-timeline.vert > .vtl-split { display: block; position: absolute; top: 0; bottom: 0; right: calc(var(--vtl-w, 260px) + 1px); width: 8px; z-index: 9; cursor: col-resize; touch-action: none; }
+  #rec-timeline.vert > .vtl-split::after { content: ''; position: absolute; left: 3px; top: 50%; width: 2px; height: 48px; margin-top: -24px; border-radius: 2px; background: var(--border); transition: background .15s, height .15s; }
+  #rec-timeline.vert > .vtl-split:hover::after, #rec-timeline.vert > .vtl-split.on::after { background: var(--accent); height: 96px; margin-top: -48px; }
   #rec-timeline.vert > .tl-videos { grid-column: 1; grid-row: 1; }
   #rec-timeline.vert > .vtl { display: block; grid-column: 2; grid-row: 1 / span 8; position: sticky; top: 64px; height: calc(100vh - 80px); min-height: 420px; user-select: none; touch-action: none;
     background: var(--panel); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
@@ -1699,12 +1705,7 @@ body.has-hw-bar main { padding-bottom: 52px; }
 .vh.in { top: -5px; } .vh.out { bottom: -5px; } .vsel1 .vh { top: -3px; }
 .vevs { position: absolute; top: 0; bottom: 0; right: 4px; pointer-events: none; }
 .vevt { position: absolute; left: 0; z-index: 2; width: var(--vt-w, 84px); height: var(--vt-h, 48px); pointer-events: auto; cursor: pointer; border: 2px solid var(--evc, var(--cat-person)); border-radius: 6px; overflow: hidden; background: var(--tl-thumb-bg); box-shadow: 0 2px 8px var(--tl-shadow); }
-/* The lines from each alert picture to its moment on the bar (behind the pictures). */
-.vevt-lines { position: absolute; left: -10px; top: 0; height: 100%; overflow: visible; pointer-events: none; z-index: 1; }
-.vevt-lines path, .evt-lines path { fill: none; stroke: var(--evc, var(--cat-person)); stroke-width: 1.5; opacity: .75; vector-effect: non-scaling-stroke; }
-.evt-lines { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 1; overflow: visible; }
-.vevt-lines .cat-person, .evt-lines .cat-person { --evc: var(--cat-person); } .vevt-lines .cat-vehicle, .evt-lines .cat-vehicle { --evc: #fbbf24; } .vevt-lines .cat-animal, .evt-lines .cat-animal { --evc: #34d399; } .vevt-lines .cat-package, .evt-lines .cat-package { --evc: #f472b6; }
-/* Alerts too close together to show apart: up to four pictures in one tile, and how many. */
+/* Alerts whose pictures would overlap share one card: up to four thumbnails, and how many. */
 .mosaic { display: grid; width: 100%; height: 100%; gap: 1px; background: var(--tl-thumb-bg); }
 .mosaic.m2 { grid-template-columns: 1fr 1fr; } .mosaic.m3, .mosaic.m4 { grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; }
 .mosaic.m3 img:first-child { grid-row: span 2; }
