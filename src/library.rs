@@ -279,6 +279,15 @@ pub struct CameraTimeline {
     /// Set when only what ended after this time (ms) is listed (asked with `since`): the page puts it with what it has.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub since: Option<i64>,
+    /// The server's clock when this was listed (ms): the page's next `since`
+    /// is counted from it, not from the browser's clock (a browser a few
+    /// minutes fast asked for "what's new" too late and missed new footage).
+    pub now: i64,
+    /// Some recordings' streams were guessed (their picture size not read
+    /// yet): the page asks for the whole timeline again shortly, as what it
+    /// already has isn't sent again with a `since`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub settling: bool,
 }
 
 pub fn timeline(mgr: &Manager, cameras: &[String], from: DateTime<Local>, to: DateTime<Local>) -> Vec<CameraTimeline> {
@@ -301,6 +310,7 @@ pub fn timeline(mgr: &Manager, cameras: &[String], from: DateTime<Local>, to: Da
         // folder at a time): the timeline answers at once, with the
         // stream recorded now for those, corrected on its next refresh.
         // (Read before answering, the first look at a NAS took 25 s.)
+        let mut settling = unknown_heights(&rt.dir, &names);
         prefetch_heights_soon(&rt.dir, names);
         let stream_of = |name: &str| recording_stream(&rt, name);
         let mut segments: Vec<Segment> = in_view
@@ -309,7 +319,9 @@ pub fn timeline(mgr: &Manager, cameras: &[String], from: DateTime<Local>, to: Da
             .collect();
         if let Some(p) = &plan {
             let dest = p.dest.clone();
-            prefetch_heights_soon(&dest, archived.iter().map(|r| r.name.clone()).collect());
+            let names: Vec<String> = archived.iter().map(|r| r.name.clone()).collect();
+            settling |= unknown_heights(&dest, &names);
+            prefetch_heights_soon(&dest, names);
             segments.extend(archived.into_iter().map(|r| Segment {
                 start: r.start,
                 end: r.end,
@@ -350,6 +362,8 @@ pub fn timeline(mgr: &Manager, cameras: &[String], from: DateTime<Local>, to: Da
             pruning: crate::storage::pruning(&rt.dir),
             deep_loading: plan.is_some() && crate::storage::deep_loading(&rt.dir),
             since: None,
+            now: Local::now().timestamp_millis(),
+            settling,
         });
     }
     out
@@ -613,16 +627,7 @@ fn heights_file(dir: &std::path::Path) -> Option<PathBuf> {
 /// at a time, if not remembered).
 fn prefetch_heights(dir: &std::path::Path, names: &[String]) {
     // Remembered from before (once per folder).
-    if HEIGHT_DIRS.locked().insert(dir.to_path_buf())
-        && let Some(f) = heights_file(dir)
-        && let Ok(t) = std::fs::read_to_string(&f)
-        && let Ok(m) = serde_json::from_str::<std::collections::HashMap<String, u32>>(&t)
-    {
-        let mut c = HEIGHTS.locked();
-        for (n, h) in m {
-            c.insert(dir.join(n), h);
-        }
-    }
+    load_remembered_heights(dir);
     let missing: Vec<PathBuf> = {
         let c = HEIGHTS.locked();
         names.iter().map(|n| dir.join(n)).filter(|p| !c.contains_key(p)).collect()
@@ -672,9 +677,17 @@ fn prefetch_heights(dir: &std::path::Path, names: &[String]) {
     }
 }
 
-fn prefetch_heights_soon(dir: &std::path::Path, names: Vec<String>) {
-    static BUSY: std::sync::LazyLock<std::sync::Mutex<HashSet<PathBuf>>> = std::sync::LazyLock::new(Default::default);
-    // Remembered ones first (instant), so most are known straight away.
+/// Are some of these files' picture sizes not known yet? (Their stream is
+/// guessed until they are: see `recording_stream_in`.) Remembered sizes are
+/// loaded first, as `prefetch_heights_soon` does.
+fn unknown_heights(dir: &std::path::Path, names: &[String]) -> bool {
+    load_remembered_heights(dir);
+    let c = HEIGHTS.locked();
+    names.iter().any(|n| !c.contains_key(&dir.join(n)))
+}
+
+/// The picture sizes remembered for a folder (once per folder).
+fn load_remembered_heights(dir: &std::path::Path) {
     if HEIGHT_DIRS.locked().insert(dir.to_path_buf())
         && let Some(f) = heights_file(dir)
         && let Ok(t) = std::fs::read_to_string(&f)
@@ -685,6 +698,12 @@ fn prefetch_heights_soon(dir: &std::path::Path, names: Vec<String>) {
             c.insert(dir.join(n), h);
         }
     }
+}
+
+fn prefetch_heights_soon(dir: &std::path::Path, names: Vec<String>) {
+    static BUSY: std::sync::LazyLock<std::sync::Mutex<HashSet<PathBuf>>> = std::sync::LazyLock::new(Default::default);
+    // Remembered ones first (instant), so most are known straight away.
+    load_remembered_heights(dir);
     let any = {
         let c = HEIGHTS.locked();
         names.iter().any(|n| !c.contains_key(&dir.join(n)))
@@ -697,6 +716,13 @@ fn prefetch_heights_soon(dir: &std::path::Path, names: Vec<String>) {
         prefetch_heights(&d, &names);
         BUSY.locked().remove(&d);
     });
+}
+
+/// The picture heights of these recordings, read where not yet known (and
+/// remembered): for the data use per stream (`storage::camera_usage`).
+pub fn heights_of(dir: &std::path::Path, names: &[String]) -> Vec<Option<u32>> {
+    prefetch_heights(dir, names);
+    names.iter().map(|n| mp4_height_cached(&dir.join(n))).collect()
 }
 
 /// Known picture height of a recording (never read here: see above).

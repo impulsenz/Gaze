@@ -852,6 +852,7 @@ impl Detector {
                 hd_checking: false,
                 hd_snap: None,
                 meaning: None,
+                seen: String::new(),
             },
             last_activity: now,
             qualified: false,
@@ -1253,6 +1254,8 @@ impl Detector {
             // The picture is from a moment ago (analysis delay, AI time).
             a.event.thumb_at = Some(Local::now() - CDuration::milliseconds(1200));
             a.event.boxes = boxes;
+            // What it shows, in words (kinds, colours, night or day).
+            a.event.seen = crate::describe::describe(&a.event, frame, "").text;
             a.thumb_score = score;
             a.thumb_at = Instant::now();
         }

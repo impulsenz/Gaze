@@ -266,22 +266,29 @@ fn stored_legacy(path: &Path, len: u64) -> Option<PathBuf> {
 
 /// Indexes of files, kept while the file doesn't change; a file that grew
 /// (being recorded) is indexed on from where it got to; a finished one is
-/// also kept on this computer's disk.
-type Cache = HashMap<PathBuf, (u64, Arc<FileIndex>, Resume)>;
+/// also kept on this computer's disk. (The last item: the file was finished
+/// when indexed, so its length is final.)
+type Cache = HashMap<PathBuf, (u64, Arc<FileIndex>, Resume, bool)>;
 static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
 
 /// How long a file plays, from its index, if it is already in memory (no
-/// disk read: for the timeline, which must answer at once).
+/// disk read: for the timeline, which must answer at once). Only for a file
+/// that was finished when indexed: one indexed while it was being recorded
+/// (watched near "now") has grown since, and the timeline cut it short there,
+/// showing a gap until the page was reloaded and the file indexed again.
 pub fn known_seconds(path: &Path) -> Option<f64> {
     let c = CACHE.lock().ok()?;
-    let (_, ix, _) = c.as_ref()?.get(path)?;
+    let (_, ix, _, done) = c.as_ref()?.get(path)?;
+    if !done {
+        return None;
+    }
     Some(ix.start + ix.pieces.iter().map(|p| p.dur).sum::<f64>())
 }
 
 pub fn index_cached(path: &Path) -> Option<Arc<FileIndex>> {
     let (len, modified) = crate::vstore::meta(path).ok()?;
     let had = CACHE.lock().ok()?.get_or_insert_with(HashMap::new).get(path).cloned();
-    if let Some((l, ix, _)) = &had
+    if let Some((l, ix, _, _)) = &had
         && *l == len
     {
         return Some(ix.clone());
@@ -297,7 +304,7 @@ pub fn index_cached(path: &Path) -> Option<Arc<FileIndex>> {
         Some(ix) => (ix, Resume::default()),
         None => match had {
             // Grown since: carry on.
-            Some((l, ix, r)) if l < len && r.pos > 0 => index_from(path, len, (*ix).clone(), r)?,
+            Some((l, ix, r, _)) if l < len && r.pos > 0 => index_from(path, len, (*ix).clone(), r)?,
             _ => index_from(path, len, FileIndex::default(), Resume::default())?,
         },
     };
@@ -316,7 +323,7 @@ pub fn index_cached(path: &Path) -> Option<Arc<FileIndex>> {
     if map.len() > 20_000 {
         map.clear();
     }
-    map.insert(path.to_path_buf(), (len, ix.clone(), resume));
+    map.insert(path.to_path_buf(), (len, ix.clone(), resume, finished));
     Some(ix)
 }
 

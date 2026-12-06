@@ -115,45 +115,62 @@ pub fn describe(e: &Event, frame: &Frame, camera: &str) -> Described {
             words.push(w);
         }
     };
-    // What and how many; the colour of the biggest of each kind.
-    let mut kinds: BTreeMap<String, (usize, f32, Option<&'static str>)> = BTreeMap::new();
+    // What and how many, by the kind the AI named (truck, bicycle …); the
+    // colour of the biggest of each kind. At night (infrared, grey) colours
+    // say nothing and are left out.
+    let day = time_of_day(frame, e.start.hour());
+    let colours = day != "night";
+    let colour = |x: f32, y: f32, w: f32, h: f32| if colours { dominant_colour(frame, x, y, w, h) } else { None };
+    // kind → (how many, biggest area, colour, a second colour: a person's trousers)
+    type Kind = (usize, f32, Option<&'static str>, Option<&'static str>);
+    let mut kinds: BTreeMap<String, Kind> = BTreeMap::new();
     for b in e.boxes.iter().filter(|b| b.score >= 0.4 && b.label != "motion") {
-        let label = crate::ai::canon(&b.label).to_string();
+        let label = b.label.to_lowercase();
         let area = b.w * b.h;
-        let (ax, ay, aw, ah) = colour_area(&label, b);
-        let entry = kinds.entry(label.clone()).or_insert((0, 0.0, None));
+        let entry = kinds.entry(label.clone()).or_insert((0, 0.0, None, None));
         entry.0 += 1;
         if area > entry.1 {
             entry.1 = area;
-            entry.2 = dominant_colour(frame, ax, ay, aw, ah);
+            let (ax, ay, aw, ah) = colour_area(crate::ai::canon(&label), b);
+            entry.2 = colour(ax, ay, aw, ah);
+            entry.3 = if label == "person" { colour(b.x + b.w * 0.3, b.y + b.h * 0.6, b.w * 0.4, b.h * 0.3) } else { None };
         }
     }
     for l in &e.labels {
-        let label = crate::ai::canon(&l.label).to_string();
-        if label != "motion" {
-            kinds.entry(label).or_insert((1, 0.0, None));
+        let label = l.label.to_lowercase();
+        let canon = crate::ai::canon(&label);
+        // "vehicle" from the alert's labels when a box already names it (a truck).
+        if label != "motion" && !kinds.keys().any(|k| k == &label || crate::ai::canon(k) == canon) {
+            kinds.entry(label).or_insert((1, 0.0, None, None));
         }
     }
     let mut parts: Vec<String> = Vec::new();
-    for (label, (n, _, colour)) in &kinds {
+    // People first, then vehicles, then the rest.
+    let mut order: Vec<_> = kinds.into_iter().collect();
+    order.sort_by_key(|(l, _)| match crate::ai::canon(l) {
+        "person" => 0,
+        "vehicle" => 1,
+        _ => 2,
+    });
+    for (label, (n, _, c, lower)) in &order {
+        let canon = crate::ai::canon(label);
+        push(canon);
         push(label);
-        if let Some(c) = colour {
+        for c in [c, lower].into_iter().flatten() {
             push(c);
         }
-        let plain = match (label.as_str(), n, colour) {
-            ("person", 1, Some(c)) => format!("a person in {c}"),
-            ("person", 1, None) => "a person".to_string(),
-            ("person", n, _) => format!("{n} people"),
-            ("vehicle", 1, Some(c)) => format!("a {c} vehicle"),
-            ("vehicle", 1, None) => "a vehicle".to_string(),
-            ("vehicle", n, _) => format!("{n} vehicles"),
-            (l, 1, Some(c)) => format!("a {l} ({c})"),
-            (l, 1, None) => format!("a {l}"),
-            (l, n, _) => format!("{n} {l}s"),
+        let plain = match (label.as_str(), *n, *c, *lower) {
+            ("person", 1, Some(top), Some(low)) if top != low => format!("a person in a {top} top and {low} trousers"),
+            ("person", 1, Some(c), _) => format!("a person in {c}"),
+            ("person", 1, None, _) => "a person".to_string(),
+            ("person", n, _, _) => format!("{n} people"),
+            (l, 1, Some(c), _) => format!("{} {c} {l}", article(c)),
+            (l, 1, None, _) => format!("{} {l}", article(l)),
+            ("bus", n, _, _) => format!("{n} buses"),
+            (l, n, _, _) => format!("{n} {l}s"),
         };
         parts.push(plain);
     }
-    let day = time_of_day(frame, e.start.hour());
     push(day);
     for f in &e.faces {
         if let Some(n) = &f.name {
@@ -180,6 +197,11 @@ pub fn describe(e: &Event, frame: &Frame, camera: &str) -> Described {
         text.push_str(&format!(" · {camera}"));
     }
     Described { words, text }
+}
+
+/// "a" or "an" before a word.
+fn article(w: &str) -> &'static str {
+    if w.starts_with(['a', 'e', 'i', 'o', 'u']) { "an" } else { "a" }
 }
 
 fn capital(s: &str) -> String {
@@ -283,11 +305,34 @@ mod tests {
         for w in ["vehicle", "red", "daytime", "driveway"] {
             assert!(d.words.contains(&w.to_string()), "{w} in {:?}", d.words);
         }
-        assert!(d.text.starts_with("A red vehicle in daylight"), "{}", d.text);
+        assert!(d.text.starts_with("A red car in daylight"), "{}", d.text);
+        assert!(d.words.contains(&"car".to_string()));
         // “red car” fits; “blue car” only half; “red dog at night” brings a word nobody knows.
         assert_eq!(match_terms("a red car", &d.words).0..=match_terms("a red car", &d.words).1, 2..=2);
         let (k, h, _, _) = match_terms("blue car", &d.words);
         assert_eq!((k, h), (2, 1));
+    }
+
+    #[test]
+    fn a_person_s_top_and_trousers_and_a_truck_are_named() {
+        // Grey background; a red top over blue trousers; a white truck.
+        let mut f = frame([128, 128, 128], Some(([200, 30, 30], 20, 18, 40, 45)));
+        let rgb = Arc::make_mut(&mut f.rgb);
+        for y in 54..80 {
+            for x in 20..40 {
+                rgb[(y * 160 + x) * 3..(y * 160 + x) * 3 + 3].copy_from_slice(&[30, 40, 200]);
+            }
+        }
+        for y in 30..80 {
+            for x in 90..150 {
+                rgb[(y * 160 + x) * 3..(y * 160 + x) * 3 + 3].copy_from_slice(&[240, 240, 240]);
+            }
+        }
+        let mut e = event(11, "person", [0.1, 0.1, 0.15, 0.8]);
+        e.boxes.push(SeenBox { label: "truck".into(), score: 0.8, x: 0.55, y: 0.3, w: 0.4, h: 0.6 });
+        let d = describe(&e, &f, "");
+        assert_eq!(d.text, "A person in a red top and blue trousers, a white truck in daylight");
+        assert!(["person", "vehicle", "truck", "red", "blue", "white"].iter().all(|w| d.words.contains(&w.to_string())), "{:?}", d.words);
     }
 
     #[test]

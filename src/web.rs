@@ -3340,12 +3340,17 @@ async fn export_start(State(m): App, user: Option<axum::Extension<CurrentUser>>,
         };
         return err(StatusCode::NOT_FOUND, what);
     }
-    let ffmpeg = m.config().server.ffmpeg_path;
-    // Mixed streams: re-encoded to the HD picture's size.
+    let cfg = m.config();
+    let ffmpeg = cfg.server.ffmpeg_path.clone();
+    // Mixed streams: re-encoded to the HD picture's size, on the graphics
+    // card when one is set up (Settings → Hardware) and works.
     let size = match (&plan.hd_file, plan.mixed) {
         (Some(f), true) => Some(ffmpeg::video_size(&ffmpeg, f).await.unwrap_or((1920, 1080))),
         _ => None,
     };
+    let hw = cfg.hardware.clone();
+    let gpu = if size.is_some() { ffmpeg::gpu_encoder(&ffmpeg, &hw).await } else { None };
+    let gpu_reply = gpu.clone();
     let kind = match quality {
         library::ExportQuality::Main => " HD",
         library::ExportQuality::Sub => " sub-stream",
@@ -3378,14 +3383,18 @@ async fn export_start(State(m): App, user: Option<axum::Extension<CurrentUser>>,
     tokio::spawn(async move {
         let job = crate::jobs::start("export", title);
         job.total(total.ceil() as u64);
-        job.step(if size.is_some() { "Re-encoding HD and sub-stream into one video" } else { "Joining the recordings" });
+        job.step(match (&size, &gpu) {
+            (Some(_), Some(enc)) => format!("Re-encoding HD and sub-stream into one video (graphics card: {enc})"),
+            (Some(_), None) => "Re-encoding HD and sub-stream into one video (processor)".to_string(),
+            _ => "Joining the recordings".to_string(),
+        });
         let set = |d: f64| {
             if let Some(t) = EXPORTS.locked().get_mut(&id) {
                 t.done = d;
             }
         };
         let mut setter = job.setter();
-        let res = ffmpeg::export_progress(&ffmpeg, &plan.parts, &path, size, |d| {
+        let res = ffmpeg::export_progress(&ffmpeg, &plan.parts, &path, size, gpu.as_deref().map(|e| (&hw, e)), |d| {
             set(d);
             setter(d as u64);
         })
@@ -3401,7 +3410,7 @@ async fn export_start(State(m): App, user: Option<axum::Extension<CurrentUser>>,
             t.result = Some(res.map_err(|e| format!("{e:#}")));
         }
     });
-    Json(json!({"id": id, "encoding": size.is_some(), "seconds": total})).into_response()
+    Json(json!({"id": id, "encoding": size.is_some(), "gpu": gpu_reply, "seconds": total})).into_response()
 }
 
 #[derive(Deserialize)]

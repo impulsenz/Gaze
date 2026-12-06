@@ -152,7 +152,27 @@ pub fn forget_index() {
     INDEX_SAVED.locked().clear();
 }
 
-fn list_store(dir: &Path, v: Vec<Recording>) {
+/// Recordings just added to a folder (`list_added`): a listing of that folder
+/// begun before they arrived and stored after must not drop them again.
+type RecentAdded = HashMap<PathBuf, Vec<(std::time::Instant, Recording)>>;
+static RECENT_ADDED: std::sync::LazyLock<std::sync::Mutex<RecentAdded>> = std::sync::LazyLock::new(Default::default);
+
+fn list_store(dir: &Path, mut v: Vec<Recording>) {
+    // A recording moved to deep storage while the folder was being read
+    // (behind the scenes, slowly on a NAS) isn't in that reading: it stays,
+    // so the timeline doesn't lose it until the next reading (it showed a gap
+    // that a page reload "fixed").
+    {
+        let mut recent = RECENT_ADDED.locked();
+        if let Some(list) = recent.get_mut(dir) {
+            list.retain(|(t, _)| t.elapsed() < std::time::Duration::from_secs(600));
+            let missing: Vec<Recording> = list.iter().map(|(_, r)| r).filter(|r| !v.iter().any(|x| x.name == r.name) && dir.join(&r.name).exists()).cloned().collect();
+            if !missing.is_empty() {
+                v.extend(missing);
+                v.sort_by(|a, b| b.start.cmp(&a.start).then(b.name.cmp(&a.name)));
+            }
+        }
+    }
     // Deep storage and the folders read quickly: the index is written now and then.
     if (is_deep(dir) || INDEXED.locked().contains(dir)) && INDEX_SAVED.locked().get(dir).is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(120)) {
         save_index(dir, &v);
@@ -266,6 +286,7 @@ pub fn deep_loading(local: &Path) -> bool {
 
 /// A recording was added to a folder (moved to deep storage): put in what is remembered of the folder.
 pub fn list_added(dir: &Path, r: &Recording) {
+    RECENT_ADDED.locked().entry(dir.to_path_buf()).or_default().push((std::time::Instant::now(), r.clone()));
     if let Some((_, v)) = LIST_CACHE.locked().get_or_insert_with(HashMap::new).get_mut(dir) {
         let mut n: Vec<Recording> = v.iter().filter(|x| x.name != r.name).cloned().collect();
         n.push(r.clone());
@@ -453,6 +474,12 @@ pub struct CameraUsage {
     pub bytes_24h: u64,
     /// Average bytes per hour over the measured period (up to 24 h).
     pub bytes_per_hour: f64,
+    /// The same rate split: full-quality recordings, sub-stream recordings
+    /// (and the light timeline copies, which `used_bytes` leaves out), and
+    /// alert clips and pictures.
+    pub main_per_hour: f64,
+    pub sub_per_hour: f64,
+    pub alerts_per_hour: f64,
     pub oldest: Option<DateTime<Local>>,
 }
 
@@ -487,6 +514,42 @@ pub fn camera_usage(id: &str, dir: &Path) -> CameraUsage {
         u.bytes_per_hour = u.bytes_24h as f64 / hours;
     }
     u
+}
+
+/// Split a camera's data rate (`camera_usage`) into main stream, sub-stream
+/// and alerts, for System → recordings per camera. Reads the picture height
+/// of the last day's recordings once (remembered), so it isn't part of
+/// `camera_usage`, which clean-up calls often.
+pub fn split_usage(dir: &Path, u: &mut CameraUsage) {
+    let recs = list(dir);
+    let day_ago = Local::now() - CDuration::hours(24);
+    // Which of the last day's recordings are the sub-stream: told by picture
+    // height (the tallest is the main stream; one height alone: 576 or less
+    // is a sub-stream). Not known: counted as main.
+    let recent: Vec<&Recording> = recs.iter().filter(|r| r.start >= day_ago).collect();
+    let names: Vec<String> = recent.iter().map(|r| r.name.clone()).collect();
+    let heights = crate::library::heights_of(dir, &names);
+    let tallest = heights.iter().flatten().max().copied().unwrap_or(0);
+    let (mut main_24h, mut sub_24h, mut alerts_24h) = (0u64, 0u64, 0u64);
+    for (r, h) in recent.iter().zip(&heights) {
+        if h.is_some_and(|h| h * 4 < tallest * 3 || tallest <= 576) { sub_24h += r.size } else { main_24h += r.size }
+    }
+    sub_24h += list(&timeline_dir(dir)).iter().filter(|r| r.start >= day_ago).map(|r| r.size).sum::<u64>();
+    if let Ok(rd) = std::fs::read_dir(dir.join("events")) {
+        for e in rd.flatten() {
+            if let Ok(m) = e.metadata()
+                && m.is_file()
+                && m.modified().map(DateTime::<Local>::from).is_ok_and(|t| t >= day_ago)
+            {
+                alerts_24h += m.len();
+            }
+        }
+    }
+    // Over the same hours as `bytes_per_hour`.
+    if u.bytes_24h > 0 && u.bytes_per_hour > 0.0 {
+        let hours = u.bytes_24h as f64 / u.bytes_per_hour;
+        (u.main_per_hour, u.sub_per_hour, u.alerts_per_hour) = (main_24h as f64 / hours, sub_24h as f64 / hours, alerts_24h as f64 / hours);
+    }
 }
 
 /// Move recordings from the 0.1 layout (files directly in the root) into
@@ -1243,5 +1306,26 @@ mod tests {
         }
         assert_eq!(n, 3);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_reading_begun_before_a_move_keeps_the_moved_recording() {
+        let dir = std::env::temp_dir().join(format!("gaze-recent-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let now = Local::now();
+        let rec = |n: &str| Recording { name: n.into(), size: 1, start: now, end: now };
+        std::fs::write(dir.join("a.mp4"), b"x").unwrap();
+        std::fs::write(dir.join("b.mp4"), b"x").unwrap();
+        list_store(&dir, vec![rec("a.mp4")]);
+        // The mover puts b in; then a reading that started before it is stored.
+        list_added(&dir, &rec("b.mp4"));
+        list_store(&dir, vec![rec("a.mp4")]);
+        let names: Vec<String> = LIST_CACHE.locked().as_ref().unwrap()[&dir].1.iter().map(|r| r.name.clone()).collect();
+        assert!(names.contains(&"b.mp4".to_string()), "{names:?}");
+        // Gone from the disk since (deleted): not brought back.
+        std::fs::remove_file(dir.join("b.mp4")).unwrap();
+        list_store(&dir, vec![rec("a.mp4")]);
+        assert_eq!(LIST_CACHE.locked().as_ref().unwrap()[&dir].1.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -164,21 +164,6 @@ fn hw() -> Option<crate::config::HardwareConfig> {
     HW.locked().clone().filter(|h| h.uses_gpu())
 }
 
-/// Does this ffmpeg encode with this GPU encoder here? (tried once on a tiny picture)
-fn encoder_works(ffmpeg: &str, hw: &crate::config::HardwareConfig, encoder: &str) -> bool {
-    static TRIED: LazyLock<Mutex<HashMap<String, bool>>> = LazyLock::new(Default::default);
-    if let Some(r) = TRIED.locked().get(encoder) {
-        return *r;
-    }
-    let (pre, out) = crate::ffmpeg::encoder_args(encoder, hw, false);
-    let mut c = low_cmd(ffmpeg);
-    c.args(["-v", "error", "-nostdin"]).args(&pre).args(["-f", "lavfi", "-i", "color=c=black:s=256x144:r=5:d=0.6"]).args(&out).args(["-f", "null", "-"]);
-    c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    let ok = c.status().is_ok_and(|s| s.success());
-    TRIED.locked().insert(encoder.to_string(), ok);
-    ok
-}
-
 struct Decoder {
     child: Child,
     out: std::process::ChildStdout,
@@ -1118,7 +1103,7 @@ fn encode_to(ffmpeg: &str, out: &Path, run: impl FnOnce(&mut dyn FnMut(&[u8]) ->
     // The graphics card's H.264 encoder when one is set up and works here; libx264 otherwise.
     let gpu = hw().and_then(|h| {
         let enc = h.resolved_encoder().to_string();
-        (enc != "libx264" && encoder_works(ffmpeg, &h, &enc)).then(|| (crate::ffmpeg::encoder_args(&enc, &h, false), enc))
+        (enc != "libx264" && crate::ffmpeg::encoder_works(ffmpeg, &h, &enc)).then(|| (crate::ffmpeg::encoder_args(&enc, &h, false), enc))
     });
     if let Some(((pre, _), _)) = &gpu {
         c.args(["-y", "-v", "error"]).args(pre);

@@ -81,6 +81,11 @@ pub struct Event {
     /// (cameras recording only their sub-stream). File in the events folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hd_snap: Option<String>,
+    /// What the alert picture shows, in words ("A white truck, a person in
+    /// red in daylight"): made when the picture is saved (`describe.rs`),
+    /// whether or not description search is on.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub seen: String,
     /// What the alert picture shows, as CLIP numbers (description search).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub meaning: Option<Meaning>,
@@ -519,6 +524,7 @@ mod tests {
             hd_checking: false,
             hd_snap: None,
             meaning: None,
+            seen: String::new(),
         };
         s.save_detected(e.clone());
         e.labels.push(Label { label: "person".into(), score: 0.9, color: None, hd: None });

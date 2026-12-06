@@ -1002,8 +1002,10 @@ function overlayHtml(c, q, noFs, opts = {}) {
     : `<span class="ovtext ov-clock" data-osd="clock" data-fmt="${esc(fmt)}">${esc(fmtDate(new Date(), fmt || undefined))}</span>`);
   if (o.show_fps && !rec) parts[o.fps_corner].push('<span class="ovtext ov-fps" data-osd="fps"></span>');
   if (o.show_res && !rec) parts[o.res_corner || 'tl'].push('<span class="ovtext ov-res" data-osd="res"></span>');
-  // The buttons: top right.
-  const sc = 'tr';
+  // The buttons: live, bottom right (the top right is the recording state's:
+  // REC there on its own); a recording, top right (its bottom corners hold
+  // the loading outline's label and the LIVE tag).
+  const sc = rec ? 'tr' : 'br';
   // One row of buttons, in the same order everywhere.
   const row = [];
   if (opts.tools) row.push(opts.tools);
@@ -1013,7 +1015,8 @@ function overlayHtml(c, q, noFs, opts = {}) {
   }
   // (No full-screen button on the pictures: double-click a picture, or use
   // Full screen at the top of the page.)
-  if (row.length) parts[sc].unshift(`<span class="ov-btns">${row.join('')}</span>`);
+  // (In the corner itself: first at the top, last at the bottom.)
+  if (row.length) parts[sc][sc === 'br' ? 'push' : 'unshift'](`<span class="ov-btns">${row.join('')}</span>`);
   return Object.entries(parts).filter(([, v]) => v.length).map(([k, v]) => ovBox(k, v.join(''), opts.extra || '')).join('');
 }
 // One on-screen display box: at one of the nine places, or anywhere
@@ -4701,9 +4704,13 @@ function setRecMode(mode) {
   $('rec-list').hidden = mode !== 'list';
   $('rec-timeline').hidden = mode !== 'timeline';
   applyTlOrient();
-  // Recordings: the title and filters in a column on the left (the video
-  // gets the height); Alerts keep them across the top.
+  // Recordings: the title and filters in a compact card just above the
+  // timeline, on the right (the cameras and the timeline get the whole
+  // width); Alerts keep them across the top.
   $('page-recordings').classList.toggle('tl-mode', mode === 'timeline');
+  const fl = document.querySelector('#page-recordings .filters');
+  if (mode === 'timeline') { const ctl = document.querySelector('#rec-timeline > .controls'); if (fl.nextElementSibling !== ctl) ctl.before(fl); }
+  else if (fl.parentElement !== $('page-recordings')) $('page-recordings').prepend(fl);
   $('f-types').hidden = mode !== 'list';
   document.querySelectorAll('#page-recordings .list-only').forEach(e => e.hidden = mode !== 'list');
   document.querySelectorAll('#page-recordings .tl-only').forEach(e => e.hidden = mode === 'list' || !TIMELAPSE);
@@ -4737,11 +4744,27 @@ function tlMerge(old, part) {
     return {...c, segments: segs, events: evs, since: undefined};
   });
 }
+// After each timeline answer: the server's clock (for the next "what's
+// new"), and, while some recordings' streams were only guessed (their
+// picture size still being read), the whole timeline again in a few seconds:
+// what the page already has isn't sent again, so a wrong guess would stay
+// (footage hidden from the stream shown) until the page was reloaded.
+function tlNoteServer(d) {
+  const c = (d || []).find(x => x.now);
+  tl.serverAt = c ? c.now : Date.now();
+  clearTimeout(tlNoteServer.t);
+  if (!(d || []).some(x => x.settling)) { tl.settleTries = 0; return; }
+  if ((tl.settleTries = (tl.settleTries || 0) + 1) > 6) return;
+  tl.fullAt = 0;
+  tlNoteServer.t = setTimeout(() => { if (page === 'recordings' && rec.mode === 'timeline' && !document.hidden) refreshTimelineData(); }, 5000);
+}
 function refreshTimelineData() {
   const q = new URLSearchParams({from: rec.from.toISOString(), to: new Date(Math.max(rec.to.getTime(), Date.now())).toISOString()});
   if (rec.cameras.size) q.set('cameras', [...rec.cameras].join(','));
   const whole = Date.now() - (tl.fullAt || 0) > 600000 || !tl.data.length;
-  if (!whole) q.set('since', Math.max(0, (tl.loadedAt || 0) - 120000));
+  // (Counted on the server's clock: a browser a few minutes fast asked for
+  // too little and new footage was missed until the page was reloaded.)
+  if (!whole) q.set('since', Math.max(0, (tl.serverAt || tl.loadedAt || 0) - 120000));
   return api('api/timeline?' + q).then(d => {
     if (tl.dragging || page !== 'recordings') return;
     // A camera added or removed meanwhile: build the players afresh.
@@ -4749,6 +4772,7 @@ function refreshTimelineData() {
     if (!same && !whole) return refreshTimelineData.again = setTimeout(() => { tl.fullAt = 0; refreshTimelineData(); }, 100);
     tl.data = same && !whole ? tlMerge(tl.data, d) : d; tl.loadedAt = Date.now();
     if (whole) tl.fullAt = Date.now();
+    tlNoteServer(d);
     if (!same) buildTimelineVideos();
     drawTimeline(); prefetchSprites();
     if (!same) tlSync(true);
@@ -4853,8 +4877,18 @@ function renderFilters() {
   $('f-types').querySelectorAll('input').forEach(i => i.onchange = () => { i.checked ? rec.types.add(i.value) : rec.types.delete(i.value); saveTypes(); renderFilters(); loadRecordings(); });
   const clr = $('f-types-clear'); if (clr) clr.onclick = () => { rec.types.clear(); saveTypes(); renderFilters(); loadRecordings(); };
 }
-$('f-cams-btn').onclick = (e) => { e.stopPropagation(); $('f-cams-pop').hidden = !$('f-cams-pop').hidden; $('f-date-pop').hidden = true; };
-$('f-date-btn').onclick = (e) => { e.stopPropagation(); const p = $('f-date-pop'); p.hidden = !p.hidden; $('f-cams-pop').hidden = true; if (!p.hidden) Calendar.open(); };
+// In the card above the timeline the choices open upwards, or downwards when
+// there's more room below (a short window).
+function placeFilterPop(p) {
+  p.classList.remove('down'); p.style.maxHeight = '';
+  if (p.hidden || !p.closest('#rec-timeline')) return;
+  const b = p.parentElement.getBoundingClientRect(), up = b.top - 60 - 8, down = innerHeight - b.bottom - 8;
+  if (p.offsetHeight > up && down > up) p.classList.add('down');
+  // (No room for all of it: it scrolls.)
+  p.style.maxHeight = Math.max(160, down > up && p.offsetHeight > up ? down : up) + 'px';
+}
+$('f-cams-btn').onclick = (e) => { e.stopPropagation(); $('f-cams-pop').hidden = !$('f-cams-pop').hidden; $('f-date-pop').hidden = true; placeFilterPop($('f-cams-pop')); };
+$('f-date-btn').onclick = (e) => { e.stopPropagation(); const p = $('f-date-pop'); p.hidden = !p.hidden; $('f-cams-pop').hidden = true; if (!p.hidden) Calendar.open(); placeFilterPop(p); };
 function reloadRec() { rec.mode === 'list' ? loadRecordings() : loadTimeline(); }
 
 // ---------- calendar with range + time-of-day ----------
@@ -5040,7 +5074,7 @@ function renderRecordings() {
     // What the alert shows, in words (the same words the description search reads), and, in a search,
     // which of them fit what was asked.
     {
-      const mm = it.event && it.event.meaning, hit = rec.describe && it.event && rec.describe.hits.find(h => h.id === it.event.id);
+      const mm = it.event && {text: alertSeen(it.event)}, hit = rec.describe && it.event && rec.describe.hits.find(h => h.id === it.event.id);
       if ((mm && mm.text) || hit) card.insertAdjacentHTML('beforeend', `<div class="rc-desc" title="What GAZE sees in this alert. Search finds alerts by these words and by the picture.">${mm && mm.text ? esc(mm.text) : ''}${hit && hit.why && hit.why.length ? `<span class="rc-why">${hit.why.map(w => `<i>${esc(w)}</i>`).join('')}</span>` : ''}</div>`);
     }
     card.title = `${it.camera_name} — ${fmtDate(it.start)}${it.size ? ' — ' + fmtBytes(it.size) : ''}${it.event && it.event.notes && it.event.notes.length ? '\n' + it.event.notes.join('\n') : ''}`;
@@ -5213,7 +5247,8 @@ async function playItem(it, card) {
   $('ad-prev').disabled = alertIdx <= 0; $('ad-next').disabled = alertIdx < 0 || alertIdx >= rec.items.length - 1;
   $('rp-info').innerHTML = `
     ${e && e.suspicious ? `<div class="sus">⚠ ${esc(e.suspicious)}</div>` : ''}
-    ${e && e.notes && e.notes.length ? `<div class="what"><div class="muted small">Seen</div>${e.notes.map(n => esc(n)).join('<br>')}</div>` : ''}
+    ${e && alertSeen(e) ? `<div class="what"><div class="muted small">Seen</div>${esc(alertSeen(e))}</div>` : ''}
+    ${e && e.notes && e.notes.length ? `<details class="what"><summary class="muted small">What happened</summary>${e.notes.map(n => esc(n)).join('<br>')}</details>` : ''}
     ${e && it.thumb ? `<div class="review"><img src="${esc(it.thumb)}" alt="">${boxesHtml(e, true)}</div>
       ${e.boxes && e.boxes.length ? `<label class="check" style="margin:-2px 0 8px"><input type="checkbox" class="bx-toggle" ${showBoxes ? 'checked' : ''}> Show detection boxes</label>` : ''}` : ''}
     ${e && e.faces && e.faces.length ? `<div class="faces"><div class="muted small">Faces</div>${e.faces.map((f, i) => `<div class="face"><img src="media/${enc(it.camera)}/events/${enc(f.file)}" alt="">
@@ -5548,6 +5583,9 @@ $('f-syn').onclick = () => openSummaries();
 // can't be handed a file from a web page get the picture saved first and
 // open with the message filled in.
 let shareIt = null;
+// What an alert picture shows, in words (kinds, colours, day or night): the description search's
+// sentence when there is one (it also names who was recognised), or the one made when the picture was saved.
+const alertSeen = (e) => (e.meaning && e.meaning.text) || e.seen || '';
 const SHARE_NAMES = {person: 'Person', vehicle: 'Vehicle', car: 'Car', truck: 'Truck', bus: 'Bus', motorcycle: 'Motorbike', bicycle: 'Bicycle', dog: 'Dog', cat: 'Cat', bird: 'Bird', package: 'Parcel'};
 function shareWhat(it) {
   const e = it.event || {}, kinds = [...new Set((e.labels || []).map(l => l.label))];
@@ -5558,7 +5596,7 @@ function shareWhat(it) {
 function shareText(it) {
   const e = it.event || {}, {what, icon} = shareWhat(it), dur = (new Date(it.end) - new Date(it.start)) / 1000;
   const lines = [`${icon} ${what} at ${it.camera_name}`, fmtDate(it.start) + (dur >= 1 ? ` (${fmtDur(dur)})` : '')];
-  for (const n of e.notes || []) lines.push(n);
+  if (alertSeen(e)) lines.push(alertSeen(e));
   if (e.plates && e.plates.length) lines.push('Number plate: ' + e.plates.join(', '));
   return lines.join('\n');
 }
@@ -5752,6 +5790,7 @@ async function loadTimeline() {
   try { tl.data = await api('api/timeline?' + q); } catch (e) { tl.data = []; toast(e.message, true); }
   clearTimeout(waitT);
   tl.loadedAt = tl.fullAt = Date.now();
+  tlNoteServer(tl.data);
   tlDeepPoll();
   const now = Date.now();
   if (tl.jump) { tl.T = new Date(tl.jump).getTime() - 3000; tl.jump = null; }
@@ -5762,7 +5801,12 @@ async function loadTimeline() {
   }
   tl.zoom = +$('tl-zoom').value;
   tl.floor = null; tl.emptySteps = 0;  // (a new range: how far back there is footage is found out again)
-  centerWindow();
+  // Opening near now: the timeline ends at now on the right (the newest
+  // footage at the far right, the rest trailing behind); an older moment
+  // (an alert you jumped to) is put in the middle.
+  const span = tl.zoom * 1000;
+  if (rec.to.getTime() >= now - 60000 && tl.T > now - span * 0.9) tl.winStart = now + span * 0.03 - span;
+  else centerWindow();
   // Coming back (Back after watching an alert): the same moment and window.
   if (tl.restore) { if (tl.restore.T != null) tl.T = tl.restore.T; if (tl.restore.winStart != null) tl.winStart = tl.restore.winStart; tl.restore = null; }
   buildTimelineVideos();
@@ -6623,10 +6667,10 @@ function exportVideo(camId, a, b) {
     try { r = await api('api/export', {method: 'POST', json: {camera: camId, from: new Date(a).toISOString(), to: new Date(b).toISOString(), quality}}); }
     catch (e) { $('ex-go').disabled = false; $('ex-go').textContent = '⇩ Make the video'; toast(e.message, true); return; }
     if (r.direct) { location.href = r.direct; toast('Making the video — it downloads in a moment'); close(); return; }
-    dlg.querySelector('.body').innerHTML = `<p style="margin-top:0"><b id="ex-what">${r.encoding ? 'Re-encoding HD and sub-stream into one video' : 'Joining the recordings into one video'}</b></p>
+    dlg.querySelector('.body').innerHTML = `<p style="margin-top:0"><b id="ex-what">${r.encoding ? `Re-encoding HD and sub-stream into one video${r.gpu ? ' on the graphics card' : ''}` : 'Joining the recordings into one video'}</b></p>
       <div class="bar ex-bar"><div style="width:0%"></div></div>
       <p class="muted small" id="ex-pct">Starting…</p>
-      <p class="hint">${r.encoding ? 'Mixing the two streams means re-encoding the video: this takes a while (it runs gently, so recording and live view carry on). ' : ''}You can close this window: it carries on (System → Tasks) and downloads when it's ready.</p>
+      <p class="hint">${r.encoding ? `Mixing the two streams means re-encoding the video: this takes a while${r.gpu ? '' : ' (on the processor: set up the graphics card in Settings → Hardware to make it faster)'}. It runs gently, so recording and live view carry on. ` : ''}You can close this window: it carries on (System → Tasks) and downloads when it's ready.</p>
       <div class="actions"><button type="button" data-x>Close</button></div>`;
     dlg.querySelectorAll('[data-x]').forEach(x => x.onclick = close);
     const t0 = Date.now();
@@ -7153,7 +7197,7 @@ async function tlExtendBack() {
       const earlier = d.some(c => c.segments.some(x => Date.parse(x.start) < old) || c.events.some(e => Date.parse(e.start) < old));
       tl.emptySteps = earlier ? 0 : (tl.emptySteps || 0) + 1;
       if (tl.emptySteps >= 2) { tl.floor = old; break; }
-      tl.data = d; tl.loadedAt = tl.fullAt = Date.now();
+      tl.data = d; tl.loadedAt = tl.fullAt = Date.now(); tlNoteServer(d);
       rec.from = from; rec.last24 = false; rec.today = false; tl.key = tlKey();
       renderFilters(); drawTimeline(); prefetchSprites();
     }
@@ -7283,18 +7327,20 @@ function slideDraw() {
 // camera's footage and alerts merged into one lane, beside the pictures
 // (which then get the room the rows took). Time runs downwards: the latest
 // at the bottom. Drag, click, scroll the wheel to move through the day.
-const tlVertical = () => store.get('tl-vertical', false) === true && innerWidth > 900;
+// (Along the bottom by default: the setting was renamed in 1.7.45 so that
+// everyone starts there again; the button still switches.)
+const tlVertical = () => store.get('tl-vertical2', false) === true && innerWidth > 900;
 function applyTlOrient() {
   const v = tlVertical();
   $('rec-timeline').classList.toggle('vert', v);
   $('vtl').hidden = !v;
-  $('tl-orient').textContent = store.get('tl-vertical', false) === true ? '⇄ Horizontal' : '⇅ Vertical';
+  $('tl-orient').textContent = store.get('tl-vertical2', false) === true ? '⇄ Horizontal' : '⇅ Vertical';
   $('tl-vmerge').textContent = tlMerged() ? '▥ By camera' : '▮ Merge cameras';
   layoutSoon();
   if (v && tl.winStart != null) drawVTimeline();
 }
 $('tl-vmerge').onclick = () => { store.set('tl-merge', !tlMerged()); applyTlOrient(); if (tl.winStart != null) drawTimeline(); };
-$('tl-orient').onclick = () => { store.set('tl-vertical', store.get('tl-vertical', false) !== true); applyTlOrient(); };
+$('tl-orient').onclick = () => { store.set('tl-vertical2', store.get('tl-vertical2', false) !== true); applyTlOrient(); };
 window.addEventListener('resize', () => { applyTlOrient(); });
 // Bars down a lane: footage runs of one kind joined when close; what is
 // being recorded now is drawn on its own.
@@ -8127,12 +8173,14 @@ async function loadSystem() {
     + `<div class="hint">“Full in” is how long until free space runs out at the current rate (keeping the “free disk space” reserve). After that, the oldest recordings are deleted automatically. Total space allowed for recordings: ${usage.capacity_bytes ? fmtBytes(usage.capacity_bytes) : '–'}.</div>` : '<div class="muted">No data yet.</div>';
   loadKinds();
   const act = Object.fromEntries((await api('api/activity').catch(() => [])).map(a => [a.camera, a]));
+  // Data use: per hour, and under it per 24 hours.
+  const rate = (h) => `<td>${h ? `${fmtBytes(h)}/h<div class="sub">${fmtBytes(h * 24)} a day</div>` : '–'}</td>`;
   const ph = (v) => v == null ? '–' : v >= 10 ? v.toFixed(0) : v >= 0.05 ? v.toFixed(1) : '0';
-  $('sys-cams').innerHTML = usage.cameras.length ? `<table><thead><tr><th>Camera</th><th>Per hour</th><th>Per 24 h</th><th class="hide-sm">Stored</th><th class="hide-sm">Oldest</th><th>Keep</th>
+  $('sys-cams').innerHTML = usage.cameras.length ? `<table><thead><tr><th>Camera</th><th title="Full-quality (HD) recordings">Main stream</th><th title="Sub-stream recordings and the light timeline copies">Sub-stream</th><th title="Alert clips and pictures">Alerts</th><th>Total</th><th class="hide-sm">Stored</th><th class="hide-sm">Oldest</th><th>Keep</th>
       <th title="Alerts per hour, over the last 24 hours">Alerts/h</th><th title="Alerts with motion only (nothing recognized) per hour">Motion/h</th><th title="Alerts with a car or other vehicle per hour">Cars/h</th><th title="Alerts with a person per hour">People/h</th></tr></thead><tbody>` +
-    usage.cameras.map(u => { const a = act[u.camera] || {}; return `<tr><td>${esc(u.name)}<div class="sub">${esc(u.dir)}</div></td><td>${fmtBytes(u.bytes_per_hour)}</td><td>${fmtBytes(u.bytes_per_day)}</td>
+    usage.cameras.map(u => { const a = act[u.camera] || {}; return `<tr><td>${esc(u.name)}<div class="sub">${esc(u.dir)}</div></td>${rate(u.main_per_hour)}${rate(u.sub_per_hour)}${rate(u.alerts_per_hour)}${rate(u.bytes_per_hour)}
       <td class="hide-sm">${fmtBytes(u.used_bytes)}</td><td class="hide-sm">${u.oldest ? fmtDate(u.oldest) : '–'}</td><td>${u.retention_days ? u.retention_days + ' days' : 'forever'}</td>
-      <td>${ph(a.alerts)}</td><td>${ph(a.motion)}</td><td>${ph(a.vehicles)}</td><td>${ph(a.people)}</td></tr>`; }).join('') + '</tbody></table><div class="hint">Alerts, motion, cars and people: the average per hour over the last 24 hours.</div>' : '<div class="muted">No cameras.</div>';
+      <td>${ph(a.alerts)}</td><td>${ph(a.motion)}</td><td>${ph(a.vehicles)}</td><td>${ph(a.people)}</td></tr>`; }).join('') + '</tbody></table><div class="hint">Data use: the average over the last 24 hours, per hour and (below) per day. The total counts what is kept on disk; the sub-stream also counts the light copies the timeline uses. Alerts, motion, cars and people: the average number per hour.</div>' : '<div class="muted">No cameras.</div>';
 }
 
 // Space taken by each kind of footage (counted by the NVR every few minutes).
@@ -8300,7 +8348,7 @@ async function loadSettings() { [settings, cameraCfgs] = await Promise.all([api(
 // ---------- searching the settings ----------
 // Every setting's name (from each settings page and the camera window's
 // tabs): [section, name, camera tab].
-const SETTINGS_INDEX = [["longlapse", "Long-term time-lapse"], ["longlapse", "One picture a day"], ["summary", "Daily summary"], ["summary", "Daily summary: what to show and when"], ["cameras", "Cameras"], ["storage", "Default file length"], ["storage", "Keep recordings for"], ["storage", "Deep storage"], ["storage", "Keep on the local disk for"], ["storage", "Keep in deep storage for"], ["storage", "Each camera"], ["storage", "Keep alerts for"], ["storage", "Maximum storage"], ["storage", "Keep free on disk"], ["storage", "Time-lapse pictures"], ["storage", "Recording & storage"], ["storage", "Where each camera saves"], ["storage", "🖼️ New time-lapse settings"], ["storage", "Move existing recordings to the new folder"], ["storage", "Time-lapse previews"], ["display", "Smoothness in the grid"], ["display", "Picture size in the grid"], ["display", "Smoothness when opened"], ["display", "Picture quality"], ["display", "Data saver (this browser)"], ["display", "Live pictures (this browser)"], ["display", "Preview"], ["display", "Date & time format"], ["display", "Live view"], ["display", "Keep HD streams ready in the background"], ["ai", "Run AI on"], ["ai", "Graphics API"], ["ai", "AI model"], ["ai", "Model file"], ["ai", "Picture size"], ["ai", "Class names"], ["ai", "Double-check alerts"], ["ai", "How GAZE's AI works"], ["ai", "Object recognition (AI)"], ["ai", "Search alerts by description"], ["ai", "Night boost"], ["hardware", "Video decoding"], ["hardware", "Video encoder"], ["hardware", "Graphics card device"], ["hardware", "Your graphics card"], ["hardware", "GPU acceleration"], ["hardware", "Choose automatically (recommended)"], ["hardware", "Share the work between graphics card and processor"], ["cloud", "Folder"], ["cloud", "NAS login"], ["cloud", "NAS address"], ["cloud", "Login"], ["cloud", "Step 1"], ["cloud", "Step 2"], ["cloud", "Step 3"], ["cloud", "Backup — cloud or NAS"], ["cloud", "Copy new recordings there automatically"], ["watchdog", "Watchdog"], ["watchdog", "Restart GAZE if it crashes or stalls"], ["watchdog", "Start with Windows"], ["watchdog", "Checks every"], ["watchdog", "Restart after"], ["watchdog", "Too many restarts"], ["watchdog", "Watchdog updates"], ["backup", "Export setup"], ["backup", "Import setup"], ["backup", "Users, with their camera access and layouts"], ["backup", "Include passwords, keys and tokens"], ["backup", "Keep this NVR's login and web address"], ["users", "Stay signed in for"], ["users", "Sign out when not used"], ["users", "User name"], ["users", "Password"], ["users", "Access"], ["users", "Cameras"], ["users", "Users"], ["users", "Signing in"], ["users", "Add a user"], ["known", "＋ Photo"], ["known", "New faces & number plates"], ["known", "People & vehicles"], ["known", "Known people and vehicles"], ["known", "Look for faces in alerts and name the people below"], ["known", "Read number plates of vehicles in alerts"], ["states", "Learned states"], ["states", "What to watch"], ["states", "Its states"], ["states", "Package delivery"], ["states", "Notice parcels delivered or picked up"], ["faces", "Check faces"], ["notify", "Topic"], ["notify", "ntfy server"], ["notify", "Access token"], ["notify", "Notify for"], ["notify", "Cameras"], ["notify", "How often"], ["notify", "At night"], ["notify", "Open GAZE at"], ["notify", "Phone notifications"], ["notify", "Daily digest"], ["notify", "Send a daily digest"], ["notify", "Send at"], ["notify", "Home, Away and Night"], ["notify", "Send notifications"], ["notify", "Warn me when something's wrong"], ["notify", "Send a summary when the alert is over"], ["notify", "While at Home, switch to Night by itself during the night hours above"], ["smarthome", "Broker address"], ["smarthome", "Login"], ["smarthome", "Topic prefix"], ["smarthome", "Private link (works without signing in — keep it to yourself)"], ["smarthome", "Home Assistant (MQTT)"], ["smarthome", "Webhooks"], ["smarthome", "Overview of all cameras"], ["smarthome", "Connect to an MQTT broker"], ["smarthome", "Add everything to Home Assistant automatically"], ["smarthome", "Include the alert picture"], ["smarthome", "Only cameras with something going on"], ["voice", "Voice"], ["voice", "Download voices"], ["voice", "Speed"], ["voice", "Loudness"], ["voice", "Ready phrases"], ["voice", "Try it"], ["voice", "Sounds for"], ["voice", "Warnings"], ["voice", "Voice & talking"], ["voice", "Play a short chime first, to get attention"], ["voice", "Speak warnings between the wails (in the voice above)"], ["tasks", "What the AI is doing"], ["tasks", "What runs where"], ["tasks", "Run again"], ["system", "Name of this system"], ["system", "Web address"], ["system", "Port"], ["system", "Reachable from"], ["system", "Secure port"], ["system", "Certificate"], ["system", "ffmpeg program"], ["system", "Streaming engine"], ["system", "System"], ["system", "trust its own certificate"], ["system", "Other GAZE servers: bring in their cameras"], ["info", "About"], ["info", "Updates"], ["info", "Install updates automatically"], ["camera", "Name", "general"], ["camera", "Camera brand", "general"], ["camera", "IP address", "general"], ["camera", "Camera login", "general"], ["camera", "Main stream (HD)", "general"], ["camera", "Sub-stream (low resolution)", "general"], ["camera", "Rotate picture", "general"], ["camera", "Privacy areas", "general"], ["camera", "Fisheye (360°) camera", "general"], ["camera", "Stream live", "general"], ["camera", "Connection type", "general"], ["camera", "Picture in the grid", "general"], ["camera", "Smoothness in the grid", "general"], ["camera", "Smoothness when opened", "general"], ["camera", "Camera enabled", "general"], ["camera", "Show a flat picture instead of the circle", "general"], ["camera", "Stream this camera live", "general"], ["camera", "Recording mode", "recording"], ["camera", "Schedule", "recording"], ["camera", "Recording frame rate", "recording"], ["camera", "File length", "recording"], ["camera", "Storage folder", "recording"], ["camera", "Keep recordings for", "recording"], ["camera", "Space for this camera", "recording"], ["camera", "Only record on a schedule", "recording"], ["camera", "Also record the sub-stream, for a quick timeline", "recording"], ["camera", "Convert recordings to H.264", "recording"], ["camera", "Move existing recordings to the new folder", "recording"], ["camera", "Sensitivity", "detection"], ["camera", "Smallest movement", "detection"], ["camera", "Must move for", "detection"], ["camera", "Must move at least", "detection"], ["camera", "Ignore areas", "detection"], ["camera", "Where alerts happened", "detection"], ["camera", "Brush", "detection"], ["camera", "Record before alert", "detection"], ["camera", "Record after activity stops", "detection"], ["camera", "Join alerts within", "detection"], ["camera", "Analysis frame rate", "detection"], ["camera", "Motion detection", "detection"], ["camera", "Recording", "audio"], ["camera", "Live sound", "audio"], ["camera", "Two-way audio", "audio"], ["camera", "Sound detection", "audio"], ["camera", "Sensitivity", "audio"], ["camera", "Record audio", "audio"], ["camera", "Speaker button on the live picture", "audio"], ["camera", "Talk through this camera's speaker", "audio"], ["camera", "Listen for sounds and alert on them", "audio"], ["camera", "Alert on", "ai"], ["camera", "How sure the AI must be", "ai"], ["camera", "What makes an alert", "ai"], ["camera", "Double-check in full quality (HD)", "ai"], ["camera", "AI looks every", "ai"], ["camera", "Stationary objects", "ai"], ["camera", "Brush", "ai"], ["camera", "Camera's own detection", "ai"], ["camera", "Object recognition (AI)", "ai"], ["camera", "Stop alerting for objects that stay in one place", "ai"], ["camera", "Use what the camera itself detects", "ai"], ["camera", "Also the camera's plain motion detection", "ai"], ["camera", "Preview", "osd"], ["camera", "Date & time format", "osd"], ["camera", "Use settings just for this camera", "osd"], ["camera", "Camera address", "ptz"], ["camera", "Control port", "ptz"], ["camera", "Control login", "ptz"], ["camera", "Speed", "ptz"], ["camera", "Patrol", "ptz"], ["camera", "This camera can pan, tilt or zoom", "ptz"], ["camera", "Reverse left/right", "ptz"], ["camera", "Reverse up/down", "ptz"], ["camera", "0) ? 'checked' : ''}> Roam between the ticked presets,", "ptz"], ["camera", "Follow people (auto-tracking)", "ptz"], ["camera", "ONVIF camera settings", "device"], ["camera", "Camera IP address and network (ONVIF)", "device"], ["camera", "Camera date & time / time zone", "device"], ["camera", "Camera video streams: resolution, frame rate, bitrate", "device"], ["camera", "Camera picture: brightness, contrast, day / night", "device"], ["camera", "Open the camera's web page", "device"]];
+const SETTINGS_INDEX = [["longlapse", "Long-term time-lapse"], ["longlapse", "One picture a day"], ["summary", "Daily summary"], ["summary", "Daily summary: what to show and when"], ["cameras", "Cameras"], ["storage", "Default file length"], ["storage", "Keep recordings for"], ["storage", "Deep storage"], ["storage", "Keep on the local disk for"], ["storage", "Keep in deep storage for"], ["storage", "Deep storage size limit"], ["storage", "Each camera"], ["storage", "Keep alerts for"], ["storage", "Maximum storage space"], ["storage", "Keep free on disk"], ["storage", "Time-lapse pictures: how often and picture size"], ["storage", "Recording & storage"], ["storage", "Where each camera saves"], ["storage", "🖼️ New time-lapse settings"], ["storage", "Move existing recordings to the new folder"], ["storage", "Time-lapse previews"], ["display", "Smoothness in the grid"], ["display", "Picture size in the grid"], ["display", "Smoothness when opened"], ["display", "Picture quality"], ["display", "Data saver (this browser)"], ["display", "Live pictures (this browser)"], ["display", "Preview"], ["display", "Date & time format"], ["display", "Live view"], ["display", "Keep HD streams ready in the background"], ["ai", "Run AI on"], ["ai", "Graphics API"], ["ai", "AI model"], ["ai", "Model file"], ["ai", "Picture size"], ["ai", "Class names"], ["ai", "Double-check alerts"], ["ai", "How GAZE's AI works"], ["ai", "Object recognition (AI)"], ["ai", "Search alerts by description"], ["ai", "Night boost"], ["hardware", "Video decoding"], ["hardware", "Video encoder"], ["hardware", "Graphics card device"], ["hardware", "Your graphics card"], ["hardware", "GPU acceleration"], ["hardware", "Choose automatically (recommended)"], ["hardware", "Share the work between graphics card and processor"], ["cloud", "Folder"], ["cloud", "NAS login"], ["cloud", "NAS address"], ["cloud", "Login"], ["cloud", "Step 1"], ["cloud", "Step 2"], ["cloud", "Step 3"], ["cloud", "Backup — cloud or NAS"], ["cloud", "Copy new recordings there automatically"], ["watchdog", "Watchdog"], ["watchdog", "Restart GAZE if it crashes or stalls"], ["watchdog", "Start with Windows"], ["watchdog", "Checks every"], ["watchdog", "Restart after"], ["watchdog", "Too many restarts"], ["watchdog", "Watchdog updates"], ["backup", "Export setup"], ["backup", "Import setup"], ["backup", "Users, with their camera access and layouts"], ["backup", "Include passwords, keys and tokens"], ["backup", "Keep this NVR's login and web address"], ["users", "Stay signed in for"], ["users", "Sign out when not used"], ["users", "User name"], ["users", "Password"], ["users", "Access"], ["users", "Cameras"], ["users", "Users"], ["users", "Signing in"], ["users", "Add a user"], ["known", "＋ Photo"], ["known", "New faces & number plates"], ["known", "People & vehicles"], ["known", "Known people and vehicles"], ["known", "Look for faces in alerts and name the people below"], ["known", "Read number plates of vehicles in alerts"], ["states", "Learned states"], ["states", "What to watch"], ["states", "Its states"], ["states", "Package delivery"], ["states", "Notice parcels delivered or picked up"], ["faces", "Check faces"], ["notify", "Topic"], ["notify", "ntfy server"], ["notify", "Access token"], ["notify", "Notify for"], ["notify", "Cameras"], ["notify", "How often"], ["notify", "At night"], ["notify", "Open GAZE at"], ["notify", "Phone notifications"], ["notify", "Daily digest"], ["notify", "Send a daily digest"], ["notify", "Send at"], ["notify", "Home, Away and Night"], ["notify", "Send notifications"], ["notify", "Warn me when something's wrong"], ["notify", "Send a summary when the alert is over"], ["notify", "While at Home, switch to Night by itself during the night hours above"], ["smarthome", "Broker address"], ["smarthome", "Login"], ["smarthome", "Topic prefix"], ["smarthome", "Private link (works without signing in — keep it to yourself)"], ["smarthome", "Home Assistant (MQTT)"], ["smarthome", "Webhooks"], ["smarthome", "Overview of all cameras"], ["smarthome", "Connect to an MQTT broker"], ["smarthome", "Add everything to Home Assistant automatically"], ["smarthome", "Include the alert picture"], ["smarthome", "Only cameras with something going on"], ["voice", "Voice"], ["voice", "Download voices"], ["voice", "Speed"], ["voice", "Loudness"], ["voice", "Ready phrases"], ["voice", "Try it"], ["voice", "Sounds for"], ["voice", "Warnings"], ["voice", "Voice & talking"], ["voice", "Play a short chime first, to get attention"], ["voice", "Speak warnings between the wails (in the voice above)"], ["tasks", "What the AI is doing"], ["tasks", "What runs where"], ["tasks", "Run again"], ["system", "Name of this system"], ["system", "Web address"], ["system", "Port"], ["system", "Reachable from"], ["system", "Secure port"], ["system", "Certificate"], ["system", "ffmpeg program"], ["system", "Streaming engine"], ["system", "System"], ["system", "trust its own certificate"], ["system", "Other GAZE servers: bring in their cameras"], ["info", "About"], ["info", "Updates"], ["info", "Install updates automatically"], ["camera", "Name", "general"], ["camera", "Camera brand", "general"], ["camera", "IP address", "general"], ["camera", "Camera login", "general"], ["camera", "Main stream (HD)", "general"], ["camera", "Sub-stream (low resolution)", "general"], ["camera", "Rotate picture", "general"], ["camera", "Privacy areas", "general"], ["camera", "Fisheye (360°) camera", "general"], ["camera", "Stream live", "general"], ["camera", "Connection type", "general"], ["camera", "Picture in the grid", "general"], ["camera", "Smoothness in the grid", "general"], ["camera", "Smoothness when opened", "general"], ["camera", "Camera enabled", "general"], ["camera", "Show a flat picture instead of the circle", "general"], ["camera", "Stream this camera live", "general"], ["camera", "Recording mode", "recording"], ["camera", "Schedule", "recording"], ["camera", "Recording frame rate", "recording"], ["camera", "File length", "recording"], ["camera", "Storage folder", "recording"], ["camera", "Keep recordings for", "recording"], ["camera", "Space for this camera", "recording"], ["camera", "Only record on a schedule", "recording"], ["camera", "Also record the sub-stream, for a quick timeline", "recording"], ["camera", "Convert recordings to H.264", "recording"], ["camera", "Move existing recordings to the new folder", "recording"], ["camera", "Sensitivity", "detection"], ["camera", "Smallest movement", "detection"], ["camera", "Must move for", "detection"], ["camera", "Must move at least", "detection"], ["camera", "Ignore areas", "detection"], ["camera", "Where alerts happened", "detection"], ["camera", "Brush", "detection"], ["camera", "Record before alert", "detection"], ["camera", "Record after activity stops", "detection"], ["camera", "Join alerts within", "detection"], ["camera", "Analysis frame rate", "detection"], ["camera", "Motion detection", "detection"], ["camera", "Recording", "audio"], ["camera", "Live sound", "audio"], ["camera", "Two-way audio", "audio"], ["camera", "Sound detection", "audio"], ["camera", "Sensitivity", "audio"], ["camera", "Record audio", "audio"], ["camera", "Speaker button on the live picture", "audio"], ["camera", "Talk through this camera's speaker", "audio"], ["camera", "Listen for sounds and alert on them", "audio"], ["camera", "Alert on", "ai"], ["camera", "How sure the AI must be", "ai"], ["camera", "What makes an alert", "ai"], ["camera", "Double-check in full quality (HD)", "ai"], ["camera", "AI looks every", "ai"], ["camera", "Stationary objects", "ai"], ["camera", "Brush", "ai"], ["camera", "Camera's own detection", "ai"], ["camera", "Object recognition (AI)", "ai"], ["camera", "Stop alerting for objects that stay in one place", "ai"], ["camera", "Use what the camera itself detects", "ai"], ["camera", "Also the camera's plain motion detection", "ai"], ["camera", "Preview", "osd"], ["camera", "Date & time format", "osd"], ["camera", "Use settings just for this camera", "osd"], ["camera", "Camera address", "ptz"], ["camera", "Control port", "ptz"], ["camera", "Control login", "ptz"], ["camera", "Speed", "ptz"], ["camera", "Patrol", "ptz"], ["camera", "This camera can pan, tilt or zoom", "ptz"], ["camera", "Reverse left/right", "ptz"], ["camera", "Reverse up/down", "ptz"], ["camera", "0) ? 'checked' : ''}> Roam between the ticked presets,", "ptz"], ["camera", "Follow people (auto-tracking)", "ptz"], ["camera", "ONVIF camera settings", "device"], ["camera", "Camera IP address and network (ONVIF)", "device"], ["camera", "Camera date & time / time zone", "device"], ["camera", "Camera video streams: resolution, frame rate, bitrate", "device"], ["camera", "Camera picture: brightness, contrast, day / night", "device"], ["camera", "Open the camera's web page", "device"]];
 const CAM_TABS = {general: 'General', recording: 'Recording', detection: 'Motion', ai: 'AI', audio: 'Audio', osd: 'On-screen display', ptz: 'Pan / tilt / zoom', device: 'ONVIF', zones: 'Zones'};
 function sectionName(sec) { const a = document.querySelector(`#side a[data-s="${sec}"]`); return a ? a.textContent.trim() : sec; }
 // Find a setting's row on the page (or in the camera window) and show it.
@@ -8439,11 +8487,12 @@ function renderCameras(body) {
     el.dataset.id = cfg.id;
     el.dataset.find = (cfg.name + ' ' + (c ? c.url : '')).toLowerCase();
     const sched = cfg.schedule_enabled ? `<span class="chip">🕒 ${cfg.schedule.days.map(d => DAYS[d]).join(', ')} ${esc(cfg.schedule.start)}–${esc(cfg.schedule.end)}</span>` : '';
-    const feats = [cfg.detect.ai ? '<span class="chip ai">AI</span>' : cfg.detect.motion ? '<span class="chip">Motion</span>' : '', cfg.ptz && cfg.ptz.enabled ? '<span class="chip">PTZ</span>' : '', cfg.talk ? '<span class="chip">🎙 Talk</span>' : '', cfg.sound && cfg.sound.enabled ? '<span class="chip">🔊 Sound</span>' : '', (cfg.privacy || []).length ? '<span class="chip">🙈 Privacy</span>' : ''].join('');
+    const det = cfg.detect.ai ? '<span class="chip ai">AI</span>' : cfg.detect.motion ? '<span class="chip">Motion</span>' : '';
+    const feats = [cfg.ptz && cfg.ptz.enabled ? '<span class="chip">PTZ</span>' : '', cfg.talk ? '<span class="chip">🎙 Talk</span>' : '', cfg.sound && cfg.sound.enabled ? '<span class="chip">🔊 Sound</span>' : '', (cfg.privacy || []).length ? '<span class="chip">🙈 Privacy</span>' : ''].join('');
     el.innerHTML = `<div class="surface camprev"><img alt=""><div class="msg">${cfg.enabled ? 'Connecting…' : 'Camera off'}</div><div class="st">${c ? pillHtml(c) : ''}</div></div>
-      <div class="cam-body"><div class="cam-name"><b>${esc(cfg.name)}</b><span class="cam-sub" title="${esc(MODE_TEXT[cfg.record_mode] || '')}">${esc(MODE_TEXT[cfg.record_mode] || '')}</span></div>
+      <div class="cam-body"><div class="cam-name"><b>${esc(cfg.name)}</b>${det}<span class="cam-sub" title="${esc(MODE_TEXT[cfg.record_mode] || '')}">${esc(MODE_TEXT[cfg.record_mode] || '')}</span></div>
         ${c && c.record_check ? `<div class="warnc small">⚠ ${esc(c.record_check)}</div>` : ''}
-        <div class="cam-chips">${feats}${sched}</div>
+        ${feats || sched ? `<div class="cam-chips">${feats}${sched}</div>` : ''}
         <div class="cam-err">${c ? camErr(c) : ''}</div>
         <div class="cam-acts"><button class="small primary" data-a="edit">✎ Edit</button><button class="small" data-a="live">▶ Live</button><span style="flex:1"></span><button class="small" data-a="clone">Clone</button><button class="small danger" data-a="del">Delete</button></div></div>`;
     const img = el.querySelector('img');
@@ -9832,50 +9881,55 @@ async function renderStorage(body) {
   const onArch = !!ar.enabled;
   body.innerHTML = `<div class="stor-flow" id="stor-flow"></div>
   <form class="card" id="f-storage"><div class="stor-cols">
-   <div class="stor-tier"><div class="tier-h"><span class="tier-n">1</span><div><h2>Local storage</h2><div class="muted small">Fast disk in this computer — where every camera records first</div></div></div>
-    <div class="form">
+   <section class="stor-tier" id="tier1"><div class="tier-h"><span class="tier-n">1</span><div><h2>Local disk</h2><div class="muted small">Where every camera records first</div></div></div>
     <input type="hidden" id="s-dir" value="${esc(s.dir)}">
-    <label for="s-seg">Default file length</label><div><select id="s-seg">${segs.map(([v, t]) => `<option value="${v}" ${v === s.segment_seconds ? 'selected' : ''}>${t}</option>`).join('')}</select>
-      <div class="hint">Recordings are split into files of this length (cameras can override it). Very short files make thousands of files a day and slow browsing down.</div></div>
-    <label for="s-keepn" id="s-keep-l">${onArch ? 'Keep on the local disk for' : 'Keep recordings for'}${tip('With deep storage on: footage stays on the local disk this long, then moves to deep storage. With it off: footage older than this is deleted (0 = keep until the disk limits below).')}</label>
-    <div><div class="row" id="s-keep-deep" ${onArch ? '' : 'hidden'}><input type="number" id="s-keepn" min="1" value="${keepDays ? keepH / 24 : keepH}" style="width:90px"><select id="s-keepu"><option value="1" ${keepDays ? '' : 'selected'}>hours</option><option value="24" ${keepDays ? 'selected' : ''}>days</option></select><span class="muted">then moved to deep storage</span></div>
-      <div class="row" id="s-keep-del" ${onArch ? 'hidden' : ''}><input type="number" id="s-ret" min="0" value="${s.retention_days}" style="width:90px"><span class="muted">days, then deleted (0 = forever)</span></div></div>
-    <label for="s-max">Maximum local storage${tip('The most space all recordings together may use on the local disk. When it’s reached, the oldest recordings are deleted (or, with deep storage, make room first by moving). Example: 1000 on a 2 TB drive.')}</label><div class="row"><input type="number" id="s-max" min="0" step="0.5" value="${s.max_storage_gb}" style="width:90px"><span class="muted">GB (0 = the whole disk)</span></div>
-    <label for="s-free">Keep free on disk${tip('GAZE never fills the disk past this: the oldest recordings are deleted to keep this much space free, so Windows and other programs keep working.')}</label><div class="row"><input type="number" id="s-free" min="0" step="0.5" value="${s.min_free_gb}" style="width:90px"><span class="muted">GB always free</span></div>
-    </div></div>
-   <div class="stor-tier ${onArch ? '' : 'off'}" id="tier2"><div class="tier-h"><span class="tier-n">2</span><div><h2>Deep storage <span class="muted small">(optional)</span></h2><div class="muted small">A NAS or a big drive for older footage — checked after every move</div></div>
+    <div class="sf"><label for="s-seg">Default file length${tip('Recordings are split into files of this length (each camera can have its own). Very short files make thousands of files a day and slow browsing down.')}</label>
+      <select id="s-seg">${segs.map(([v, t]) => `<option value="${v}" ${v === s.segment_seconds ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
+    <div class="sf"><label for="s-keepn" id="s-keep-l">${onArch ? 'Keep on the local disk for' : 'Keep recordings for'}${tip('With deep storage on: footage stays on the local disk this long, then moves to deep storage. With it off: footage older than this is deleted (0 = keep until the disk limits below).')}</label>
+      <div class="sf-row" id="s-keep-deep" ${onArch ? '' : 'hidden'}><input type="number" id="s-keepn" min="1" value="${keepDays ? keepH / 24 : keepH}"><select id="s-keepu"><option value="1" ${keepDays ? '' : 'selected'}>hours</option><option value="24" ${keepDays ? 'selected' : ''}>days</option></select><span class="muted">then moved</span></div>
+      <div class="sf-row" id="s-keep-del" ${onArch ? 'hidden' : ''}><input type="number" id="s-ret" min="0" value="${s.retention_days}"><span class="muted">days (0 = until the disk limits)</span></div></div>
+    <div class="sf"><label for="s-max">Maximum space${tip('The most space all recordings together may use on the local disk. When it’s reached, the oldest recordings are deleted (or, with deep storage, moved first). Example: 1000 on a 2 TB drive.')}</label>
+      <div class="sf-row"><input type="number" id="s-max" min="0" step="0.5" value="${s.max_storage_gb}"><span class="muted">GB (0 = the whole disk)</span></div></div>
+    <div class="sf"><label for="s-free">Keep free on disk${tip('GAZE never fills the disk past this: the oldest recordings are deleted to keep this much space free, so Windows and other programs keep working.')}</label>
+      <div class="sf-row"><input type="number" id="s-free" min="0" step="0.5" value="${s.min_free_gb}"><span class="muted">GB always free</span></div></div>
+   </section>
+   <section class="stor-tier ${onArch ? '' : 'off'}" id="tier2"><div class="tier-h"><span class="tier-n">2</span><div><h2>Deep storage</h2><div class="muted small">A NAS or big drive for older footage</div></div>
       <label class="check tier-sw"><input type="checkbox" id="a-on" ${onArch ? 'checked' : ''}> On</label></div>
-    <div class="form" id="a-form">
-    <label for="a-dir">Folder</label><div><div class="row"><input type="text" id="a-dir" value="${esc(ar.dir || '')}" placeholder="\\\\NAS\\cameras  or  D:\\Archive" style="flex:1"><button type="button" class="small" id="a-pick">Choose…</button></div>
-      <div class="hint">Each camera gets its own folder inside. A network share or another drive.</div></div>
-    <label for="a-user">Share login${tip('Only if the NAS share asks for a user name and password (Windows). Leave empty for a drive or an open share.')}</label><div class="row"><input type="text" id="a-user" value="${esc(ar.user || '')}" placeholder="user (optional)" autocomplete="off" style="width:160px"><input type="password" id="a-pass" placeholder="${ar.has_password ? '•••••• (saved)' : 'password'}" autocomplete="new-password" style="width:160px"></div>
-    <label for="a-ret">Keep in deep storage for</label><div class="row"><input type="number" id="a-ret" min="0" value="${ar.retention_days || 0}" style="width:90px"><span class="muted">days, then deleted (0 = no age limit)</span></div>
-    <label for="a-max">Deep storage size limit</label><div class="row"><input type="number" id="a-max" min="0" step="1" value="${ar.max_gb || 0}" style="width:90px"><span class="muted">GB — the oldest go first when it's full (0 = no limit)</span></div>
-    <span></span><div class="row"><button type="button" id="a-test">Test the folder</button><button type="button" id="a-now" ${onArch ? '' : 'disabled'} title="Move everything that's due now instead of waiting a minute">⇢ Move now</button><span id="a-result" class="small"></span></div>
-    <span></span><div id="a-stat" class="a-stat"></div>
-    </div></div></div>
-  <div class="stor-more"><h3>Alerts &amp; time-lapse</h3><div class="form">
-    <label for="s-aret">Keep alerts for${tip('Alerts are what you look back at, so they can be kept longer than ordinary footage. An alert’s clip, picture and the stretch of recording it plays from are kept this long. Example: recordings 7 days, alerts 60 days.')}</label><div class="row"><input type="number" id="s-aret" min="0" value="${s.alert_retention_days || 0}" style="width:90px"><span class="muted">days (0 = as long as the recordings)</span></div>
-    <span></span><div><label class="check"><input type="checkbox" id="s-tlon" ${s.timelapse !== false ? 'checked' : ''}> Time-lapse previews</label>
-      <div class="hint">The pictures shown while dragging along a timeline. Off: dragging moves the video itself, and nothing is kept or made.</div></div>
-    <label for="s-tlsec">Time-lapse pictures${tip('How often a small picture is kept for the time-lapse, and how big. More often is smoother when you drag along the timeline; sharper is clearer. Example: one every 10 seconds at standard size uses about 35 MB a day per camera.')}</label><div><div class="row">
-        <select id="s-tlsec">${[...new Set([2, 5, 10, 20, 30, 60, s.timelapse_seconds || 10])].sort((a, b) => a - b).map(n => `<option value="${n}" ${n === (s.timelapse_seconds || 10) ? 'selected' : ''}>One every ${n} seconds${n === 2 ? ' — smoothest' : n === 10 ? ' — standard' : n === 60 ? ' — lightest' : ''}</option>`).join('')}</select>
-        <select id="s-tlw">${[[256, 'Standard (256 × 144)'], [384, 'Sharp (384 × 216)'], [512, 'Sharpest (512 × 288)']].map(([w, t]) => `<option value="${w}" ${w === (s.timelapse_width || 256) ? 'selected' : ''}>${t}</option>`).join('')}</select>
-        <span class="muted" id="s-tlsec-info"></span></div>
-      <button type="button" class="small" id="s-tlremake" style="margin-top:8px">🖼️ Remake time-lapse with these settings…</button></div>
-  </div></div>
+    <div id="a-form">
+    <div class="sf"><label for="a-dir">Folder${tip('Each camera gets its own folder inside. A network share or another drive. Every file is checked after it is moved.')}</label>
+      <div class="sf-row"><input type="text" id="a-dir" value="${esc(ar.dir || '')}" placeholder="\\\\NAS\\cameras  or  D:\\Archive" class="grow"><button type="button" class="small" id="a-pick">Choose…</button></div></div>
+    <div class="sf"><label for="a-user">Share login${tip('Only if the NAS share asks for a user name and password (Windows). Leave empty for a drive or an open share.')}</label>
+      <div class="sf-row"><input type="text" id="a-user" value="${esc(ar.user || '')}" placeholder="user (optional)" autocomplete="off" class="grow"><input type="password" id="a-pass" placeholder="${ar.has_password ? '•••••• (saved)' : 'password'}" autocomplete="new-password" class="grow"></div></div>
+    <div class="sf"><label for="a-ret">Keep there for</label>
+      <div class="sf-row"><input type="number" id="a-ret" min="0" value="${ar.retention_days || 0}"><span class="muted">days (0 = no age limit)</span></div></div>
+    <div class="sf"><label for="a-max">Size limit${tip('The oldest footage in deep storage goes first when it is full.')}</label>
+      <div class="sf-row"><input type="number" id="a-max" min="0" step="1" value="${ar.max_gb || 0}"><span class="muted">GB (0 = no limit)</span></div></div>
+    <div class="sf-row sf-btns"><button type="button" class="small" id="a-test">Test the folder</button><button type="button" class="small" id="a-now" ${onArch ? '' : 'disabled'} title="Move everything that's due now instead of waiting a minute">⇢ Move now</button><span id="a-result" class="small"></span></div>
+    </div></section>
+   <section class="stor-tier" id="tier3"><div class="tier-h"><span class="tier-n">3</span><div><h2>Alerts &amp; time-lapse</h2><div class="muted small">What you look back at</div></div></div>
+    <div class="sf"><label for="s-aret">Keep alerts for${tip('Alerts are what you look back at, so they can be kept longer than ordinary footage. An alert’s clip, picture and the stretch of recording it plays from are kept this long. Example: recordings 7 days, alerts 60 days.')}</label>
+      <div class="sf-row"><input type="number" id="s-aret" min="0" value="${s.alert_retention_days || 0}"><span class="muted">days (0 = as long as recordings)</span></div></div>
+    <div class="sf"><label class="check"><input type="checkbox" id="s-tlon" ${s.timelapse !== false ? 'checked' : ''}> Time-lapse previews${tip('The pictures shown while dragging along a timeline. Off: dragging moves the video itself, and nothing is kept or made.')}</label></div>
+    <div class="sf"><label for="s-tlsec">How often${tip('How often a small picture is kept for the time-lapse, and how big. More often is smoother when you drag along the timeline; sharper is clearer. Example: one every 10 seconds at standard size uses about 35 MB a day per camera.')}</label>
+      <select id="s-tlsec">${[...new Set([2, 5, 10, 20, 30, 60, s.timelapse_seconds || 10])].sort((a, b) => a - b).map(n => `<option value="${n}" ${n === (s.timelapse_seconds || 10) ? 'selected' : ''}>One every ${n} seconds${n === 2 ? ' — smoothest' : n === 10 ? ' — standard' : n === 60 ? ' — lightest' : ''}</option>`).join('')}</select></div>
+    <div class="sf"><label for="s-tlw">Picture size</label>
+      <select id="s-tlw">${[[256, 'Standard (256 × 144)'], [384, 'Sharp (384 × 216)'], [512, 'Sharpest (512 × 288)']].map(([w, t]) => `<option value="${w}" ${w === (s.timelapse_width || 256) ? 'selected' : ''}>${t}</option>`).join('')}</select>
+      <div class="hint" id="s-tlsec-info"></div></div>
+    <div class="sf-row sf-btns"><button type="button" class="small" id="s-tlremake">🖼️ Remake time-lapse…</button></div>
+   </section></div>
+  <div id="a-stat" class="a-stat"></div>
   <div class="actions"><button class="primary">Save</button><a class="btn" href="#system">See space &amp; days of recording →</a></div></form>
   <div class="card"><h2>Each camera</h2>
-    <div class="muted small" style="margin-bottom:8px">Where each camera records, what's on the local disk and in deep storage, and its own times if it needs different ones. Changes here save straight away.</div>
-    <div class="stor-cams" id="stor-cams">${cameraCfgs.map(c => `<div class="stor-cam" data-id="${esc(c.id)}">
-      <div class="sc-name"><b>${esc(c.name)}</b><div class="sub"><code>${esc(used(c.id) ? used(c.id).dir : (c.storage_dir || s.dir) + '/' + c.id)}</code></div>
-        <div class="row" style="gap:6px;margin-top:4px"><button type="button" class="small" data-cam="${esc(c.id)}">Change folder…</button>${c.storage_dir ? `<button type="button" class="small" data-reset="${esc(c.id)}">Use default</button>` : ''}</div></div>
-      <div class="sc-local"><div class="sc-h">Local disk</div><div class="sc-v" data-k="local">${used(c.id) ? fmtBytes(used(c.id).used_bytes) : '–'}</div><div class="sub" data-k="localn"></div></div>
-      <div class="sc-rule"><div class="sc-h">Deep storage rule</div>
-        <select class="small sc-mode"><option value="" ${!c.archive_mode ? 'selected' : ''}>As in the settings above</option><option value="off" ${c.archive_mode === 'off' ? 'selected' : ''}>Stay on the local disk</option><option value="custom" ${c.archive_mode === 'custom' ? 'selected' : ''}>Its own times…</option></select>
-        <div class="row sc-custom" style="gap:6px;margin-top:6px" ${c.archive_mode === 'custom' ? '' : 'hidden'}><input type="number" class="sc-h-n" min="1" value="${c.archive_after_hours || 24}" style="width:70px"><span class="muted small">hours local, then</span><input type="number" class="sc-d-n" min="0" value="${c.archive_retention_days || 0}" style="width:70px"><span class="muted small">days in deep storage (0 = no limit)</span></div></div>
-      <div class="sc-deep"><div class="sc-h">Deep storage</div><div class="sc-v" data-k="deep">–</div><div class="sub" data-k="deepn"></div><button type="button" class="small sc-browse" hidden>Browse…</button></div>
-      <div class="sc-wait"><div class="sc-h">Waiting to move</div><div class="sc-v" data-k="wait">–</div></div></div>`).join('')}</div>
+    <div class="muted small" style="margin-bottom:10px">Where each camera records, what's on the local disk and in deep storage, and its own deep storage times if it needs different ones. Changes here save straight away.</div>
+    <div class="stor-cams" id="stor-cams"><div class="stor-cam head"><div>Camera &amp; folder</div><div>Local disk</div><div>Deep storage</div><div>Waiting to move</div><div>Deep storage rule</div></div>
+    ${cameraCfgs.map(c => { const dir = used(c.id) ? used(c.id).dir : (c.storage_dir || s.dir) + '/' + c.id; return `<div class="stor-cam" data-id="${esc(c.id)}">
+      <div class="sc-name" data-h="Camera"><b>${esc(c.name)}</b><code title="${esc(dir)}">${esc(dir)}</code>
+        <div class="sf-row"><button type="button" class="small" data-cam="${esc(c.id)}">Change folder…</button>${c.storage_dir ? `<button type="button" class="small" data-reset="${esc(c.id)}">Use default</button>` : ''}</div></div>
+      <div data-h="Local disk"><div class="sc-v" data-k="local">${used(c.id) ? fmtBytes(used(c.id).used_bytes) : '–'}</div><div class="sub" data-k="localn"></div></div>
+      <div data-h="Deep storage"><div class="sc-v" data-k="deep">–</div><div class="sub" data-k="deepn"></div><button type="button" class="small sc-browse" hidden>Browse…</button></div>
+      <div data-h="Waiting to move"><div class="sc-v" data-k="wait">–</div></div>
+      <div data-h="Deep storage rule"><select class="small sc-mode"><option value="" ${!c.archive_mode ? 'selected' : ''}>As in the settings above</option><option value="off" ${c.archive_mode === 'off' ? 'selected' : ''}>Stay on the local disk</option><option value="custom" ${c.archive_mode === 'custom' ? 'selected' : ''}>Its own times…</option></select>
+        <div class="sf-row sc-custom" ${c.archive_mode === 'custom' ? '' : 'hidden'}><input type="number" class="sc-h-n" min="1" value="${c.archive_after_hours || 24}"><span class="muted small">hours local, then</span><input type="number" class="sc-d-n" min="0" value="${c.archive_retention_days || 0}"><span class="muted small">days there</span></div></div></div>`; }).join('')}</div>
     <div class="hint">Changing a folder can move the camera's existing recordings too. Moving to another drive copies the files, which can take a while; the camera pauses recording during the move.</div></div>`;
   // The path of footage, as a picture: record → local disk → deep storage → deleted, drawn from the
   // settings on this page as they're typed (and from each camera's own rule), with what's on disk now.
@@ -9940,7 +9994,7 @@ async function renderStorage(body) {
   };
   $('a-now').onclick = async () => { try { await api('api/archive/run', {method: 'POST'}); toast('Moving what\'s due — progress under System → Tasks'); setTimeout(paintArchive, 1500); } catch (e) { toast(e.message, true); } };
   // Each camera's own rule: saved straight away.
-  body.querySelectorAll('.stor-cam').forEach(row => {
+  body.querySelectorAll('.stor-cam[data-id]').forEach(row => {
     const id = row.dataset.id, mode = row.querySelector('.sc-mode'), custom = row.querySelector('.sc-custom');
     const save = async () => {
       custom.hidden = mode.value !== 'custom';
@@ -9958,7 +10012,7 @@ async function renderStorage(body) {
     const n = +val('s-tlsec') || 10, w = +val('s-tlw') || 256;
     // About 4 KB a picture at 256 wide, growing with the area.
     const perDay = 86400 / n * 4000 * (w / 256) ** 2;
-    $('s-tlsec-info').textContent = `${Math.ceil(300 / n)} pictures per 5 minutes · about ${fmtBytes(perDay)} a day per camera`;
+    $('s-tlsec-info').textContent = `About ${fmtBytes(perDay)} a day per camera`;
   };
   $('s-tlsec').onchange = $('s-tlw').onchange = tlInfo; tlInfo();
   const tlOn = () => ['s-tlsec', 's-tlw', 's-tlremake'].forEach(x => $(x).disabled = !chk('s-tlon'));

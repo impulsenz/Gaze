@@ -971,7 +971,8 @@ impl Manager {
     fn compute_usage(cfg: &Config) -> UsageReport {
         let mut cams = Vec::new();
         for c in &cfg.cameras {
-            let u = storage::camera_usage(&c.id, &cfg.camera_dir(c));
+            let mut u = storage::camera_usage(&c.id, &cfg.camera_dir(c));
+            storage::split_usage(&cfg.camera_dir(c), &mut u);
             cams.push(CameraUsageView {
                 name: c.name.clone(),
                 bytes_per_day: u.bytes_per_hour * 24.0,

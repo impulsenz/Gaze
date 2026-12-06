@@ -429,7 +429,9 @@ impl Notifier {
                     rt.events.save(e);
                     continue;
                 }
-                let story = format!("{} — {} s", what(&e), (e.end - e.start).num_seconds().max(1));
+                // What the picture shows (kinds, colours), else the kinds found.
+                let seen = if e.seen.is_empty() { what(&e) } else { e.seen.clone() };
+                let story = format!("{seen} — {} s", (e.end - e.start).num_seconds().max(1));
                 let mut body = story;
                 let extra: Vec<&String> = e.notes.iter().filter(|x| !body.contains(x.as_str())).collect();
                 if !extra.is_empty() {
@@ -439,7 +441,7 @@ impl Notifier {
                     body = format!("⚠ {r}\n{body}");
                 }
                 let msg = Message {
-                    title: format!("{} {}: {}", rt.cfg.name, e.start.format("%H:%M"), if sus.is_some() { "suspicious activity" } else { "what happened" }),
+                    title: format!("{} {}: {}", rt.cfg.name, e.start.format("%H:%M"), if sus.is_some() { "suspicious activity" } else { "what was seen" }),
                     body,
                     tags: tags(&e, sus.is_some()),
                     priority: if sus.is_some() { 5 } else { 2 },

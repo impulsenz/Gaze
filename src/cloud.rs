@@ -336,6 +336,7 @@ mod tests {
             hd_checking: false,
             hd_snap: None,
             meaning: None,
+            seen: String::new(),
         };
         store.save_detected(ev("ev-person", vec![Label { label: "person".into(), score: 0.9, color: None, hd: None }]));
         store.save_detected(ev("ev-motion", vec![]));

@@ -91,6 +91,34 @@ pub fn full_gpu_pipeline(hw: &HardwareConfig) -> bool {
     matches!((hw.hwaccel.as_str(), hw.resolved_encoder()), ("cuda", "h264_nvenc") | ("qsv", "h264_qsv") | ("vaapi", "h264_vaapi"))
 }
 
+/// Does this ffmpeg encode with this GPU encoder here? (Tried once on a tiny
+/// picture, then remembered; blocking: call it off the async threads.)
+pub fn encoder_works(ffmpeg: &str, hw: &HardwareConfig, encoder: &str) -> bool {
+    use crate::sync::MutexExt;
+    static TRIED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, bool>>> = std::sync::LazyLock::new(Default::default);
+    if let Some(r) = TRIED.locked().get(encoder) {
+        return *r;
+    }
+    let (pre, out) = encoder_args(encoder, hw, false);
+    let mut c = crate::load::std_cmd(ffmpeg);
+    c.args(["-v", "error", "-nostdin"]).args(&pre).args(["-f", "lavfi", "-i", "color=c=black:s=256x144:r=5:d=0.6"]).args(&out).args(["-f", "null", "-"]);
+    c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    let ok = c.status().is_ok_and(|s| s.success());
+    TRIED.locked().insert(encoder.to_string(), ok);
+    ok
+}
+
+/// The graphics card's H.264 encoder set up in Settings → Hardware, if there
+/// is one and it works here (for re-encoding: exports).
+pub async fn gpu_encoder(ffmpeg: &str, hw: &HardwareConfig) -> Option<String> {
+    let enc = hw.resolved_encoder().to_string();
+    if enc == "libx264" {
+        return None;
+    }
+    let (f, h, e) = (ffmpeg.to_string(), hw.clone(), enc.clone());
+    tokio::task::spawn_blocking(move || encoder_works(&f, &h, &e)).await.unwrap_or(false).then_some(enc)
+}
+
 /// H.264 encoder options: (before input, after input).
 pub fn encoder_args(encoder: &str, hw: &HardwareConfig, frames_on_gpu: bool) -> (Vec<String>, Vec<String>) {
     let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
@@ -883,7 +911,7 @@ pub fn concat_path(path: &std::path::Path) -> String {
 /// Join pieces of recordings into one MP4 as they are (no re-encoding, so
 /// cuts snap to the nearest keyframe).
 pub async fn export(ffmpeg: &str, parts: &[(std::path::PathBuf, f64, f64)], out: &std::path::Path) -> Result<()> {
-    export_progress(ffmpeg, parts, out, None, |_| {}).await
+    export_progress(ffmpeg, parts, out, None, None, |_| {}).await
 }
 
 /// Join pieces of recordings into one MP4, telling `progress` how many
@@ -892,7 +920,36 @@ pub async fn export(ffmpeg: &str, parts: &[(std::path::PathBuf, f64, f64)], out:
 /// mixed: they can't simply be joined, their picture sizes differ (the
 /// sub-stream is stretched to fill, as the pages show it). Re-encoding runs
 /// at low priority so that it never slows recording or live view.
-pub async fn export_progress(ffmpeg: &str, parts: &[(std::path::PathBuf, f64, f64)], out: &std::path::Path, size: Option<(u32, u32)>, mut progress: impl FnMut(f64)) -> Result<()> {
+pub async fn export_progress(
+    ffmpeg: &str,
+    parts: &[(std::path::PathBuf, f64, f64)],
+    out: &std::path::Path,
+    size: Option<(u32, u32)>,
+    gpu: Option<(&HardwareConfig, &str)>,
+    mut progress: impl FnMut(f64),
+) -> Result<()> {
+    // Re-encoding on the graphics card (decoding and encoding) when it's set
+    // up and works; if that fails part-way (another program has the encoder,
+    // a driver problem) it's done again on the processor.
+    if size.is_some()
+        && let Some((hw, enc)) = gpu
+    {
+        match export_once(ffmpeg, parts, out, size, Some((hw, enc)), &mut progress).await {
+            Ok(()) => return Ok(()),
+            Err(e) => tracing::warn!("export: re-encoding with {enc} failed ({e:#}); doing it on the processor instead"),
+        }
+    }
+    export_once(ffmpeg, parts, out, size, None, &mut progress).await
+}
+
+async fn export_once(
+    ffmpeg: &str,
+    parts: &[(std::path::PathBuf, f64, f64)],
+    out: &std::path::Path,
+    size: Option<(u32, u32)>,
+    gpu: Option<(&HardwareConfig, &str)>,
+    progress: &mut impl FnMut(f64),
+) -> Result<()> {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
     let list = out.with_extension("txt");
     let mut text = String::new();
@@ -902,13 +959,36 @@ pub async fn export_progress(ffmpeg: &str, parts: &[(std::path::PathBuf, f64, f6
     std::fs::write(&list, text)?;
     let total: f64 = parts.iter().map(|p| (p.2 - p.1).max(0.0)).sum();
     let mut cmd = crate::load::cmd(ffmpeg);
-    cmd.args(["-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-y", "-f", "concat", "-safe", "0", "-i"]).arg(&list);
+    cmd.args(["-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-y"]);
+    // (Decoded on the graphics card too; the pictures come back for resizing.)
+    let (pre, enc_out) = match gpu {
+        Some((hw, enc)) => {
+            let (pre, out) = encoder_args(enc, hw, false);
+            ([decode_args(hw, false), pre].concat(), out)
+        }
+        None => (vec![], ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p"].map(String::from).to_vec()),
+    };
+    if size.is_some() {
+        cmd.args(&pre);
+    }
+    cmd.args(["-f", "concat", "-safe", "0", "-i"]).arg(&list);
     match size {
         Some((w, h)) => {
             crate::load::background(&mut cmd);
-            cmd.args(["-map", "0:v:0", "-map", "0:a:0?", "-vf", &format!("scale={w}:{h},setsar=1")])
-                .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p"])
-                .args(["-c:a", "aac", "-b:a", "96k", "-af", "aresample=async=1"]);
+            // The encoder's own picture filter (VAAPI: upload to the card) goes after the resize.
+            let mut vf = format!("scale={w}:{h},setsar=1");
+            let mut rest = Vec::new();
+            let mut it = enc_out.into_iter();
+            while let Some(a) = it.next() {
+                if a == "-vf" {
+                    if let Some(f) = it.next() {
+                        vf = format!("{vf},{f}");
+                    }
+                } else {
+                    rest.push(a);
+                }
+            }
+            cmd.args(["-map", "0:v:0", "-map", "0:a:0?", "-vf", &vf]).args(&rest).args(["-c:a", "aac", "-b:a", "96k", "-af", "aresample=async=1"]);
         }
         None => {
             let tag = match parts.first() {
