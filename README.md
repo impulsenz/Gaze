@@ -60,7 +60,7 @@ days of recording fit, a log viewer, background task status, and self-updating f
 
 ### Windows
 
-Download `GAZE.exe` from the [latest release](https://github.com/impulsenz/NVR/releases/latest) and
+Download `GAZE.exe` from the [latest release](https://github.com/impulsenz/Gaze/releases/latest) and
 run it. It installs itself in its own program folder and adds GAZE to the Start menu and the desktop.
 The shortcut opens GAZE in your browser, starting it first if it isn't running; GAZE also sits in the
 system tray. After that it updates itself (Settings → About).
@@ -74,7 +74,7 @@ See [docs/LINUX.md](docs/LINUX.md): systemd unit, Dockerfile and AI acceleration
 You need [Rust](https://rustup.rs) and ffmpeg.
 
 ```bash
-git clone https://github.com/impulsenz/NVR.git
+git clone https://github.com/impulsenz/Gaze.git
 ```
 ```bash
 cd NVR

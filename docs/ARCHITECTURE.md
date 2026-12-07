@@ -223,6 +223,8 @@ Only one design exists (the original); the 1.3.x "looks" (`skins.css`) were remo
 
 Version numbers started again at 1.0.0 (December 2026), the first public release; the development builds before it were numbered 0.5 to 1.7.50, and the version numbers in these notes and in the code's comments from before then refer to those builds (their changelog is in the git history of `CHANGELOG.md`). A copy of GAZE from before 1.0.0 doesn't update itself to 1.0.0 (its number is lower): install it once by hand.
 
+The repository was renamed from `impulsenz/NVR` to `impulsenz/Gaze` in December 2026. GitHub forwards the old address: `update::check` follows a `releases/latest` answer that points at another repository (`moved_repo`, up to three steps) and downloads from there; the watchdog's client follows redirects anyway. Builds before that fix stopped at the forwarding and reported "no releases yet".
+
 Installing (`launch.rs`): a downloaded `GAZE.exe` copies itself to `%LOCALAPPDATA%\Programs\GAZE` and starts from there; it puts GAZE in the Start menu and on the desktop, and the shortcut (`GAZE.exe --open`) opens the page, starting GAZE first when it isn't running.
 
 Releases on GitHub (`release.yml`, Windows only): `GAZE.exe`, `GAZE-Watchdog.exe` (+ `.sha256` each) and `GAZE-Watchdog.version`. The watchdog has its own version (`VERSION` in `src/watchdog/main.rs`, raised only when the watchdog is changed on purpose) and updates only when that file differs from its own.

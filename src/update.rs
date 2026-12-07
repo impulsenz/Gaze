@@ -23,7 +23,7 @@ use tracing::{info, warn};
 /// or the original GAZE repository.
 pub const DEFAULT_REPO: &str = match option_env!("GAZE_UPDATE_REPO") {
     Some(r) => r,
-    None => "impulsenz/NVR",
+    None => "impulsenz/Gaze",
 };
 
 /// "owner/name" of the repository to update from.
@@ -173,7 +173,19 @@ pub async fn check(repo: &str) -> Result<Status> {
             .timeout(Duration::from_secs(60))
             .redirect(reqwest::redirect::Policy::none())
             .build()?;
-        let resp = no_redirect.get(format!("{web}/{repo}/releases/latest")).send().await.context("cannot reach GitHub")?;
+        // A renamed or moved repository answers with its new address: follow
+        // it (a few steps at most) and download from there.
+        let mut repo = repo.to_string();
+        let mut resp = no_redirect.get(format!("{web}/{repo}/releases/latest")).send().await.context("cannot reach GitHub")?;
+        for _ in 0..3 {
+            let Some(moved) = resp.headers().get("location").and_then(|v| v.to_str().ok()).and_then(moved_repo).filter(|m| *m != repo) else {
+                break;
+            };
+            info!("updates: GitHub repository {repo} is now {moved}");
+            repo = moved;
+            with(|s| s.repo = repo.clone());
+            resp = no_redirect.get(format!("{web}/{repo}/releases/latest")).send().await.context("cannot reach GitHub")?;
+        }
         if limited(&resp) {
             let t = retry_time(&resp);
             *NOT_BEFORE.locked() = Some(t);
@@ -244,6 +256,16 @@ pub async fn check(repo: &str) -> Result<Status> {
         }
     });
     res.map(|_| status())
+}
+
+/// The repository a "releases/latest" address moved to
+/// ("https://github.com/owner/new-name/releases/latest" → "owner/new-name").
+fn moved_repo(location: &str) -> Option<String> {
+    let path = location.split(['?', '#']).next()?.strip_suffix("/releases/latest")?;
+    let mut parts = path.rsplit('/');
+    let (name, owner) = (parts.next()?, parts.next()?);
+    let ok = |p: &str| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) && p != "." && p != "..";
+    (ok(owner) && ok(name)).then(|| format!("{owner}/{name}"))
 }
 
 /// "%2B" → "+" in a tag taken from an address.
@@ -489,7 +511,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// Against the real GitHub: GAZE_TEST_GITHUB=impulsenz/NVR cargo test finds_latest
+    /// Against the real GitHub: GAZE_TEST_GITHUB=impulsenz/Gaze cargo test finds_latest
     #[tokio::test]
     async fn finds_latest_release_without_the_api() {
         let Ok(repo) = std::env::var("GAZE_TEST_GITHUB") else {
@@ -499,6 +521,15 @@ mod tests {
         let s = super::check(&repo).await.unwrap();
         assert!(s.latest.is_some(), "{s:?}");
         println!("latest: {:?} available: {} url: {}", s.latest, s.available, s.url);
+    }
+
+    #[test]
+    fn follows_a_renamed_repository() {
+        assert_eq!(super::moved_repo("https://github.com/impulsenz/Gaze/releases/latest").as_deref(), Some("impulsenz/Gaze"));
+        assert_eq!(super::moved_repo("/impulsenz/Gaze/releases/latest?x=1").as_deref(), Some("impulsenz/Gaze"));
+        assert_eq!(super::moved_repo("https://github.com/impulsenz/Gaze/releases/tag/v1.0.1"), None);
+        assert_eq!(super::moved_repo("https://github.com/impulsenz/Gaze/releases"), None);
+        assert_eq!(super::moved_repo("https://github.com/../releases/latest"), None);
     }
 
     #[test]

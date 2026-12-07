@@ -1,5 +1,8 @@
 # What's new in GAZE
 
+## Next version
+- Updates: when the GitHub repository has been renamed or moved, GAZE follows it to the new address and updates from there (before, it said "no releases yet"). The repository is now `impulsenz/Gaze`.
+
 ## 1.0.1 — December 2026
 A test of automatic updates: no changes to how GAZE works. A GAZE running 1.0.0 should offer this update in Settings → About and install it.
 

@@ -40,7 +40,7 @@ static IS_SERVICE: AtomicBool = AtomicBool::new(false);
 const ASSET: &str = "GAZE-Watchdog.exe";
 const DEFAULT_REPO: &str = match option_env!("GAZE_UPDATE_REPO") {
     Some(r) => r,
-    None => "impulsenz/NVR",
+    None => "impulsenz/Gaze",
 };
 
 // ---------------------------------------------------------------- settings

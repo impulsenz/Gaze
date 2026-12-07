@@ -7,7 +7,7 @@ date from the same place. Nobody needs Rust or a compiler.
 This guide covers:
 
 1. [For users: download and update](#1-for-users-download-and-update)
-2. [Publishing a new version (impulsenz/NVR)](#2-publishing-a-new-version)
+2. [Publishing a new version (impulsenz/Gaze)](#2-publishing-a-new-version)
 3. [Hosting your own copy on your own GitHub](#3-hosting-your-own-copy)
 4. [How it works and what's checked](#4-how-it-works)
 5. [Troubleshooting](#5-troubleshooting)
@@ -16,7 +16,7 @@ This guide covers:
 
 ## 1. For users: download and update
 
-1. Open the latest release: <https://github.com/impulsenz/NVR/releases/latest>
+1. Open the latest release: <https://github.com/impulsenz/Gaze/releases/latest>
 2. Download `GAZE.exe`.
 3. Put it in a folder of its own, e.g. `C:\GAZE`. Settings, logs and AI
    models are kept next to it; recordings go in a `recordings` folder there
@@ -99,7 +99,7 @@ with your own changes. Your installations then update from your releases
 instead of the original ones.
 
 1. **Fork** the repository on GitHub (the *Fork* button on
-   <https://github.com/impulsenz/NVR>), or push the code to a new repository
+   <https://github.com/impulsenz/Gaze>), or push the code to a new repository
    of yours.
 2. In your repository, open **Settings → Actions → General**:
    - Under *Actions permissions*, allow actions.
