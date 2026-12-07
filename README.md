@@ -60,9 +60,10 @@ days of recording fit, a log viewer, background task status, and self-updating f
 
 ### Windows
 
-Download `GAZE.exe` from the [latest release](https://github.com/impulsenz/NVR/releases/latest),
-put it in a folder of its own and run it. GAZE starts in the system tray; click the icon to open it in
-your browser. After that it can update itself (Settings → About).
+Download `GAZE.exe` from the [latest release](https://github.com/impulsenz/NVR/releases/latest) and
+run it. It installs itself in its own program folder and adds GAZE to the Start menu and the desktop.
+The shortcut opens GAZE in your browser, starting it first if it isn't running; GAZE also sits in the
+system tray. After that it updates itself (Settings → About).
 
 ### Linux and Docker
 

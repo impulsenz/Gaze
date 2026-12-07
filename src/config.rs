@@ -268,7 +268,7 @@ pub struct TtsConfig {
     pub siren_messages: Vec<String>,
     /// Siren: speak the warnings (off: only the alarm).
     pub siren_voice: bool,
-    /// Siren: its sound, one of `siren::TONES` ("wail", the first one, before 1.7.50).
+    /// Siren: its sound, one of `siren::TONES` ("wail" in settings files from before it could be chosen).
     pub siren_tone: String,
 }
 

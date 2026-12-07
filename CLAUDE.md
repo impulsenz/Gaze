@@ -61,8 +61,7 @@ stub `/api/*` and serve `static/`). Test the **day and night** themes.
 
 ## Releasing
 
-The default branch is **not** `main`: it is whatever GitHub says (`git remote
-show origin`; currently `claude/beautiful-galileo-j4o73a`). The release workflow
+The default branch is `main` (check with `git remote show origin`). The release workflow
 builds when a push to it raises `version` in `Cargo.toml` and the head commit
 is titled `Version x.y.z`. Each release: bump `Cargo.toml` **and** the `nvr`
 entry in `Cargo.lock`, add a `CHANGELOG.md` section, run the tests, commit
