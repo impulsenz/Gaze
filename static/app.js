@@ -2804,6 +2804,37 @@ class Player {
     const check = () => { if ((v.readyState >= 2 && !v.seeking) || performance.now() - t0 > 5000) ov.hidden = true; else setTimeout(check, 80); };
     setTimeout(check, 60);
   }
+  // Dragging the bar: the recording itself, in a copy of the video laid over the picture and moved
+  // to the pointer as fast as the browser can seek (the player jumps there on release). A converted
+  // stream (the browser can't play the file) can't be moved like that: its time-lapse pictures stand in.
+  showScrubVideo(t) {
+    if (this.tc) { this.showTimelapse(t); return; }
+    let v = this.scrubV;
+    if (!v) {
+      v = this.scrubV = document.createElement('video');
+      v.muted = true; v.playsInline = true; v.preload = 'auto'; v.className = 'pov-scrubv'; v.hidden = true;
+      this.surface.insertBefore(v, this.tlap);
+      // Each seek done: on to where the pointer is now (one at a time, so it keeps up).
+      v.addEventListener('seeked', () => {
+        if (this.svWant == null) return;
+        if (Math.abs(this.svWant - v.currentTime) > 0.05) { v.currentTime = this.svWant; return; }
+        v.hidden = false;
+      });
+      v.addEventListener('loadedmetadata', () => { if (this.svWant != null) v.currentTime = this.svWant; });
+    }
+    v.style.objectFit = getComputedStyle(this.video).objectFit;
+    this.svWant = t;
+    if (this.svSrc !== this.item.url) { this.svSrc = this.item.url; v.hidden = true; v.src = this.item.url; return; }
+    if (v.readyState >= 1 && !v.seeking) v.currentTime = t;
+  }
+  // Released: the copy stays over the picture until the player shows the moment itself.
+  hideScrubVideo() {
+    const sv = this.scrubV; this.svWant = null;
+    if (!sv || sv.hidden) return;
+    const v = this.video, t0 = performance.now();
+    const check = () => { if (this.svWant != null) return; if ((v.readyState >= 2 && !v.seeking) || performance.now() - t0 > 5000) sv.hidden = true; else setTimeout(check, 80); };
+    setTimeout(check, 60);
+  }
   // One frame back or forward, paused there.
   stepFrame(n) {
     if (!this.item) return;
@@ -2818,12 +2849,14 @@ class Player {
     for (const v of [this.video, this.alt]) { v.pause(); v.removeAttribute('src'); v.load(); }
     this.item = null; this.nextSeg = null;
     if (this.tlap) this.tlap.hidden = true;
+    if (this.scrubV) { this.scrubV.hidden = true; this.svWant = null; }
     if (this.osd) this.osd.innerHTML = '';
   }
   paintButtons() { if (this.el) this.el.play.textContent = this.video.paused ? '▶' : '❚❚'; }
-  paint() {
+  // (`at`: the moment being dragged to, shown before the player is there.)
+  paint(at) {
     if (!this.el || !this.item) return;
-    const d = this.dur() || 1, t = this.cur(), pct = (x) => Math.min(100, Math.max(0, x / d * 100)) + '%';
+    const d = this.dur() || 1, t = at ?? this.cur(), pct = (x) => Math.min(100, Math.max(0, x / d * 100)) + '%';
     this.el.fill.style.width = pct(t);
     this.el.head.style.left = pct(t);
     this.el.time.textContent = `${fmtTime(this.wallAt(t))} · ${fmtClock(t)} / ${fmtClock(d)}`;
@@ -2853,9 +2886,9 @@ class Player {
     const want = this.prevWant = t;
     const place = (w) => { p.style.left = Math.min(Math.max(x, w / 2 + 4), this.el.scrub.clientWidth - w / 2 - 4) + 'px'; };
     place(this.prevW || 192);
-    // Real moving pictures: a small hidden player of the same recording is
-    // moved to the pointer (as fast as it can seek) and shown over the
-    // time-lapse picture, which stands in until it has a frame.
+    // Real moving pictures: a small hidden player of the recording being
+    // watched is moved to the pointer (as fast as it can seek) and shown over
+    // the time-lapse picture, which stands in until it has a frame.
     this.previewVideo(t, place);
     const W = this.wallAt(t).getTime();
     scrubNeed(this.item.camera, W).then(() => {
@@ -2881,10 +2914,12 @@ class Player {
     }).catch(() => { if (this._psKey === key) this._ps = []; });
     return null;
   }
+  // The file being watched itself (same picture, same colours); a converted stream (the browser
+  // can't play the file) uses the sub-stream recordings of that time instead.
   previewVideo(t, place) {
     if (!this.item) return;
-    const segs = this.previewSegs(), W = this.wallAt(t).getTime();
-    const seg = segs && segs.find(x => x.a <= W && W < x.b + 1000);
+    const own = !this.tc, W = this.wallAt(t).getTime(), segs = own ? null : this.previewSegs();
+    const seg = own ? {url: this.item.url, a: new Date(this.item.file_start).getTime()} : segs && segs.find(x => x.a <= W && W < x.b + 1000);
     let v = this.pvVideo;
     if (!seg) { if (v) { v.style.visibility = 'hidden'; this.prevVideoOk = false; } return; }   // no sub-stream footage here: the time-lapse pictures
     if (!v) {
@@ -2906,7 +2941,7 @@ class Player {
       });
     }
     this.pvPlace = place;
-    this.pvTarget = (W - seg.a) / 1000;
+    this.pvTarget = own ? t : (W - seg.a) / 1000;
     if (this.pvSrc !== seg.url) {
       this.pvSrc = seg.url; this.prevVideoOk = false; this.pvBusy = false; v.style.visibility = 'hidden';
       v.src = seg.url;
@@ -2916,20 +2951,16 @@ class Player {
   wireScrub() {
     const sc = this.el.scrub;
     const tAt = (e) => { const r = sc.getBoundingClientRect(); const x = Math.min(Math.max(e.clientX - r.left, 0), r.width); return [x / r.width * this.dur(), x]; };
-    let drag = null, lastSeek = 0;
+    let drag = null;
     sc.addEventListener('pointermove', (e) => {
       if (!this.item) return;
       const [t, x] = tAt(e);
       this.showPreview(t, x);
       if (!drag) return;
       if (drag === 'head') {
-        // Seek while dragging, but not more often than the browser can keep up.
-        // Seek while dragging (direct playback only; converted playback seeks on release).
-        // Time-lapse (the Recordings scrub choice): pictures only, the video
-        // is loaded on release; otherwise seek the video itself.
-        if ((TIMELAPSE && tl.scrub === 'timelapse') || this.tc) this.showTimelapse(t);
-        else if (performance.now() - lastSeek > 120) { this.video.currentTime = t; lastSeek = performance.now(); }
-        this.el.head.style.left = (t / this.dur() * 100) + '%';
+        // The recording itself follows the pointer (showScrubVideo); the player moves on release.
+        this.showScrubVideo(t);
+        this.paint(t);
       } else if (drag === 'in') { this.inT = Math.min(t, (this.outT ?? this.dur()) - 1); this.paint(); }
       else if (drag === 'out') { this.outT = Math.max(t, (this.inT ?? 0) + 1); this.paint(); }
     });
@@ -2940,12 +2971,12 @@ class Player {
       drag = e.target.classList.contains('in') ? 'in' : e.target.classList.contains('out') ? 'out' : 'head';
       if (drag === 'head') {
         this.wasPlaying = !this.video.paused; this.video.pause();
-        if ((TIMELAPSE && tl.scrub === 'timelapse') || this.tc) this.showTimelapse(tAt(e)[0]); else this.video.currentTime = tAt(e)[0];
+        this.showScrubVideo(tAt(e)[0]);
       }
     });
     const end = (e) => {
       if (!drag) return;
-      if (drag === 'head') { this.seekTo(tAt(e)[0], this.wasPlaying); this.hideTimelapse(); }
+      if (drag === 'head') { this.seekTo(tAt(e)[0], this.wasPlaying); this.hideTimelapse(); this.hideScrubVideo(); }
       drag = null; this.el.prev.hidden = true; this.paint();
     };
     sc.addEventListener('pointerup', end);
