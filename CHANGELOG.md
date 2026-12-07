@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## Not released yet
+## 1.7.49 — December 2026
 - **Recordings, timeline down the side: the camera pictures are big again.** Since the grip for making the side timeline wider or narrower came in (1.7.48), the pictures were laid out as if the grip took up the whole page's height, so they came out small.
 - **Recordings, timeline down the side: the bar with *Recordings*, the cameras, the day, *Time-lapse video*, zoom and ◀ ▶ is at the top right, above the timeline**, instead of under the pictures. Its choices open towards the pictures.
 - **Alerts: dragging along the bar under the video scrubs the recording itself**, not the time-lapse pictures, and the clock on the picture follows. The player moves there when you let go. (A video your browser can't play directly, converted by GAZE as it plays, still shows the time-lapse pictures while you drag.)
