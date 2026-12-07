@@ -1,4 +1,4 @@
-# Quality gates: run on every push, on pull requests and by hand.
+# Quality gates: run on every push to main, on pull requests and by hand.
 #
 # - tests (GAZE and the watchdog) and clippy's correctness / suspicious lints
 #   on Linux;
@@ -10,7 +10,10 @@
 name: Quality
 
 on:
+  # Only main: the claude/… branches of AI sessions carry the same commits
+  # as main, and checking them too only doubled the list under Actions.
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 

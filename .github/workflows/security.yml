@@ -1,13 +1,13 @@
 # Security checks: known vulnerabilities in the Rust dependencies
 # (RustSec advisory database, via cargo-audit).
 #
-# Runs when the dependencies change, every Monday, and by hand
+# Runs when the dependencies change on main, every Monday, and by hand
 # ("Run workflow"). It only reads the repository.
 name: Security
 
 on:
   push:
-    branches: ["**"]
+    branches: [main]
     paths:
       - Cargo.toml
       - Cargo.lock

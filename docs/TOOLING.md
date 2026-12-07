@@ -38,9 +38,9 @@ CI yet.
 
 | Workflow | Does |
 |---|---|
-| `release.yml` | Builds `GAZE.exe` and `GAZE-Watchdog.exe` (+ `GAZE-Watchdog.version`) on Windows and publishes the release. Windows only |
-| `security.yml` | `cargo audit` on dependency changes and weekly |
-| `quality.yml` | On pull requests / by hand: tests, clippy correctness lints, **Windows compile check** |
+| `release.yml` | Builds `GAZE.exe` and `GAZE-Watchdog.exe` (+ `GAZE-Watchdog.version`) on Windows and publishes the release (pushes to `main` and `v*` tags). Windows only |
+| `security.yml` | `cargo audit` when `main`'s dependencies change, and weekly |
+| `quality.yml` | Pushes to `main`, pull requests, by hand: tests, clippy correctness lints, **Windows compile check** |
 
 ## Considered, not installed
 
