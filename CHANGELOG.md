@@ -3,6 +3,9 @@
 ## Not released yet
 - **Recordings, timeline down the side: the camera pictures are big again.** Since the grip for making the side timeline wider or narrower came in (1.7.48), the pictures were laid out as if the grip took up the whole page's height, so they came out small.
 - **Recordings, timeline down the side: the bar with *Recordings*, the cameras, the day, *Time-lapse video*, zoom and ◀ ▶ is at the top right, above the timeline**, instead of under the pictures. Its choices open towards the pictures.
+- **Alerts: dragging along the bar under the video scrubs the recording itself**, not the time-lapse pictures, and the clock on the picture follows. The player moves there when you let go. (A video your browser can't play directly, converted by GAZE as it plays, still shows the time-lapse pictures while you drag.)
+- **Alerts: the picture shown when you hover over the bar is the video you're watching**, the same quality and colours, instead of the camera's lighter sub-stream recording, which could look washed out.
+- **Recordings: playing speed up to 32× with one camera on screen** (enlarged, or the only one shown), up to 16× with two to five cameras, and at most 8× with more than five. Changing the number of cameras brings a faster speed down to the most allowed. Browsers play video at most 16× as fast, so at 32× the picture plays at 16× and jumps ahead every second or so to keep up.
 
 ## 1.7.48 — December 2026
 - **Recordings: the bar with *Recordings*, the cameras, the day, *Time-lapse video*, zoom and ◀ ▶ is at the top of the page again** (under the menu, above the camera pictures) with the timeline along the bottom; with the timeline down the side it stays under the pictures.

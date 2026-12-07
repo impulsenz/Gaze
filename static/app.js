@@ -6063,7 +6063,7 @@ function hlsFor(el, cam) {
   if (el._h) return el._h;
   // Small holes in what's loaded (some cameras' recordings have them) are
   // stepped over by the player itself, quickly, instead of waiting.
-  const ahead0 = tl.speed >= 16 ? 48 : tl.speed >= 8 ? 32 : AHEAD_SECS;
+  const ahead0 = tlAhead();
   const hls = new hlsLib({autoStartLoad: false, maxBufferLength: ahead0, maxMaxBufferLength: ahead0, maxBufferSize: 150e6, backBufferLength: 10, maxBufferHole: 2,
     highBufferWatchdogPeriod: 1, nudgeMaxRetry: 10, nudgeOffset: 0.2,
     startFragPrefetch: true, enableWorker: true, fragLoadingMaxRetry: 2, manifestLoadingMaxRetry: 2, levelLoadingMaxRetry: 2, manifestLoadingTimeOut: 60000, levelLoadingTimeOut: 60000});
@@ -6220,8 +6220,8 @@ function tlHls(el, c, s, force) {
   el._mode = 'hls';
   const v = el._hlsV;
   if (!h.started) { h.hls.startLoad(at.m); h.started = true; h.idle = false; force = true; }
-  v.playbackRate = tl.speed;
-  const far = Math.abs(v.currentTime - at.m) > Math.max(0.8, tl.speed * 0.5);
+  v.playbackRate = vRate();
+  const far = Math.abs(v.currentTime - at.m) > tlTol();
   // Paused, with the picture shown: nothing more is loaded (not even the
   // way ahead, nor the growing playlist near now) until it plays or moves.
   if (h.idle && (tl.playing || force || far)) { h.hls.startLoad(at.m); h.idle = false; }
@@ -6489,13 +6489,13 @@ function tlSync(force) {
         if (other.dataset.url !== tc || Math.abs(((other._base || 0) + other.currentTime) - want) > Math.max(3, tl.speed * 2)) {
           other.dataset.url = tc; other._base = want; other.src = convertedAt(s.url, want);
         }
-        other.playbackRate = tl.speed;
+        other.playbackRate = vRate();
         if (tl.playing) other.play().catch(() => {});
         if (el._pending !== oi) revealWhenReady(el, oi);
         continue;
       }
       if (el._pending == null) showVideo(el, el._active);
-      v.playbackRate = tl.speed;
+      v.playbackRate = vRate();
       if (tl.playing && v.paused) v.play().catch(() => {});
       if (!tl.playing && !v.paused) v.pause();
       continue;
@@ -6508,7 +6508,7 @@ function tlSync(force) {
       if (other.dataset.url !== s.url) { other.dataset.url = s.url; other.preload = filePreload(s); other.src = s.url; }
       const go = () => {
         other.currentTime = Math.max(0, (tl.T - new Date(s.start).getTime()) / 1000);
-        other.playbackRate = tl.speed;
+        other.playbackRate = vRate();
         if (tl.playing) other.play().catch(() => {});
       };
       if (other.readyState >= 1) go(); else other.addEventListener('loadedmetadata', go, {once: true});
@@ -6521,18 +6521,18 @@ function tlSync(force) {
     if (isGrowing(s) && isFinite(v.duration) && want > v.duration + 1 && !(v._reloadAt && Date.now() - v._reloadAt < 5000)) {
       v._reloadAt = Date.now();
       v.src = s.url + (s.url.includes('?') ? '&' : '?') + 'n=' + Date.now();
-      v.addEventListener('loadedmetadata', () => { v.currentTime = Math.min(want, v.duration); v.playbackRate = tl.speed; if (tl.playing) v.play().catch(() => {}); }, {once: true});
+      v.addEventListener('loadedmetadata', () => { v.currentTime = Math.min(want, v.duration); v.playbackRate = vRate(); if (tl.playing) v.play().catch(() => {}); }, {once: true});
       continue;
     }
-    if (force || Math.abs(v.currentTime - want) > Math.max(0.8, tl.speed * 0.5)) v.currentTime = want;
-    v.playbackRate = tl.speed;
+    if (force || Math.abs(v.currentTime - want) > tlTol()) v.currentTime = want;
+    v.playbackRate = vRate();
     if (tl.playing && v.paused) v.play().catch(() => {});
     if (!tl.playing && !v.paused) v.pause();
     // The stream under an alert's clip: kept in step (out of sight), to
     // carry on from the end of the alert at once.
     if (el._hlsBehind && el._h && el._h.ready) {
       const hv = el._hlsV, at = hlsAt(el._h, tl.T);
-      hv.muted = true; hv.playbackRate = tl.speed;
+      hv.muted = true; hv.playbackRate = vRate();
       if (at && Math.abs(hv.currentTime - at.m) > Math.max(1.5, tl.speed)) hv.currentTime = at.m;
       if (tl.playing && !at?.gap && hv.paused) hv.play().catch(() => {});
       if ((!tl.playing || at?.gap) && !hv.paused) hv.pause();
@@ -6607,8 +6607,25 @@ $('tl-play').onclick = () => tlPlay(!tl.playing);
 // only 1-2 s of real time at 8-16×, so fast playback starved. Only the fast speeds
 // get more (32 s / 48 s), and it goes back to 20 s at normal speed, so nothing
 // else is held in memory for long.
+const tlAhead = () => tl.speed >= 32 ? 64 : tl.speed >= 16 ? 48 : tl.speed >= 8 ? 32 : AHEAD_SECS;
+// Browsers play a video at most 16× as fast: at 32× it plays at 16× and jumps ahead to keep up with
+// the clock (tlTol: how far behind it may fall first, half a second's worth of its own speed).
+const vRate = () => Math.min(tl.speed, 16);
+const tlTol = () => Math.max(0.8, vRate() * 0.5);
+// The speeds offered: up to 32× with one camera on screen, 16× with two to five, 8× with more
+// (every camera's footage has to be fetched and decoded that much faster). Run when the cameras shown change.
+function tlSpeedLimit() {
+  const n = tl.solo ? 1 : document.querySelectorAll('#tl-videos > .surface').length || 1;
+  const max = n > 5 ? 8 : n === 1 ? 32 : 16, list = [1, 2, 4, 8, 16, 32].filter(x => x <= max), key = list.join();
+  const opts = list.map(x => `<option value="${x}">${x}×</option>`).join('');
+  for (const sel of [$('tl-speed'), ...document.querySelectorAll('#tl-videos .p-speed')]) {
+    if (sel.dataset.list !== key) { sel.dataset.list = key; sel.innerHTML = opts; }
+  }
+  if (tl.speed > max) { tl.speed = max; tlTuneBuffer(); tlSync(false); tlApplySound(); }
+  for (const sel of [$('tl-speed'), ...document.querySelectorAll('#tl-videos .p-speed')]) sel.value = tl.speed;
+}
 function tlTuneBuffer() {
-  const ahead = tl.speed >= 16 ? 48 : tl.speed >= 8 ? 32 : AHEAD_SECS;
+  const ahead = tlAhead();
   for (const el of document.querySelectorAll('#tl-videos .surface')) {
     const c = el._h && el._h.hls && el._h.hls.config;
     if (c) { c.maxBufferLength = ahead; c.maxMaxBufferLength = ahead; }
@@ -7088,7 +7105,7 @@ function tlFsBar(el) {
       <button type="button" class="p-pev" title="Previous alert">⏮ Alert</button><button type="button" class="p-nev" title="Next alert">Alert ⏭</button>
       <button type="button" class="p-live" title="Watch this camera live now (Play or the timeline goes back to the recording)">● Live</button>
       ${c.talk && me && me.role !== 'viewer' ? '<button type="button" class="p-talk" hidden title="Hold to talk through the camera (tap to keep talking)"><span>Push to talk</span></button><button type="button" class="p-say" hidden title="Type words for the camera to say">💬 Say…</button><button type="button" class="p-siren siren-btn" hidden title="Sound the siren">🚨 Siren</button>' : ''}
-      <select class="p-speed">${[1, 2, 4, 8, 16].map(x => `<option value="${x}" ${x === tl.speed ? 'selected' : ''}>${x}×</option>`).join('')}</select>
+      <select class="p-speed">${[...$('tl-speed').options].map(o => `<option value="${o.value}" ${+o.value === tl.speed ? 'selected' : ''}>${o.textContent}</option>`).join('')}</select>
       <span class="timecode p-time"></span><span class="spacer"></span>
       <button type="button" class="p-in" title="The clip starts here">${CLIP_IN}</button><button type="button" class="p-out" title="The clip ends here">${CLIP_OUT}</button>
       <a class="btn p-clip" hidden>⇩ Download clip</a>
@@ -7709,6 +7726,7 @@ function drawVHead() {
 let layoutQueued = false;
 function layoutSoon() { if (layoutQueued) return; layoutQueued = true; requestAnimationFrame(() => { layoutQueued = false; layoutTlVideos(); }); }
 function layoutTlVideos() {
+  tlSpeedLimit();
   const box = $('tl-videos'), root = $('rec-timeline');
   if (!box || !root || root.hidden || document.fullscreenElement) return;
   const els = [...box.querySelectorAll(':scope > .surface')];
