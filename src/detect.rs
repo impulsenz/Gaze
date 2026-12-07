@@ -604,11 +604,18 @@ impl Detector {
         let (mut last_pic, mut last_prune): (Option<i64>, Instant) = (None, Instant::now() - Duration::from_secs(3600));
         let mut was_settling = false;
 
+        // The other branches of the select below interrupt the read: see FrameReader.
+        let mut reader = FrameReader::new(frame_len);
+        let mut frame_started = Instant::now();
         loop {
-            let mut buf = vec![0u8; frame_len];
+            let mut buf;
             tokio::select! {
-                r = tokio::time::timeout(Duration::from_secs(20), stdout.read_exact(&mut buf)) => {
-                    r.context("no video for 20s")?.context("detection stream ended")?;
+                r = tokio::time::timeout(Duration::from_secs(20).saturating_sub(frame_started.elapsed()), reader.read_from(&mut stdout)) => {
+                    match r.context("no video for 20s")?.context("detection stream ended")? {
+                        Some(b) => buf = b,
+                        None => continue,
+                    }
+                    frame_started = Instant::now();
                 }
                 Some((frame, res)) = ai_rx.recv() => {
                     ai_busy = false;
@@ -1822,9 +1829,74 @@ impl MotionDetector {
     }
 }
 
+/// Reads fixed-size raw pictures from ffmpeg. Safe to interrupt (a branch
+/// of `tokio::select!`): what was read of a picture is kept for the next
+/// call. An interrupted `read_exact` loses it, and every later picture then
+/// starts at the wrong byte: shifted, wrapped round, its colours swapped,
+/// until the stream restarts.
+struct FrameReader {
+    buf: Vec<u8>,
+    filled: usize,
+}
+
+impl FrameReader {
+    fn new(len: usize) -> Self {
+        Self { buf: vec![0u8; len], filled: 0 }
+    }
+
+    /// Read what has arrived: the picture once it's complete, else `None`.
+    async fn read_from<R: tokio::io::AsyncRead + Unpin>(&mut self, r: &mut R) -> std::io::Result<Option<Vec<u8>>> {
+        let n = r.read(&mut self.buf[self.filled..]).await?;
+        if n == 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        self.filled += n;
+        if self.filled < self.buf.len() {
+            return Ok(None);
+        }
+        self.filled = 0;
+        let len = self.buf.len();
+        Ok(Some(std::mem::replace(&mut self.buf, vec![0u8; len])))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Pictures arrive in pieces while other work interrupts the read (as the
+    /// AI results and the timer do): every picture must still start at its
+    /// first byte.
+    #[tokio::test]
+    async fn pictures_stay_aligned_when_reading_is_interrupted() {
+        const LEN: usize = 3000;
+        let (mut tx, mut rx) = tokio::io::duplex(64 * 1024);
+        tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            for n in 0..20u8 {
+                let pic = vec![n; LEN];
+                for piece in pic.chunks(700) {
+                    tx.write_all(piece).await.unwrap();
+                    tokio::time::sleep(Duration::from_millis(3)).await;
+                }
+            }
+        });
+        let mut reader = FrameReader::new(LEN);
+        let mut tick = tokio::time::interval(Duration::from_millis(1));
+        let (mut got, mut interrupted) = (0u8, 0);
+        while got < 20 {
+            tokio::select! {
+                r = reader.read_from(&mut rx) => {
+                    if let Some(pic) = r.unwrap() {
+                        assert!(pic.iter().all(|&b| b == got), "picture {got} starts at the wrong byte");
+                        got += 1;
+                    }
+                }
+                _ = tick.tick() => interrupted += 1,
+            }
+        }
+        assert!(interrupted > 20, "the test must interrupt reads ({interrupted})");
+    }
 
     #[test]
     fn a_later_full_quality_picture_can_confirm_what_an_earlier_one_missed() {

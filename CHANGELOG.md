@@ -1,5 +1,8 @@
 # What's new in GAZE
 
+## Next version
+- Fixed: a camera's grid picture sometimes went wrong and stayed wrong until the camera reconnected: the picture shifted and wrapped round inside its frame, with its colours swapped (red showing as green). Part of a picture was lost when GAZE was busy with something else at the moment it arrived, and every later picture then started at the wrong place. The same pictures feed motion detection, the AI, alert pictures and the time-lapse, which were affected in the same way.
+
 ## 1.0.2 — December 2026
 - Updates: when the GitHub repository has been renamed or moved, GAZE follows it to the new address and updates from there (before, it said "no releases yet"). The repository is now `impulsenz/Gaze`.
 
