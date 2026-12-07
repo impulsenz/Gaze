@@ -5856,7 +5856,11 @@ function stepAlert(d) {
   playItem(it, card);
 }
 $('ad-close').onclick = closeAlert;
-$('alert-dialog').addEventListener('close', () => { if (recPlayer) recPlayer.stop(); });
+$('alert-dialog').addEventListener('close', () => {
+  if (recPlayer) recPlayer.stop();
+  // Opened from the Recordings timeline: the Alerts list is put back as it was.
+  if (rec.listItems) { rec.items = rec.listItems; rec.listItems = null; }
+});
 $('alert-dialog').addEventListener('click', (e) => { if (e.target === $('alert-dialog')) closeAlert(); });
 $('ad-prev').onclick = () => stepAlert(-1);
 $('ad-next').onclick = () => stepAlert(1);
@@ -6682,6 +6686,22 @@ function tlHdUntil(camId, T) {
   const clip = c && c.segments.find(s => s.kind === 'clip' && new Date(s.start).getTime() <= T && new Date(s.end).getTime() > T);
   return clip ? new Date(clip.end).getTime() : (e ? new Date(e.end).getTime() + 10000 : T + 30000);
 }
+// An alert clicked on the Recordings timeline opens in the alert window, as on the Alerts page (its
+// own player, details, Add to case, ◀ ▶ through the alerts of the cameras and time shown). Found by its
+// id, or by its start (a marker); something that isn't an alert (motion only) plays in the timeline as before.
+async function tlOpenAlert(camId, T, id) {
+  const from = Math.min(T, tl.winStart ?? T) - 60000, to = Math.max(T, (tl.winStart ?? T) + tl.zoom * 1000) + 60000;
+  const cams = tl.solo ? [tl.solo] : tl.data.map(c => c.camera);
+  const q = new URLSearchParams({from: new Date(from).toISOString(), to: new Date(to).toISOString(), limit: 2000, cameras: (cams.length ? cams : [camId]).join(','), types: allAlertTypes().join(',')});
+  let items = [];
+  try { items = await api('api/recordings?' + q); } catch (e) { toast(e.message, true); }
+  const it = items.find(i => i.event && i.camera === camId && (id ? i.event.id === id : Math.abs(new Date(i.event.start).getTime() - T) < 1500));
+  if (!it) return tlShowEvent(camId, T);
+  if (tl.playing) tlPlay(false);
+  if (!rec.listItems) rec.listItems = rec.items;
+  rec.items = items;
+  playItem(it, null);
+}
 async function tlShowEvent(camId, T) {
   tl.hd = {camera: camId, from: T - 3000, until: tlHdUntil(camId, T)};
   // In full screen: stay there and play the alert in full quality on the
@@ -7414,14 +7434,14 @@ function slideDraw() {
     if (pic) {
       e.preventDefault();
       const g = tl.groups[+pic.dataset.g];
-      if (g.evs.length === 1) tlShowEvent(g.cam, new Date(g.evs[0].start).getTime());
-      else openAlertPicker(pic, g, (ev) => tlShowEvent(g.cam, new Date(ev.start).getTime()));
+      if (g.evs.length === 1) tlOpenAlert(g.cam, new Date(g.evs[0].start).getTime(), g.evs[0].id);
+      else openAlertPicker(pic, g, (ev) => tlOpenAlert(g.cam, new Date(ev.start).getTime(), ev.id));
       return;
     }
     // An alert marker or symbol (the nearest to the pointer, see below):
     // watch that alert on that camera.
     const mark = markAt(e);
-    if (mark) { e.preventDefault(); tlShowEvent(mark.dataset.cam, +mark.dataset.t); return; }
+    if (mark) { e.preventDefault(); tlOpenAlert(mark.dataset.cam, +mark.dataset.t); return; }
     const t = tAt(e); if (t == null || e.clientX < box.querySelector('.lane').getBoundingClientRect().left) return;
     tlLeaveLive();
     drag = true; tl.dragging = true; was = tl.playing; if (was) tlPlay(false);
@@ -7672,13 +7692,13 @@ function drawVHead() {
     if (ev) {
       e.preventDefault();
       const g = tl.vgroups[+ev.dataset.g]; if (!g) return;
-      if (g.evs.length === 1) tlShowEvent(g.evs[0]._cam, new Date(g.evs[0].start).getTime());
-      else openAlertPicker(ev, g, (x) => tlShowEvent(x._cam || g.cam, new Date(x.start).getTime()));
+      if (g.evs.length === 1) tlOpenAlert(g.evs[0]._cam, new Date(g.evs[0].start).getTime(), g.evs[0].id);
+      else openAlertPicker(ev, g, (x) => tlOpenAlert(x._cam || g.cam, new Date(x.start).getTime(), x.id));
       return;
     }
     // An alert bar: watch that alert.
     const bar = e.target.closest('.vev');
-    if (bar) { e.preventDefault(); tlShowEvent(bar.dataset.cam, +bar.dataset.t); return; }
+    if (bar) { e.preventDefault(); tlOpenAlert(bar.dataset.cam, +bar.dataset.t); return; }
     const t = tAt(e); if (t == null) return;
     tlLeaveLive();
     drag = true; tl.dragging = true; was = tl.playing; if (was) tlPlay(false);

@@ -1651,10 +1651,20 @@ body.has-hw-bar main { padding-bottom: 52px; }
   #rec-timeline.vert > .tl-videos { grid-column: 1; grid-row: 1; }
   /* The right-hand column: the top bar (what is shown, zoom, earlier / later) above the timeline. */
   #rec-timeline.vert > .vtl-col { display: flex; flex-direction: column; gap: 6px; grid-column: 2; grid-row: 1 / span 8; position: sticky; top: 64px; z-index: 10; height: calc(100vh - 80px); min-height: 420px; min-width: 0; }
-  #rec-timeline.vert .vtl-col > .tl-top { margin: 0; flex: none; }
+  /* Its buttons fill the column's width: the title and cameras, the day and time-lapse, then zoom and
+     earlier / later in a row of four (rows join up when the column is wide enough). */
+  #rec-timeline.vert .vtl-col > .tl-top { margin: 0; flex: none; flex-direction: column; align-items: stretch; gap: 6px; padding: 8px; }
+  #rec-timeline.vert .vtl-col > .tl-top > .spacer { display: none; }
+  #rec-timeline.vert .vtl-col .tl-top-l, #rec-timeline.vert .vtl-col .tl-top .filters { width: 100%; }
+  #rec-timeline.vert .vtl-col .tl-top .filters > *, #rec-timeline.vert .vtl-col .tl-top .filters .dropdown > button { flex: 1 1 auto; justify-content: center; text-align: center; }
+  #rec-timeline.vert .vtl-col .tl-top .filters > .page-title { flex: none; }
+  #rec-timeline.vert .vtl-col .tl-top .filters .dropdown { display: flex; }
+  #rec-timeline.vert .vtl-col .tl-top-r { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+  #rec-timeline.vert .vtl-col .tl-top-r button { justify-content: center; text-align: center; }
+  #rec-timeline.vert .vtl-col .tl-top-r .tl-zoom-btns { display: contents; }
   /* Its choices open towards the pictures, not off the right edge. */
   #rec-timeline.vert .vtl-col .filters .popover { left: auto; right: 0; }
-  #rec-timeline.vert .vtl-col > .vtl { display: block; flex: 1; min-height: 0; user-select: none; touch-action: none;
+  #rec-timeline.vert .vtl-col > .vtl { display: block; position: relative; flex: 1; min-height: 0; user-select: none; touch-action: none;
     background: var(--panel); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
   /* The controls, key and hint sit under the pictures (left); the timeline runs down the whole right side. */
   #rec-timeline.vert > .controls, #rec-timeline.vert > .legend, #rec-timeline.vert > .hint { grid-column: 1; min-width: 0; }

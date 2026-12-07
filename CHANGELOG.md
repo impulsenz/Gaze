@@ -1,6 +1,8 @@
 # What's new in GAZE
 
 ## Not released yet
+- **Recordings: clicking an alert on the timeline opens it in the alert window**, as on the Alerts page (its own player, details, Add to case, Download, ◀ ▶ through the alerts of the cameras and time shown), instead of playing it in the timeline. The timeline pauses meanwhile. A marker that is only motion, not an alert, still plays in the timeline.
+- **Recordings, timeline down the side: fixed the timeline starting above its box** (it ran up behind the bar above it since 1.7.49), and the bar's buttons fill the width of the column in tidy rows: the cameras, the day and *Time-lapse video*, then − + ◀ ▶ side by side.
 - **Fixed: after *Stop Siren* the button kept saying *Stop Siren*.** It goes back to *Start Siren* as soon as you press it, on every siren button (live tiles, full screen, Recordings).
 - **Siren sound: choose it in Settings → Voice & talking → Siren → Sound**: Wail (slow rise and fall, as before), Yelp (fast rise and fall), Two-tone (high, low), Whoop (rising sweeps) or Intruder alarm (fast beeping). *Hear the siren here* plays the one chosen.
 
