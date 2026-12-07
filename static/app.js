@@ -7430,6 +7430,8 @@ function applyTlOrient() {
   const v = tlVertical();
   $('rec-timeline').classList.toggle('vert', v);
   $('vtl').hidden = !v;
+  // The top bar: above the timeline on the right when it runs down the side, else above the pictures.
+  if (v) $('vtl-col').prepend($('tl-top')); else if ($('tl-top').parentElement !== $('rec-timeline')) $('rec-timeline').insertBefore($('tl-top'), $('tl-videos'));
   $('tl-orient').textContent = store.get('tl-vertical2', false) === true ? '⇄ Horizontal' : '⇅ Vertical';
   $('tl-vmerge').textContent = tlMerged() ? '▥ By camera' : '▮ Merge cameras';
   layoutSoon();
@@ -7690,7 +7692,8 @@ function layoutTlVideos() {
   // Height left for the pictures: the window, less what is above them and
   // the rest of the page (controls, timeline, key).
   let other = 0;
-  for (const ch of root.children) { if (ch === box || ch.id === 'vtl' || ch.hidden) continue; const cs = getComputedStyle(ch); if (cs.display === 'none') continue; other += ch.offsetHeight + (parseFloat(cs.marginTop) || 0) + (parseFloat(cs.marginBottom) || 0); }
+  // (Not the side column, nor the drag handle: it is laid over the page, as tall as all of it.)
+  for (const ch of root.children) { if (ch === box || ch.id === 'vtl-col' || ch.hidden) continue; const cs = getComputedStyle(ch); if (cs.display === 'none' || cs.position === 'absolute') continue; other += ch.offsetHeight + (parseFloat(cs.marginTop) || 0) + (parseFloat(cs.marginBottom) || 0); }
   const top = box.getBoundingClientRect().top + scrollY;
   const avail = Math.max(240, innerHeight - top - other - 16);
   let best = null;

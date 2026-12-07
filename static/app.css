@@ -1638,7 +1638,7 @@ body.has-hw-bar main { padding-bottom: 52px; }
 .ev-media video, .ev-media img { width: 100%; aspect-ratio: 16/9; object-fit: contain; border-radius: 6px; display: block; background: #000; }
 
 /* Recordings: the timeline down the side */
-.vtl { display: none; }
+.vtl, .vtl-col { display: none; }
 @media (min-width: 901px) {
   #rec-timeline.vert { display: grid; grid-template-columns: minmax(0, 1fr) var(--vtl-w, 260px); column-gap: 10px; align-items: start; position: relative; }
   /* The handle between the pictures and the timeline: drag left or right to make the timeline wider or
@@ -1648,12 +1648,16 @@ body.has-hw-bar main { padding-bottom: 52px; }
   #rec-timeline.vert > .vtl-split::after { content: ''; position: absolute; left: 3px; top: 50%; width: 2px; height: 48px; margin-top: -24px; border-radius: 2px; background: var(--border); transition: background .15s, height .15s; }
   #rec-timeline.vert > .vtl-split:hover::after, #rec-timeline.vert > .vtl-split.on::after { background: var(--accent); height: 96px; margin-top: -48px; }
   #rec-timeline.vert > .tl-videos { grid-column: 1; grid-row: 1; }
-  #rec-timeline.vert > .vtl { display: block; grid-column: 2; grid-row: 1 / span 8; position: sticky; top: 64px; height: calc(100vh - 80px); min-height: 420px; user-select: none; touch-action: none;
+  /* The right-hand column: the top bar (what is shown, zoom, earlier / later) above the timeline. */
+  #rec-timeline.vert > .vtl-col { display: flex; flex-direction: column; gap: 6px; grid-column: 2; grid-row: 1 / span 8; position: sticky; top: 64px; z-index: 10; height: calc(100vh - 80px); min-height: 420px; min-width: 0; }
+  #rec-timeline.vert .vtl-col > .tl-top { margin: 0; flex: none; }
+  /* Its choices open towards the pictures, not off the right edge. */
+  #rec-timeline.vert .vtl-col .filters .popover { left: auto; right: 0; }
+  #rec-timeline.vert .vtl-col > .vtl { display: block; flex: 1; min-height: 0; user-select: none; touch-action: none;
     background: var(--panel); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
   /* The controls, key and hint sit under the pictures (left); the timeline runs down the whole right side. */
-  #rec-timeline.vert > .tl-top, #rec-timeline.vert > .controls, #rec-timeline.vert > .legend, #rec-timeline.vert > .hint { grid-column: 1; min-width: 0; }
+  #rec-timeline.vert > .controls, #rec-timeline.vert > .legend, #rec-timeline.vert > .hint { grid-column: 1; min-width: 0; }
   #rec-timeline.vert > .controls { flex-wrap: wrap; }
-  #rec-timeline.vert > .tl-top { margin: 8px 0 6px; }
   #rec-timeline.vert > #tl { display: none; }
 }
 @media (max-width: 900px) { #tl-orient { display: none !important; } }

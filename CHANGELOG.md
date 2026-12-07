@@ -1,5 +1,9 @@
 # What's new in GAZE
 
+## Not released yet
+- **Recordings, timeline down the side: the camera pictures are big again.** Since the grip for making the side timeline wider or narrower came in (1.7.48), the pictures were laid out as if the grip took up the whole page's height, so they came out small.
+- **Recordings, timeline down the side: the bar with *Recordings*, the cameras, the day, *Time-lapse video*, zoom and ◀ ▶ is at the top right, above the timeline**, instead of under the pictures. Its choices open towards the pictures.
+
 ## 1.7.48 — December 2026
 - **Recordings: the bar with *Recordings*, the cameras, the day, *Time-lapse video*, zoom and ◀ ▶ is at the top of the page again** (under the menu, above the camera pictures) with the timeline along the bottom; with the timeline down the side it stays under the pictures.
 - **Recordings: alert pictures are back to fixed-size cards.** Alerts whose pictures would overlap share one card the same size as the others, showing up to four of their pictures and how many alerts it holds (click it to choose one). The lines from 1.7.47 are gone.
