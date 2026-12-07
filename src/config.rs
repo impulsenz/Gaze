@@ -268,6 +268,8 @@ pub struct TtsConfig {
     pub siren_messages: Vec<String>,
     /// Siren: speak the warnings (off: only the alarm).
     pub siren_voice: bool,
+    /// Siren: its sound, one of `siren::TONES` ("wail", the first one, before 1.7.50).
+    pub siren_tone: String,
 }
 
 impl Default for TtsConfig {
@@ -290,6 +292,7 @@ impl Default for TtsConfig {
             siren_seconds: 60,
             siren_messages: vec!["Warning! You are being recorded. The homeowner has been notified.".into(), "Leave the property now. The police have been notified.".into()],
             siren_voice: true,
+            siren_tone: "wail".into(),
         }
     }
 }

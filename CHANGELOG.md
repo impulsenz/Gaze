@@ -1,5 +1,9 @@
 # What's new in GAZE
 
+## Not released yet
+- **Fixed: after *Stop Siren* the button kept saying *Stop Siren*.** It goes back to *Start Siren* as soon as you press it, on every siren button (live tiles, full screen, Recordings).
+- **Siren sound: choose it in Settings → Voice & talking → Siren → Sound**: Wail (slow rise and fall, as before), Yelp (fast rise and fall), Two-tone (high, low), Whoop (rising sweeps) or Intruder alarm (fast beeping). *Hear the siren here* plays the one chosen.
+
 ## 1.7.49 — December 2026
 - **Recordings, timeline down the side: the camera pictures are big again.** Since the grip for making the side timeline wider or narrower came in (1.7.48), the pictures were laid out as if the grip took up the whole page's height, so they came out small.
 - **Recordings, timeline down the side: the bar with *Recordings*, the cameras, the day, *Time-lapse video*, zoom and ◀ ▶ is at the top right, above the timeline**, instead of under the pictures. Its choices open towards the pictures.

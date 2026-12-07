@@ -6000,6 +6000,7 @@ async fn siren_start(State(m): App, Path(id): Path<String>, user: Option<axum::E
         }
     });
     let id2 = cam.id.clone();
+    let tone = t.siren_tone.clone();
     tokio::spawn(async move {
         let end = std::time::Instant::now() + Duration::from_secs(seconds as u64);
         let from = Local::now();
@@ -6008,7 +6009,7 @@ async fn siren_start(State(m): App, Path(id): Path<String>, user: Option<axum::E
         let mut said: Vec<Vec<i16>> = Vec::new();
         let mut turn = 0usize;
         'outer: while std::time::Instant::now() < end && crate::siren::is_running(&id2) {
-            for chunk in crate::siren::wail(4.8).chunks(800) {
+            for chunk in crate::siren::tone(&tone, 4.8).chunks(800) {
                 if !crate::siren::is_running(&id2) || std::time::Instant::now() >= end {
                     break 'outer;
                 }
@@ -6053,7 +6054,7 @@ async fn siren_stop(Path(id): Path<String>) -> Response {
 /// Settings → Voice & talking: hear a few seconds of the siren here.
 async fn siren_preview(State(m): App, Json(t): Json<crate::config::TtsConfig>) -> Response {
     let ffmpeg = m.config().server.ffmpeg_path.clone();
-    let mut s = crate::siren::wail(3.6);
+    let mut s = crate::siren::tone(&t.siren_tone, 3.6);
     if t.siren_voice
         && let Some(msg) = t.siren_messages.first()
     {
