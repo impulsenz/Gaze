@@ -34,6 +34,8 @@ const MAX_GOP_BYTES: usize = 24 * 1024 * 1024;
 /// Disconnect from the camera after nobody has needed the stream this long.
 const IDLE_DISCONNECT: Duration = Duration::from_secs(20);
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
+/// Between attempts after the camera refused the username or password.
+const LOGIN_BACKOFF: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -271,11 +273,17 @@ impl Relay {
                     last_fail = None;
                     backoff = Duration::from_secs(2);
                 }
-                Some(e) => {
+                Some(mut e) => {
                     if got_data && started.elapsed() > Duration::from_secs(60) {
                         backoff = Duration::from_secs(2);
                     } else if last_fail.is_some() {
                         backoff = (backoff * 2).min(MAX_BACKOFF);
+                    }
+                    // A refused login: said plainly, and tried again only every few minutes (cameras lock
+                    // the account after several wrong passwords, and quick retries keep it locked).
+                    if login_refused(&e) {
+                        e = format!("wrong username or password: the camera at {} refused the login", host_of(&self.url));
+                        backoff = LOGIN_BACKOFF;
                     }
                     warn!("{tag}: {e}; retrying in {}s", backoff.as_secs());
                     let mut s = self.shared.locked();
@@ -441,7 +449,7 @@ impl Relay {
             if let Some(m) = filter.filter(msg) {
                 let m = redact(&m, &self.url);
                 warn!("[{}] {} ffmpeg: {m}", self.name, self.label);
-                first_error.locked().get_or_insert(m);
+                keep_error(&mut first_error.locked(), m);
             }
             if let Some(sm) = filter.summary(false) {
                 info!("[{}] {}: {sm}", self.name, self.label);
@@ -537,6 +545,34 @@ impl TsParser {
         }
         Kind::Other
     }
+}
+
+/// Keep the most telling of ffmpeg's error lines: the camera's own answer
+/// ("Error opening input files: Server returned 401 Unauthorized …") over
+/// the generic line before it ("Error opening input file rtsp://…").
+fn keep_error(kept: &mut Option<String>, line: String) {
+    let generic = |l: &str| l.starts_with("Error opening input file ");
+    if let Some(reason) = line.strip_prefix("Error opening input files: ") {
+        if kept.as_deref().is_none_or(generic) {
+            *kept = Some(reason.to_string());
+        }
+    } else if kept.is_none() {
+        *kept = Some(line);
+    }
+}
+
+/// Did the camera refuse the username or password?
+fn login_refused(e: &str) -> bool {
+    e.contains("401") || e.contains("Unauthorized")
+}
+
+/// The camera's address in a stream address, without the login.
+fn host_of(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let rest = rest.rsplit_once('@').map_or(rest, |(_, r)| r);
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let host = &rest[..end];
+    host.rsplit_once(':').filter(|(_, p)| p.chars().all(|c| c.is_ascii_digit())).map_or(host, |(h, _)| h)
 }
 
 /// PMT PID of the first program.
@@ -725,6 +761,22 @@ pub async fn grab_rgb(relay: &Relay, ffmpeg: &str, w: u32, h: u32) -> anyhow::Re
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_refused_login_is_said_plainly() {
+        let mut kept = None;
+        super::keep_error(&mut kept, "Error opening input file rtsp://admin:****@192.168.1.51:554/Streaming/Channels/101.".into());
+        super::keep_error(&mut kept, "Error opening input files: Server returned 401 Unauthorized (authorization failed)".into());
+        assert_eq!(kept.as_deref(), Some("Server returned 401 Unauthorized (authorization failed)"));
+        assert!(super::login_refused(kept.as_deref().unwrap()));
+        // A real first error stays.
+        let mut kept = Some("Connection timed out".to_string());
+        super::keep_error(&mut kept, "Error opening input files: End of file".into());
+        assert_eq!(kept.as_deref(), Some("Connection timed out"));
+        assert_eq!(super::host_of("rtsp://admin:p@ss#1@192.168.1.51:554/Streaming/Channels/101"), "192.168.1.51");
+        assert_eq!(super::host_of("rtsp://cam.local/live"), "cam.local");
+        assert_eq!(super::host_of("rtsp://u:p@[fe80::1]:554/x"), "[fe80::1]");
+    }
+
     use super::*;
 
     #[test]

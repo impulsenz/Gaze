@@ -1,6 +1,7 @@
 # What's new in GAZE
 
-## Next version
+## 1.0.3 — December 2026
+- Cameras that refuse the username or password: the camera's card now says so ("wrong username or password: the camera at 192.168.1.51 refused the login") instead of a follow-on error such as "could not find codec parameters", and GAZE tries again every 5 minutes instead of every few seconds, so the camera doesn't lock its account for repeated wrong passwords.
 - Fixed: a camera's grid picture sometimes went wrong and stayed wrong until the camera reconnected: the picture shifted and wrapped round inside its frame, with its colours swapped (red showing as green). Part of a picture was lost when GAZE was busy with something else at the moment it arrived, and every later picture then started at the wrong place. The same pictures feed motion detection, the AI, alert pictures and the time-lapse, which were affected in the same way.
 
 ## 1.0.2 — December 2026

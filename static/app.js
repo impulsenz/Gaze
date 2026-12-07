@@ -341,7 +341,7 @@ function streamErrors(c) {
 // Plain-language hints for common camera replies.
 function explainError(e) {
   if (/453|Not Enough Bandwidth/i.test(e)) return e + ' — the camera has too many connections open. Close other apps/NVRs viewing it, or restart the camera.';
-  if (/401|Unauthorized/i.test(e)) return e + ' — wrong username or password.';
+  if (/401|Unauthorized/i.test(e) && !/wrong username/i.test(e)) return e + ' — wrong username or password.';
   if (/404|Not Found/i.test(e)) return e + ' — wrong stream path; try another URL format.';
   if (/Connection refused|timed out|No route/i.test(e)) return e + ' — camera not reachable; check the IP address and that RTSP is turned on.';
   return e;
