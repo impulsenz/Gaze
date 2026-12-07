@@ -1,5 +1,8 @@
 # What's new in GAZE
 
+## 1.0.1 — December 2026
+A test of automatic updates: no changes to how GAZE works. A GAZE running 1.0.0 should offer this update in Settings → About and install it.
+
 ## 1.0.0 — December 2026
 The first release of GAZE: a network video recorder for home IP cameras that runs on your own computer, with no account and no cloud service.
 
