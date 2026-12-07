@@ -251,7 +251,7 @@ mod live_check {
     fn opens_the_secure_address_when_it_is_on() {
         assert_eq!(super::local_url(8080, 8443), "https://localhost:8443/");
         assert_eq!(super::local_url(8080, 0), "http://localhost:8080/");
-        let dir = std::env::temp_dir().join(format!("gaze-launch-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("gaze-launch-https-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("nvr.toml");
         std::fs::write(&f, "[server]\nlisten = \"0.0.0.0:8080\"\n").unwrap();
