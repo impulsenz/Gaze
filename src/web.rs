@@ -6083,28 +6083,42 @@ async fn say(State(m): App, Path(id): Path<String>, user: Option<axum::Extension
     if !cam.talk {
         return err(StatusCode::BAD_REQUEST, "two-way audio is off for this camera (camera settings → Audio)");
     }
-    // Made straight away (while anything before it is still being said).
-    let samples = match crate::tts::speak(&cfg.server.ffmpeg_path, &r.text, &cfg.tts).await {
-        Ok(s) => s,
-        Err(e) => return bad(e),
-    };
     // One after another: messages sent quickly wait their turn, and so do
     // messages while someone talks or the siren sounds (up to 2 minutes).
     let line = {
         static LINES: std::sync::LazyLock<std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = std::sync::LazyLock::new(Default::default);
         LINES.locked().entry(cam.id.clone()).or_default().clone()
     };
-    let _turn = line.lock().await;
     let url = if cam.talk_url.trim().is_empty() { cam.url.clone() } else { cam.talk_url.trim().to_string() };
-    let waited = std::time::Instant::now();
-    let mut talk = loop {
-        match crate::talk::Talk::open(&cam.id, &url).await {
-            Ok(t) => break t,
-            Err(e) if format!("{e}").contains("already talking") && waited.elapsed() < Duration::from_secs(120) => {
-                tokio::time::sleep(Duration::from_millis(500)).await;
+    // The speech is made while the camera's speaker is connected (both take
+    // a moment; one after the other, they added up).
+    let speech = crate::tts::speak(&cfg.server.ffmpeg_path, &r.text, &cfg.tts);
+    let connect = async {
+        let turn = line.lock().await;
+        let waited = std::time::Instant::now();
+        loop {
+            match crate::talk::Talk::open(&cam.id, &url).await {
+                Ok(t) => break Ok((turn, t)),
+                Err(e) if format!("{e}").contains("already talking") && waited.elapsed() < Duration::from_secs(120) => {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+                Err(e) => break Err(e),
             }
-            Err(e) => return bad(e),
         }
+    };
+    let (samples, connected) = tokio::join!(speech, connect);
+    let samples = match samples {
+        Ok(s) => s,
+        Err(e) => {
+            if let Ok((_, t)) = connected {
+                t.stop().await;
+            }
+            return bad(e);
+        }
+    };
+    let (_turn, mut talk) = match connected {
+        Ok(x) => x,
+        Err(e) => return bad(e),
     };
     let who = user.map(|u| u.0.0.username.clone()).unwrap_or_default();
     tracing::info!("[{}] {} had the camera say: {}", cam.name, if who.is_empty() { "someone" } else { &who }, r.text.trim());

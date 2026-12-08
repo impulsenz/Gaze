@@ -1039,7 +1039,7 @@ function overlayHtml(c, q, noFs, opts = {}) {
   if (opts.tools) row.push(opts.tools);
   else if (opts.tools == null) {
     // Live sound: speaker (click: on/off; hover: volume).
-    if (c.sound !== false) row.push(`<span class="snd-wrap"><button type="button" class="fsbtn snd" data-cam="${esc(c.id)}" title="Sound on/off">${soundCam === c.id ? '🔊' : '🔇'}</button><input type="range" class="snd-vol" min="0" max="1" step="0.05" value="${soundVolume()}" title="Volume"></span>`);
+    if (c.sound !== false) row.push(`<span class="snd-wrap"><button type="button" class="fsbtn snd" data-cam="${esc(c.id)}" title="Sound on/off">${soundOn(c.id) ? '🔊' : '🔇'}</button><input type="range" class="snd-vol" min="0" max="1" step="0.05" value="${soundVolume()}" title="Volume"></span>`);
   }
   // (No full-screen button on the pictures: double-click a picture, or use
   // Full screen at the top of the page.)
@@ -1103,7 +1103,7 @@ function wireOverlay(surface) {
   surface.querySelectorAll('.snd').forEach(b => {
     b.onpointerdown = (e) => e.stopPropagation();
     b.ondblclick = (e) => e.stopPropagation();
-    b.onclick = (e) => { e.stopPropagation(); soundCam === b.dataset.cam ? stopSound() : startSound(b.dataset.cam); };
+    b.onclick = (e) => { e.stopPropagation(); toggleSound(b.dataset.cam); };
     b.onpointerenter = () => warmSound(b.dataset.cam);
   });
   surface.querySelectorAll('.snd-wrap:not(.p-tools) .snd-vol').forEach(r => {
@@ -1951,7 +1951,7 @@ function route() {
   if (page !== 'heat') stopHeat();
   if (page !== 'plan') { stopPlanPoll(); planUI.edit = false; planUI.tool = null; planUI.scalePts = []; }
   if (page !== 'live' || sub) dropGrid();
-  if (page !== 'live' && typeof soundCam !== 'undefined' && soundCam) stopSound();
+  if (page !== 'live' && typeof livePlayers !== 'undefined' && livePlayers.size) stopSound();
   if (page !== 'recordings') pauseAllPlayback();
   // Leaving a page: its downloads stop (see cutPageDownloads), and videos
   // left behind on it come back when it's shown again.
@@ -2714,8 +2714,9 @@ class Player {
     q('.p-out').onclick = () => { this.outT = this.cur(); if (this.inT == null || this.inT >= this.outT) this.inT = Math.max(0, this.outT - 30); this.paint(); };
     const vol = q('.p-vol'), mute = q('.p-mute');
     const paintVol = () => { const m = this.video.muted || this.video.volume === 0; mute.textContent = m ? '🔇' : this.video.volume < 0.5 ? '🔉' : '🔊'; vol.value = this.video.muted ? 0 : this.video.volume; };
+    // Starts muted every time (the volume is remembered, the sound isn't on).
     const v0 = store.get('volume', 1);
-    for (const v of [this.video, this.alt]) v.volume = v0;
+    for (const v of [this.video, this.alt]) { v.volume = v0; v.muted = true; }
     mute.onclick = () => { const m = !this.video.muted; for (const v of [this.video, this.alt]) v.muted = m; if (!m && this.video.volume === 0) this.video.volume = this.alt.volume = 0.5; paintVol(); };
     vol.oninput = () => { for (const v of [this.video, this.alt]) { v.volume = +vol.value; v.muted = +vol.value === 0; } store.set('volume', +vol.value); paintVol(); };
     paintVol();
@@ -3693,7 +3694,7 @@ function showLive(id) {
     catch (e) { toast(e.message, true); }
   };
   $('focus-title').textContent = c.name;
-  if ((soundCam && soundCam !== c.id) || (soundWarm && soundWarm.cam !== c.id)) stopSound();
+  // (Other cameras' sound that is on stays on.)
   warmSound(c.id);
   setupPtz(c);
   camTl.open(c.id);
@@ -3722,7 +3723,7 @@ function bindFocusImage(c) {
   sb.onclick = () => switchStream(surf);
   const snd = $('focus-sound');
   snd.dataset.cam = c.id; snd.closest('.snd-wrap').hidden = c.sound === false;
-  snd.onclick = () => { soundCam === c.id ? stopSound() : startSound(c.id); };
+  snd.onclick = () => toggleSound(c.id);
   const vol = snd.parentElement.querySelector('.snd-vol');
   vol.value = soundVolume(); vol.oninput = () => setSoundVolume(+vol.value);
   paintSound();
@@ -4237,64 +4238,70 @@ function stopFocus() { dropInlineBar(); if (focusUnbind) { focusUnbind(); focusU
 
 // ---------- live sound ----------
 // The live picture is JPEGs (no sound): the camera's audio comes as its own
-// MP3 stream, a second or two behind the picture. One camera at a time; the
-// speaker on each live picture switches it, hovering it shows the volume.
-let soundCam = null;
+// MP3 stream, a second or two behind the picture. Every camera starts muted
+// (nothing is remembered between visits); the speaker on each live picture
+// turns that camera's sound on or off, and several can play at once:
+// turning one on doesn't mute the others. Hovering a speaker shows the
+// volume (one volume for all, remembered).
+const livePlayers = new Map();  // camera → {a, loud, ctl, timer, warm}
+const soundOn = (camId) => { const p = livePlayers.get(camId); return !!(p && p.loud); };
+const anySound = () => [...livePlayers.values()].some(p => p.loud);
 function soundVolume() { const v = +store.get('live-volume', 1); return isFinite(v) ? v : 1; }
 function setSoundVolume(v) {
   store.set('live-volume', v);
-  $('focus-audio').volume = v;
+  for (const p of livePlayers.values()) p.a.volume = v;
   document.querySelectorAll('.snd-vol').forEach(r => { if (+r.value !== v) r.value = v; });
+  if (typeof tlApplySound === 'function' && page === 'recordings') tlApplySound();
 }
 function paintSound() {
   document.querySelectorAll('.snd').forEach(b => {
-    const on = b.dataset.cam === soundCam;
+    const on = soundOn(b.dataset.cam);
     b.textContent = on ? '🔊' : '🔇';
     b.classList.toggle('on', on);
     b.title = on ? 'Sound on — click to mute' : 'Sound off — click to hear this camera';
   });
 }
-let soundCatchUp = null, soundAbort = null;
 // Sound got ready before it's asked for: a camera's sound starts playing muted when its big picture
 // opens or the pointer comes to its speaker, so the speaker only unmutes it (starting it on the click
 // meant waiting for GAZE to start converting it and for the browser to build up a cushion). One
-// camera at a time; it stops a minute later if the speaker isn't used. Not for cameras without sound,
-// nor with the data saver on.
-let soundWarm = null;
+// camera is got ready at a time; it stops a minute later if the speaker isn't used. Not for cameras
+// without sound, nor with the data saver on.
 function warmSound(camId) {
   const c = cam(camId);
-  if (!c || c.sound === false || c.has_sound === false || soundCam || dataSaver) return;
-  if (soundWarm && soundWarm.cam === camId) { clearTimeout(soundWarm.timer); soundWarm.timer = setTimeout(() => { if (!soundCam) stopSound(); }, 60000); return; }
-  stopSound();
-  soundWarm = {cam: camId, timer: setTimeout(() => { if (!soundCam) stopSound(); }, 60000)};
-  playSound(camId, true);
+  if (!c || c.sound === false || c.has_sound === false || dataSaver) return;
+  const p = livePlayers.get(camId);
+  if (p) { if (!p.loud) { clearTimeout(p.warm); p.warm = setTimeout(() => stopSound(camId), 60000); } return; }
+  for (const [id, q] of [...livePlayers]) if (!q.loud) dropPlayer(id);
+  const q = playSound(camId, true);
+  q.warm = setTimeout(() => stopSound(camId), 60000);
 }
 function startSound(camId) {
-  const a = $('focus-audio');
-  const warm = soundWarm && soundWarm.cam === camId && a.getAttribute('src') && !a.error;
-  if (soundWarm) { clearTimeout(soundWarm.timer); soundWarm = null; }
-  soundCam = camId;
-  a.volume = soundVolume();
-  if (warm) {
+  const p = livePlayers.get(camId);
+  if (p && p.a.getAttribute('src') && !p.a.error) {
     // Already playing (muted): straight to the newest sound, and on.
+    clearTimeout(p.warm); p.loud = true;
+    const a = p.a;
     if (a.buffered.length) { const end = a.buffered.end(a.buffered.length - 1); if (end - a.currentTime > 0.6) a.currentTime = end - 0.4; }
-    a.muted = false; a.play().catch(() => {});
+    a.volume = soundVolume(); a.muted = false; a.play().catch(() => {});
     paintSound();
     return;
   }
+  if (p) dropPlayer(camId);
   playSound(camId, false);
 }
+function toggleSound(camId) { if (soundOn(camId)) stopSound(camId); else startSound(camId); }
 function playSound(camId, quiet) {
-  const a = $('focus-audio');
-  const mine = () => soundCam === camId || (soundWarm && soundWarm.cam === camId);
-  a.muted = quiet;
+  const a = document.createElement('audio'); a.preload = 'none'; a.hidden = true; document.body.appendChild(a);
+  const p = {a, loud: !quiet, ctl: null, timer: null, warm: null};
+  livePlayers.set(camId, p);
+  const mine = () => livePlayers.get(camId) === p;
+  a.muted = quiet; a.volume = soundVolume();
   const url = `live/${enc(camId)}/audio.mp3?t=${Date.now()}`;
   // The sound is handed to the player piece by piece as it arrives (Media Source), so it starts as
   // soon as there's a little: given the address, the browser first collects about 4 s of it.
   // (Browsers that can't take MP3 that way get the address.)
-  if (soundAbort) soundAbort.abort();
   if (window.MediaSource && MediaSource.isTypeSupported('audio/mpeg')) {
-    const ms = new MediaSource(), ctl = new AbortController(); soundAbort = ctl;
+    const ms = new MediaSource(), ctl = new AbortController(); p.ctl = ctl;
     a.src = URL.createObjectURL(ms);
     ms.addEventListener('sourceopen', async () => {
       URL.revokeObjectURL(a.src);
@@ -4317,7 +4324,7 @@ function playSound(camId, quiet) {
         if (c.done || ctl.signal.aborted) break;
         queue.push(c.value); pump();
       }
-      if (!ctl.signal.aborted && mine()) stopSound();
+      if (!ctl.signal.aborted && mine()) stopSound(camId);
     }, { once: true });
   } else a.src = url;
   // Live sound: kept between about ¼ s and 1 s behind. Cameras send sound in
@@ -4325,9 +4332,8 @@ function playSound(camId, quiet) {
   // when nearly out, and a touch faster when it falls behind — inaudible —
   // rather than jumping, which clicks. Only a big lag (after the tab was in
   // the background) is skipped.
-  clearInterval(soundCatchUp);
   a.preservesPitch = true; a.playbackRate = 1;
-  soundCatchUp = setInterval(() => {
+  p.timer = setInterval(() => {
     if (!mine() || a.paused || !a.buffered.length) return;
     const lag = a.buffered.end(a.buffered.length - 1) - a.currentTime;
     if (lag > 4) { a.currentTime = a.buffered.end(a.buffered.length - 1) - 0.8; a.playbackRate = 1; }
@@ -4336,16 +4342,17 @@ function playSound(camId, quiet) {
   // GAZE said why there's no sound (or nothing came).
   const fail = (msg) => {
     if (!mine()) return;
-    const loud = soundCam === camId;
-    stopSound();
+    const loud = p.loud;
+    stopSound(camId);
     if (loud) toast(msg || 'No sound from this camera.', true);
   };
   // The browser only says "no supported source"; ask GAZE why.
   const why = async () => {
-    // (Getting ready quietly: no message, just stop.)
     if (!mine()) return;
-    if (soundCam !== camId) { stopSound(); return; }
-    stopSound();
+    const loud = p.loud;
+    stopSound(camId);
+    // (Getting ready quietly: no message, just stop.)
+    if (!loud) return;
     let msg = 'No sound from this camera.';
     try {
       const ctl = new AbortController();
@@ -4356,18 +4363,23 @@ function playSound(camId, quiet) {
     toast(msg, true);
   };
   a.onerror = why;
-  a.onended = () => { if (!mine()) return; if (a.currentTime < 0.5) why(); else stopSound(); };
-  a.play().then(paintSound).catch(e => { if (e && e.name === 'NotAllowedError') { if (quiet) stopSound(); else { toast('Could not play sound: ' + e.message, true); stopSound(); } } else why(); });
+  a.onended = () => { if (!mine()) return; if (a.currentTime < 0.5) why(); else stopSound(camId); };
+  a.play().then(paintSound).catch(e => { if (e && e.name === 'NotAllowedError') { const loud = p.loud; stopSound(camId); if (loud) toast('Could not play sound: ' + e.message, true); } else why(); });
   paintSound();
+  return p;
 }
-function stopSound() {
-  const a = $('focus-audio'); if (!a) return;
-  soundCam = null; clearInterval(soundCatchUp);
-  if (soundAbort) { soundAbort.abort(); soundAbort = null; }
-  if (soundWarm) { clearTimeout(soundWarm.timer); soundWarm = null; }
-  a.muted = false;
+function dropPlayer(camId) {
+  const p = livePlayers.get(camId); if (!p) return;
+  livePlayers.delete(camId);
+  if (p.ctl) p.ctl.abort();
+  clearInterval(p.timer); clearTimeout(p.warm);
+  const a = p.a;
   a.onerror = a.onended = null;
-  a.pause(); a.removeAttribute('src'); a.load();
+  a.pause(); a.removeAttribute('src'); a.load(); a.remove();
+}
+// One camera's sound off, or (no camera given) every camera's.
+function stopSound(camId) {
+  if (camId) dropPlayer(camId); else for (const id of [...livePlayers.keys()]) dropPlayer(id);
   paintSound();
 }
 
@@ -4479,7 +4491,7 @@ async function startTalk(camId, latch) {
   const t = talk = {cam: camId, latch, ready: false, queue: []};
   // Hear the camera too, so the conversation goes both ways (the sound
   // stays on afterwards to hear the answer; the speaker button turns it off).
-  if (soundCam !== camId) startSound(camId);
+  if (!soundOn(camId)) startSound(camId);
   // A doorbell chime first (camera's setting): sent ahead of the voice, which
   // starts once the chime has played.
   const camInfo = status && status.cameras.find(x => x.id === camId);
@@ -5923,7 +5935,7 @@ document.addEventListener('keydown', (e) => {
 });
 
 // ---------- multi-camera timeline ----------
-const tl = {badClips: new Set(), sound: store.get('tl-sound', false), soundCam: null, live: false, scrub: TIMELAPSE ? 'timelapse' : 'sub', quality: store.get('tl-quality', 'auto'), data: [], T: null, playing: false, speed: 1, zoom: 3600, winStart: null, inT: null, outT: null, last: 0, jump: null, day: null};
+const tl = {badClips: new Set(), loud: new Set(), live: false, scrub: TIMELAPSE ? 'timelapse' : 'sub', quality: store.get('tl-quality', 'auto'), data: [], T: null, playing: false, speed: 1, zoom: 3600, winStart: null, inT: null, outT: null, last: 0, jump: null, day: null};
 
 // How long Recordings took to show, written to GAZE's log (Settings → Logs)
 // so a slow computer, disk or NAS can be told apart from GAZE itself: the
@@ -6015,8 +6027,8 @@ function buildTimelineVideos() {
     el.querySelectorAll('.fs-go').forEach(b => b.onclick = (e) => { e.stopPropagation(); fullscreen(el); });
     el.querySelector('.tl-snd').onclick = (e) => {
       e.stopPropagation();
-      const on = !(tl.sound && tlSoundCam() === c.camera);
-      tl.soundCam = c.camera; tl.sound = on; store.set('tl-sound', on); tlApplySound();
+      if (tl.loud.has(c.camera)) tl.loud.delete(c.camera); else tl.loud.add(c.camera);
+      tlApplySound();
     };
     el.querySelector('.solo-off').onclick = (e) => { e.stopPropagation(); tlSolo(null); };
     layoutSoon();
@@ -6333,30 +6345,42 @@ function showVideo(el, i) {
 }
 
 // ---------- sound on the Recordings timeline ----------
-// One camera at a time: the one chosen with 🔈 on its picture, otherwise
-// the one shown on its own, the alert being watched, or the first.
+// Sound in Recordings: every camera starts muted (not remembered); 🔈 on a
+// camera's picture turns its sound on or off, and several can play at once.
+// The Sound button turns off all of them, or (when none is on) turns on the
+// one shown on its own, the alert being watched, or the first.
 function tlSoundCam() {
   const has = (id) => id && tl.data.some(c => c.camera === id);
-  return has(tl.soundCam) ? tl.soundCam : has(tl.onlyCam) ? tl.onlyCam : tl.hd && has(tl.hd.camera) ? tl.hd.camera : (tl.data[0] || {}).camera;
+  return has(tl.onlyCam) ? tl.onlyCam : tl.hd && has(tl.hd.camera) ? tl.hd.camera : (tl.data[0] || {}).camera;
 }
 function tlApplySound() {
-  const cam = tl.sound ? tlSoundCam() : null;
+  for (const id of [...tl.loud]) if (!tl.data.some(c => c.camera === id)) tl.loud.delete(id);
   // (Fast playback is noise: quiet above 4×.)
-  const audible = cam && !tl.live && tl.speed <= 4;
+  const audible = !tl.live && tl.speed <= 4, vol = soundVolume();
   for (const el of document.querySelectorAll('#tl-videos .surface')) {
-    const mine = el.dataset.cam === cam, act = activeVideo(el);
+    const mine = tl.loud.has(el.dataset.cam), act = activeVideo(el);
     for (const v of [...(el._vids || []), el._hlsV].filter(Boolean)) {
       v.muted = !(audible && mine && v === act);
-      if (!v.muted) v.volume = soundVolume();
+      v.volume = vol;
     }
     const b = el.querySelector('.tl-snd'); if (b) { b.textContent = mine ? '🔊' : '🔈'; b.classList.toggle('on', mine); }
   }
-  $('tl-sound').textContent = cam ? '🔊 Sound' : '🔇 Sound';
-  $('tl-sound').classList.toggle('on', !!cam);
-  // Live: the camera's live sound.
-  if (tl.live && cam) { if (soundCam !== cam) startSound(cam); } else if (tl.live && soundCam) stopSound();
+  const on = tl.loud.size > 0;
+  $('tl-sound').textContent = on ? '🔊 Sound' : '🔇 Sound';
+  $('tl-sound').classList.toggle('on', on);
+  if ($('tl-vol') && +$('tl-vol').value !== vol) $('tl-vol').value = vol;
+  // Live: the cameras' live sound.
+  if (tl.live) {
+    for (const id of tl.loud) if (!soundOn(id)) startSound(id);
+    for (const id of [...livePlayers.keys()]) if (!tl.loud.has(id)) stopSound(id);
+  }
 }
-$('tl-sound').onclick = () => { tl.sound = !tl.sound; store.set('tl-sound', tl.sound); tlApplySound(); };
+$('tl-sound').onclick = () => {
+  if (tl.loud.size) tl.loud.clear(); else { const c = tlSoundCam(); if (c) tl.loud.add(c); }
+  tlApplySound();
+};
+$('tl-vol').value = soundVolume();
+$('tl-vol').oninput = (e) => setSoundVolume(+e.target.value);
 
 // ---------- Live on the Recordings tab ----------
 // Every camera's live picture over its player, the playhead kept at now;
@@ -6390,7 +6414,7 @@ function tlLeaveLive() {
   for (const el of document.querySelectorAll('#tl-videos .surface')) { if (el._liveUn) { el._liveUn(); el._liveUn = null; } if (el._liveBox) { el._liveBox.remove(); el._liveBox = null; } }
   $('tl-live').classList.remove('live-on');
   $('tl-videos').classList.remove('tl-is-live');
-  if (soundCam) stopSound();
+  if (livePlayers.size) stopSound();
   updateSubscriptions();
   tlApplySound(); paintTlBar();
 }
@@ -9123,7 +9147,7 @@ async function openCameraDialog(id, clone) {
           <div class="hint">The camera's microphone is saved with the video (if it has one).</div></div>
         <label>Live sound</label>
         <div><label class="check"><input type="checkbox" id="c-sound" ${c.live_sound !== false ? 'checked' : ''}> Speaker button on the live picture</label>
-          <div class="hint">Click 🔇 on the camera's picture (grid, camera view or full screen) to hear it; hover it for the volume. One camera plays at a time.</div></div>
+          <div class="hint">Click 🔇 on the camera's picture (grid, camera view or full screen) to hear it; hover it for the volume. Every camera starts muted; several can play at once.</div></div>
         <label class="cam-only">Two-way audio</label>
         <div class="cam-only"><label class="check"><input type="checkbox" id="c-talk" ${c.talk ? 'checked' : ''}> Talk through this camera's speaker${tip('Adds a 🎙️ Push to talk button to the camera’s live view: hold it and speak into this phone’s or computer’s microphone, and whoever is there hears you. Works with cameras and doorbells that have a speaker and support two-way audio over ONVIF (most Dahua, Hikvision, Amcrest and Axis).')}</label>
           <div class="hint">Shows a <b>🎙️ Push to talk</b> button on the camera's live view.</div>

@@ -21,13 +21,48 @@ pub struct Voice {
     pub lang: String,
 }
 
+/// Speech made recently, by text and voice settings: ready phrases and the
+/// siren's warnings are said again and again, and making them takes from a
+/// fraction of a second to over a second (starting the voice program).
+static MADE: std::sync::Mutex<Vec<(String, Vec<i16>)>> = std::sync::Mutex::new(Vec::new());
+/// How many are kept (a few seconds of 8 kHz sound each: a few MB at most).
+const KEEP_MADE: usize = 24;
+
 /// Say `text`: 8 kHz mono samples, ready for the speaker.
 pub async fn speak(ffmpeg: &str, text: &str, t: &TtsConfig) -> Result<Vec<i16>> {
+    use crate::sync::MutexExt;
     let text: String = text.chars().filter(|c| !c.is_control()).take(MAX_CHARS).collect();
     let text = text.trim().to_string();
     if text.is_empty() {
         bail!("type something to say first");
     }
+    let key = format!("{}|{}|{}|{}|{text}", t.voice, t.rate, t.volume, t.chime);
+    {
+        let mut m = MADE.locked();
+        if let Some(i) = m.iter().position(|(k, _)| *k == key) {
+            let hit = m.remove(i);
+            let s = hit.1.clone();
+            m.push(hit);
+            return Ok(s);
+        }
+    }
+    let s = make(ffmpeg, &text, t).await?;
+    // (A downloaded voice still being fetched speaks with the computer's
+    // own meanwhile: that isn't kept, so the right voice is used next time.)
+    if !t.voice.strip_prefix("piper:").is_some_and(|id| !crate::piper::installed(id)) {
+        let mut m = MADE.locked();
+        m.retain(|(k, _)| *k != key);
+        m.push((key, s.clone()));
+        let n = m.len();
+        if n > KEEP_MADE {
+            m.drain(..n - KEEP_MADE);
+        }
+    }
+    Ok(s)
+}
+
+async fn make(ffmpeg: &str, text: &str, t: &TtsConfig) -> Result<Vec<i16>> {
+    let text = text.to_string();
     let wav = std::env::temp_dir().join(format!("gaze-tts-{}-{}.wav", std::process::id(), rand_id()));
     let made = voice(ffmpeg, &text, t, &wav).await;
     let out = match made {

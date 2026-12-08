@@ -15,6 +15,9 @@
 - Alerts: naming or correcting a person in an opened alert updates its card straight away, and known vehicles (by number plate) are named on the card like people. The card no longer shows the description of the picture at the bottom: it is in the opened alert.
 - Camera window → Sound: the sounds to choose appear straight away (they came up to 2 seconds late).
 - Settings: the page you are on is clearly marked in the list.
+- Sound: every camera starts muted, on Live and in Recordings, and nothing is remembered for next time. Several cameras can play their sound at once: turning one on no longer mutes the others. Alert videos also start muted.
+- Recordings: a volume control next to the Sound button (the same volume as the live sound, remembered).
+- Voice: "Say…" makes the speech while it connects to the camera's speaker, instead of one after the other, and phrases said before (ready phrases, the siren's spoken warnings) play straight away the next time.
 - Security: on Windows, the passwords saved in the settings file (camera logins, email, MQTT, NAS and other GAZE servers' passwords and tokens, live-stream keys) are now stored encrypted with Windows' own data protection, so a copy of the file on another computer doesn't give them away. Account passwords were already stored only as Argon2 hashes. GAZE's backup (Settings → Backup) still works on another computer.
 - Security: a user limited to some cameras now only sees those cameras' alerts in the count of alerts still to review.
 - Administrators are signed out after 5 minutes with no activity (Settings → Users → Signing in → Administrators; other users keep their own setting).

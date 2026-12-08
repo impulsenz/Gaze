@@ -159,7 +159,6 @@
             <button id="focus-stream" title="Switch between stream 1 (main, full quality) and stream 2 (sub-stream, lighter)"><i class="bi">S1</i><span>Stream</span></button>
             <span class="snd-wrap focus-snd-wrap"><button id="focus-sound" class="snd" title="Sound on/off">🔇</button><input type="range" class="snd-vol" min="0" max="1" step="0.05" title="Volume"></span>
             <button id="focus-rec" class="op-only"></button>
-            <audio id="focus-audio" preload="none"></audio>
             <button id="focus-talk" class="op-only" hidden title="Push (hold) to talk through the camera's speaker (tap to keep talking)"><i class="bi">🎙️</i><span>Push to talk</span></button>
             <button id="focus-say" class="op-only" hidden title="Type words for the camera's speaker to say"><i class="bi">💬</i><span>Say…</span></button>
             <button id="focus-siren" class="op-only siren-btn" hidden title="Sound a loud siren with spoken warnings through the camera's speaker"><i class="bi">🚨</i><span>Siren</span></button>
@@ -254,7 +253,7 @@
         <button id="tl-prev-ev" title="Previous alert">⏮ Alert</button>
         <button id="tl-next-ev" title="Next alert">Alert ⏭</button>
         <button id="tl-live" title="Watch what's happening now on every camera (Play, dragging or clicking the timeline goes back to the recordings)">● Live</button>
-        <button id="tl-sound" title="Sound on or off (one camera at a time: choose it with 🔈 on its picture)">🔇 Sound</button>
+        <button id="tl-sound" title="Sound on or off. 🔈 on a camera's picture turns that camera on or off; several can play at once.">🔇 Sound</button><input type="range" id="tl-vol" class="tl-vol" min="0" max="1" step="0.05" title="Volume">
         <select id="tl-speed"><option value="1">1×</option><option value="2">2×</option><option value="4">4×</option><option value="8">8×</option><option value="16">16×</option></select>
         <select id="tl-quality" title="Which stream to watch: the timeline shows only the footage recorded in it. Automatic: HD when one camera is on screen (or enlarged), the lighter sub-stream when several are. Main stream (HD) is full quality; alerts you click always play in HD."><option value="auto">Automatic</option><option value="sub">Sub-stream</option><option value="main">Main stream</option></select>
         <span class="timecode" id="tl-time"></span>
