@@ -388,8 +388,11 @@ struct Active {
     /// each area looked then) to see the
     /// change stays — a parcel left, not a shadow or something set down
     /// for a moment.
-    item_hold: Option<(Instant, Duration, Vec<Option<Vec<f32>>>)>,
+    item_hold: Option<(Instant, Duration, AreaLooks)>,
 }
+
+/// How each watched area looks (None: unchanged or not reached).
+type AreaLooks = Vec<Option<Vec<f32>>>;
 
 /// Pictures of the package spot with nothing on it (taught in Settings →
 /// Parcels), in a folder of the camera.
