@@ -1,5 +1,8 @@
 # What's new in GAZE
 
+## 1.0.7 — December 2026
+- Fixed: downloading a long video that mixes HD and sub-stream footage could fail with "Not made: Impossible to open … .part0.mp4". The Downloads clean-up removed the pieces the video is made from while it was still being made; it now leaves a video's own pieces alone until it is done.
+
 ## 1.0.6 — December 2026
 - Settings → Cameras: the talk 🎙, sound 🔊, privacy 🙈 and PTZ marks sit next to AI on the camera's name line (hover for what each means) instead of on a line of their own, so a card is no taller for them.
 - Settings → About → Check for updates: the button says "Checking…", then a green **✓ Up to date — checked just now** (or the new version to install), like the ⟳ Updates button at the top.

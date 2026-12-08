@@ -220,10 +220,15 @@ pub fn tidy(keep_days: u64, max_bytes: u64) -> usize {
                 let _ = std::fs::remove_file(dir.join(&d.file));
             }
         }
+        // A video being made also writes its pieces and ffmpeg's lists beside
+        // it ("<name>.part0.mp4", "<name>.part0.txt", "<name>.txt"): they are
+        // its own until it is done. (Removing them mid-way made a long export
+        // that mixes HD and sub-stream fail: "Impossible to open … .part0.mp4".)
+        let making: Vec<String> = s.list.iter().filter(|d| d.state == "making").map(|d| Path::new(&d.file).with_extension("").to_string_lossy().to_string() + ".").collect();
         if let Ok(rd) = std::fs::read_dir(&dir) {
             for e in rd.flatten() {
                 let n = e.file_name().to_string_lossy().to_string();
-                if !n.starts_with("downloads.json") && !s.list.iter().any(|d| d.file == n) {
+                if !n.starts_with("downloads.json") && !s.list.iter().any(|d| d.file == n) && !making.iter().any(|m| n.starts_with(m.as_str())) {
                     let _ = std::fs::remove_file(e.path());
                 }
             }
@@ -270,6 +275,18 @@ mod tests {
         assert!(!dir.join("downloads").join("stray.mp4").exists());
         assert_eq!(tidy(7, 500), 1);
         assert!(get(&a).is_none() && !pa.exists());
+        // The pieces of a video being made stay until it is done.
+        let (m, pm) = begin("video", "M".into(), "m.mp4".into(), vec![], String::new()).unwrap();
+        let piece = pm.with_extension("part0.mp4");
+        let list = pm.with_extension("txt");
+        std::fs::write(&piece, b"x").unwrap();
+        std::fs::write(&list, b"x").unwrap();
+        tidy(7, 0);
+        assert!(piece.exists() && list.exists(), "a piece of a video being made was removed");
+        std::fs::remove_file(&piece).unwrap();
+        std::fs::remove_file(&list).unwrap();
+        std::fs::write(&pm, b"done").unwrap();
+        finish(&m, Ok(()));
         // Restarted mid-way: marked failed.
         let (c, _) = begin("video", "C".into(), "c.mp4".into(), vec![], String::new()).unwrap();
         init(&dir);
