@@ -1,5 +1,8 @@
 # What's new in GAZE
 
+## Next version
+- Security: serde_json updated to 1.0.157 (fixes RUSTSEC-2026-0649, -0650 and -0659: deeply nested JSON sent to GAZE, the sign-in page included, could overflow the stack and stop it); pin-project-lite moved off a yanked version.
+
 ## 1.0.5 — December 2026
 - Windows: network traffic (bottom bar and System graphs) is read from the adapters' own counters. It stayed at 0 on some virtual machines (a Proxmox VM's VirtIO adapter), whose adapter the old reading left out.
 - Export / import setup: **learned states** (garage door open / shut…) now go in the backup with their example pictures, so a new computer knows them without teaching again ("Learned states", ticked by default). Two example pictures taught in the same millisecond no longer share one file.
