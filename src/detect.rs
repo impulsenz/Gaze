@@ -384,18 +384,15 @@ struct Active {
     /// (a bird sitting on the deck: what changed is not a parcel).
     living_last: Vec<bool>,
     /// An area looked different once things went quiet: the alert is kept
-    /// open a minute (since when, and how each area looked then) to see the
+    /// open a while (since when, for how long — Settings → Parcels — and how
+    /// each area looked then) to see the
     /// change stays — a parcel left, not a shadow or something set down
     /// for a moment.
-    item_hold: Option<(Instant, Vec<Option<Vec<f32>>>)>,
+    item_hold: Option<(Instant, Duration, Vec<Option<Vec<f32>>>)>,
 }
 
-/// How long a change in a watched area must stay before it counts as an
-/// item left or taken.
-const ITEM_HOLD: Duration = Duration::from_secs(60);
-
 /// Pictures of the package spot with nothing on it (taught in Settings →
-/// Learned states → Package delivery), in a folder of the camera.
+/// Parcels), in a folder of the camera.
 pub const EMPTY_SPOT_DIR: &str = "package-empty";
 pub const EMPTY_SPOT_MAX: usize = 12;
 /// A spot this alike one of those pictures counts as empty.
@@ -1292,25 +1289,39 @@ impl Detector {
         let post = d.post_seconds.max(d.join_seconds).max(3) as i64;
         let too_long = (now - a.event.start).num_seconds() > MAX_EVENT_SECONDS;
         if idle >= post || too_long {
-            // A watched area changed: wait a minute before deciding (the
+            // A watched area changed: wait (a minute by default) before deciding (the
             // alert stays open; more activity carries on as usual).
             if !too_long {
                 let a = active.as_mut().unwrap();
                 match &a.item_hold {
                     None => {
                         if let Some(sigs) = self.changed_areas(a) {
-                            info!(target: "event", "[{}] watched area looks different: checking again in a minute", self.cam.name);
-                            a.item_hold = Some((Instant::now(), sigs));
+                            let hold = self.item_hold_for(a, &sigs);
+                            info!(target: "event", "[{}] watched area looks different: checking again in {} s", self.cam.name, hold.as_secs());
+                            a.item_hold = Some((Instant::now(), hold, sigs));
                             return;
                         }
                     }
-                    Some((t, _)) if t.elapsed() < ITEM_HOLD => return,
+                    Some((t, hold, _)) if t.elapsed() < *hold => return,
                     Some(_) => {}
                 }
             }
             let a = active.take().unwrap();
             self.finish(a);
         }
+    }
+
+    /// How long a changed spot must stay changed: the "taken" time when
+    /// every changed spot now looks like a taught empty picture, otherwise
+    /// the "left" time (Settings → Parcels).
+    fn item_hold_for(&self, a: &Active, sigs: &[Option<Vec<f32>>]) -> Duration {
+        let d = &self.cam.detect;
+        let secs = |s: u32| Duration::from_secs(s.clamp(5, 1800) as u64);
+        let taken = a.zone_before.iter().zip(sigs).filter_map(|((z, _, _), sig)| sig.as_ref().map(|s| (z, s))).all(|(z, s)| {
+            let empties = self.empty_spot_signatures(z);
+            !empties.is_empty() && empties.iter().any(|e| crate::zones::area_change(e, s) < EMPTY_ALIKE)
+        });
+        if taken { secs(d.package_taken_seconds) } else { secs(d.package_left_seconds) }
     }
 
     /// How the spot looks in each picture taught as "empty" (none taught: none).
@@ -1400,7 +1411,7 @@ impl Detector {
                 // Still different, and the same as a minute ago (it stayed:
                 // not something that came and went or moved on).
                 let stayed = match &a.item_hold {
-                    Some((_, sigs)) => sigs.get(zi).and_then(|x| x.as_ref()).is_some_and(|then| crate::zones::area_change(then, &z.signature(&now)) < 0.08),
+                    Some((_, _, sigs)) => sigs.get(zi).and_then(|x| x.as_ref()).is_some_and(|then| crate::zones::area_change(then, &z.signature(&now)) < 0.08),
                     None => true,
                 };
                 if change > 0.12 && !stayed {

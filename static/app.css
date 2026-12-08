@@ -2043,7 +2043,7 @@ dialog.syn-dlg { width: min(860px, 96vw); }
 .heat-legend { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
 .heat-ramp { width: 220px; max-width: 50%; height: 10px; border-radius: 5px; background: linear-gradient(90deg, var(--heat-1), var(--heat-2), var(--heat-3), var(--heat-4), var(--heat-5)); }
 
-/* Settings → Learned states → Package delivery */
+/* Settings → Parcels (package delivery) */
 .pkg-card { border-left: 3px solid var(--accent); }
 .pkg-how { margin: 0 0 10px; padding-left: 20px; }
 .pkg-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }

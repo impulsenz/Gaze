@@ -1,6 +1,7 @@
 # What's new in GAZE
 
 ## Next version
+- Parcels have their own tab: Settings → Parcels (it was at the bottom of Learned states). Each camera now has **Delivered after** (how many seconds something new must stand on the spot) and **Picked up after** (how many seconds the spot must stay empty, when GAZE has been shown it empty); both were fixed at a minute and still are by default.
 - Learned states: a **Check now** button looks at the camera straight away and shows the answer (a clear answer counts at once). Each state shows when it was last checked, how long the look took and which picture it used; the page keeps this up to date by itself.
 - Learned states change in seconds: once a change has been seen, it is looked at again two seconds later to confirm it, instead of after the whole interval (10 s by default), so a change used to take 20 s or more.
 - Learned states: a small area (smaller than the picture model's 224 × 224 pixels in the 640-pixel analysis picture) is cut from the camera's full-quality main stream, so a bin or a light stays sharp. Examples are taken the same way. A large area or the whole picture still uses the analysis picture, which costs nothing extra.

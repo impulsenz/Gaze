@@ -1084,6 +1084,11 @@ pub struct DetectConfig {
     /// Where parcels are left, painted on the picture: the same grid as
     /// `mask` ('1' = part of the spot).
     pub package_mask: String,
+    /// Seconds something new must stay on the spot to count as delivered.
+    pub package_left_seconds: u32,
+    /// Seconds the spot must stay empty to count as picked up (with
+    /// pictures of the spot empty taught; otherwise `package_left_seconds`).
+    pub package_taken_seconds: u32,
 }
 
 impl DetectConfig {
@@ -1122,6 +1127,8 @@ impl Default for DetectConfig {
             parked_objects: crate::stationary::PARKING.iter().map(|s| s.to_string()).collect(),
             packages: false,
             package_mask: String::new(),
+            package_left_seconds: 60,
+            package_taken_seconds: 60,
         }
     }
 }
