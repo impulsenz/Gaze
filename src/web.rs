@@ -4461,6 +4461,53 @@ async fn play_converted(State(m): App, Path((id, kind, name)): Path<(String, Str
     let cfg = m.config();
     let hw = &cfg.hardware;
     let gpu = hw.uses_gpu() && !crate::load::gpu_too_busy("video conversion");
+    // The graphics card first (when used); if it can't start (a virtual
+    // machine without one passed through, a busy or missing driver), the
+    // processor. Nothing comes out at all: the reason is shown and logged —
+    // the page used to get an empty video and say "No recorded footage".
+    let mut tries = vec![gpu];
+    if gpu {
+        tries.push(false);
+    }
+    let mut why = String::new();
+    for gpu in tries {
+        let mut cmd = converter(&cfg.server.ffmpeg_path, hw, gpu, &src, &q);
+        let mut child = match cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true).spawn() {
+            Ok(c) => c,
+            Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+        let mut stderr = child.stderr.take().unwrap();
+        let errs = tokio::spawn(async move {
+            use tokio::io::AsyncReadExt;
+            let mut b = Vec::new();
+            let _ = (&mut stderr).take(64 * 1024).read_to_end(&mut b).await;
+            b
+        });
+        let mut r = tokio_util::io::ReaderStream::new(child.stdout.take().unwrap());
+        use futures_util::StreamExt;
+        // (Starting a graphics card's encoder can take several seconds.)
+        let first = tokio::time::timeout(std::time::Duration::from_secs(40), r.next()).await;
+        match first {
+            Ok(Some(Ok(chunk))) => {
+                // The ffmpeg process lives as long as the response body (browser disconnect ends it).
+                let head = futures_util::stream::once(async move { Ok::<_, std::io::Error>(chunk) });
+                let rest = futures_util::stream::unfold((r, child, permit, errs), |(mut r, c, p, e)| async move { r.next().await.map(|x| (x, (r, c, p, e))) });
+                return Response::builder().header(header::CONTENT_TYPE, "video/mp4").header(header::CACHE_CONTROL, "no-store").body(Body::from_stream(head.chain(rest))).unwrap();
+            }
+            _ => {
+                let _ = child.kill().await;
+                let e = errs.await.unwrap_or_default();
+                why = if e.is_empty() { "ffmpeg made no video".to_string() } else { ffmpeg::first_error(&e) };
+                tracing::warn!("[{}] converting {name} for the browser{}: {why}", c.cfg.name, if gpu { " on the graphics card" } else { "" });
+            }
+        }
+    }
+    err(StatusCode::INTERNAL_SERVER_ERROR, format!("this recording couldn't be converted for this browser: {why}"))
+}
+
+/// The ffmpeg command that converts a recording for the browser from `t`
+/// seconds (see `play_converted`).
+fn converter(ffmpeg: &str, hw: &crate::config::HardwareConfig, gpu: bool, src: &std::path::Path, q: &PlayQuery) -> tokio::process::Command {
     let encoder = if gpu { hw.resolved_encoder() } else { "libx264" };
     let (pre, mut out) = ffmpeg::encoder_args(encoder, hw, false);
     if encoder == "libx264" {
@@ -4469,11 +4516,11 @@ async fn play_converted(State(m): App, Path((id, kind, name)): Path<(String, Str
             out[i] = "superfast".into();
         }
     }
-    let mut cmd = crate::load::cmd(&cfg.server.ffmpeg_path);
+    let mut cmd = crate::load::cmd(ffmpeg);
     cmd.args(["-hide_banner", "-loglevel", "error"]);
     if q.copy && !q.lite {
         // Only the sound changes: picture copied as it is.
-        cmd.args(["-ss", &format!("{:.3}", q.t.max(0.0)), "-i"]).arg(&src).args(["-map", "0:v:0", "-map", "0:a:0?", "-c:v", "copy", "-c:a", "aac", "-b:a", "64k"]).args([
+        cmd.args(["-ss", &format!("{:.3}", q.t.max(0.0)), "-i"]).arg(src).args(["-map", "0:v:0", "-map", "0:a:0?", "-c:v", "copy", "-c:a", "aac", "-b:a", "64k"]).args([
             "-f",
             "mp4",
             "-movflags",
@@ -4486,25 +4533,14 @@ async fn play_converted(State(m): App, Path((id, kind, name)): Path<(String, Str
         }
         cmd.args(pre)
             .args(["-ss", &format!("{:.3}", q.t.max(0.0)), "-i"])
-            .arg(&src)
+            .arg(src)
             .args(["-map", "0:v:0", "-map", "0:a:0?", "-vf", if q.lite { "fps='min(15,source_fps)',scale='min(854,iw)':-2" } else { "scale='min(1920,iw)':-2" }])
             .args(out)
             // Data saver: about 0.7 Mbit/s instead of several (later options win).
             .args(if q.lite { vec!["-b:v", "600k", "-maxrate", "700k", "-bufsize", "1400k", "-c:a", "aac", "-b:a", "48k", "-ac", "1"] } else { vec!["-c:a", "aac", "-b:a", "96k"] })
             .args(["-f", "mp4", "-movflags", "frag_keyframe+empty_moov+default_base_moof", "pipe:1"]);
     }
-    let child = cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).kill_on_drop(true).spawn();
-    let mut child = match child {
-        Ok(c) => c,
-        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e),
-    };
-    let stdout = child.stdout.take().unwrap();
-    // The ffmpeg process lives as long as the response body (browser disconnect ends it).
-    let stream = futures_util::stream::unfold((tokio_util::io::ReaderStream::new(stdout), child, permit), |(mut r, c, p)| async move {
-        use futures_util::StreamExt;
-        r.next().await.map(|x| (x, (r, c, p)))
-    });
-    Response::builder().header(header::CONTENT_TYPE, "video/mp4").header(header::CACHE_CONTROL, "no-store").body(Body::from_stream(stream)).unwrap()
+    cmd
 }
 
 /// Videos being converted for the browser at once.

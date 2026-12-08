@@ -166,7 +166,7 @@ async fn run(cmd: &mut Command, secs: u64) -> Result<std::process::Output> {
 
 /// The most useful error from ffmpeg's stderr: the first line usually names the
 /// root cause ("Cannot load libcuda.so.1"); later lines are generic fallout.
-fn first_error(stderr: &[u8]) -> String {
+pub fn first_error(stderr: &[u8]) -> String {
     String::from_utf8_lossy(stderr).lines().map(clean_line).find(|l| !l.is_empty()).unwrap_or_default()
 }
 

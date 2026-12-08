@@ -2693,6 +2693,16 @@ class Player {
       this.msg.hidden = false;
       this.msg.textContent = video.error && video.error.code === 4 && this.tc ? 'No recorded footage here — the file may have been deleted, or the camera was offline.'
         : 'This recording could not be played. Use Download and play it in VLC.';
+      // The converted video failed: ask GAZE why (the video element can't
+      // tell) and show that — not "no footage" when the file is there.
+      if (this.tc) {
+        const src = video.getAttribute('src'), ac = new AbortController();
+        fetch(src, {cache: 'no-store', signal: ac.signal}).then(async r => {
+          if (r.ok) { ac.abort(); return; }
+          const j = await r.json().catch(() => ({}));
+          if (j.error && video.getAttribute('src') === src && this.msg) this.msg.textContent = r.status === 404 ? 'No recorded footage here — the file may have been deleted, or the camera was offline.' : j.error[0].toUpperCase() + j.error.slice(1) + '. Use Download and play it in VLC.';
+        }).catch(() => {});
+      }
     });
     // Some browsers "play" unsupported video as sound only: no picture size.
     on('loadeddata', () => {
