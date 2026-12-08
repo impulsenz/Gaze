@@ -8,6 +8,13 @@
 - Email: once an alert is over and its full-quality checks are done, a second email brings the alert's video (HD when it was recorded, up to a minute, under about 17 MB). Can be switched off under Notifications → Email.
 - The Copy buttons (Smart Home camera links, the phone topic, tokens, recovery codes, share links) now work when GAZE is opened at an http:// address; before, they did nothing there.
 - Settings → Notifications is laid out by what to be told about, then the phone, then email.
+- System: the graph's pop-up shows every reading of the moment (CPU with GAZE's share and the peak, GPU with its peak and memory, memory with GAZE's share, network in and out), and it is readable in the day theme (it was dark on dark).
+- System: "Where GAZE's share goes" stays open once opened; before, it closed again within a second.
+- A video being made is shown under Tasks, and appears in Downloads once it is ready.
+- Download video: the window says how long the video will be ("4 minutes 30 seconds").
+- Alerts: naming or correcting a person in an opened alert updates its card straight away, and known vehicles (by number plate) are named on the card like people. The card no longer shows the description of the picture at the bottom: it is in the opened alert.
+- Camera window → Sound: the sounds to choose appear straight away (they came up to 2 seconds late).
+- Settings: the page you are on is clearly marked in the list.
 - Security: on Windows, the passwords saved in the settings file (camera logins, email, MQTT, NAS and other GAZE servers' passwords and tokens, live-stream keys) are now stored encrypted with Windows' own data protection, so a copy of the file on another computer doesn't give them away. Account passwords were already stored only as Argon2 hashes. GAZE's backup (Settings → Backup) still works on another computer.
 - Security: a user limited to some cameras now only sees those cameras' alerts in the count of alerts still to review.
 - Administrators are signed out after 5 minutes with no activity (Settings → Users → Signing in → Administrators; other users keep their own setting).
