@@ -1,6 +1,8 @@
 //! Camera settings over ONVIF: device information, network (IP address,
 //! DHCP, gateway, DNS, host name), date & time, video streams (resolution,
-//! frame rate, bitrate) and picture (brightness, contrast, day/night).
+//! frame rate, bitrate) and picture (brightness, contrast, colour,
+//! sharpness, day/night, backlight compensation, wide dynamic range and
+//! white balance).
 //!
 //! Cameras differ in what they allow; each part is read separately and a
 //! part the camera doesn't support is reported instead of failing the rest.
@@ -178,8 +180,19 @@ pub struct Imaging {
     pub saturation: Option<f64>,
     pub sharpness: Option<f64>,
     pub ir_cut: Option<String>,
+    /// Backlight compensation ("ON" / "OFF") and its strength.
+    pub backlight: Option<String>,
+    pub backlight_level: Option<f64>,
+    /// Wide dynamic range ("ON" / "OFF") and its strength.
+    pub wdr: Option<String>,
+    pub wdr_level: Option<f64>,
+    /// White balance ("AUTO" / "MANUAL").
+    pub white_balance: Option<String>,
     pub ranges: BTreeMap<String, (f64, f64)>,
     pub ir_modes: Vec<String>,
+    pub backlight_modes: Vec<String>,
+    pub wdr_modes: Vec<String>,
+    pub white_balance_modes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -213,6 +226,35 @@ pub struct ImagingChange {
     pub saturation: Option<f64>,
     pub sharpness: Option<f64>,
     pub ir_cut: Option<String>,
+    #[serde(default)]
+    pub backlight: Option<String>,
+    #[serde(default)]
+    pub backlight_level: Option<f64>,
+    #[serde(default)]
+    pub wdr: Option<String>,
+    #[serde(default)]
+    pub wdr_level: Option<f64>,
+    #[serde(default)]
+    pub white_balance: Option<String>,
+}
+
+/// A part of the picture settings: (mode, level), e.g. WideDynamicRange.
+fn mode_level(settings: &str, part: &str) -> (Option<String>, Option<f64>) {
+    match elements(settings, part).first() {
+        Some((_, inner)) => (tag_text(inner, "Mode").map(|m| m.trim().to_string()), num(inner, "Level")),
+        None => (None, None),
+    }
+}
+
+/// The choices a camera offers for a part (its `Mode` list), and the
+/// range of its `Level`.
+fn part_options(options: &str, part: &str) -> (Vec<String>, Option<(f64, f64)>) {
+    let Some((_, inner)) = elements(options, part).first().copied() else {
+        return (Vec::new(), None);
+    };
+    let modes = elements(inner, "Mode").into_iter().map(|(_, v)| v.trim().to_string()).filter(|v| !v.is_empty()).collect();
+    let level = elements(inner, "Level").first().and_then(|(_, r)| Some((num(r, "Min")?, num(r, "Max")?)));
+    (modes, level)
 }
 
 // ---------------------------------------------------------------- requests
@@ -660,6 +702,9 @@ impl Onvif {
             ir_cut: tag_text(settings, "IrCutFilter"),
             ..Default::default()
         };
+        (im.backlight, im.backlight_level) = mode_level(settings, "BacklightCompensation");
+        (im.wdr, im.wdr_level) = mode_level(settings, "WideDynamicRange");
+        im.white_balance = mode_level(settings, "WhiteBalance").0;
         if let Ok(o) = self
             .call(t, url, &format!("{IMAGING}/GetOptions"), &format!(r#"<GetOptions xmlns="{IMAGING}"><VideoSourceToken>{}</VideoSourceToken></GetOptions>"#, xml_escape(&source)))
             .await
@@ -672,6 +717,17 @@ impl Onvif {
                 }
             }
             im.ir_modes = elements(&o, "IrCutFilterModes").into_iter().map(|(_, v)| v.trim().to_string()).collect();
+            for (part, key) in [("BacklightCompensation", "backlight_level"), ("WideDynamicRange", "wdr_level"), ("WhiteBalance", "")] {
+                let (modes, level) = part_options(&o, part);
+                if let Some(r) = level.filter(|_| !key.is_empty()) {
+                    im.ranges.insert(key.into(), r);
+                }
+                match part {
+                    "BacklightCompensation" => im.backlight_modes = modes,
+                    "WideDynamicRange" => im.wdr_modes = modes,
+                    _ => im.white_balance_modes = modes,
+                }
+            }
         }
         Ok(im)
     }
@@ -680,18 +736,7 @@ impl Onvif {
         let sv = self.services(t).await?;
         let url = sv.imaging.clone().ok_or_else(|| anyhow!("the camera has no ONVIF picture (imaging) settings"))?;
         let source = self.source_token(t, &sv).await?;
-        // Schema order matters: Brightness, ColorSaturation, Contrast, IrCutFilter, Sharpness.
-        let mut s = String::new();
-        let mut add = |k: &str, v: Option<String>| {
-            if let Some(v) = v {
-                s.push_str(&format!("<tt:{k}>{}</tt:{k}>", xml_escape(&v)));
-            }
-        };
-        add("Brightness", ch.brightness.map(|v| v.to_string()));
-        add("ColorSaturation", ch.saturation.map(|v| v.to_string()));
-        add("Contrast", ch.contrast.map(|v| v.to_string()));
-        add("IrCutFilter", ch.ir_cut.clone().filter(|v| !v.is_empty()));
-        add("Sharpness", ch.sharpness.map(|v| v.to_string()));
+        let s = imaging_xml(ch);
         self.call(
             t,
             &url,
@@ -703,9 +748,69 @@ impl Onvif {
     }
 }
 
+/// The `ImagingSettings` of a change. Schema order matters: BacklightCompensation,
+/// Brightness, ColorSaturation, Contrast, IrCutFilter, Sharpness,
+/// WideDynamicRange, WhiteBalance.
+fn imaging_xml(ch: &ImagingChange) -> String {
+    let mut s = String::new();
+    let mut add = |k: &str, v: Option<String>| {
+        if let Some(v) = v {
+            s.push_str(&format!("<tt:{k}>{}</tt:{k}>", xml_escape(&v)));
+        }
+    };
+    let part = |mode: &Option<String>, level: Option<f64>| -> Option<String> {
+        let mode = mode.as_ref().filter(|m| !m.is_empty())?;
+        let level = level.filter(|_| mode != "OFF").map(|l| format!("<tt:Level>{l}</tt:Level>")).unwrap_or_default();
+        Some(format!("<tt:Mode>{}</tt:Mode>{level}", xml_escape(mode)))
+    };
+    let raw = |s: &mut String, k: &str, v: Option<String>| {
+        if let Some(v) = v {
+            s.push_str(&format!("<tt:{k}>{v}</tt:{k}>"));
+        }
+    };
+    let blc = part(&ch.backlight, ch.backlight_level);
+    let wdr = part(&ch.wdr, ch.wdr_level);
+    let wb = part(&ch.white_balance, None);
+    let mut head = String::new();
+    raw(&mut head, "BacklightCompensation", blc);
+    add("Brightness", ch.brightness.map(|v| v.to_string()));
+    add("ColorSaturation", ch.saturation.map(|v| v.to_string()));
+    add("Contrast", ch.contrast.map(|v| v.to_string()));
+    add("IrCutFilter", ch.ir_cut.clone().filter(|v| !v.is_empty()));
+    add("Sharpness", ch.sharpness.map(|v| v.to_string()));
+    raw(&mut s, "WideDynamicRange", wdr);
+    raw(&mut s, "WhiteBalance", wb);
+    head + &s
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picture_settings_in_schema_order() {
+        let ch = ImagingChange {
+            brightness: Some(50.0),
+            contrast: None,
+            saturation: None,
+            sharpness: Some(3.0),
+            ir_cut: Some("AUTO".into()),
+            backlight: Some("ON".into()),
+            backlight_level: Some(10.0),
+            wdr: Some("OFF".into()),
+            wdr_level: Some(80.0),
+            white_balance: Some("AUTO".into()),
+        };
+        assert_eq!(
+            imaging_xml(&ch),
+            "<tt:BacklightCompensation><tt:Mode>ON</tt:Mode><tt:Level>10</tt:Level></tt:BacklightCompensation><tt:Brightness>50</tt:Brightness><tt:IrCutFilter>AUTO</tt:IrCutFilter><tt:Sharpness>3</tt:Sharpness><tt:WideDynamicRange><tt:Mode>OFF</tt:Mode></tt:WideDynamicRange><tt:WhiteBalance><tt:Mode>AUTO</tt:Mode></tt:WhiteBalance>"
+        );
+        let opts = r#"<timg:ImagingOptions><tt:BacklightCompensation><tt:Mode>OFF</tt:Mode><tt:Mode>ON</tt:Mode><tt:Level><tt:Min>0</tt:Min><tt:Max>100</tt:Max></tt:Level></tt:BacklightCompensation><tt:WideDynamicRange><tt:Mode>OFF</tt:Mode><tt:Mode>ON</tt:Mode></tt:WideDynamicRange></timg:ImagingOptions>"#;
+        assert_eq!(part_options(opts, "BacklightCompensation"), (vec!["OFF".to_string(), "ON".to_string()], Some((0.0, 100.0))));
+        assert_eq!(part_options(opts, "WideDynamicRange").1, None);
+        let set = r#"<tt:WideDynamicRange><tt:Mode>ON</tt:Mode><tt:Level>60</tt:Level></tt:WideDynamicRange>"#;
+        assert_eq!(mode_level(set, "WideDynamicRange"), (Some("ON".into()), Some(60.0)));
+    }
 
     #[test]
     fn xml_helpers() {

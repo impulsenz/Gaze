@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## Next version
+## 1.0.4 — December 2026
 - Notifications: email alerts are now sent by themselves as soon as email is switched on and set up. Before, they also needed the phone's "Send notifications" switch, so email-only setups sent nothing. Each channel (phone, email) now has its own switch, and every channel that is switched on gets every notification.
 - Notifications say plainly what it was: "Front Door: Person", "Driveway: Vehicle", or the name of a known person ("Front Door: Mum") or of a known vehicle read from its number plate. The AI's description of the picture ("what was seen") is no longer sent. The second message after an alert is sent only when it adds who it was.
 - Notifications → What to be told about: known people and vehicles can be chosen, so you are told when they are recognised even if their kind isn't ticked (for example only Mum, and not every person).
@@ -16,6 +16,9 @@
 - Camera window → Sound: the sounds to choose appear straight away (they came up to 2 seconds late).
 - Settings: the page you are on is clearly marked in the list.
 - Sound: every camera starts muted, on Live and in Recordings, and nothing is remembered for next time. Several cameras can play their sound at once: turning one on no longer mutes the others. Alert videos also start muted.
+- Camera window: moving to the previous or next camera saves the changes by itself (no question). Closing it (✕, Cancel or Esc) with unsaved changes asks in the middle of the window: Save, Don't save, or Keep editing. The title is the camera's name.
+- Camera window: the mouse wheel no longer zooms the picture used to paint ignored areas, privacy areas and zones, so it stays fixed under the brush.
+- Camera window → ONVIF → Picture: backlight compensation, wide dynamic range (WDR) and white balance, for cameras that offer them over ONVIF (with their strength where the camera has one).
 - Recordings: a volume control next to the Sound button (the same volume as the live sound, remembered).
 - Voice: "Say…" makes the speech while it connects to the camera's speaker, instead of one after the other, and phrases said before (ready phrases, the siren's spoken warnings) play straight away the next time.
 - Security: on Windows, the passwords saved in the settings file (camera logins, email, MQTT, NAS and other GAZE servers' passwords and tokens, live-stream keys) are now stored encrypted with Windows' own data protection, so a copy of the file on another computer doesn't give them away. Account passwords were already stored only as Argon2 hashes. GAZE's backup (Settings → Backup) still works on another computer.
