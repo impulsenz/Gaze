@@ -934,12 +934,104 @@ pub async fn export_progress(
     if size.is_some()
         && let Some((hw, enc)) = gpu
     {
-        match export_once(ffmpeg, parts, out, size, Some((hw, enc)), &mut progress).await {
+        match export_runs(ffmpeg, parts, out, size, Some((hw, enc)), &mut progress).await {
             Ok(()) => return Ok(()),
             Err(e) => tracing::warn!("export: re-encoding with {enc} failed ({e:#}); doing it on the processor instead"),
         }
     }
-    export_once(ffmpeg, parts, out, size, None, &mut progress).await
+    export_runs(ffmpeg, parts, out, size, None, &mut progress).await
+}
+
+/// What a recording file holds, as far as joining it with others goes.
+#[derive(Clone, PartialEq, Debug)]
+struct Kind {
+    codec: String,
+    width: u64,
+    height: u64,
+    fps: f64,
+    audio: bool,
+}
+
+async fn file_kind(ffmpeg: &str, file: &std::path::Path) -> Option<Kind> {
+    let o =
+        run(crate::load::cmd(ffprobe_path(ffmpeg)).args(["-v", "error", "-show_entries", "stream=codec_type,codec_name,width,height,r_frame_rate", "-of", "json"]).arg(file), 30)
+            .await
+            .ok()?;
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).ok()?;
+    let streams = v["streams"].as_array()?;
+    let video = streams.iter().find(|s| s["codec_type"] == "video")?;
+    Some(Kind {
+        codec: video["codec_name"].as_str().unwrap_or("").into(),
+        width: video["width"].as_u64().unwrap_or(0),
+        height: video["height"].as_u64().unwrap_or(0),
+        fps: video["r_frame_rate"].as_str().and_then(parse_rate).unwrap_or(0.0),
+        audio: streams.iter().any(|s| s["codec_type"] == "audio"),
+    })
+}
+
+/// Group parts into runs of the same kind of video (`group` gives each
+/// part's kind).
+fn runs<T: Clone, K: PartialEq + Clone>(parts: &[T], kinds: &[K]) -> Vec<(K, Vec<T>)> {
+    let mut out: Vec<(K, Vec<T>)> = Vec::new();
+    for (p, k) in parts.iter().zip(kinds) {
+        match out.last_mut() {
+            Some((lk, v)) if lk == k => v.push(p.clone()),
+            _ => out.push((k.clone(), vec![p.clone()])),
+        }
+    }
+    out
+}
+
+/// Re-encoding a mix of the main stream and the sub-stream. ffmpeg's
+/// concat list assumes every file is the same kind of video: it sets the
+/// decoder up from the first file and reads the rest the same way, so the
+/// HD parts (another size, often another codec) came out as coloured blocks.
+/// So each run of the same kind is re-encoded on its own, to the same size,
+/// frame rate and sound, and the results (now all alike) are joined as
+/// they are.
+async fn export_runs(
+    ffmpeg: &str,
+    parts: &[(std::path::PathBuf, f64, f64)],
+    out: &std::path::Path,
+    size: Option<(u32, u32)>,
+    gpu: Option<(&HardwareConfig, &str)>,
+    progress: &mut impl FnMut(f64),
+) -> Result<()> {
+    if size.is_none() || parts.len() < 2 {
+        return export_once(ffmpeg, parts, out, size, gpu, None, progress).await;
+    }
+    let mut kinds = Vec::with_capacity(parts.len());
+    for p in parts {
+        // (A file that can't be read is taken as the same as the one before.)
+        let k = file_kind(ffmpeg, &p.0).await.or_else(|| kinds.last().cloned()).unwrap_or(Kind { codec: String::new(), width: 0, height: 0, fps: 0.0, audio: false });
+        kinds.push(k);
+    }
+    let groups = runs(parts, &kinds);
+    let fps = kinds.iter().map(|k| k.fps).fold(0.0, f64::max).clamp(5.0, 30.0).round();
+    if groups.len() == 1 {
+        return export_once(ffmpeg, parts, out, size, gpu, Some((fps, groups[0].0.audio)), progress).await;
+    }
+    let mut pieces = Vec::new();
+    let mut done = 0.0;
+    let res = async {
+        for (i, (kind, group)) in groups.iter().enumerate() {
+            let piece = out.with_extension(format!("part{i}.mp4"));
+            pieces.push(piece.clone());
+            let len: f64 = group.iter().map(|p| (p.2 - p.1).max(0.0)).sum();
+            let base = done;
+            export_once(ffmpeg, group, &piece, size, gpu, Some((fps, kind.audio)), &mut |d| progress(base + d)).await?;
+            done += len;
+        }
+        let joined: Vec<(std::path::PathBuf, f64, f64)> = pieces.iter().map(|p| (p.clone(), 0.0, 1e9)).collect();
+        export_once(ffmpeg, &joined, out, None, None, None, &mut |_| {}).await?;
+        progress(done);
+        anyhow::Ok(())
+    }
+    .await;
+    for p in &pieces {
+        let _ = std::fs::remove_file(p);
+    }
+    res
 }
 
 async fn export_once(
@@ -948,13 +1040,20 @@ async fn export_once(
     out: &std::path::Path,
     size: Option<(u32, u32)>,
     gpu: Option<(&HardwareConfig, &str)>,
+    // When re-encoding: the frame rate, and whether the files have sound
+    // (silence is added when they don't, so every piece has a sound track).
+    alike: Option<(f64, bool)>,
     progress: &mut impl FnMut(f64),
 ) -> Result<()> {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
     let list = out.with_extension("txt");
     let mut text = String::new();
     for (path, inpoint, outpoint) in parts {
-        text.push_str(&format!("file '{}'\ninpoint {inpoint:.3}\noutpoint {outpoint:.3}\n", concat_path(path)));
+        text.push_str(&format!("file '{}'\ninpoint {inpoint:.3}\n", concat_path(path)));
+        // (An end past the file's own end: to the end.)
+        if *outpoint < 1e8 {
+            text.push_str(&format!("outpoint {outpoint:.3}\n"));
+        }
     }
     std::fs::write(&list, text)?;
     let total: f64 = parts.iter().map(|p| (p.2 - p.1).max(0.0)).sum();
@@ -972,11 +1071,18 @@ async fn export_once(
         cmd.args(&pre);
     }
     cmd.args(["-f", "concat", "-safe", "0", "-i"]).arg(&list);
+    let silent = matches!(alike, Some((_, false)));
+    if size.is_some() && silent {
+        cmd.args(["-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono"]);
+    }
     match size {
         Some((w, h)) => {
             crate::load::background(&mut cmd);
             // The encoder's own picture filter (VAAPI: upload to the card) goes after the resize.
             let mut vf = format!("scale={w}:{h},setsar=1");
+            if let Some((fps, _)) = alike {
+                vf.push_str(&format!(",fps={fps}"));
+            }
             let mut rest = Vec::new();
             let mut it = enc_out.into_iter();
             while let Some(a) = it.next() {
@@ -988,7 +1094,11 @@ async fn export_once(
                     rest.push(a);
                 }
             }
-            cmd.args(["-map", "0:v:0", "-map", "0:a:0?", "-vf", &vf]).args(&rest).args(["-c:a", "aac", "-b:a", "96k", "-af", "aresample=async=1"]);
+            cmd.args(["-map", "0:v:0", "-map", if silent { "1:a:0" } else { "0:a:0?" }, "-vf", &vf]).args(&rest);
+            cmd.args(["-c:a", "aac", "-b:a", "96k", "-ar", "16000", "-ac", "1", "-af", "aresample=async=1"]);
+            if silent {
+                cmd.arg("-shortest");
+            }
         }
         None => {
             let tag = match parts.first() {
@@ -1068,6 +1178,51 @@ mod gaze_tests {
 
 #[cfg(test)]
 mod tests {
+    /// An export that mixes the sub-stream (small H.264 with sound) and the
+    /// main stream (larger H.265, another frame rate, no sound) decodes
+    /// without a single error from start to end, at full length. (Joined
+    /// in one concat list, the H.265 parts came out as coloured blocks.)
+    /// Needs ffmpeg with libx264 and libx265 (skipped without).
+    #[tokio::test]
+    async fn a_mixed_export_decodes_cleanly() {
+        use std::process::Command;
+        let ff = |args: &[&str]| Command::new("ffmpeg").args(["-hide_banner", "-loglevel", "error", "-y"]).args(args).output();
+        if ff(&["-h", "encoder=libx265"]).map(|o| !o.status.success() || o.stdout.is_empty()).unwrap_or(true) {
+            eprintln!("skipped: ffmpeg with libx265 isn't installed");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("nvr-mixed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (sub, main) = (dir.join("sub.mp4"), dir.join("main.mp4"));
+        let s = sub.to_str().unwrap();
+        assert!(
+            ff(&["-f", "lavfi", "-i", "testsrc2=size=320x180:rate=15", "-f", "lavfi", "-i", "sine", "-t", "4", "-c:v", "libx264", "-g", "8", "-c:a", "aac", "-shortest", s])
+                .unwrap()
+                .status
+                .success()
+        );
+        let m = main.to_str().unwrap();
+        assert!(
+            ff(&["-f", "lavfi", "-i", "testsrc=size=640x360:rate=25", "-t", "4", "-c:v", "libx265", "-x265-params", "log-level=error:keyint=12:min-keyint=12", m])
+                .unwrap()
+                .status
+                .success()
+        );
+        let out = dir.join("out.mp4");
+        let parts = vec![(sub.clone(), 0.0, 3.0), (main.clone(), 0.0, 3.0), (sub.clone(), 1.0, 4.0), (main.clone(), 1.0, 3.0)];
+        super::export_progress("ffmpeg", &parts, &out, Some((640, 360)), None, |_| {}).await.unwrap();
+        let o = out.to_str().unwrap();
+        let check = Command::new("ffmpeg").args(["-hide_banner", "-v", "error", "-i", o, "-f", "null", "-"]).output().unwrap();
+        assert!(check.status.success() && check.stderr.is_empty(), "decoding errors: {}", String::from_utf8_lossy(&check.stderr));
+        let probe = Command::new("ffprobe").args(["-v", "error", "-show_entries", "format=duration:stream=width,height,codec_type", "-of", "csv=p=0", o]).output().unwrap();
+        let t = String::from_utf8_lossy(&probe.stdout);
+        assert!(t.contains("video,640,360") && t.contains("audio"), "{t}");
+        let secs: f64 = t.lines().last().unwrap().trim().parse().unwrap();
+        assert!((11.0..12.5).contains(&secs), "length {secs} (cuts snap back to a keyframe)");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn flat_pictures() {
         assert!(super::flat_picture(&[0, 135, 0].repeat(1000)));
