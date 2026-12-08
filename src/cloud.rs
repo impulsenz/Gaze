@@ -339,7 +339,7 @@ mod tests {
             meaning: None,
             seen: String::new(),
         };
-        store.save_detected(ev("ev-person", vec![Label { label: "person".into(), score: 0.9, color: None, hd: None }]));
+        store.save_detected(ev("ev-person", vec![Label { label: "person".into(), score: 0.9, color: None, hd: None, first: None, last: None }]));
         store.save_detected(ev("ev-motion", vec![]));
         for f in ["ev-person.jpg", "ev-person.mp4", "ev-motion.jpg", "ev-motion.mp4"] {
             let p = dir.join("events").join(f);

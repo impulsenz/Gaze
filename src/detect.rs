@@ -766,8 +766,10 @@ impl Detector {
                     if by_camera {
                         a.event.from_camera = true;
                     }
-                    if label != "motion" && !a.event.labels.iter().any(|l| l.label == label) {
-                        a.event.labels.push(Label { label: label.clone(), score: 1.0, color: None, hd: None });
+                    match a.event.labels.iter_mut().find(|l| l.label == label) {
+                        Some(l) => l.last = Some(now),
+                        None if label != "motion" => a.event.labels.push(Label { label: label.clone(), score: 1.0, color: None, hd: None, first: Some(now), last: Some(now) }),
+                        None => {}
                     }
                     if !note.is_empty() && !a.event.notes.contains(&note) {
                         a.event.notes.push(note.clone());
@@ -1060,13 +1062,15 @@ impl Detector {
                     if h.score > l.score + 0.05 {
                         changed = true;
                     }
+                    l.first.get_or_insert(now);
+                    l.last = Some(now);
                     if h.score > l.score || l.color.is_none() {
                         l.color = color.or(l.color.take());
                     }
                     l.score = l.score.max(h.score);
                 }
                 None => {
-                    a.event.labels.push(Label { label: h.label.clone(), score: h.score, color, hd: None });
+                    a.event.labels.push(Label { label: h.label.clone(), score: h.score, color, hd: None, first: Some(now), last: Some(now) });
                     new_labels.push(format!("{} {:.0}%", h.label, h.score * 100.0));
                     hd_checks.push((h.label.clone(), [h.x, h.y, h.w, h.h]));
                     changed = true;
@@ -1443,7 +1447,7 @@ impl Detector {
                     info!(target: "event", "[{}] {note} ({:.0}% of the area changed)", self.cam.name, change * 100.0);
                     a.event.notes.push(note);
                     if !a.event.labels.iter().any(|l| l.label == "package") {
-                        a.event.labels.push(Label { label: "package".into(), score: 1.0, color: None, hd: None });
+                        a.event.labels.push(Label { label: "package".into(), score: 1.0, color: None, hd: None, first: None, last: None });
                     }
                 }
             }

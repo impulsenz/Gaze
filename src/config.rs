@@ -681,6 +681,9 @@ pub struct NotifyConfig {
     pub email: EmailConfig,
     /// One summary of the day, sent each morning.
     pub digest: DigestConfig,
+    /// Windows notifications on this computer (from the GAZE icon by the
+    /// clock) for alerts of the chosen kinds, once the AI has confirmed them.
+    pub desktop: bool,
 }
 
 /// The daily digest (digest.rs): what happened in the last 24 hours, and what
@@ -842,6 +845,7 @@ impl Default for NotifyConfig {
             health: true,
             email: EmailConfig::default(),
             digest: DigestConfig::default(),
+            desktop: true,
         }
     }
 }

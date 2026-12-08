@@ -207,6 +207,10 @@ dt { color: var(--muted); } dd { margin: 0; text-align: right; word-break: break
 .scrub .handle::after { content: ""; position: absolute; left: 5px; top: 6px; width: 2px; height: 14px; background: #111; }
 .scrub .head { position: absolute; top: 8px; width: 4px; height: 18px; margin-left: -2px; background: #fff; border-radius: 2px; z-index: 2; }
 .scrub .mark { position: absolute; top: 2px; width: 3px; height: 8px; margin-left: -1px; background: var(--purple); border-radius: 1px; }
+/* When the AI first and last saw a person / vehicle: taller, clickable. */
+.scrub .mark.ai-first, .scrub .mark.ai-last { top: -4px; height: 14px; width: 4px; margin-left: -2px; cursor: pointer; z-index: 3; }
+.scrub .mark.ai-first { background: var(--green); }
+.scrub .mark.ai-last { background: var(--amber); }
 .preview { position: absolute; bottom: 38px; transform: translateX(-50%); background: #000; border: 1px solid var(--border);
   border-radius: 6px; overflow: hidden; z-index: 6; pointer-events: none; box-shadow: 0 6px 20px rgba(0,0,0,.5); }
 .preview .img { position: relative; width: 192px; height: 108px; background-repeat: no-repeat; background-color: #000; }

@@ -60,22 +60,24 @@ fn cap(s: &str) -> String {
     c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
 }
 
-/// Full-quality pictures spread over an alert (other than its best
-/// moment), each with the objects the local AI finds in it. Without a
-/// local AI the boxes are empty.
-pub async fn moments(mgr: &Manager, rt: &CameraRuntime, e: &Event, n: usize) -> Vec<(Frame, Vec<SeenBox>)> {
-    timed_moments(mgr, rt, e, n).await.into_iter().map(|(_, f, b)| (f, b)).collect()
-}
-
-/// [`moments`], with the time of each picture.
-pub async fn timed_moments(mgr: &Manager, rt: &CameraRuntime, e: &Event, n: usize) -> Vec<(chrono::DateTime<chrono::Local>, Frame, Vec<SeenBox>)> {
+/// Full-quality pictures spread between two times of an alert (other than
+/// its best moment), each with its time and the objects the local AI finds
+/// in it. Without a local AI the boxes are empty.
+async fn moments_between(
+    mgr: &Manager,
+    rt: &CameraRuntime,
+    e: &Event,
+    from: chrono::DateTime<chrono::Local>,
+    to: chrono::DateTime<chrono::Local>,
+    n: usize,
+) -> Vec<(chrono::DateTime<chrono::Local>, Frame, Vec<SeenBox>)> {
     let cfg = mgr.config();
     let ai = mgr.ai.get();
     let local = rt.cfg.detect.ai && ai.cfg.provider == "builtin";
-    let span = (e.end - e.start).num_milliseconds().max(1000);
+    let span = (to - from).num_milliseconds().max(1000);
     let mut out = Vec::new();
     for i in 1..=n {
-        let t = e.start + chrono::Duration::milliseconds(span * i as i64 / (n as i64 + 1));
+        let t = from + chrono::Duration::milliseconds(span * i as i64 / (n as i64 + 1));
         if e.thumb_at.is_some_and(|b| (t - b).num_milliseconds().abs() < 700) {
             continue; // that's the picture already looked at
         }
@@ -204,6 +206,27 @@ pub fn recheck_recent(mgr: &Manager, days: i64) -> usize {
     n
 }
 
+/// When the AI saw a person in this alert (a second either side), or the
+/// whole alert for alerts made before that was kept.
+fn person_window(e: &Event) -> (chrono::DateTime<chrono::Local>, chrono::DateTime<chrono::Local>) {
+    match e.labels.iter().find(|l| l.label == "person").and_then(|l| Some((l.first?, l.last?))) {
+        Some((a, b)) => ((a - chrono::Duration::seconds(1)).max(e.start), (b + chrono::Duration::seconds(1)).min(e.end.max(b))),
+        None => (e.start, e.end),
+    }
+}
+
+/// Forget the faces and plates found in an alert, so they are looked for
+/// again (the background loop picks it up within seconds).
+pub fn forget_identity(store: &EventStore, mut e: Event) {
+    for f in e.faces.drain(..) {
+        let _ = std::fs::remove_file(store.dir().join(&f.file));
+    }
+    e.notes.retain(|x| !(x.starts_with("Recognized ") || x == "Unknown face" || x.contains(" plate ") || x.starts_with("Plate ") || x.starts_with("Looks like ")));
+    e.plates.clear();
+    e.identified = false;
+    store.save(e);
+}
+
 async fn identify(mgr: &Manager, rt: &CameraRuntime, store: &EventStore, mut e: Event) -> anyhow::Result<()> {
     let cfg = mgr.config();
     let (want_faces, want_plates) = (cfg.ai.faces, cfg.ai.plates);
@@ -226,7 +249,11 @@ async fn identify(mgr: &Manager, rt: &CameraRuntime, store: &EventStore, mut e: 
         // full-quality video.
         let person = e.boxes.iter().any(|b| b.label == "person") || e.labels.iter().any(|l| l.label == "person");
         if person && !e.faces.iter().any(|f| f.name.is_some()) {
-            for (k, (f, boxes)) in moments(mgr, rt, &e, 6).await.into_iter().enumerate() {
+            // While the person was in view (when known), with a margin;
+            // more pictures when not even an unknown face was found.
+            let (from, to) = person_window(&e);
+            let n = if e.faces.is_empty() { 10 } else { 6 };
+            for (k, (_, f, boxes)) in moments_between(mgr, rt, &e, from, to, n).await.into_iter().enumerate() {
                 faces_in(mgr, store, &mut e, &f, &boxes, &format!("m{k}-")).await?;
                 if e.faces.iter().any(|f| f.name.is_some()) {
                     break; // found someone we know

@@ -1,6 +1,9 @@
 # What's new in GAZE
 
 ## Next version
+- Windows notifications: when the AI confirms an alert of a kind you chose (Notifications → What to be told about), Windows shows "Front Door — Person detected" (or who it was) with a small picture of what was seen, from the GAZE icon next to the clock. Clicking it opens that alert in the browser. Works when GAZE runs as a Windows service too (the icon of the signed-in user shows it). Switch: Settings → Notifications → Windows.
+- The alert player marks when the AI first and last saw a person and a vehicle (green and amber marks on its bar; click one to go there), for alerts made from this version on.
+- Faces: when a person was seen but no face found, GAZE now looks through the full-quality video while the person was actually in view, with more pictures (10) when not even an unknown face was found. An opened alert with a person and nobody recognised has **Look for faces again**, which looks once more and updates the alert.
 - Parcels have their own tab: Settings → Parcels (it was at the bottom of Learned states). Each camera now has **Delivered after** (how many seconds something new must stand on the spot) and **Picked up after** (how many seconds the spot must stay empty, when GAZE has been shown it empty); both were fixed at a minute and still are by default.
 - Learned states: a **Check now** button looks at the camera straight away and shows the answer (a clear answer counts at once). Each state shows when it was last checked, how long the look took and which picture it used; the page keeps this up to date by itself.
 - Learned states change in seconds: once a change has been seen, it is looked at again two seconds later to confirm it, instead of after the whole interval (10 s by default), so a change used to take 20 s or more.

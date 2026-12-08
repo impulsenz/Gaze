@@ -3,6 +3,8 @@
 //!
 //! Left-click opens GAZE in the browser; right-click shows a menu: open,
 //! recordings folder, log file, start with Windows, restart, quit.
+//! It also shows GAZE's Windows notifications ("Front Door — Person
+//! detected", `desktop.rs`); clicking one opens that alert.
 //! When started from a terminal the log still appears there.
 #![cfg_attr(not(windows), allow(dead_code))]
 
@@ -18,6 +20,8 @@ pub struct TrayInfo {
     pub config: PathBuf,
     /// GAZE runs as a Windows service; this is only the icon.
     pub companion: bool,
+    /// GAZE's data folder (`nvr-data`), for the notifications (`desktop.rs`).
+    pub data: PathBuf,
 }
 
 /// What the user chose in the tray menu.
@@ -50,12 +54,17 @@ mod win {
     use super::{Action, INFO, OnQuit, TrayInfo};
     use std::ffi::c_void;
     use std::ptr::{null, null_mut};
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+    use windows_sys::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
     use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW};
-    use windows_sys::Win32::UI::Shell::{NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW, ShellExecuteW};
+    use windows_sys::Win32::UI::Shell::{
+        NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_LARGE_ICON, NIIF_USER, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIN_BALLOONUSERCLICK, NOTIFYICONDATAW, Shell_NotifyIconW,
+        ShellExecuteW,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
     const WM_TRAY: u32 = WM_APP + 1;
@@ -71,6 +80,12 @@ mod win {
     static HWND_: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
     static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
     static ICON: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
+    /// The picture of the notification on screen (freed when the next comes).
+    static BALLOON_ICON: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
+    /// The newest notification shown, and the page its click opens.
+    static SEEN: Mutex<Option<u64>> = Mutex::new(None);
+    static CLICK: Mutex<String> = Mutex::new(String::new());
+    const TIMER_NOTIFY: usize = 1;
 
     fn w(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(Some(0)).collect()
@@ -159,6 +174,50 @@ mod win {
             copy(&mut d.szInfo, if companion { "It starts with the computer. Click this icon to open GAZE." } else { "Click this icon to open GAZE. Right-click for more." });
         }
         unsafe { Shell_NotifyIconW(NIM_ADD, &d) };
+    }
+
+    /// A Windows icon of a JPEG picture (the notification's picture).
+    unsafe fn picture_icon(jpg: &[u8]) -> HICON {
+        let Ok(f) = crate::imgutil::decode_jpeg(jpg) else { return null_mut() };
+        let (wd, ht) = (f.width as i32, f.height as i32);
+        // Blue, green, red, opaque: what a 32-bit bitmap holds.
+        let bgra: Vec<u8> = f.rgb.chunks_exact(3).flat_map(|p| [p[2], p[1], p[0], 255]).collect();
+        let mask = vec![0u8; ((wd + 15) / 16 * 2 * ht) as usize];
+        unsafe {
+            let color = CreateBitmap(wd, ht, 1, 32, bgra.as_ptr().cast());
+            let mono = CreateBitmap(wd, ht, 1, 1, mask.as_ptr().cast());
+            let ii = ICONINFO { fIcon: 1, xHotspot: 0, yHotspot: 0, hbmMask: mono, hbmColor: color };
+            let icon = CreateIconIndirect(&ii);
+            DeleteObject(color);
+            DeleteObject(mono);
+            icon
+        }
+    }
+
+    /// Show what `desktop.rs` added since the last look (the newest of
+    /// them, if several came at once: Windows shows one at a time).
+    unsafe fn show_new(hwnd: HWND) {
+        let Some((info, _)) = INFO.get() else { return };
+        let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        let (top, new) = crate::desktop::newer(&info.data, *seen);
+        *seen = Some(top);
+        let Some(it) = new.last() else { return };
+        let mut d = icon_data(hwnd);
+        d.uFlags = NIF_INFO;
+        copy(&mut d.szInfoTitle, &it.title);
+        copy(&mut d.szInfo, &if new.len() > 1 { format!("{} (and {} more)", it.text, new.len() - 1) } else { it.text.clone() });
+        let pic = std::fs::read(crate::desktop::dir(&info.data).join(&it.picture)).ok();
+        let icon = pic.map(|p| unsafe { picture_icon(&p) }).unwrap_or(null_mut());
+        if !icon.is_null() {
+            d.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON;
+            d.hBalloonIcon = icon;
+        }
+        *CLICK.lock().unwrap_or_else(|e| e.into_inner()) = format!("{}{}", info.url, it.open);
+        unsafe { Shell_NotifyIconW(NIM_MODIFY, &d) };
+        let old = BALLOON_ICON.swap(icon, Ordering::SeqCst);
+        if !old.is_null() {
+            unsafe { DestroyIcon(old) };
+        }
     }
 
     fn autostart_on() -> bool {
@@ -297,8 +356,19 @@ mod win {
                             }
                         }
                         WM_RBUTTONUP | WM_CONTEXTMENU => menu(hwnd),
+                        // A notification clicked: open that alert.
+                        NIN_BALLOONUSERCLICK => {
+                            let url = std::mem::take(&mut *CLICK.lock().unwrap_or_else(|e| e.into_inner()));
+                            if !url.is_empty() {
+                                open(&url);
+                            }
+                        }
                         _ => {}
                     }
+                    0
+                }
+                WM_TIMER if wp == TIMER_NOTIFY => {
+                    show_new(hwnd);
                     0
                 }
                 WM_CLOSE => {
@@ -351,6 +421,8 @@ mod win {
             let icon = CreateIconFromResourceEx(png.as_ptr(), png.len() as u32, 1, 0x0003_0000, size, size, LR_DEFAULTCOLOR);
             ICON.store(icon, Ordering::SeqCst);
             add_icon(hwnd, true);
+            // Look for new notifications every 3 seconds.
+            SetTimer(hwnd, TIMER_NOTIFY, 3000, None);
             let mut msg: MSG = std::mem::zeroed();
             while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
                 TranslateMessage(&msg);

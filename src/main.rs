@@ -11,6 +11,7 @@ mod clip;
 mod cloud;
 mod config;
 mod describe;
+mod desktop;
 mod detect;
 mod digest;
 mod discover;
@@ -254,6 +255,7 @@ fn companion(path: &std::path::Path, just_installed: bool) -> Result<()> {
             log: std::path::absolute(base.join("nvr-data").join("nvr.log")).unwrap_or_default(),
             config: path.to_path_buf(),
             companion: true,
+            data: std::path::absolute(base.join("nvr-data")).unwrap_or_default(),
         },
         Box::new(|_| QUIT.notify_one()),
     );
@@ -426,6 +428,10 @@ async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
     tokio::spawn(identify::run(mgr.clone()));
     tokio::spawn(talkmix::run(mgr.clone()));
     tokio::spawn(notify::run(mgr.clone()));
+    // Windows notifications, shown by the tray icon (tray.rs).
+    if cfg!(windows) {
+        tokio::spawn(desktop::run(mgr.clone()));
+    }
     tokio::spawn(health::run(mgr.clone()));
     tokio::spawn(longlapse::run(mgr.clone()));
     tokio::spawn(mqtt::run(mgr.clone()));
@@ -484,6 +490,7 @@ async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
                 log: std::path::absolute(mgr.data_dir.join("nvr.log")).unwrap_or_default(),
                 config: mgr.cfg_path.clone(),
                 companion: false,
+                data: mgr.data_dir.clone(),
             },
             Box::new(|action| {
                 *AFTER.locked() = Some(action);

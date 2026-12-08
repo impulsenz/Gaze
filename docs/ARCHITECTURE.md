@@ -111,6 +111,10 @@ Scrub pictures live in `<camera folder>/.scrub/<hour>.json` and `<hour>-<page>.j
 ## Timeline freshness (`library::timeline`, `hls.rs`, `storage.rs`)
 Each camera's timeline answer carries the server's clock (`now`, the page asks for updates from it, not the browser's) and `settling` when some recordings' picture heights (HD or sub) aren't known yet; the page (`tlNoteServer`) then asks again every 5 s, up to 6 times. `hls::known_seconds` only trusts a length indexed from a finished file. `storage::list_store` keeps recordings added in the last 10 minutes (`RECENT_ADDED`) that a listing begun before they arrived missed. Data use per stream for System: `storage::split_usage` (heights via `library::heights_of`; kept out of `camera_usage`, which clean-up calls often).
 
+## Alert video markers (`alertMarks` in `app.js`, `events::Label.first` / `.last`)
+
+Detection stamps each kind's first and last sighting in an alert on its label (`detect.rs`; merged kinds keep the earliest and latest, `canon_labels`). The alert player draws them on its scrub bar (green: first seen, amber: last seen, for person and vehicle; clickable) next to the alert's start. Faces are looked for again in that person window (`identify::person_window`, 10 pictures when no face at all was found); an alert can be looked at again on its own (`POST /api/cameras/{id}/events/{eid}/look-again` → `identify::forget_identity`).
+
 ## Alert pictures on the timelines (`evMarks`, `drawVTimeline`, `alertTileHtml` in `app.js`)
 Both timelines (along the bottom: `evMarks`; down the side: `drawVTimeline`) draw alert pictures as fixed-size cards at their moment. Walking the alerts in time order, an alert whose card would overlap the previous card joins it; a pass from the end then pulls cards inside the lane and merges any that now overlap. `alertTileHtml` draws one picture, or a mosaic of up to four with the count (a click opens `openAlertPicker`). Side cards are sized from the timeline's width (`--vt-w` / `--vt-h`). The side timeline's width can be dragged with `#vtl-split`; `vtlChosen()` reads it (`tl-vside-w` in local storage, 0 = automatic) and `layoutTlVideos` gives the cameras the rest.
 
@@ -174,6 +178,7 @@ deep storage <archive dir>/<camera folder>/*.mp4     archive::retention (days, G
 | Time-lapse previews | `.thumbs/` beside each camera folder |
 | Users, sessions, tokens | `users.rs` (Argon2), files in `nvr-data/` |
 | Cases | `nvr-data/cases/cases.json` + files |
+| Windows notifications | `nvr-data/desktop/alerts.json` (last 20) + `<seq>.jpg` (`desktop.rs`, read by `tray.rs`) |
 | Learned states | `nvr-data/states.json` (CLIP numbers per example) + `nvr-data/states/<id>/` example pictures (`states.rs`) |
 | Watchdog | `nvr-data/watchdog/{settings.toml,status.json,commands/,watchdog.log}` |
 | Global runtime state | 72 `static` Mutex/LazyLock/OnceLock (jobs, snooze, cloud/archive status, registries …); locked through `sync.rs` (`.locked()`, `.reader()`, `.writer()`), which ignores poisoning |
@@ -193,7 +198,7 @@ ETag, 304 (`pack`, `static_text`).
 
 ## Background workers (`tokio::spawn` in `main.rs`)
 
-notifications (ntfy push and email, `notify.rs` + `mail.rs`: every channel switched on gets each message; after an alert, email can carry its video, cut from the recordings with `library::export_plan` + `ffmpeg::export_progress` into `nvr-data/tmp`), housekeeping (retention), system monitor, cloud backup, **archive mover**,
+notifications (ntfy push and email, `notify.rs` + `mail.rs`: every channel switched on gets each message; Windows notifications, `desktop.rs` (Windows only): confirmed alerts of the chosen kinds go to `nvr-data/desktop/alerts.json` with a 96-px picture, and the tray icon — in-process or the service's companion — polls it every 3 s and shows a balloon/toast whose click opens `#alerts?open=…`; after an alert, email can carry its video, cut from the recordings with `library::export_plan` + `ffmpeg::export_progress` into `nvr-data/tmp`), housekeeping (retention), system monitor, cloud backup, **archive mover**,
 watchdog sync, prebuilt time-lapse, finalize, discovery, identify, talk mixing,
 notifications, health, MQTT, hooks, ONVIF events, voices, sound detection,
 CLIP indexing, PTZ auto, RTMP restream, updates. Each has its own backoff;

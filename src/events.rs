@@ -17,6 +17,12 @@ pub struct Label {
     /// Checked in a full-quality picture: confirmed (true) or not (false).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hd: Option<bool>,
+    /// When the AI first and last saw it in this alert (markers on the
+    /// alert's video). Absent in alerts made before 1.0.5.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first: Option<DateTime<Local>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<DateTime<Local>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -134,8 +140,16 @@ fn canon_labels(e: &mut Event) {
     for mut l in std::mem::take(&mut e.labels) {
         l.label = crate::ai::canon(&l.label).to_string();
         match out.iter_mut().find(|o| o.label == l.label) {
-            Some(o) if o.score < l.score => *o = l,
-            Some(_) => {}
+            Some(o) => {
+                // One "vehicle": seen from the first sighting of any kind to the last.
+                let first = [o.first, l.first].into_iter().flatten().min();
+                let last = [o.last, l.last].into_iter().flatten().max();
+                if o.score < l.score {
+                    *o = l;
+                }
+                o.first = first;
+                o.last = last;
+            }
             None => out.push(l),
         }
     }
@@ -558,7 +572,7 @@ mod tests {
             seen: String::new(),
         };
         s.save_detected(e.clone());
-        e.labels.push(Label { label: "person".into(), score: 0.9, color: None, hd: None });
+        e.labels.push(Label { label: "person".into(), score: 0.9, color: None, hd: None, first: None, last: None });
         s.save(e.clone());
         s.flush();
         let s2 = EventStore::open(&dir);

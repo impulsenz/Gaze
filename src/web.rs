@@ -203,6 +203,7 @@ pub fn router(mgr: Arc<Manager>) -> Router {
         .route("/api/cameras/{id}/resume", post(resume))
         .route("/api/cameras/{id}/recordings/{name}", axum::routing::delete(delete_recording))
         .route("/api/cameras/{id}/events/{eid}", axum::routing::delete(delete_event))
+        .route("/api/cameras/{id}/events/{eid}/look-again", post(event_look_again))
         .route("/api/recordings", get(search))
         .route("/api/timeline", get(timeline))
         .route("/api/export", get(export_clip).post(export_start))
@@ -4304,6 +4305,22 @@ async fn delete_event(State(m): App, Path((id, eid)): Path<(String, String)>) ->
     if c.events.delete(&eid) { StatusCode::NO_CONTENT.into_response() } else { err(StatusCode::NOT_FOUND, "event not found") }
 }
 
+/// Look for faces and number plates in one alert again (the alert's
+/// "Look for faces again"), e.g. a person was seen but no face found.
+async fn event_look_again(State(m): App, Path((id, eid)): Path<(String, String)>) -> Response {
+    let c = camera!(m, id);
+    let cfg = m.config();
+    if !(cfg.ai.faces || cfg.ai.plates) {
+        return err(StatusCode::BAD_REQUEST, "Faces & plates are off (Settings → People & vehicles)");
+    }
+    let Some(e) = c.events.get(&eid) else { return err(StatusCode::NOT_FOUND, "event not found") };
+    if !e.identified {
+        return Json(json!({ "ok": true, "message": "Already being looked at" })).into_response();
+    }
+    crate::identify::forget_identity(&c.events, e);
+    Json(json!({ "ok": true, "message": "Looking for faces and plates again — the alert updates in a minute or so" })).into_response()
+}
+
 /// Content-Disposition for a download: a plain-ASCII name for old browsers
 /// and the exact (UTF-8) name for the rest.
 fn attachment(name: &str) -> String {
@@ -4750,17 +4767,11 @@ async fn reidentify(State(m): App, Json(r): Json<RefreshPictures>) -> Response {
     let since = Local::now() - chrono::Duration::days(r.days.clamp(1, 7));
     let mut n = 0;
     for c in m.cameras() {
-        for mut e in c.events.between(since, Local::now()) {
+        for e in c.events.between(since, Local::now()) {
             if !e.identified {
                 continue;
             }
-            for f in e.faces.drain(..) {
-                let _ = std::fs::remove_file(c.events.dir().join(&f.file));
-            }
-            e.notes.retain(|x| !(x.starts_with("Recognized ") || x == "Unknown face" || x.contains(" plate ") || x.starts_with("Plate ") || x.starts_with("Looks like ")));
-            e.plates.clear();
-            e.identified = false;
-            c.events.save(e);
+            crate::identify::forget_identity(&c.events, e);
             n += 1;
         }
     }
@@ -6455,6 +6466,10 @@ fn allowed(role: crate::users::Role, method: &axum::http::Method, path: &str) ->
     // A browser telling how playing recordings went (logged): anyone.
     if path == "/api/playback-report" {
         return true;
+    }
+    // Looking at an alert again for faces and plates: not for viewers.
+    if path.starts_with("/api/cameras/") && path.ends_with("/look-again") {
+        return role != Viewer;
     }
     // Talking through a camera's speaker: not for viewers.
     if path.ends_with("/talk") || path.ends_with("/say") || path.ends_with("/siren") || path.ends_with("/siren/stop") {

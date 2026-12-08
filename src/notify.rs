@@ -232,7 +232,7 @@ fn what(e: &Event) -> String {
 }
 
 /// The known people (by face) and vehicles (by plate) in an alert.
-fn names(known: &crate::known::KnownStore, e: &Event) -> Vec<String> {
+pub(crate) fn names(known: &crate::known::KnownStore, e: &Event) -> Vec<String> {
     let mut v: Vec<String> = e.faces.iter().filter(|f| !f.ignored).filter_map(|f| f.name.clone()).collect();
     v.extend(e.plates.iter().filter_map(|p| known.match_plate(p)));
     let mut seen = std::collections::HashSet::new();
@@ -242,12 +242,12 @@ fn names(known: &crate::known::KnownStore, e: &Event) -> Vec<String> {
 
 /// What a notification says an alert is: the names of who was recognised,
 /// else the kinds ("Person", "Vehicle").
-fn headline(names: &[String], e: &Event) -> String {
+pub(crate) fn headline(names: &[String], e: &Event) -> String {
     if names.is_empty() { what(e) } else { names.join(", ") }
 }
 
 /// Chosen kinds in the alert (not turned down by the full-quality check).
-fn kind_wanted(n: &NotifyConfig, e: &Event) -> bool {
+pub(crate) fn kind_wanted(n: &NotifyConfig, e: &Event) -> bool {
     e.labels.iter().any(|l| (n.objects.contains(&l.label) || l.label == "doorbell" || l.label == "sound") && l.hd != Some(false))
 }
 
