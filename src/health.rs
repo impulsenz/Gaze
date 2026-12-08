@@ -47,7 +47,7 @@ pub async fn run(mgr: Arc<Manager>) {
         tokio::time::sleep(Duration::from_secs(30)).await;
         let cfg = mgr.config();
         let n = &cfg.notify;
-        let on = n.enabled && n.health && n.delivers();
+        let on = n.health && n.delivers();
         let now = Instant::now();
         let mut out: Vec<Message> = Vec::new();
         for rt in mgr.cameras() {
@@ -79,6 +79,7 @@ pub async fn run(mgr: Arc<Manager>) {
                         click: None,
                         picture: None,
                         actions: None,
+                        clip: None,
                     });
                 }
             } else if st.state == RelayState::Connected
@@ -93,6 +94,7 @@ pub async fn run(mgr: Arc<Manager>) {
                     click: None,
                     picture: None,
                     actions: None,
+                    clip: None,
                 });
             }
             // Not recording while it should be (and the camera itself is fine).
@@ -115,6 +117,7 @@ pub async fn run(mgr: Arc<Manager>) {
                         click: None,
                         picture: None,
                         actions: None,
+                        clip: None,
                     });
                 }
             } else if w.since.take().is_some() && std::mem::take(&mut w.told) {
@@ -126,6 +129,7 @@ pub async fn run(mgr: Arc<Manager>) {
                     click: None,
                     picture: None,
                     actions: None,
+                    clip: None,
                 });
             }
         }
@@ -149,6 +153,7 @@ pub async fn run(mgr: Arc<Manager>) {
                 click: None,
                 picture: None,
                 actions: None,
+                clip: None,
             });
         } else if low.is_empty() {
             disk_told = None;

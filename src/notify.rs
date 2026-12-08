@@ -1,14 +1,20 @@
-//! Phone notifications through ntfy (Settings → Notifications).
+//! Notifications (Settings → Notifications): to the phone through ntfy and
+//! by email. Every channel that is set up and switched on gets every
+//! notification; there is no other switch.
 //!
-//! 1. As soon as an alert recognizes a person or vehicle (the kinds chosen),
-//!    its picture goes to the phone: "Front Door: Person".
+//! 1. As soon as an alert recognizes one of the kinds chosen, its picture
+//!    goes out: "Front Door: Person". An alert of another kind goes out only
+//!    when it turns out to be one of the chosen known people or vehicles
+//!    ("Front Door: Mum").
 //! 2. When the alert is over and faces and plates have been looked for, a
-//!    summary follows: what was seen, for how long, who was recognised,
-//!    plates, zones. Suspicious activity (lines crossed, lingering, items
-//!    taken, people at night) is sent with high priority.
+//!    follow-up says who it was (the names of known people, and of known
+//!    vehicles from their plates), and email gets the alert's HD video.
+//!    Suspicious activity (lines crossed, lingering, items taken, people at
+//!    night) is sent with high priority. The words are plain: "Person",
+//!    "Vehicle", or the name; never the AI's description of the picture.
 //!
 //! At most one notification per camera per `gap_minutes` (a shorter gap at
-//! night); the summary of an alert whose picture was sent always follows.
+//! night); the follow-up of an alert whose picture was sent always follows.
 
 use crate::config::NotifyConfig;
 use crate::events::Event;
@@ -51,6 +57,8 @@ pub struct Message<'a> {
     pub picture: Option<Vec<u8>>,
     /// ntfy action buttons ("http, Snooze 1 hour, https://…, method=POST; …").
     pub actions: Option<String>,
+    /// A video to attach (email only): the alert in HD.
+    pub clip: Option<Vec<u8>>,
 }
 
 // ---------- snoozing a camera's notifications ----------
@@ -129,10 +137,18 @@ pub fn snooze_ok(data_dir: &std::path::Path, camera: &str, minutes: i64, exp: i6
 /// Send one notification: to the ntfy topic and/or by email. One channel
 /// failing never stops the other; the error names whichever failed.
 pub async fn send(cfg: &NotifyConfig, m: Message<'_>) -> Result<()> {
-    let ntfy = !cfg.topic.trim().is_empty();
-    let email = cfg.email.ready();
+    send_to(cfg, m, true, true).await
+}
+
+/// Send to some channels only (each still only if it is set up).
+async fn send_to(cfg: &NotifyConfig, m: Message<'_>, phone: bool, mail: bool) -> Result<()> {
+    let ntfy = phone && cfg.phone();
+    let email = mail && cfg.email.ready();
     if !ntfy && !email {
-        bail!("choose a topic or set up email first");
+        if !cfg.delivers() {
+            bail!("switch on phone notifications (with a topic) or email first");
+        }
+        return Ok(());
     }
     let mut errors = Vec::new();
     if ntfy && let Err(e) = send_ntfy(cfg, &m).await {
@@ -213,6 +229,74 @@ fn what(e: &Event) -> String {
     let mut v: Vec<String> = e.labels.iter().filter(|l| l.label != "motion" && l.hd != Some(false)).map(|l| cap(&l.label)).collect();
     v.dedup();
     if v.is_empty() { "Motion".into() } else { v.join(", ") }
+}
+
+/// The known people (by face) and vehicles (by plate) in an alert.
+fn names(known: &crate::known::KnownStore, e: &Event) -> Vec<String> {
+    let mut v: Vec<String> = e.faces.iter().filter(|f| !f.ignored).filter_map(|f| f.name.clone()).collect();
+    v.extend(e.plates.iter().filter_map(|p| known.match_plate(p)));
+    let mut seen = std::collections::HashSet::new();
+    v.retain(|n| seen.insert(n.clone()));
+    v
+}
+
+/// What a notification says an alert is: the names of who was recognised,
+/// else the kinds ("Person", "Vehicle").
+fn headline(names: &[String], e: &Event) -> String {
+    if names.is_empty() { what(e) } else { names.join(", ") }
+}
+
+/// Chosen kinds in the alert (not turned down by the full-quality check).
+fn kind_wanted(n: &NotifyConfig, e: &Event) -> bool {
+    e.labels.iter().any(|l| (n.objects.contains(&l.label) || l.label == "doorbell" || l.label == "sound") && l.hd != Some(false))
+}
+
+/// Could still turn out to be a chosen known person or vehicle.
+fn may_be_known(n: &NotifyConfig, e: &Event) -> bool {
+    !n.known.is_empty() && e.labels.iter().any(|l| matches!(crate::ai::canon(&l.label), "person" | "vehicle") && l.hd != Some(false))
+}
+
+/// The names of the chosen known people and vehicles.
+fn chosen_names(known: &crate::known::KnownStore, n: &NotifyConfig) -> Vec<String> {
+    n.known.iter().filter_map(|id| known.get(id)).map(|k| k.name).collect()
+}
+
+/// Emails stay under this size with the video attached (Gmail takes 25 MB,
+/// and attachments grow by a third when sent).
+const CLIP_MAX_BYTES: u64 = 17 * 1024 * 1024;
+
+/// The alert as a short video for email: HD if it was recorded, else the
+/// sub-stream. `Err` with a reason when there is none to send; `Ok(None)`
+/// when the recording isn't finished yet (try again later).
+async fn alert_clip(rt: &Arc<CameraRuntime>, ffmpeg: &str, tmp: &std::path::Path, e: &Event) -> Result<Option<Vec<u8>>> {
+    let from = e.start - chrono::Duration::seconds(2);
+    let to = (e.end + chrono::Duration::seconds(2)).min(from + chrono::Duration::seconds(60));
+    let want = (to - from).num_milliseconds() as f64 / 1000.0;
+    for quality in [crate::library::ExportQuality::Main, crate::library::ExportQuality::Sub] {
+        let rt2 = rt.clone();
+        let plan = tokio::task::spawn_blocking(move || crate::library::export_plan(&rt2, from, to, quality)).await?;
+        let have: f64 = plan.parts.iter().map(|p| (p.2 - p.1).max(0.0)).sum();
+        if plan.parts.is_empty() {
+            continue;
+        }
+        if have < want * 0.8 {
+            // The recording of the end isn't in a finished file yet.
+            return Ok(None);
+        }
+        std::fs::create_dir_all(tmp)?;
+        let out = tmp.join(format!("alert-{}-{}.mp4", rt.cfg.id, e.id));
+        let r = crate::ffmpeg::export_progress(ffmpeg, &plan.parts, &out, None, None, |_| {}).await;
+        let bytes = r.and_then(|()| {
+            let len = std::fs::metadata(&out)?.len();
+            if len > CLIP_MAX_BYTES {
+                bail!("the video is too large to email ({} MB)", len / 1024 / 1024);
+            }
+            Ok(std::fs::read(&out)?)
+        });
+        let _ = std::fs::remove_file(&out);
+        return bytes.map(Some);
+    }
+    bail!("no recording of the alert")
 }
 
 fn cap(s: &str) -> String {
@@ -350,18 +434,41 @@ impl Notifier {
                 continue;
             }
             for mut e in rt.events.between(now - chrono::Duration::minutes(15), now) {
-                // Only what the full-quality check didn't turn down.
-                if e.notified == DONE || !e.labels.iter().any(|l| (n.objects.contains(&l.label) || l.label == "doorbell" || l.label == "sound") && l.hd != Some(false)) {
+                if e.notified == DONE {
                     continue;
+                }
+                // A chosen kind (that the full-quality check didn't turn
+                // down), or one of the chosen known people or vehicles.
+                let by_kind = kind_wanted(n, &e);
+                let names = names(&mgr.known, &e);
+                if !by_kind {
+                    if !may_be_known(n, &e) {
+                        continue;
+                    }
+                    if !e.identified {
+                        // Faces and plates not looked for yet: wait (a few minutes at most).
+                        if (now - e.start).num_seconds() > 300 {
+                            e.notified = DONE;
+                            rt.events.save(e);
+                        }
+                        continue;
+                    }
+                    let chosen = chosen_names(&mgr.known, n);
+                    if !names.iter().any(|x| chosen.contains(x)) {
+                        e.notified = DONE;
+                        rt.events.save(e);
+                        continue;
+                    }
                 }
                 // Being checked in full quality: wait for the answer (a
                 // few seconds at most).
                 if e.hd_checking && (now - e.start).num_seconds() < 20 {
                     continue;
                 }
+                let clip_wanted = n.email.ready() && n.email.hd_clip;
                 // 1. The picture, right away.
                 if e.notified == 0 {
-                    if (now - e.start).num_minutes() >= 3 {
+                    if (now - e.start).num_minutes() >= if by_kind { 3 } else { 6 } {
                         // Too old (GAZE was just started): don't flood the phone.
                         e.notified = DONE;
                         rt.events.save(e);
@@ -379,17 +486,17 @@ impl Notifier {
                         continue;
                     }
                     let time = e.start.format("%H:%M:%S");
+                    let head = headline(&names, &e);
                     let msg = Message {
-                        title: format!("{}: {}", rt.cfg.name, what(&e)),
+                        title: format!("{}: {head}", rt.cfg.name),
                         body: match &sus {
                             Some(r) => format!("⚠ {r} — {time}"),
-                            None => format!("{} at {time}", what(&e)),
+                            None => format!("{head} at {time}"),
                         },
                         tags: tags(&e, sus.is_some()),
                         priority: if sus.is_some() { 4 } else { 3 },
                         click: link(n, &cfg.server, &e),
                         picture: alert_picture(&rt, &e).or(Some(pic)),
-                        // Snooze this camera straight from the notification.
                         // Open the alert, or snooze this camera, straight
                         // from the notification.
                         actions: base(n, &cfg.server).map(|b| {
@@ -397,16 +504,20 @@ impl Notifier {
                             let open = link(n, &cfg.server, &e).map(|u| format!("view, Open alert, {u}; ")).unwrap_or_default();
                             format!("{open}http, Snooze 1 hour, {}, method=POST, clear=true; http, Snooze until tomorrow, {}, method=POST, clear=true", l(60), l(until_morning()))
                         }),
+                        clip: None,
                     };
                     if self.report(send(n, msg).await) {
-                        info!("[{}] notification sent: {}", rt.cfg.name, what(&e));
+                        info!("[{}] notification sent: {head}", rt.cfg.name);
                         self.last.insert(rt.cfg.id.clone(), now);
-                        e.notified = if n.summary { PICTURE_SENT } else { DONE };
+                        // A follow-up comes when it can still say who it
+                        // was, or bring the HD video.
+                        let more = (n.summary && by_kind && !e.identified) || clip_wanted;
+                        e.notified = if more { PICTURE_SENT } else { DONE };
                         rt.events.save(e);
                     }
                     continue;
                 }
-                // 2. The summary, once the alert is over (and faces and
+                // 2. The follow-up, once the alert is over (and faces and
                 // plates have been looked for).
                 if rt.in_progress(&e) {
                     continue;
@@ -424,32 +535,55 @@ impl Notifier {
                     rt.events.save(e);
                     continue;
                 }
-                if !n.summary && e.notified == PICTURE_SENT {
+                let held = e.notified == HELD;
+                // To the phone: a held-back suspicious alert, or the names
+                // found since the picture went.
+                let phone = held || (n.summary && by_kind && !names.is_empty());
+                // By email: the same, and the HD video.
+                let clip = if clip_wanted {
+                    match alert_clip(&rt, &cfg.server.ffmpeg_path, &mgr.data_dir.join("tmp"), &e).await {
+                        Ok(Some(c)) => Some(c),
+                        // The recording isn't in a finished file yet.
+                        Ok(None) if waited < 600 => continue,
+                        Ok(None) => None,
+                        Err(err) => {
+                            warn!("[{}] alert video not emailed: {err:#}", rt.cfg.name);
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
+                let mail = phone || clip.is_some();
+                if !phone && !mail {
                     e.notified = DONE;
                     rt.events.save(e);
                     continue;
                 }
-                // What the picture shows (kinds, colours), else the kinds found.
-                let seen = if e.seen.is_empty() { what(&e) } else { e.seen.clone() };
-                let story = format!("{seen} — {} s", (e.end - e.start).num_seconds().max(1));
-                let mut body = story;
-                let extra: Vec<&String> = e.notes.iter().filter(|x| !body.contains(x.as_str())).collect();
-                if !extra.is_empty() {
-                    body += &format!("\n{}", extra.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("; "));
-                }
+                let head = headline(&names, &e);
+                let secs = (e.end - e.start).num_seconds().max(1);
+                let mut body = format!("{head} at {} — {secs} s", e.start.format("%H:%M:%S"));
                 if let Some(r) = &sus {
                     body = format!("⚠ {r}\n{body}");
                 }
+                if clip.is_some() {
+                    body += "\nThe alert's video is attached.";
+                }
                 let msg = Message {
-                    title: format!("{} {}: {}", rt.cfg.name, e.start.format("%H:%M"), if sus.is_some() { "suspicious activity" } else { "what was seen" }),
+                    title: format!("{}: {head}", rt.cfg.name),
                     body,
                     tags: tags(&e, sus.is_some()),
                     priority: if sus.is_some() { 5 } else { 2 },
                     click: link(n, &cfg.server, &e),
                     picture: alert_picture(&rt, &e),
                     actions: None,
+                    clip,
                 };
-                if self.report(send(n, msg).await) {
+                let with_clip = msg.clip.is_some();
+                if self.report(send_to(n, msg, phone, mail).await) {
+                    if with_clip {
+                        info!("[{}] alert video emailed: {head}", rt.cfg.name);
+                    }
                     self.last.insert(rt.cfg.id.clone(), now);
                     e.notified = DONE;
                     rt.events.save(e);
@@ -476,7 +610,7 @@ pub async fn run(mgr: Arc<Manager>) {
         if n.retry_after.is_some_and(|t| t > std::time::Instant::now()) {
             continue;
         }
-        if cfg.notify.enabled && cfg.notify.delivers() {
+        if cfg.notify.delivers() {
             n.round(&mgr).await;
         }
     }
@@ -526,6 +660,39 @@ mod tests {
         assert!(!snooze_ok(&other, "front", 60, exp, &sig)); // another installation's key
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&other);
+    }
+
+    fn event(labels: serde_json::Value) -> Event {
+        serde_json::from_value(serde_json::json!({"id": "1", "camera": "c", "start": "2026-12-08T10:00:00+13:00", "end": "2026-12-08T10:00:10+13:00", "labels": labels})).unwrap()
+    }
+
+    #[test]
+    fn plain_words_and_who_is_told() {
+        let n = NotifyConfig { objects: vec!["vehicle".into()], ..Default::default() };
+        let person = event(serde_json::json!([{"label": "person", "score": 0.9}]));
+        let car = event(serde_json::json!([{"label": "vehicle", "score": 0.9}, {"label": "person", "score": 0.8, "hd": false}]));
+        // Words: the kinds, or the names; never the description.
+        assert_eq!(headline(&[], &person), "Person");
+        assert_eq!(headline(&[], &car), "Vehicle");
+        assert_eq!(headline(&["Mum".into(), "Dad's car".into()], &car), "Mum, Dad's car");
+        // People aren't ticked: only a chosen known person makes them count.
+        assert!(kind_wanted(&n, &car) && !kind_wanted(&n, &person));
+        assert!(!may_be_known(&n, &person));
+        let n = NotifyConfig { known: vec!["k1".into()], ..n };
+        assert!(may_be_known(&n, &person));
+    }
+
+    #[test]
+    fn every_channel_switched_on_gets_notifications() {
+        let email = crate::config::EmailConfig { enabled: true, host: "smtp.example.com".into(), to: "a@example.com".into(), ..Default::default() };
+        // Email alone, with the phone switched off: delivered.
+        let n = NotifyConfig { enabled: false, topic: "gaze-x".into(), email: email.clone(), ..Default::default() };
+        assert!(n.delivers() && !n.phone());
+        // The phone needs its switch and a topic.
+        let n = NotifyConfig { enabled: true, topic: "gaze-x".into(), ..Default::default() };
+        assert!(n.delivers() && n.phone());
+        let n = NotifyConfig { enabled: false, topic: "gaze-x".into(), ..Default::default() };
+        assert!(!n.delivers());
     }
 
     #[test]

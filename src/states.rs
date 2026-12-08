@@ -490,7 +490,7 @@ pub async fn run(mgr: Arc<crate::manager::Manager>) {
 
 async fn notify_change(mgr: &crate::manager::Manager, camera: &str, s: &State, old: &str, new: &str) {
     let cfg = mgr.config().notify;
-    if !cfg.enabled || !cfg.delivers() {
+    if !cfg.delivers() {
         return;
     }
     let msg = crate::notify::Message {
@@ -501,6 +501,7 @@ async fn notify_change(mgr: &crate::manager::Manager, camera: &str, s: &State, o
         click: (!cfg.link.trim().is_empty()).then(|| cfg.link.trim().to_string()),
         picture: None,
         actions: None,
+        clip: None,
     };
     if let Err(e) = crate::notify::send(&cfg, msg).await {
         tracing::warn!("learned states: notification: {e:#}");

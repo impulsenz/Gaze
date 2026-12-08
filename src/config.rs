@@ -645,6 +645,7 @@ impl Default for StreamingConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct NotifyConfig {
+    /// Send to the phone through ntfy (email has its own switch, `email.enabled`).
     pub enabled: bool,
     /// ntfy server, e.g. https://ntfy.sh
     pub server: String,
@@ -655,6 +656,9 @@ pub struct NotifyConfig {
     pub token: String,
     /// Objects that notify.
     pub objects: Vec<String>,
+    /// Known people and vehicles (ids from People & vehicles) that notify
+    /// when recognised, even when their kind isn't in `objects`.
+    pub known: Vec<String>,
     /// Cameras that notify (empty = all).
     pub cameras: Vec<String>,
     /// Minutes between notifications from one camera.
@@ -757,9 +761,14 @@ impl Default for SummaryConfig {
 }
 
 impl NotifyConfig {
-    /// Is there somewhere to send to: an ntfy topic or an email address?
+    /// Sends to the phone: switched on, with a topic.
+    pub fn phone(&self) -> bool {
+        self.enabled && !self.topic.trim().is_empty()
+    }
+    /// Is any channel set up and switched on: the phone (ntfy) or email?
+    /// Every channel that is gets every notification.
     pub fn delivers(&self) -> bool {
-        !self.topic.trim().is_empty() || self.email.ready()
+        self.phone() || self.email.ready()
     }
 }
 
@@ -781,6 +790,9 @@ pub struct EmailConfig {
     pub from: String,
     /// Recipients, separated by commas.
     pub to: String,
+    /// Once the alert is over and checked in full quality: a second email
+    /// with the alert's HD video attached (if it is small enough to send).
+    pub hd_clip: bool,
 }
 
 impl Default for EmailConfig {
@@ -794,6 +806,7 @@ impl Default for EmailConfig {
             password: String::new(),
             from: String::new(),
             to: String::new(),
+            hd_clip: true,
         }
     }
 }
@@ -815,6 +828,7 @@ impl Default for NotifyConfig {
             topic: String::new(),
             token: String::new(),
             objects: vec!["person".into(), "vehicle".into(), "bicycle".into(), "package".into()],
+            known: Vec::new(),
             cameras: Vec::new(),
             gap_minutes: 5,
             night_from: "22:00".into(),

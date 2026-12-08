@@ -4,6 +4,19 @@
 // ======================================================================
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+// Copy text, with a toast. The clipboard API only exists on secure (https or
+// localhost) pages: on http://<address> the old way is used instead.
+async function copyText(t, done = 'Copied') {
+  let ok = false;
+  try { await navigator.clipboard.writeText(t); ok = true; } catch (_) {
+    const ta = document.createElement('textarea'); ta.value = t; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    try { ok = document.execCommand('copy'); } catch (_) {}
+    ta.remove();
+  }
+  toast(ok ? done : 'Could not copy: select the text and copy it yourself', !ok);
+  return ok;
+}
 const enc = encodeURIComponent;
 // A little ⓘ next to a setting: hover (or tap) it for what the setting does,
 // with an example when one helps. One card for the whole page.
@@ -5809,9 +5822,6 @@ function openShare(it) {
     try { await fn(); } catch (err) { if (err && err.name !== 'AbortError') toast(err.message || String(err), true); }
     btn.disabled = false; btn.innerHTML = was;
   };
-  const copy = async (t) => { try { await navigator.clipboard.writeText(t); return true; } catch (_) {
-    const ta = document.createElement('textarea'); ta.value = t; document.body.appendChild(ta); ta.select();
-    const ok = document.execCommand('copy'); ta.remove(); return ok; } };
   $('sh-x').onclick = () => { box.hidden = true; };
   const q = (id) => $(id);
   if (q('sh-pic')) q('sh-pic').onclick = (ev) => busy(ev.currentTarget, 'Preparing…', async () => navigator.share({files: [await sharePicture(it)], title: shareWhat(it).what + ' at ' + it.camera_name, text}));
@@ -5824,8 +5834,8 @@ function openShare(it) {
     await navigator.clipboard.write([new ClipboardItem({'image/png': png})]);
     toast('Picture copied — paste it into any chat or email');
   });
-  q('sh-copytext').onclick = async () => toast(await copy(text) ? 'Message copied' : 'Could not copy', false);
-  if (q('sh-link')) q('sh-link').onclick = async () => toast(await copy(shareLink(it)) ? 'Link copied — it opens this alert for anyone signed in to GAZE' : 'Could not copy');
+  q('sh-copytext').onclick = () => copyText(text, 'Message copied');
+  if (q('sh-link')) q('sh-link').onclick = () => copyText(shareLink(it), 'Link copied — it opens this alert for anyone signed in to GAZE');
   q('sh-savepic').onclick = (ev) => busy(ev.currentTarget, 'Saving…', async () => { saveFile(await sharePicture(it)); toast('Picture saved to your Downloads'); });
   if (q('sh-savevid')) q('sh-savevid').onclick = () => { const a = document.createElement('a'); a.href = alertVideoUrl(it); a.download = shareFileName(it, 'mp4'); document.body.appendChild(a); a.click(); a.remove(); };
   box.querySelectorAll('.share-app').forEach(b => b.onclick = () => busy(b, 'Opening…', async () => {
@@ -5836,8 +5846,8 @@ function openShare(it) {
     if (k === 'email') { location.href = `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(text + '\n\n(The picture is attached.)')}`; toast('Picture saved — attach it from your Downloads'); }
     else if (k === 'whatsapp') { open(`https://wa.me/?text=${t}`); toast('Picture saved — attach it in WhatsApp with 📎'); }
     else if (k === 'telegram') { open(`https://t.me/share/url?url=${encodeURIComponent(' ')}&text=${t}`); toast('Picture saved — attach it in Telegram with 📎'); }
-    else if (k === 'messenger') { await copy(text); open(mobileOS() ? 'fb-messenger://' : 'https://www.messenger.com/'); toast('Picture saved and message copied — choose a chat, paste, and attach the picture'); }
-    else if (k === 'facebook') { await copy(text); open('https://www.facebook.com/'); toast('Picture saved and message copied — start a post, paste, and add the picture'); }
+    else if (k === 'messenger') { await copyText(text, 'Message copied'); open(mobileOS() ? 'fb-messenger://' : 'https://www.messenger.com/'); toast('Picture saved and message copied — choose a chat, paste, and attach the picture'); }
+    else if (k === 'facebook') { await copyText(text, 'Message copied'); open('https://www.facebook.com/'); toast('Picture saved and message copied — start a post, paste, and add the picture'); }
     else if (k === 'sms') { location.href = `sms:?&body=${t}`; }
   }));
 }
@@ -11147,7 +11157,7 @@ $('um-tokens').onclick = async () => {
       ${list.length ? `<table><tbody>${list.map(t => `<tr><td><b>${esc(t.name)}</b></td><td class="muted small">${t.created ? fmtDate(t.created) : ''}</td><td style="text-align:right"><button type="button" class="small danger" data-del="${esc(t.id)}">Remove</button></td></tr>`).join('')}</tbody></table>` : '<p class="muted">No tokens yet.</p>'}
       <div class="row" style="margin-top:10px"><input type="text" id="tok-name" placeholder="What it's for, e.g. Home Assistant" style="flex:1"><button type="button" class="primary" id="tok-make">Make a token</button></div></div>`;
     dlg.querySelectorAll('[data-x]').forEach(b => b.onclick = close);
-    if ($('tok-copy')) $('tok-copy').onclick = () => navigator.clipboard && navigator.clipboard.writeText(val('tok-val')).then(() => toast('Copied')).catch(() => $('tok-val').select());
+    if ($('tok-copy')) $('tok-copy').onclick = () => copyText(val('tok-val'));
     $('tok-make').onclick = async () => { try { const r = await api('api/auth/tokens', {method: 'POST', json: {name: val('tok-name')}}); draw(r.token); } catch (e) { toast(e.message, true); } };
     dlg.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => { if (!confirm('Remove this token? Whatever uses it stops working.')) return; try { await api('api/auth/tokens/' + enc(b.dataset.del), {method: 'DELETE'}); draw(); } catch (e) { toast(e.message, true); } });
   };
@@ -11188,7 +11198,7 @@ $('um-2fa').onclick = async () => {
         <pre class="tf-codes">${x.recovery.map(esc).join('\n')}</pre>
         <div class="actions"><button type="button" id="tf-copy">📋 Copy</button><button type="button" class="primary" data-x>I've saved them</button></div></div>`;
       wire();
-      $('tf-copy').onclick = () => { navigator.clipboard && navigator.clipboard.writeText(x.recovery.join('\n')).then(() => toast('Copied')).catch(() => {}); };
+      $('tf-copy').onclick = () => copyText(x.recovery.join('\n'));
     } catch (e) { toast(e.message, true); }
   };
 };
@@ -12005,7 +12015,7 @@ function renderSmartHome(body) {
       const img = el.querySelector('.oc-pic img');
       el._pic = () => { img.src = `live/${enc(id)}/frame.jpg?q=${el.querySelector('.oc-q').value}&t=${Date.now()}`; };
       el.querySelector('.oc-pic').onclick = () => window.open(el.querySelector('.oc-link').value, '_blank', 'noopener');
-      el.querySelector('.oc-copy').onclick = () => navigator.clipboard && navigator.clipboard.writeText(el.querySelector('.oc-link').value).then(() => toast('Link copied')).catch(() => el.querySelector('.oc-link').select());
+      el.querySelector('.oc-copy').onclick = () => copyText(el.querySelector('.oc-link').value, 'Link copied');
     });
     // Refresh the previews that are on screen.
     if (!box._seen) {
@@ -12025,7 +12035,7 @@ function renderSmartHome(body) {
   const ovPic = () => { if (!$('ov-img') || !$('ov-img').isConnected) return; $('ov-img').src = `overview.jpg?w=960${chk('ov-active') ? '&active=true' : ''}&t=${Date.now()}`; setTimeout(ovPic, 2000); };
   ovPic();
   $('ov-active').onchange = ovLink;
-  $('ov-copy').onclick = () => navigator.clipboard && navigator.clipboard.writeText(val('ov-link')).then(() => toast('Link copied')).catch(() => { $('ov-link').select(); });
+  $('ov-copy').onclick = () => copyText(val('ov-link'), 'Link copied');
   $('ov-new').onclick = async () => { if (!confirm('Make a new link? The old one stops working (update it wherever you used it).')) return; const r = await api('api/overview/key', {method: 'POST'}); ovKey = r.key; ovCamKeys = r.cameras || {}; ovLink(); $('ov-cams').innerHTML = ''; $('ov-cams')._seen = null; ovCams(); toast('New links made'); };
   $('wh-add').onclick = () => { hooks.push({name: '', enabled: true, url: '', cameras: [], objects: [], picture: false}); draw(); };
   $('wh-save').onclick = () => saveSettings({webhooks: hooks}, 'Webhooks saved');
@@ -12037,37 +12047,44 @@ function renderSmartHome(body) {
 }
 
 async function renderNotify(body) {
-  const n = settings.notify, st = await api('api/notify/status').catch(() => ({}));
-  const em = n.email || {enabled: false, host: '', port: 587, security: 'starttls', username: '', from: '', to: ''};
+  const n = settings.notify;
+  const [st, known] = await Promise.all([api('api/notify/status').catch(() => ({})), api('api/known').catch(() => [])]);
+  const em = n.email || {enabled: false, host: '', port: 587, security: 'starttls', username: '', from: '', to: '', hd_clip: true};
+  const kn = n.known || [];
   const dg = n.digest || {enabled: false, time: '08:00', when_quiet: true, picture: true};
   const sub = () => `${(val('n-server') || 'https://ntfy.sh').replace(/\/$/, '')}/${val('n-topic')}`;
-  body.innerHTML = `<div class="card"><h2>Phone notifications</h2>
-    <p class="muted" style="margin-top:0">GAZE sends the alert picture to your phone as soon as it sees someone, then a short summary of what happened. It uses <b>ntfy</b>, a free notification app (Android and iPhone).</p>
+  body.innerHTML = `<div class="card"><h2>What to be told about</h2>
+    <p class="muted" style="margin-top:0">Every channel you switch on below (phone, email) gets the same notifications: the alert picture as soon as GAZE sees one of these, then who it was once faces and number plates have been checked.</p>
+    <div class="form">
+      <label>Kinds</label><div class="checks">${NOTIFY_OBJECTS.map(([k, t]) => `<label class="check"><input type="checkbox" class="n-obj" value="${k}" ${n.objects.includes(k) ? 'checked' : ''}> ${t}</label>`).join('')}</div>
+      <label>Known people and vehicles${tip('Also tell me when one of these is recognised (by face, or a vehicle by its number plate), even when its kind is not ticked above. Example: untick People, tick Mum: only Mum\u2019s visits are sent. Add people and vehicles on the People & vehicles page.')}</label><div>${known.length ? `<div class="checks">${known.map(k => `<label class="check"><input type="checkbox" class="n-known" value="${esc(k.id)}" ${kn.includes(k.id) ? 'checked' : ''}> ${k.kind === 'vehicle' ? '🚗' : '👤'} ${esc(k.name)}</label>`).join('')}</div>` : '<span class="muted small">None yet: name someone on an alert, or add them on the People & vehicles page.</span>'}</div>
+      <label>Cameras</label><div class="checks">${status.cameras.map(c => `<label class="check"><input type="checkbox" class="n-cam" value="${esc(c.id)}" ${!n.cameras.length || n.cameras.includes(c.id) ? 'checked' : ''}> ${esc(c.name)}</label>`).join('')}</div>
+      <label for="n-gap">How often${tip('So you are not told constantly: after a notification, the same camera waits this long before sending another. 0 = every alert. Example: 5 minutes.')}</label><div class="row"><span class="muted">at most one every</span><input type="number" id="n-gap" min="0" max="240" value="${n.gap_minutes}" style="width:80px"><span class="muted">minutes per camera</span></div>
+      <label for="n-nfrom">At night${tip('A different limit for night time, usually shorter, since someone outside at night matters more. Example: 23:00 to 06:00, one every 0 minutes = every alert at night.')}</label><div class="row"><input type="time" id="n-nfrom" value="${esc(n.night_from)}" style="width:130px"><span class="muted">to</span><input type="time" id="n-nto" value="${esc(n.night_to)}" style="width:130px"><span class="muted">: one every</span><input type="number" id="n-ngap" min="0" max="240" value="${n.night_gap_minutes}" style="width:80px"><span class="muted">minutes — people at night count as suspicious</span></div>
+      <span></span><div><label class="check"><input type="checkbox" id="n-sum" ${n.summary ? 'checked' : ''}> Say who it was when the alert is over</label>
+        <div class="hint">A second message with the names of the people and vehicles GAZE recognised, if it knows them.</div></div>
+      <span></span><div><label class="check"><input type="checkbox" id="n-health" ${n.health !== false ? 'checked' : ''}> Warn me when something's wrong${tip('A notification when a camera goes offline for more than 2 minutes (and when it\u2019s back), when a camera stops recording, and when the recordings drive is nearly full \u2014 so a dead camera never goes unnoticed.')}</label>
+        <div class="hint">Camera offline, recording stopped, drive nearly full.</div></div>
+      <label for="n-link">Open GAZE at${tip('The address used to open GAZE when you tap a notification or the link in an email. Empty works on your home Wi-Fi. For away from home, use a remote-access address, e.g. your computer\u2019s Tailscale name.')}</label><div><input type="text" id="n-link" value="${esc(n.link)}" placeholder="https://my-pc.tail1234.ts.net">
+        <div class="hint">Tapping a notification opens that alert here. Empty: your home network address.</div></div>
+    </div></div>
+    <div class="card"><h2>Phone</h2>
+    <p class="muted" style="margin-top:0">Notifications on your phone through <b>ntfy</b>, a free notification app (Android and iPhone).</p>
     <ol class="steps">
       <li>Install the <b>ntfy</b> app on your phone.</li>
       <li>In the app, tap <b>+</b> and subscribe to your topic: <code id="n-sub"></code> <button type="button" class="small" id="n-copy">Copy</button></li>
-      <li>Switch notifications on below, save, and press <b>Send a test</b>.</li>
+      <li>Switch it on below, save, and press <b>Send a test</b>.</li>
     </ol>
     <div class="form">
-      <span></span><div><label class="check"><input type="checkbox" id="n-on" ${n.enabled ? 'checked' : ''}> Send notifications</label></div>
+      <span></span><div><label class="check"><input type="checkbox" id="n-on" ${n.enabled ? 'checked' : ''}> Send notifications to my phone</label></div>
       <label for="n-topic">Topic${tip('Like a private channel name: your phone listens to it and GAZE posts to it. Anyone who knows the name can read it, so keep the long random one GAZE made.')}</label><div><div class="row"><input type="text" id="n-topic" value="${esc(n.topic || randomTopic())}" style="flex:1"><button type="button" id="n-new">New private topic</button></div>
         <div class="hint">On the public ntfy.sh server anyone who knows the topic name can read it, so keep this long random name.</div></div>
       <label for="n-server">ntfy server${tip('The service that passes notifications to your phone. Leave empty for the free public one (ntfy.sh). For full privacy you can run your own and put its address here.')}</label><div><input type="text" id="n-server" value="${esc(n.server)}" placeholder="https://ntfy.sh">
         <div class="hint">Pictures pass through this server. For full privacy run your own ntfy server and enter its address (and an access token below).</div></div>
       <label for="n-token">Access token${tip('A password for a protected topic, or for your own ntfy server. Not needed with the public server.')}</label><div><input type="password" id="n-token" autocomplete="new-password" placeholder="${n.has_token ? 'Saved – leave empty to keep' : 'Only for a protected topic or your own server'}"></div>
-      <label>Notify for</label><div class="checks">${NOTIFY_OBJECTS.map(([k, t]) => `<label class="check"><input type="checkbox" class="n-obj" value="${k}" ${n.objects.includes(k) ? 'checked' : ''}> ${t}</label>`).join('')}</div>
-      <label>Cameras</label><div class="checks">${status.cameras.map(c => `<label class="check"><input type="checkbox" class="n-cam" value="${esc(c.id)}" ${!n.cameras.length || n.cameras.includes(c.id) ? 'checked' : ''}> ${esc(c.name)}</label>`).join('')}</div>
-      <label for="n-gap">How often${tip('So your phone doesn’t buzz constantly: after a notification, the same camera waits this long before sending another. 0 = every alert. Example: 5 minutes.')}</label><div class="row"><span class="muted">at most one every</span><input type="number" id="n-gap" min="0" max="240" value="${n.gap_minutes}" style="width:80px"><span class="muted">minutes per camera</span></div>
-      <label for="n-nfrom">At night${tip('A different limit for night time, usually shorter, since someone outside at night matters more. Example: 23:00 to 06:00, one every 0 minutes = every alert at night.')}</label><div class="row"><input type="time" id="n-nfrom" value="${esc(n.night_from)}" style="width:130px"><span class="muted">to</span><input type="time" id="n-nto" value="${esc(n.night_to)}" style="width:130px"><span class="muted">: one every</span><input type="number" id="n-ngap" min="0" max="240" value="${n.night_gap_minutes}" style="width:80px"><span class="muted">minutes — people at night count as suspicious</span></div>
-      <span></span><div><label class="check"><input type="checkbox" id="n-health" ${n.health !== false ? 'checked' : ''}> Warn me when something's wrong${tip('A notification when a camera goes offline for more than 2 minutes (and when it\u2019s back), when a camera stops recording, and when the recordings drive is nearly full \u2014 so a dead camera never goes unnoticed.')}</label>
-        <div class="hint">Camera offline, recording stopped, drive nearly full.</div></div>
-      <span></span><div><label class="check"><input type="checkbox" id="n-sum" ${n.summary ? 'checked' : ''}> Send a summary when the alert is over</label>
-        <div class="hint">What was seen and for how long, who was recognised, number plates, zones and parcels.</div></div>
-      <label for="n-link">Open GAZE at${tip('The address your phone uses to open GAZE when you tap a notification. Empty works on your home Wi-Fi. For away from home, use a remote-access address, e.g. your computer’s Tailscale name.')}</label><div><input type="text" id="n-link" value="${esc(n.link)}" placeholder="https://my-pc.tail1234.ts.net">
-        <div class="hint">Tapping a notification opens that alert here. Empty: your home network address.</div></div>
     </div></div>
     <div class="card"><h2>Email${tip('The same notifications by email, through any SMTP server: your internet provider, Gmail or Outlook with an app password, or a mail server on your network. Works with or without the phone app.')}</h2>
-      <p class="muted" style="margin-top:0">Every notification (alert picture, summary, camera warnings) can also arrive by email, with the picture attached.</p>
+      <p class="muted" style="margin-top:0">Every notification (alert picture, who it was, camera warnings) can also arrive by email, with the picture attached. Subjects start with <b>GAZE:</b>, so a mail filter can sort them.</p>
       <div class="form">
         <span></span><div><label class="check"><input type="checkbox" id="m-on" ${em.enabled ? 'checked' : ''}> Send notifications by email</label></div>
         <label for="m-host">Mail server</label><div class="row"><input type="text" id="m-host" value="${esc(em.host)}" placeholder="smtp.gmail.com" style="flex:1"><input type="number" id="m-port" min="1" max="65535" value="${em.port}" style="width:90px"></div>
@@ -12076,6 +12093,7 @@ async function renderNotify(body) {
         <label for="m-pass">Password${tip('For Gmail and Outlook use an app password, not your normal one. It is kept in GAZE\u2019s settings file and never shown again.')}</label><div><input type="password" id="m-pass" autocomplete="new-password" placeholder="${em.has_password ? 'Saved – leave empty to keep' : ''}"></div>
         <label for="m-from">From</label><div><input type="text" id="m-from" value="${esc(em.from)}" placeholder="Empty: the user name"></div>
         <label for="m-to">Send to${tip('One or more addresses, separated by commas.')}</label><div><input type="text" id="m-to" value="${esc(em.to)}" placeholder="me@example.com, partner@example.com"></div>
+        <span></span><div><label class="check"><input type="checkbox" id="m-clip" ${em.hd_clip !== false ? 'checked' : ''}> Email the alert's video when it is over${tip('Once the alert is over and its full-quality checks are done, a second email brings the video of the alert (HD if it was recorded, up to a minute long). Videos too large to email (over about 17 MB) are left out: open the alert in GAZE instead.')}</label></div>
       </div></div>
     <div class="card"><h2>Daily digest${tip('One message each morning that sums up the last 24 hours: how many alerts, of people, vehicles and animals, who and which plates were recognised, anything after dark, and what needs attention (a camera offline, a drive nearly full or failing). It is built by counting what GAZE stored, with no AI, and goes through the phone and email settings above.')}</h2>
       <p class="muted" style="margin-top:0">Instead of going through every alert, get one short summary each morning. It also lists problems that exist right now, so a quiet message means all is well.</p>
@@ -12115,19 +12133,19 @@ async function renderNotify(body) {
   const upd = () => { $('n-sub').textContent = sub(); };
   upd(); $('n-topic').oninput = upd; $('n-server').oninput = upd;
   $('n-new').onclick = () => { $('n-topic').value = randomTopic(); upd(); };
-  $('n-copy').onclick = () => { navigator.clipboard && navigator.clipboard.writeText(sub()).then(() => toast('Copied')); };
+  $('n-copy').onclick = () => copyText(sub());
   const form = () => {
     const cams = [...body.querySelectorAll('.n-cam')], picked = cams.filter(c => c.checked).map(c => c.value);
     return {enabled: chk('n-on'), server: val('n-server').trim() || 'https://ntfy.sh', topic: val('n-topic').trim(), token: val('n-token'),
-      objects: [...body.querySelectorAll('.n-obj:checked')].map(c => c.value), cameras: picked.length === cams.length ? [] : picked,
+      objects: [...body.querySelectorAll('.n-obj:checked')].map(c => c.value), known: [...body.querySelectorAll('.n-known:checked')].map(c => c.value), cameras: picked.length === cams.length ? [] : picked,
       gap_minutes: Math.max(0, num('n-gap') | 0), night_from: val('n-nfrom') || '22:00', night_to: val('n-nto') || '06:00',
       night_gap_minutes: Math.max(0, num('n-ngap') | 0), summary: chk('n-sum'), health: chk('n-health'), link: val('n-link').trim(),
       digest: {enabled: chk('dg-on'), time: val('dg-time') || '08:00', when_quiet: chk('dg-quiet'), picture: chk('dg-pic')},
-      email: {enabled: chk('m-on'), host: val('m-host').trim(), port: Math.round(num('m-port')) || 587, security: val('m-sec'), username: val('m-user').trim(), password: val('m-pass'), from: val('m-from').trim(), to: val('m-to').trim()}};
+      email: {enabled: chk('m-on'), host: val('m-host').trim(), port: Math.round(num('m-port')) || 587, security: val('m-sec'), username: val('m-user').trim(), password: val('m-pass'), from: val('m-from').trim(), to: val('m-to').trim(), hd_clip: chk('m-clip')}};
   };
   $('n-save').onclick = async () => {
     const f = form();
-    if (f.enabled && !f.topic && !(f.email.enabled && f.email.host && f.email.to)) return toast('Choose a topic or set up email first', true);
+    if (f.enabled && !f.topic) return toast('Choose a topic for the phone first', true);
     if (await saveSettings({notify: f}, 'Notifications saved')) renderNotify(body);
   };
   $('dg-test').onclick = async () => { try { toast((await api('api/notify/digest-test', {method: 'POST'})).message); } catch (e) { toast(e.message, true); } };

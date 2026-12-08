@@ -1,6 +1,13 @@
 # What's new in GAZE
 
 ## Next version
+- Notifications: email alerts are now sent by themselves as soon as email is switched on and set up. Before, they also needed the phone's "Send notifications" switch, so email-only setups sent nothing. Each channel (phone, email) now has its own switch, and every channel that is switched on gets every notification.
+- Notifications say plainly what it was: "Front Door: Person", "Driveway: Vehicle", or the name of a known person ("Front Door: Mum") or of a known vehicle read from its number plate. The AI's description of the picture ("what was seen") is no longer sent. The second message after an alert is sent only when it adds who it was.
+- Notifications → What to be told about: known people and vehicles can be chosen, so you are told when they are recognised even if their kind isn't ticked (for example only Mum, and not every person).
+- Email subjects all start with "GAZE:", for mail filters (Gmail and others).
+- Email: once an alert is over and its full-quality checks are done, a second email brings the alert's video (HD when it was recorded, up to a minute, under about 17 MB). Can be switched off under Notifications → Email.
+- The Copy buttons (Smart Home camera links, the phone topic, tokens, recovery codes, share links) now work when GAZE is opened at an http:// address; before, they did nothing there.
+- Settings → Notifications is laid out by what to be told about, then the phone, then email.
 - Security: on Windows, the passwords saved in the settings file (camera logins, email, MQTT, NAS and other GAZE servers' passwords and tokens, live-stream keys) are now stored encrypted with Windows' own data protection, so a copy of the file on another computer doesn't give them away. Account passwords were already stored only as Argon2 hashes. GAZE's backup (Settings → Backup) still works on another computer.
 - Security: a user limited to some cameras now only sees those cameras' alerts in the count of alerts still to review.
 - Administrators are signed out after 5 minutes with no activity (Settings → Users → Signing in → Administrators; other users keep their own setting).

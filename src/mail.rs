@@ -1,6 +1,7 @@
 //! Email notifications (Settings → Notifications → Email): the same message
-//! as the ntfy push, sent through an SMTP server. The alert picture is
-//! attached. Nothing here touches recording; a mail server that is down only
+//! as the ntfy push, sent through an SMTP server, with "GAZE: " before every
+//! subject. The alert picture is attached, and after the alert its HD video
+//! (`EmailConfig::hd_clip`). Nothing here touches recording; a mail server that is down only
 //! loses the email (the error shows on the Notifications page).
 
 use crate::config::EmailConfig;
@@ -49,17 +50,26 @@ pub fn build(cfg: &EmailConfig, m: &Message<'_>) -> Result<lettre::Message> {
         text.push_str(&format!("\n\nOpen in GAZE: {c}"));
     }
     let text = SinglePart::builder().header(ContentType::TEXT_PLAIN).body(text);
-    let msg = match &m.picture {
-        Some(p) => b.multipart(MultiPart::mixed().singlepart(text).singlepart(Attachment::new("alert.jpg".to_string()).body(p.clone(), "image/jpeg".parse().unwrap()))),
-        None => b.singlepart(text),
+    let msg = if m.picture.is_none() && m.clip.is_none() {
+        b.singlepart(text)
+    } else {
+        let mut parts = MultiPart::mixed().singlepart(text);
+        if let Some(p) = &m.picture {
+            parts = parts.singlepart(Attachment::new("alert.jpg".to_string()).body(p.clone(), "image/jpeg".parse().unwrap()));
+        }
+        if let Some(c) = &m.clip {
+            parts = parts.singlepart(Attachment::new("alert.mp4".to_string()).body(c.clone(), "video/mp4".parse().unwrap()));
+        }
+        b.multipart(parts)
     };
     msg.context("could not build the email")
 }
 
+/// Every subject starts with "GAZE: ", so a mail filter can sort them.
 fn subject(m: &Message<'_>) -> String {
     // No line breaks in a header.
     let t = m.title.replace(['\r', '\n'], " ");
-    if m.priority >= 4 { format!("⚠ {t}") } else { t }
+    if m.priority >= 4 { format!("GAZE: ⚠ {t}") } else { format!("GAZE: {t}") }
 }
 
 pub async fn send(cfg: &EmailConfig, m: &Message<'_>) -> Result<()> {
@@ -93,6 +103,7 @@ mod tests {
             click: Some("http://pc:8080/#a".into()),
             picture: picture.then(|| vec![0xff, 0xd8, 0xff]),
             actions: None,
+            clip: None,
         }
     }
 
@@ -118,6 +129,9 @@ mod tests {
         assert!(!raw.contains("X-Priority"));
         let hi = String::from_utf8_lossy(&build(&cfg(), &msg(5, false)).unwrap().formatted()).to_string();
         assert!(hi.contains("X-Priority") && !hi.contains("multipart/mixed"));
+        let clip = Message { clip: Some(vec![0, 0, 0, 24]), ..msg(3, true) };
+        let raw = String::from_utf8_lossy(&build(&cfg(), &clip).unwrap().formatted()).to_string();
+        assert!(raw.contains("alert.jpg") && raw.contains("alert.mp4") && raw.contains("video/mp4"));
     }
 
     #[test]
@@ -174,7 +188,7 @@ mod tests {
         let c = EmailConfig { host: "127.0.0.1".into(), port, security: "none".into(), username: String::new(), from: "me@example.com".into(), ..cfg() };
         send(&c, &msg(3, true)).await.unwrap();
         let got = server.await.unwrap();
-        assert!(got.contains("Subject: Front Door: Person second line"), "{got}");
+        assert!(got.contains("Subject: GAZE: Front Door: Person second line"), "{got}");
         assert!(got.contains("A person, 12 s") && got.contains("alert.jpg"), "{got}");
     }
 }

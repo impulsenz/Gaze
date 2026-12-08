@@ -296,7 +296,7 @@ pub async fn run(mgr: Arc<Manager>) {
         let o = refresh().await;
         let cfg = mgr.config();
         let n = &cfg.notify;
-        if n.enabled && n.health && n.delivers() {
+        if n.health && n.delivers() {
             for d in o.drives.iter().filter(|d| d.health == "failing" || d.health == "warning") {
                 let key = format!("{}|{}|{}", d.name, d.model, d.problems.join(";"));
                 if !told.insert(key) {
@@ -311,6 +311,7 @@ pub async fn run(mgr: Arc<Manager>) {
                     click: None,
                     picture: None,
                     actions: None,
+                    clip: None,
                 };
                 if let Err(e) = crate::notify::send(n, msg).await {
                     tracing::warn!("drive health: notification: {e:#}");

@@ -193,7 +193,7 @@ ETag, 304 (`pack`, `static_text`).
 
 ## Background workers (`tokio::spawn` in `main.rs`)
 
-notifications (ntfy push and email, `notify.rs` + `mail.rs`), housekeeping (retention), system monitor, cloud backup, **archive mover**,
+notifications (ntfy push and email, `notify.rs` + `mail.rs`: every channel switched on gets each message; after an alert, email can carry its video, cut from the recordings with `library::export_plan` + `ffmpeg::export_progress` into `nvr-data/tmp`), housekeeping (retention), system monitor, cloud backup, **archive mover**,
 watchdog sync, prebuilt time-lapse, finalize, discovery, identify, talk mixing,
 notifications, health, MQTT, hooks, ONVIF events, voices, sound detection,
 CLIP indexing, PTZ auto, RTMP restream, updates. Each has its own backoff;
