@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## Next version
+## 1.0.5 — December 2026
 - Windows: network traffic (bottom bar and System graphs) is read from the adapters' own counters. It stayed at 0 on some virtual machines (a Proxmox VM's VirtIO adapter), whose adapter the old reading left out.
 - Export / import setup: **learned states** (garage door open / shut…) now go in the backup with their example pictures, so a new computer knows them without teaching again ("Learned states", ticked by default). Two example pictures taught in the same millisecond no longer share one file.
 - Logs: two new kinds, **Sign-ins & accounts** (signed in, failed sign-in with the address it came from, signed out, password changed, users added, changed or deleted, API tokens, two-step sign-in) and **Notifications sent** (each phone notification and email, to whom, with or without the video, and each one that failed; webhooks and "camera offline"/"disk full" warnings, which were never shown in the log before). New filters: how far back (last hour, 24 hours, 7 days) and "About an alert". Lines about an alert (found, confirmed in full quality, who it was, notification sent) have **Open alert ›**.
