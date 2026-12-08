@@ -107,11 +107,14 @@ pub struct MqttConfig {
     pub prefix: String,
     /// Announce everything to Home Assistant, so it appears by itself.
     pub discovery: bool,
+    /// Send learned states (garage door open / closed …) as sensors, each
+    /// with a "check now" button.
+    pub states: bool,
 }
 
 impl Default for MqttConfig {
     fn default() -> Self {
-        Self { enabled: false, host: String::new(), port: 1883, username: String::new(), password: String::new(), prefix: "gaze".into(), discovery: true }
+        Self { enabled: false, host: String::new(), port: 1883, username: String::new(), password: String::new(), prefix: "gaze".into(), discovery: true, states: true }
     }
 }
 

@@ -33,6 +33,10 @@ const MIN_SCORE: f32 = 0.5;
 const MIN_MARGIN: f32 = 0.01;
 /// Readings in a row that must agree before the state changes.
 const CONFIRM: u8 = 2;
+/// The picture model looks at 224 × 224 pixels. An area that would be
+/// smaller than this in the 640-px analysis picture is cut from the main
+/// stream instead, so a small detail (a bin, a light) stays sharp.
+const SHARP_PX: f32 = 224.0;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Example {
@@ -89,6 +93,10 @@ pub struct Current {
     pub checked: Option<DateTime<Local>>,
     /// Why there is no answer, when there isn't.
     pub note: String,
+    /// How long the last look took (picture + model), in milliseconds.
+    pub took_ms: u32,
+    /// The last look used the main stream's full-quality picture.
+    pub hd: bool,
 }
 
 pub struct StateStore {
@@ -96,6 +104,9 @@ pub struct StateStore {
     pub dir: PathBuf,
     items: RwLock<Vec<State>>,
     current: Mutex<HashMap<String, Current>>,
+    /// States someone asked to check now (page, Home Assistant).
+    asked: Mutex<std::collections::HashSet<String>>,
+    wake: tokio::sync::Notify,
 }
 
 pub fn pack(v: &[f32]) -> String {
@@ -164,6 +175,11 @@ pub struct Debounce {
 }
 
 impl Debounce {
+    /// A change has been seen but not yet confirmed.
+    pub fn pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
     /// Feed one look. Returns the label to switch to, when it's time.
     pub fn feed(&mut self, current: Option<&str>, seen: Option<&str>) -> Option<String> {
         match seen {
@@ -236,7 +252,14 @@ impl StateStore {
     pub fn open(data_dir: &Path) -> Self {
         let file = data_dir.join("states.json");
         let items = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        Self { file, dir: data_dir.join("states"), items: RwLock::new(items), current: Mutex::new(HashMap::new()) }
+        Self {
+            file,
+            dir: data_dir.join("states"),
+            items: RwLock::new(items),
+            current: Mutex::new(HashMap::new()),
+            asked: Mutex::new(Default::default()),
+            wake: tokio::sync::Notify::new(),
+        }
     }
 
     fn save(&self) -> Result<()> {
@@ -384,6 +407,17 @@ impl StateStore {
     fn set_current(&self, id: &str, c: Current) {
         self.current.locked().insert(id.to_string(), c);
     }
+
+    /// Look at this state now, without waiting for its interval; a clear
+    /// answer counts straight away (no second look).
+    pub fn check_now(&self, id: &str) {
+        self.asked.locked().insert(id.to_string());
+        self.wake.notify_one();
+    }
+
+    fn take_asked(&self) -> std::collections::HashSet<String> {
+        std::mem::take(&mut *self.asked.locked())
+    }
 }
 
 // ---------- the background look ----------
@@ -408,6 +442,36 @@ pub async fn current_frame(mgr: &crate::manager::Manager, rt: &crate::manager::C
     Ok(crate::imgutil::Frame { width: w, height: h, rgb: Arc::new(rgb) })
 }
 
+/// Whether the state's area, cut from a picture this size, would be too
+/// small for the model to see well (see `SHARP_PX`).
+pub fn wants_hd(s: &State, w: u32, h: u32) -> bool {
+    match s.region {
+        Some([_, _, rw, rh]) => (rw * w as f32).min(rh * h as f32) < SHARP_PX,
+        None => false,
+    }
+}
+
+/// The picture a state is judged on (examples and checks alike): the
+/// analysis picture, or the main stream's when the area is small and the
+/// camera has a separate sub-stream. Returns whether it is the main stream's.
+pub async fn picture(mgr: &crate::manager::Manager, rt: &crate::manager::CameraRuntime, s: &State) -> Result<(crate::imgutil::Frame, bool)> {
+    let f = current_frame(mgr, rt).await?;
+    Ok(sharpen(mgr, rt, s, f).await)
+}
+
+/// The main stream's picture instead of `f` when the state needs it (and
+/// `f` when that can't be had).
+async fn sharpen(mgr: &crate::manager::Manager, rt: &crate::manager::CameraRuntime, s: &State, f: crate::imgutil::Frame) -> (crate::imgutil::Frame, bool) {
+    if rt.cfg.has_sub() && wants_hd(s, f.width, f.height) {
+        let ffmpeg = mgr.config().server.ffmpeg_path;
+        match crate::detect::hd_frame(&rt.relay_main, &ffmpeg).await {
+            Ok(hd) => return (hd, true),
+            Err(e) => tracing::debug!("learned states: {}: main stream picture: {e:#}", s.name),
+        }
+    }
+    (f, false)
+}
+
 /// Runs for as long as GAZE does; idle (and the 420 MB model untouched)
 /// until a state has two labels with examples.
 pub async fn run(mgr: Arc<crate::manager::Manager>) {
@@ -415,9 +479,13 @@ pub async fn run(mgr: Arc<crate::manager::Manager>) {
     let mut last: HashMap<String, Instant> = HashMap::new();
     let mut debounce: HashMap<String, Debounce> = HashMap::new();
     loop {
+        let asked = mgr.states.take_asked();
         let todo: Vec<State> = mgr.states.all().into_iter().filter(|s| s.ready()).collect();
         if todo.is_empty() {
-            tokio::time::sleep(Duration::from_secs(10)).await;
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(10)) => {}
+                _ = mgr.states.wake.notified() => {}
+            }
             continue;
         }
         let models = mgr.data_dir.join("models");
@@ -432,8 +500,14 @@ pub async fn run(mgr: Arc<crate::manager::Manager>) {
                 continue;
             }
         };
+        // One full-quality picture per camera per round, shared by its states.
+        let mut hd_frames: HashMap<String, crate::imgutil::Frame> = HashMap::new();
         for s in todo {
-            if last.get(&s.id).is_some_and(|t| t.elapsed() < Duration::from_secs(s.interval_secs as u64)) {
+            let now_asked = asked.contains(&s.id);
+            // A change seen once is looked at again on the next round (2 s),
+            // not after a whole interval: changes show in seconds.
+            let half_way = debounce.get(&s.id).is_some_and(|d| d.pending());
+            if !now_asked && !half_way && last.get(&s.id).is_some_and(|t| t.elapsed() < Duration::from_secs(s.interval_secs as u64)) {
                 continue;
             }
             last.insert(s.id.clone(), Instant::now());
@@ -441,15 +515,28 @@ pub async fn run(mgr: Arc<crate::manager::Manager>) {
                 mgr.states.set_current(&s.id, Current { note: "this camera was removed".into(), ..Default::default() });
                 continue;
             };
-            crate::load::wait_for_cpu(85, Duration::from_secs(60)).await;
-            let frame = match current_frame(&mgr, &rt).await {
-                Ok(f) => f,
+            if !now_asked {
+                crate::load::wait_for_cpu(85, Duration::from_secs(60)).await;
+            }
+            let started = Instant::now();
+            let got = match current_frame(&mgr, &rt).await {
+                Ok(f) => match hd_frames.get(&s.camera) {
+                    Some(h) if rt.cfg.has_sub() && wants_hd(&s, f.width, f.height) => Ok((h.clone(), true)),
+                    _ => Ok(sharpen(&mgr, &rt, &s, f).await),
+                },
+                Err(e) => Err(e),
+            };
+            let (frame, hd) = match got {
+                Ok(x) => x,
                 Err(e) => {
                     let prev = mgr.states.current(&s.id);
-                    mgr.states.set_current(&s.id, Current { note: format!("no picture from the camera: {e:#}"), ..prev });
+                    mgr.states.set_current(&s.id, Current { note: format!("no picture from the camera: {e:#}"), checked: Some(Local::now()), ..prev });
                     continue;
                 }
             };
+            if hd {
+                hd_frames.insert(s.camera.clone(), frame.clone());
+            }
             let labels: Vec<(String, Vec<Vec<f32>>)> = s.labels.iter().map(|l| (l.name.clone(), l.examples.iter().map(|e| unpack(&e.v)).collect())).collect();
             let (c2, s2) = (clip.clone(), s.clone());
             let verdict = tokio::task::spawn_blocking(move || -> Result<Verdict> {
@@ -467,8 +554,16 @@ pub async fn run(mgr: Arc<crate::manager::Manager>) {
             };
             let prev = mgr.states.current(&s.id);
             let now = Local::now();
-            let switch = debounce.entry(s.id.clone()).or_default().feed(prev.label.as_deref(), verdict.label.as_deref());
-            let mut cur = Current { score: verdict.score, checked: Some(now), note: String::new(), ..prev.clone() };
+            let d = debounce.entry(s.id.clone()).or_default();
+            let switch = if now_asked && verdict.label.is_some() && verdict.label != prev.label {
+                // Asked for: a clear answer counts at once.
+                *d = Debounce::default();
+                verdict.label.clone()
+            } else {
+                d.feed(prev.label.as_deref(), verdict.label.as_deref())
+            };
+            let took_ms = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
+            let mut cur = Current { score: verdict.score, checked: Some(now), note: String::new(), took_ms, hd, ..prev.clone() };
             if verdict.label.is_none() {
                 cur.note = "not sure which it is".into();
             }
@@ -484,7 +579,10 @@ pub async fn run(mgr: Arc<crate::manager::Manager>) {
             }
             mgr.states.set_current(&s.id, cur);
         }
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+            _ = mgr.states.wake.notified() => {}
+        }
     }
 }
 
@@ -561,6 +659,18 @@ mod tests {
         let mut d = Debounce::default();
         assert_eq!(d.feed(None, Some("open")), None);
         assert_eq!(d.feed(None, Some("open")), Some("open".into()));
+    }
+
+    #[test]
+    fn a_small_area_is_cut_from_the_full_quality_picture() {
+        let mut s = State { id: "a".into(), camera: "c".into(), name: "Bin".into(), region: None, interval_secs: 10, notify: false, labels: vec![] };
+        assert!(!wants_hd(&s, 640, 360), "the whole picture is plenty");
+        s.region = Some([0.1, 0.1, 0.5, 0.7]);
+        assert!(!wants_hd(&s, 640, 360), "320 × 252 px");
+        s.region = Some([0.1, 0.1, 0.2, 0.2]);
+        assert!(wants_hd(&s, 640, 360), "128 × 72 px");
+        s.region = Some([0.1, 0.1, 0.3, 0.3]);
+        assert!(!wants_hd(&s, 1920, 1080), "576 × 324 px");
     }
 
     #[test]

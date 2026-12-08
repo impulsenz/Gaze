@@ -345,7 +345,7 @@ pub fn captioned(f: &Frame, text: &str) -> Frame {
 const HD_GAP: Duration = Duration::from_millis(500);
 
 /// A full-quality picture of this moment (at most 1920 px wide).
-async fn hd_frame(relay: &crate::relay::Relay, ffmpeg: &str) -> anyhow::Result<Frame> {
+pub async fn hd_frame(relay: &crate::relay::Relay, ffmpeg: &str) -> anyhow::Result<Frame> {
     let _connect = relay.subscribe();
     let info = relay.wait_info(Duration::from_secs(10)).await;
     let (sw, sh) = info.and_then(|i| Some((i.width?, i.height?))).map(|(w, h)| relay.rotated(w, h)).ok_or_else(|| anyhow::anyhow!("main stream size not known"))?;

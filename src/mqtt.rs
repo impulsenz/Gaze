@@ -12,6 +12,9 @@
 //!   gaze/<camera>/online            ON / OFF
 //!   gaze/<camera>/event             JSON of each new alert
 //!   gaze/<camera>/snapshot          the alert's picture (JPEG)
+//!   gaze/<camera>/state/<name>      a learned state's label (open, closed …)
+//!   gaze/<camera>/state/<name>/attributes  JSON: score, since, checked
+//!   gaze/<camera>/state/<name>/check       anything: look now
 
 use crate::manager::Manager;
 use crate::sync::MutexExt;
@@ -69,6 +72,7 @@ async fn session(mgr: &Arc<Manager>, cfg: &crate::config::MqttConfig) {
     // Connection events (and mode commands) on their own task.
     let (tx, mut cmds) = tokio::sync::mpsc::channel::<Result<String, String>>(16);
     let set_topic = format!("{p}/mode/set");
+    let pfx = format!("{p}/");
     let pump = tokio::spawn(async move {
         loop {
             match events.poll().await {
@@ -77,6 +81,10 @@ async fn session(mgr: &Arc<Manager>, cfg: &crate::config::MqttConfig) {
                 }
                 Ok(Event::Incoming(Packet::Publish(m))) if m.topic == set_topic => {
                     let _ = tx.send(Ok(String::from_utf8_lossy(&m.payload).trim().to_lowercase())).await;
+                }
+                // "Check now" on a learned state: passed on as its topic.
+                Ok(Event::Incoming(Packet::Publish(m))) if m.topic.starts_with(&pfx) && m.topic.ends_with("/check") => {
+                    let _ = tx.send(Ok(m.topic.clone())).await;
                 }
                 Ok(_) => {}
                 Err(e) => {
@@ -91,6 +99,9 @@ async fn session(mgr: &Arc<Manager>, cfg: &crate::config::MqttConfig) {
     let mut sent: HashMap<String, String> = HashMap::new();
     let mut seen_events: HashSet<String> = HashSet::new();
     let mut first = true;
+    // Discovery topics last announced, and what the learned states were then.
+    let mut announced: HashSet<String> = HashSet::new();
+    let mut states_sig = String::new();
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     loop {
         tokio::select! {
@@ -103,8 +114,16 @@ async fn session(mgr: &Arc<Manager>, cfg: &crate::config::MqttConfig) {
                     sent.clear();
                     let _ = client.publish(format!("{p}/available"), QoS::AtLeastOnce, true, "online").await;
                     let _ = client.subscribe(format!("{p}/mode/set"), QoS::AtLeastOnce).await;
+                    let _ = client.subscribe(format!("{p}/+/state/+/check"), QoS::AtLeastOnce).await;
                     if started.discovery {
-                        discovery(mgr, &client, &p).await;
+                        announced = discovery(mgr, &client, &p, &HashSet::new()).await;
+                        states_sig = states_signature(mgr);
+                    }
+                }
+                Some(Ok(cmd)) if cmd.ends_with("/check") => {
+                    if let Some(st) = state_for_topic(mgr, &p, &cmd) {
+                        info!("learned states: {} checked now (MQTT)", st.name);
+                        mgr.states.check_now(&st.id);
                     }
                 }
                 Some(Ok(cmd)) => {
@@ -125,6 +144,14 @@ async fn session(mgr: &Arc<Manager>, cfg: &crate::config::MqttConfig) {
                 // Settings changed: start again with the new ones.
                 if mgr.config().mqtt != started { break; }
                 if !connected { continue; }
+                // A learned state added, renamed or removed: announce again.
+                if started.discovery {
+                    let sig = states_signature(mgr);
+                    if sig != states_sig {
+                        announced = discovery(mgr, &client, &p, &announced).await;
+                        states_sig = sig;
+                    }
+                }
                 publish_state(mgr, &client, &p, &mut sent, &mut seen_events).await;
             }
         }
@@ -164,9 +191,21 @@ async fn publish_state(mgr: &Arc<Manager>, client: &AsyncClient, p: &str, sent: 
             put(client, sent, format!("{p}/{id}/{}", slug(o)), onoff(on)).await;
         }
         // Learned states (garage door: open / closed …).
-        for st in mgr.states.all().into_iter().filter(|st| st.camera == rt.cfg.id) {
-            if let Some(l) = mgr.states.current(&st.id).label {
-                put(client, sent, format!("{p}/{id}/state/{}", slug(&st.name)), l).await;
+        if cfg.mqtt.states {
+            for st in mgr.states.all().into_iter().filter(|st| st.camera == rt.cfg.id) {
+                let c = mgr.states.current(&st.id);
+                let t = format!("{p}/{id}/state/{}", slug(&st.name));
+                let attrs = json!({
+                    "score": (c.score * 100.0).round() / 100.0,
+                    "since": c.since.map(|x| x.to_rfc3339()),
+                    "checked": c.checked.map(|x| x.to_rfc3339()),
+                    "note": c.note,
+                    "full_quality_picture": c.hd,
+                });
+                put(client, sent, format!("{t}/attributes"), attrs.to_string()).await;
+                if let Some(l) = c.label {
+                    put(client, sent, t, l).await;
+                }
             }
         }
         // New alerts: their details and picture.
@@ -201,12 +240,29 @@ async fn publish_state(mgr: &Arc<Manager>, client: &AsyncClient, p: &str, sent: 
 
 /// Home Assistant discovery: every sensor, the alert pictures and the mode
 /// switch appear in Home Assistant by themselves, grouped per camera.
-async fn discovery(mgr: &Arc<Manager>, client: &AsyncClient, p: &str) {
+/// What the discovery messages of learned states depend on.
+fn states_signature(mgr: &Manager) -> String {
+    if !mgr.config().mqtt.states {
+        return String::new();
+    }
+    mgr.states.all().iter().map(|s| format!("{}|{}|{}|{};", s.id, s.camera, s.name, s.labels.iter().map(|l| l.name.as_str()).collect::<Vec<_>>().join(","))).collect()
+}
+
+/// The learned state a `<prefix>/<camera>/state/<name>/check` topic names.
+fn state_for_topic(mgr: &Manager, p: &str, topic: &str) -> Option<crate::states::State> {
+    let rest = topic.strip_prefix(&format!("{p}/"))?.strip_suffix("/check")?;
+    let (cam, name) = rest.split_once("/state/")?;
+    mgr.states.all().into_iter().find(|s| slug(&s.camera) == cam && slug(&s.name) == name)
+}
+
+/// Returns the topics announced; any in `before` that are gone (a removed
+/// learned state) are taken out of Home Assistant.
+async fn discovery(mgr: &Arc<Manager>, client: &AsyncClient, p: &str, before: &HashSet<String>) -> HashSet<String> {
     let cfg = mgr.config();
     let avail = json!([{"topic": format!("{p}/available")}]);
     let gaze_dev = json!({"identifiers": [format!("{p}_nvr")], "name": cfg.server.name, "manufacturer": "GAZE", "model": "NVR", "sw_version": env!("CARGO_PKG_VERSION")});
     let msg = |topic: String, v: serde_json::Value| (topic, v.to_string());
-    let states = mgr.states.all();
+    let states = if cfg.mqtt.states { mgr.states.all() } else { Vec::new() };
     let mut out = vec![msg(
         format!("homeassistant/select/{p}_mode/config"),
         json!({"name": "Mode", "unique_id": format!("{p}_mode"), "state_topic": format!("{p}/mode"), "command_topic": format!("{p}/mode/set"),
@@ -226,10 +282,17 @@ async fn discovery(mgr: &Arc<Manager>, client: &AsyncClient, p: &str) {
             json!({"name": "Last alert", "unique_id": uid("snapshot"), "image_topic": format!("{p}/{id}/snapshot"), "content_type": "image/jpeg", "availability": avail, "device": dev})));
         for st in states.iter().filter(|st| st.camera == c.id) {
             let k = format!("state_{}", slug(&st.name));
+            let t = format!("{p}/{id}/state/{}", slug(&st.name));
+            let options: Vec<&str> = st.labels.iter().map(|l| l.name.as_str()).collect();
             out.push(msg(
                 format!("homeassistant/sensor/{}/config", uid(&k)),
-                json!({"name": st.name, "unique_id": uid(&k), "state_topic": format!("{p}/{id}/state/{}", slug(&st.name)),
-                       "icon": "mdi:eye-check", "availability": avail, "device": dev}),
+                json!({"name": st.name, "unique_id": uid(&k), "state_topic": t, "json_attributes_topic": format!("{t}/attributes"),
+                       "device_class": "enum", "options": options, "icon": "mdi:eye-check", "availability": avail, "device": dev}),
+            ));
+            out.push(msg(
+                format!("homeassistant/button/{}/config", uid(&format!("{k}_check"))),
+                json!({"name": format!("{}: check now", st.name), "unique_id": uid(&format!("{k}_check")), "command_topic": format!("{t}/check"),
+                       "icon": "mdi:refresh", "availability": avail, "device": dev}),
             ));
         }
         out.push(msg(
@@ -246,7 +309,12 @@ async fn discovery(mgr: &Arc<Manager>, client: &AsyncClient, p: &str) {
             ));
         }
     }
+    let now: HashSet<String> = out.iter().map(|(t, _)| t.clone()).collect();
+    for gone in before.difference(&now) {
+        let _ = client.publish(gone.clone(), QoS::AtLeastOnce, true, Vec::<u8>::new()).await;
+    }
     for (t, v) in out {
         let _ = client.publish(t, QoS::AtLeastOnce, true, v).await;
     }
+    now
 }

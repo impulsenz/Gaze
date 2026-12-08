@@ -114,6 +114,7 @@ pub fn router(mgr: Arc<Manager>) -> Router {
         .route("/api/states", get(states_list).post(states_create))
         .route("/api/states/{id}", put(states_update).delete(states_delete))
         .route("/api/states/{id}/examples", post(states_add_example))
+        .route("/api/states/{id}/check", post(states_check))
         .route("/api/states/{id}/examples/{thumb}", get(states_example).delete(states_remove_example))
         .route("/api/known-inbox", get(inbox_list))
         .route("/api/known-seen", get(known_seen))
@@ -1236,8 +1237,8 @@ async fn states_add_example(State(m): App, user: Option<axum::Extension<CurrentU
         Ok(c) => c,
         Err(e) => return bad(e),
     };
-    let frame = match crate::states::current_frame(&m, &rt).await {
-        Ok(f) => f,
+    let frame = match crate::states::picture(&m, &rt, &s).await {
+        Ok((f, _)) => f,
         Err(e) => return bad(e),
     };
     let piece = crate::states::piece(&s, &frame);
@@ -1251,6 +1252,24 @@ async fn states_add_example(State(m): App, user: Option<axum::Extension<CurrentU
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => bad(e),
     }
+}
+
+/// Look now (Check now on the page): wait for the answer, up to 30 s.
+async fn states_check(State(m): App, user: Option<axum::Extension<CurrentUser>>, Path(id): Path<String>) -> Response {
+    let s = match state_for(&m, &user, &id) {
+        Ok(s) => s,
+        Err(e) => return e,
+    };
+    if !s.ready() {
+        return err(StatusCode::BAD_REQUEST, "Add examples of at least two states first.");
+    }
+    let before = m.states.current(&id).checked;
+    m.states.check_now(&id);
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    while m.states.current(&id).checked == before && std::time::Instant::now() < until {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    Json(m.states.info(&s)).into_response()
 }
 
 // ---------- package delivery: pictures of the spot when empty ----------
@@ -6452,6 +6471,10 @@ fn allowed(role: crate::users::Role, method: &axum::http::Method, path: &str) ->
     if path.starts_with("/api/alerts/") || path == "/api/dashboard" || path.starts_with("/api/auth/") || path == "/api/export" {
         return true;
     }
+    // Asking a learned state to look now (it changes nothing).
+    if path.starts_with("/api/states/") && path.ends_with("/check") {
+        return true;
+    }
     // Operators may keep evidence: make cases and add to them (deleting a
     // case or an item, and unprotecting, is for administrators).
     if role == Operator && path.starts_with("/api/cases") && method != axum::http::Method::DELETE {
@@ -7015,6 +7038,7 @@ mod tests {
             "/api/cameras/{id}/package-empty/{file}", // admin-only
             "/api/states/{id}",                       // writes: admin only (`allowed`)
             "/api/states/{id}/examples",              // handler: state_for() = visible() on the camera
+            "/api/states/{id}/check",                 // handler: state_for() = visible() on the camera
             "/api/states/{id}/examples/{thumb}",      // handler: state_for() (read); delete: admin only
             "/api/tts/downloads/{id}",                // admin-only
             "/api/users/{name}",                      // admin-only

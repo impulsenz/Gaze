@@ -11428,13 +11428,20 @@ async function renderStates(body) {
   const cams = (status && status.cameras) || [];
   const camName = (id) => { const c = cams.find(x => x.id === id); return c ? c.name : 'removed camera'; };
   const admin = isAdmin();
-  const card = (st) => {
+  // The answer, when it was last looked at and how long that took.
+  const stNow = (st) => {
     const c = st.current || {};
-    const badge = !st.ready ? `<span class="tag">Needs two states with examples</span>`
-      : c.label ? `<b class="ok">${esc(c.label)}</b> <span class="muted small">since ${fmtDate(c.since)} · ${Math.round((c.score || 0) * 100)}% alike</span>`
+    if (!st.ready) return `<span class="tag">Needs two states with examples</span>`;
+    const badge = c.label ? `<b class="ok">${esc(c.label)}</b> <span class="muted small">since ${fmtDate(c.since)} · ${Math.round((c.score || 0) * 100)}% alike</span>`
       : `<span class="muted small">${esc(c.note || 'Looking…')}</span>`;
+    const secs = c.checked ? Math.max(0, Math.round((Date.now() - new Date(c.checked)) / 1000)) : null;
+    const when = secs === null ? 'Not checked yet' : `Checked ${secs < 60 ? secs + ' s ago' : cardAgo(c.checked)} (${fmtTime(c.checked)})`;
+    const how = c.checked && c.took_ms ? ` · took ${(c.took_ms / 1000).toFixed(1)} s · ${c.hd ? 'full-quality picture' : 'analysis picture'}` : '';
+    return `${badge}${c.label && c.note ? ` <span class="muted small">· ${esc(c.note)}</span>` : ''}<div class="muted small">${when}${how}</div>`;
+  };
+  const card = (st) => {
     return `<div class="card st-card" data-id="${esc(st.id)}"><h2>${esc(st.name)} <span class="muted small">· ${esc(camName(st.camera))}</span></h2>
-      <div style="margin-bottom:8px">${badge}</div>
+      <div class="row" style="margin-bottom:8px;align-items:flex-start"><div class="st-now" style="flex:1">${stNow(st)}</div>${st.ready ? `<button type="button" class="small st-check" title="Look at the camera now and show the answer">↻ Check now</button>` : ''}</div>
       ${st.labels.map(l => `<div class="st-label"><b>${esc(l.name)}</b> <span class="muted small">${l.examples.length} example${l.examples.length === 1 ? '' : 's'}</span>
         <div class="st-ex">${l.examples.map(f => `<span class="st-thumb"><img src="api/states/${enc(st.id)}/examples/${enc(f)}" alt="">${admin ? `<button type="button" class="st-x" data-f="${esc(f)}" title="Remove this example">×</button>` : ''}</span>`).join('')}
           ${admin ? `<button type="button" class="small st-add" data-l="${esc(l.name)}">＋ Add example now</button>` : ''}</div></div>`).join('')}
@@ -11443,7 +11450,7 @@ async function renderStates(body) {
         <label>Name</label><div><input type="text" class="st-name" maxlength="40" value="${esc(st.name)}"></div>
         <label>Look every${tip('How often GAZE compares the camera’s picture with your examples.')}</label><div class="row"><input type="number" class="st-int" min="2" max="3600" value="${st.interval_secs}" style="width:90px"><span class="muted">seconds</span></div>
         <span></span><div><label class="check"><input type="checkbox" class="st-not" ${st.notify ? 'checked' : ''}> Notify me when it changes${tip('Uses the notification settings (phone and/or email). Sent when it changes from one state to another.')}</label></div>
-        <label>Area${tip('The piece of the picture that matters. A small area (just the garage door) tells states apart much more reliably than the whole picture. Changing it removes the examples, because they were of another piece.')}</label><div><button type="button" class="small st-area">${st.region ? 'Change the area' : 'Choose an area'}</button> <span class="muted small">${st.region ? 'a piece of the picture' : 'the whole picture'}</span><div class="st-pick" hidden></div></div>
+        <label>Area${tip('The piece of the picture that matters. A small area (just the garage door) tells states apart much more reliably than the whole picture; a small area is cut from the camera\u2019s full-quality main stream so it stays sharp. Changing it removes the examples, because they were of another piece.')}</label><div><button type="button" class="small st-area">${st.region ? 'Change the area' : 'Choose an area'}</button> <span class="muted small">${st.region ? 'a piece of the picture' : 'the whole picture'}</span><div class="st-pick" hidden></div></div>
       </div><div class="actions"><button type="button" class="primary st-save">Save</button><button type="button" class="danger st-del">Delete</button></div></details>` : ''}
     </div>`;
   };
@@ -11462,8 +11469,24 @@ async function renderStates(body) {
     const labels = val('st-ls').split(',').map(x => x.trim()).filter(Boolean);
     try { await api('api/states', {method: 'POST', json: {camera: val('st-cam'), name: val('st-nm'), labels}}); toast('Created — now add an example of each state'); again(); } catch (e) { toast(e.message, true); }
   };
+  // Keep the answers and "checked … ago" up to date while the page is open.
+  const live = async () => {
+    if (!body.isConnected || !body.querySelector('.st-card')) return;
+    if (!document.hidden) {
+      const now = await api('api/states').catch(() => null);
+      (now || []).forEach(st => { const el = body.querySelector(`.st-card[data-id="${CSS.escape(st.id)}"] .st-now`); if (el && !el.dataset.busy) el.innerHTML = stNow(st); });
+    }
+    setTimeout(live, 5000);
+  };
+  setTimeout(live, 5000);
   body.querySelectorAll('.st-card').forEach(el => {
     const id = el.dataset.id, st = list.find(x => x.id === id);
+    const chk1 = el.querySelector('.st-check');
+    if (chk1) chk1.onclick = async () => {
+      const box = el.querySelector('.st-now'); chk1.disabled = true; box.dataset.busy = '1'; chk1.textContent = 'Checking…';
+      try { const r = await api(`api/states/${enc(id)}/check`, {method: 'POST'}); box.innerHTML = stNow(r); } catch (e) { toast(e.message, true); }
+      finally { delete box.dataset.busy; chk1.disabled = false; chk1.textContent = '↻ Check now'; }
+    };
     const addEx = async (label) => { if (!label.trim()) return toast('Name the state first', true); try { await api(`api/states/${enc(id)}/examples`, {method: 'POST', json: {label}}); toast('Example added'); again(); } catch (e) { toast(e.message, true); } };
     el.querySelectorAll('.st-add').forEach(b => b.onclick = () => addEx(b.dataset.l));
     const an = el.querySelector('.st-addnew'); if (an) an.onclick = () => addEx(el.querySelector('.st-newl').value);
@@ -12084,7 +12107,8 @@ function renderSmartHome(body) {
       <label for="q-user">Login</label><div class="row"><input type="text" id="q-user" value="${esc(q.username || '')}" placeholder="user name" style="flex:1" autocomplete="off"><input type="password" id="q-pass" placeholder="${q.has_password ? 'Saved – leave empty to keep' : 'password'}" style="flex:1" autocomplete="new-password"></div>
       <label for="q-prefix">Topic prefix${tip('Every message GAZE sends starts with this, e.g. gaze/front_door/person. Only change it if you run more than one GAZE.')}</label><div><input type="text" id="q-prefix" value="${esc(q.prefix || 'gaze')}" style="width:160px"></div>
       <span></span><label class="check"><input type="checkbox" id="q-disc" ${q.discovery !== false ? 'checked' : ''}> Add everything to Home Assistant automatically${tip('Home Assistant \u201cdiscovery\u201d: each camera appears as a device with its sensors, without writing any YAML.')}</label>
-    </div><div class="actions"><button class="primary">Save</button></div></form>
+      <span></span><label class="check"><input type="checkbox" id="q-states" ${q.states !== false ? 'checked' : ''}> Send learned states${tip('Each learned state (Settings \u2192 Learned states: garage door open / closed \u2026) becomes a sensor on its camera, with the score and when it was last checked as attributes, and a \u201ccheck now\u201d button. Example automation: close the garage door at 22:00 if it is open.')}</label>
+    </div><div id="q-st-list"></div><div class="actions"><button class="primary">Save</button></div></form>
   <div class="card"><h2>Webhooks${tip('A webhook sends each new alert to a web address as JSON, so other services can act on it: IFTTT, Node-RED, Zapier, Make, a smart plug, or your own script. Example: an IFTTT applet that flashes your smart lights when a person is at the door.')}</h2>
     <p class="muted" style="margin-top:0">Each new alert is sent to these addresses (POST, JSON: camera, what was seen, time, notes, plates, names).</p>
     <div id="wh-list"></div>
@@ -12166,11 +12190,21 @@ function renderSmartHome(body) {
   $('ov-active').onchange = ovLink;
   $('ov-copy').onclick = () => copyText(val('ov-link'), 'Link copied');
   $('ov-new').onclick = async () => { if (!confirm('Make a new link? The old one stops working (update it wherever you used it).')) return; const r = await api('api/overview/key', {method: 'POST'}); ovKey = r.key; ovCamKeys = r.cameras || {}; ovLink(); $('ov-cams').innerHTML = ''; $('ov-cams')._seen = null; ovCams(); toast('New links made'); };
+  // The learned states and their topics.
+  api('api/states').then(list => {
+    const box = $('q-st-list'); if (!box || !list.length) return;
+    const slug = (x) => String(x).toLowerCase().replace(/[^a-z0-9]/g, '_');
+    const p = (q.prefix || 'gaze').replace(/^\/+|\/+$/g, '') || 'gaze';
+    const camName = (id) => (status.cameras.find(c => c.id === id) || {}).name || id;
+    box.innerHTML = `<details class="q-states"><summary>Learned states sent (${list.length})</summary><table class="users small"><thead><tr><th>State</th><th>Now</th><th>Topic</th></tr></thead><tbody>
+      ${list.map(st => `<tr><td>${esc(st.name)} <span class="muted">· ${esc(camName(st.camera))}</span></td><td>${esc((st.current || {}).label || '—')}</td><td><code>${esc(`${p}/${slug(st.camera)}/state/${slug(st.name)}`)}</code></td></tr>`).join('')}</tbody></table>
+      <div class="hint">Publish anything to <code>…/check</code> after a topic to make GAZE look now.</div></details>`;
+  }).catch(() => {});
   $('wh-add').onclick = () => { hooks.push({name: '', enabled: true, url: '', cameras: [], objects: [], picture: false}); draw(); };
   $('wh-save').onclick = () => saveSettings({webhooks: hooks}, 'Webhooks saved');
   $('f-mqtt').onsubmit = async (e) => {
     e.preventDefault();
-    await saveSettings({mqtt: {enabled: chk('q-on'), host: val('q-host').trim(), port: Math.round(num('q-port')) || 1883, username: val('q-user').trim(), password: val('q-pass'), prefix: val('q-prefix').trim() || 'gaze', discovery: chk('q-disc')}}, 'Saved — connecting');
+    await saveSettings({mqtt: {enabled: chk('q-on'), host: val('q-host').trim(), port: Math.round(num('q-port')) || 1883, username: val('q-user').trim(), password: val('q-pass'), prefix: val('q-prefix').trim() || 'gaze', discovery: chk('q-disc'), states: chk('q-states')}}, 'Saved — connecting');
     setTimeout(async () => { await loadSettings().catch(() => {}); if (section === 'smarthome') renderSmartHome(body); }, 2500);
   };
 }

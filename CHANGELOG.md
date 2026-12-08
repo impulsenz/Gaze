@@ -1,5 +1,11 @@
 # What's new in GAZE
 
+## Next version
+- Learned states: a **Check now** button looks at the camera straight away and shows the answer (a clear answer counts at once). Each state shows when it was last checked, how long the look took and which picture it used; the page keeps this up to date by itself.
+- Learned states change in seconds: once a change has been seen, it is looked at again two seconds later to confirm it, instead of after the whole interval (10 s by default), so a change used to take 20 s or more.
+- Learned states: a small area (smaller than the picture model's 224 × 224 pixels in the 640-pixel analysis picture) is cut from the camera's full-quality main stream, so a bin or a light stays sharp. Examples are taken the same way. A large area or the whole picture still uses the analysis picture, which costs nothing extra.
+- Home Assistant (MQTT): each learned state is a sensor with its possible states listed, its score and last check as attributes, and a "check now" button. States added, renamed or removed after GAZE connected now appear in (or leave) Home Assistant by themselves. Settings → Smart home has a "Send learned states" switch and lists each state's topic.
+
 ## 1.0.4 — December 2026
 - Notifications: email alerts are now sent by themselves as soon as email is switched on and set up. Before, they also needed the phone's "Send notifications" switch, so email-only setups sent nothing. Each channel (phone, email) now has its own switch, and every channel that is switched on gets every notification.
 - Notifications say plainly what it was: "Front Door: Person", "Driveway: Vehicle", or the name of a known person ("Front Door: Mum") or of a known vehicle read from its number plate. The AI's description of the picture ("what was seen") is no longer sent. The second message after an alert is sent only when it adds who it was.
