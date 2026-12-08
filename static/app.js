@@ -8854,11 +8854,12 @@ function renderCameras(body) {
     el.dataset.find = (cfg.name + ' ' + (c ? c.url : '')).toLowerCase();
     const sched = cfg.schedule_enabled ? `<span class="chip">🕒 ${cfg.schedule.days.map(d => DAYS[d]).join(', ')} ${esc(cfg.schedule.start)}–${esc(cfg.schedule.end)}</span>` : '';
     const det = cfg.detect.ai ? '<span class="chip ai">AI</span>' : cfg.detect.motion ? '<span class="chip">Motion</span>' : '';
-    const feats = [cfg.ptz && cfg.ptz.enabled ? '<span class="chip">PTZ</span>' : '', cfg.talk ? '<span class="chip">🎙 Talk</span>' : '', cfg.sound && cfg.sound.enabled ? '<span class="chip">🔊 Sound</span>' : '', (cfg.privacy || []).length ? '<span class="chip">🙈 Privacy</span>' : ''].join('');
+    // (Icons on the name's line, next to AI: no extra line on the card.)
+    const feats = [cfg.ptz && cfg.ptz.enabled ? '<span class="chip" title="Pan / tilt / zoom">PTZ</span>' : '', cfg.talk ? '<span class="chip ico" title="Talk through its speaker">🎙</span>' : '', cfg.sound && cfg.sound.enabled ? '<span class="chip ico" title="Sound detection">🔊</span>' : '', (cfg.privacy || []).length ? '<span class="chip ico" title="Privacy areas">🙈</span>' : ''].join('');
     el.innerHTML = `<div class="surface camprev"><img alt=""><div class="msg">${cfg.enabled ? 'Connecting…' : 'Camera off'}</div><div class="st">${c ? pillHtml(c) : ''}</div></div>
-      <div class="cam-body"><div class="cam-name"><b>${esc(cfg.name)}</b>${det}<span class="cam-sub" title="${esc(MODE_TEXT[cfg.record_mode] || '')}">${esc(MODE_TEXT[cfg.record_mode] || '')}</span></div>
+      <div class="cam-body"><div class="cam-name"><b>${esc(cfg.name)}</b>${det}${feats}<span class="cam-sub" title="${esc(MODE_TEXT[cfg.record_mode] || '')}">${esc(MODE_TEXT[cfg.record_mode] || '')}</span></div>
         ${c && c.record_check ? `<div class="warnc small">⚠ ${esc(c.record_check)}</div>` : ''}
-        ${feats || sched ? `<div class="cam-chips">${feats}${sched}</div>` : ''}
+        ${sched ? `<div class="cam-chips">${sched}</div>` : ''}
         <div class="cam-err">${c ? camErr(c) : ''}</div>
         <div class="cam-acts"><button class="small primary" data-a="edit">✎ Edit</button><button class="small" data-a="live">▶ Live</button><span style="flex:1"></span><button class="small" data-a="clone">Clone</button><button class="small danger" data-a="del">Delete</button></div></div>`;
     const img = el.querySelector('img');
@@ -11194,7 +11195,7 @@ async function renderInfo(body) {
   if (!$('upd')) return;
   const saveUpd = (msg) => saveSettings({update: {auto: chk('upd-auto'), repo: (settings.update && settings.update.repo) || ''}}, msg);
   $('upd-auto').onchange = () => saveUpd(chk('upd-auto') ? 'Updates will install automatically' : 'Automatic updates off');
-  let timer = null;
+  let timer = null, checkedNow = false;
   const show = (u) => {
     const box = $('upd'); if (!box) { clearInterval(timer); return; }
     const busy = ['downloading', 'installing', 'restarting'].includes(u.state);
@@ -11204,8 +11205,13 @@ async function renderInfo(body) {
       ${u.state === 'restarting' ? '<div class="okc">Installed — GAZE is restarting; this page reloads in a moment…</div>'
         : busy ? `<div>${u.state === 'downloading' ? 'Downloading' : 'Installing'} GAZE ${esc(u.latest || '')}… ${pct != null ? pct + '%' : ''}</div>${pct != null ? `<div class="bar"><div style="width:${pct}%"></div></div>` : ''}`
         : u.available ? `<div class="row" style="gap:8px"><b class="okc">GAZE ${esc(u.latest)} is available</b><button type="button" class="primary" id="upd-go">Update now</button></div>${u.notes ? `<details style="margin-top:6px"><summary>What's new in ${esc(u.latest)}</summary><div class="muted">${mdLite(u.notes)}</div></details>` : ''}`
-        : `<div class="row" style="gap:8px"><span class="muted">${u.latest ? 'GAZE is up to date.' : ''}</span><button type="button" id="upd-check">Check for updates</button></div>`}`;
-    if ($('upd-check')) $('upd-check').onclick = async () => { $('upd-check').disabled = true; try { show(await api('api/update/check', {method: 'POST'})); } catch (e) { toast(e.message, true); show(await api('api/update')); } };
+        : `<div class="row" style="gap:8px">${!u.latest ? (checkedNow ? '<span class="muted">No releases found yet.</span>' : '')
+            : `<span class="upd-ok${checkedNow ? ' fresh' : ''}">✓ Up to date${checkedNow ? ' — checked just now' : ''}</span>`}<button type="button" id="upd-check">Check for updates</button></div>`}`;
+    if ($('upd-check')) $('upd-check').onclick = async () => {
+      const b = $('upd-check'); b.disabled = true; b.textContent = 'Checking…';
+      try { const n = await api('api/update/check', {method: 'POST'}); checkedNow = true; show(n); if (!n.available && n.latest) toast(`GAZE is up to date (${n.current}).`); }
+      catch (e) { toast(e.message, true); show(await api('api/update')); }
+    };
     if ($('upd-go')) $('upd-go').onclick = async () => {
       if (!confirm(`Update to GAZE ${u.latest} now? GAZE restarts (a few seconds without recording).`)) return;
       try { await api('api/update/install', {method: 'POST'}); poll(); } catch (e) { toast(e.message, true); }

@@ -1,6 +1,8 @@
 # What's new in GAZE
 
 ## Next version
+- Settings → Cameras: the talk 🎙, sound 🔊, privacy 🙈 and PTZ marks sit next to AI on the camera's name line (hover for what each means) instead of on a line of their own, so a card is no taller for them.
+- Settings → About → Check for updates: the button says "Checking…", then a green **✓ Up to date — checked just now** (or the new version to install), like the ⟳ Updates button at the top.
 - Security: serde_json updated to 1.0.157 (fixes RUSTSEC-2026-0649, -0650 and -0659: deeply nested JSON sent to GAZE, the sign-in page included, could overflow the stack and stop it); pin-project-lite moved off a yanked version.
 
 ## 1.0.5 — December 2026
