@@ -6720,7 +6720,7 @@ async fn auth_setup(State(m): App, headers: axum::http::HeaderMap, Json(r): Json
     let res = check_password_blocking(move || m2.users.setup(&u, &p)).await;
     match res.unwrap_or_else(|| Err(anyhow::anyhow!("busy, try again"))) {
         Ok(t) => {
-            tracing::info!("admin account {:?} created", r.username.trim());
+            tracing::info!(target: "access", "admin account {:?} created", r.username.trim());
             ([(header::SET_COOKIE, session_cookie(&t, true, https(&headers)))], Json(json!({ "ok": true }))).into_response()
         }
         Err(e) => bad(e),
@@ -6738,14 +6738,17 @@ async fn auth_login(
     let (u, p, remember, from, code) = (r.username.clone(), r.password.clone(), r.remember, ip.clone(), r.code.clone());
     let res = check_password_blocking(move || m2.users.login(&u, &p, code.as_deref(), remember, &from)).await;
     match res.unwrap_or_else(|| Err(anyhow::anyhow!("busy, try again"))) {
-        Ok(t) => ([(header::SET_COOKIE, session_cookie(&t, r.remember, https(&headers)))], Json(json!({ "ok": true }))).into_response(),
+        Ok(t) => {
+            tracing::info!(target: "access", "{:?} signed in from {ip}", r.username.trim());
+            ([(header::SET_COOKIE, session_cookie(&t, r.remember, https(&headers)))], Json(json!({ "ok": true }))).into_response()
+        }
         // Right password: now the code from the authenticator app.
         Err(e) if e.to_string() == crate::users::NEED_CODE => {
             (StatusCode::UNAUTHORIZED, Json(json!({ "error": "Enter the 6-digit code from your authenticator app", "need_code": true }))).into_response()
         }
         Err(e) => {
             // {:?}: a user name can't add lines to the log.
-            tracing::warn!("failed sign-in for {:?} from {ip}", r.username.trim());
+            tracing::warn!(target: "access", "failed sign-in for {:?} from {ip}", r.username.trim());
             err(StatusCode::UNAUTHORIZED, format!("{e:#}"))
         }
     }
@@ -6764,7 +6767,7 @@ struct TokenReq {
 async fn tokens_new(State(m): App, user: axum::Extension<CurrentUser>, Json(r): Json<TokenReq>) -> Response {
     match m.users.new_token(&user.0.0.username, &r.name) {
         Ok((id, token)) => {
-            tracing::info!("{:?} made an API token \"{}\"", user.0.0.username, r.name.trim());
+            tracing::info!(target: "access", "{:?} made an API token \"{}\"", user.0.0.username, r.name.trim());
             Json(json!({ "id": id, "token": token })).into_response()
         }
         Err(e) => bad(e),
@@ -6773,7 +6776,10 @@ async fn tokens_new(State(m): App, user: axum::Extension<CurrentUser>, Json(r): 
 
 async fn tokens_remove(State(m): App, user: axum::Extension<CurrentUser>, Path(id): Path<String>) -> Response {
     match m.users.remove_token(&user.0.0.username, &id) {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Ok(()) => {
+            tracing::info!(target: "access", "{:?} removed an API token", user.0.0.username);
+            StatusCode::NO_CONTENT.into_response()
+        }
         Err(e) => bad(e),
     }
 }
@@ -6799,7 +6805,7 @@ struct CodeReq {
 async fn two_step_finish(State(m): App, user: axum::Extension<CurrentUser>, Json(r): Json<CodeReq>) -> Response {
     match m.users.finish_two_step(&user.0.0.username, &r.code) {
         Ok(codes) => {
-            tracing::info!("{:?} turned on two-step sign-in", user.0.0.username);
+            tracing::info!(target: "access", "{:?} turned on two-step sign-in", user.0.0.username);
             Json(json!({ "ok": true, "recovery": codes })).into_response()
         }
         Err(e) => bad(e),
@@ -6823,7 +6829,7 @@ async fn two_step_off(
     }
     match m.users.stop_two_step(&name) {
         Ok(()) => {
-            tracing::info!("{name:?} turned off two-step sign-in");
+            tracing::info!(target: "access", "{name:?} turned off two-step sign-in");
             Json(json!({ "ok": true })).into_response()
         }
         Err(e) => bad(e),
@@ -6834,7 +6840,7 @@ async fn two_step_off(
 async fn two_step_off_admin(State(m): App, Path(name): Path<String>) -> Response {
     match m.users.stop_two_step(&name) {
         Ok(()) => {
-            tracing::info!("two-step sign-in turned off for {name:?} by an admin");
+            tracing::info!(target: "access", "two-step sign-in turned off for {name:?} by an admin");
             Json(json!({ "ok": true })).into_response()
         }
         Err(e) => bad(e),
@@ -6843,6 +6849,9 @@ async fn two_step_off_admin(State(m): App, Path(name): Path<String>) -> Response
 
 async fn auth_logout(State(m): App, headers: axum::http::HeaderMap) -> Response {
     if let Some(t) = session_token(&headers) {
+        if let Some(u) = m.users.session_user(&t) {
+            tracing::info!(target: "access", "{:?} signed out", u.username);
+        }
         m.users.logout(&t);
     }
     (
@@ -6885,6 +6894,7 @@ async fn auth_password(
     let res = check_password_blocking(move || m3.users.update(&n3, None, None, Some(&new))).await;
     match res.unwrap_or_else(|| Err(anyhow::anyhow!("busy, try again"))) {
         Ok(()) => {
+            tracing::info!(target: "access", "{name:?} changed their password (signed out everywhere else)");
             // Signed out everywhere; stay signed in on this browser.
             let t = m.users.new_session(&name, true);
             ([(header::SET_COOKIE, session_cookie(&t, true, https(&headers)))], Json(json!({ "ok": true }))).into_response()
@@ -6910,7 +6920,7 @@ struct UserReq {
 async fn users_create(State(m): App, Json(r): Json<UserReq>) -> Response {
     match m.users.create(&r.username, &r.password, r.role.unwrap_or(crate::users::Role::Viewer), r.cameras.unwrap_or_default()) {
         Ok(()) => {
-            tracing::info!("user \"{}\" created", r.username.trim());
+            tracing::info!(target: "access", "user {:?} created ({})", r.username.trim(), r.role.unwrap_or(crate::users::Role::Viewer).name());
             Json(json!({ "ok": true })).into_response()
         }
         Err(e) => bad(e),
@@ -6919,8 +6929,16 @@ async fn users_create(State(m): App, Json(r): Json<UserReq>) -> Response {
 
 async fn users_update(State(m): App, Path(name): Path<String>, Json(r): Json<UserReq>) -> Response {
     let pw = (!r.password.is_empty()).then_some(r.password.as_str());
+    let what = [r.role.map(|x| format!("access: {}", x.name())), r.cameras.as_ref().map(|_| "cameras".to_string()), pw.map(|_| "password".to_string())]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(", ");
     match m.users.update(&name, r.role, r.cameras, pw) {
-        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Ok(()) => {
+            tracing::info!(target: "access", "user {name:?} changed ({what})");
+            Json(json!({ "ok": true })).into_response()
+        }
         Err(e) => bad(e),
     }
 }
@@ -6930,7 +6948,10 @@ async fn users_delete(State(m): App, Path(name): Path<String>, user: axum::Exten
         return err(StatusCode::BAD_REQUEST, "you can't delete your own account while signed in with it");
     }
     match m.users.delete(&name) {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Ok(()) => {
+            tracing::info!(target: "access", "user {name:?} deleted by {:?}", user.0.0.username);
+            StatusCode::NO_CONTENT.into_response()
+        }
         Err(e) => bad(e),
     }
 }

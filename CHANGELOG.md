@@ -1,6 +1,7 @@
 # What's new in GAZE
 
 ## Next version
+- Logs: two new kinds, **Sign-ins & accounts** (signed in, failed sign-in with the address it came from, signed out, password changed, users added, changed or deleted, API tokens, two-step sign-in) and **Notifications sent** (each phone notification and email, to whom, with or without the video, and each one that failed; webhooks and "camera offline"/"disk full" warnings, which were never shown in the log before). New filters: how far back (last hour, 24 hours, 7 days) and "About an alert". Lines about an alert (found, confirmed in full quality, who it was, notification sent) have **Open alert ›**.
 - New installs download every AI and voice model in the background (faces & number plates, sound detection, description search and all the Piper voices), shown as one task on the Tasks page, so nothing waits for a download the first time it is used. If it's cut short (no internet, GAZE closed), it carries on at the next start. Existing installs are unchanged: models still download when first needed.
 - First run: next to scanning the network and adding a camera by hand, **Import settings** brings in a backup from another GAZE (cameras and settings; the account you just made stays).
 - Streaming live (camera → General → Broadcast live): choose YouTube, Facebook or Twitch and paste only the stream key; "Other" still takes a whole rtmp:// address. Saved addresses are read back into the right service.

@@ -1086,7 +1086,7 @@ impl Detector {
             changed = true;
         }
         if !new_labels.is_empty() {
-            info!(target: "event", "[{}] alert: {}", self.cam.name, new_labels.join(", "));
+            info!(target: "event", alert = %format!("{}~{}", self.cam.id, a.event.id), "[{}] alert: {}", self.cam.name, new_labels.join(", "));
         }
         // A person, first seen on the sub-stream, on a camera that keeps no
         // full-quality video of this moment: one HD picture is kept for
@@ -1193,10 +1193,10 @@ impl Detector {
                         l.hd = Some(true);
                         l.score = l.score.max(s);
                     }
-                    info!(target: "event", "[{}] {label}: confirmed in full quality ({:.0}%)", self.cam.name, s * 100.0);
+                    info!(target: "event", alert = %format!("{}~{}", self.cam.id, r.event), "[{}] {label}: confirmed in full quality ({:.0}%)", self.cam.name, s * 100.0);
                 }
                 HdVerdict::Relabel(new, s) => {
-                    info!(target: "event", "[{}] {label}: a {new} in full quality ({:.0}%)", self.cam.name, s * 100.0);
+                    info!(target: "event", alert = %format!("{}~{}", self.cam.id, r.event), "[{}] {label}: a {new} in full quality ({:.0}%)", self.cam.name, s * 100.0);
                     if e.labels.iter().any(|l| l.label == new) {
                         e.labels.retain(|l| l.label != label);
                         if let Some(l) = e.labels.iter_mut().find(|l| l.label == new) {
@@ -1216,11 +1216,11 @@ impl Detector {
                 HdVerdict::NotSeen => {
                     self.rejected.locked().push((label.clone(), b, Instant::now()));
                     if drop {
-                        info!(target: "event", "[{}] {label}: not seen in full quality — left out", self.cam.name);
+                        info!(target: "event", alert = %format!("{}~{}", self.cam.id, r.event), "[{}] {label}: not seen in full quality — left out", self.cam.name);
                         e.labels.retain(|l| l.label != label);
                         e.boxes.retain(|bx| bx.label != label);
                     } else {
-                        info!(target: "event", "[{}] {label}: not seen in full quality — marked", self.cam.name);
+                        info!(target: "event", alert = %format!("{}~{}", self.cam.id, r.event), "[{}] {label}: not seen in full quality — marked", self.cam.name);
                         if let Some(l) = e.labels.iter_mut().find(|l| l.label == label) {
                             l.hd = Some(false);
                         }

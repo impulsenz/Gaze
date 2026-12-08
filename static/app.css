@@ -351,6 +351,8 @@ dialog .foot { padding: 12px 18px; border-top: 1px solid var(--border); display:
 .logs .lv { font-weight: 700; color: var(--lvc); }  /* (not ".info": that is the (i) tooltip icon) */
 .logs .l:has(.lv-error) .msg { color: var(--red); }
 .logs .l.event .msg { color: var(--purple); }
+.logs .l.access .msg { color: var(--accent); }
+.logs .lg-open { font-family: system-ui, sans-serif; font-size: 12px; margin-left: 6px; white-space: nowrap; }
 @media (max-width: 760px) { .logs .l { grid-template-columns: 1fr; gap: 0; } }
 
 #toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--panel2);

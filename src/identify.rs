@@ -295,7 +295,7 @@ async fn identify(mgr: &Manager, rt: &CameraRuntime, store: &EventStore, mut e: 
         }
     }
     if !notes.is_empty() {
-        info!(target: "event", "[{}] {}", rt.cfg.name, notes.join("; "));
+        info!(target: "event", alert = %format!("{}~{}", rt.cfg.id, e.id), "[{}] {}", rt.cfg.name, notes.join("; "));
     }
     e.identified = true;
     store.save(e);

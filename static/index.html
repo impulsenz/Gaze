@@ -326,9 +326,11 @@
     <div class="card"><h2 style="margin-bottom:8px">Logs</h2>
     <div class="filters">
       <select id="lg-level"><option value="info">All levels</option><option value="warn">Warnings &amp; errors</option><option value="error">Errors only</option></select>
-      <select id="lg-kind"><option value="">Everything</option><option value="event">Alerts &amp; events</option><option value="system">System</option></select>
+      <select id="lg-kind"><option value="">Everything</option><option value="event">Alerts &amp; events</option><option value="notify">Notifications sent</option><option value="access">Sign-ins &amp; accounts</option><option value="system">System</option></select>
+      <select id="lg-when" title="How far back"><option value="">Any time</option><option value="60">Last hour</option><option value="1440">Last 24 hours</option><option value="10080">Last 7 days</option></select>
       <select id="lg-cam"><option value="">All cameras</option></select>
       <input type="search" id="lg-q" placeholder="Search…" style="max-width:240px">
+      <label class="check" style="padding:0" title="Only lines about an alert (they link to it)"><input type="checkbox" id="lg-alerts"> About an alert</label>
       <label class="check" style="padding:0"><input type="checkbox" id="lg-live" checked> Live</label>
       <span class="spacer"></span>
       <button id="lg-dismiss" title="Clear the error count at the top">✓ Dismiss all errors</button>

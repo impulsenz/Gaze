@@ -29,6 +29,17 @@ pub enum Role {
     Admin,
 }
 
+impl Role {
+    /// As the Users page says it (for the log).
+    pub fn name(self) -> &'static str {
+        match self {
+            Role::Viewer => "viewer",
+            Role::Operator => "operator",
+            Role::Admin => "admin",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct User {
     pub username: String,

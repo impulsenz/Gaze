@@ -24,11 +24,15 @@ pub struct LogEntry {
     pub time: DateTime<Local>,
     /// error, warn, info
     pub level: &'static str,
-    /// "event" for detections/alerts, "system" otherwise.
+    /// "event" for detections/alerts, "access" for sign-ins and accounts,
+    /// "notify" for notifications sent, "system" otherwise.
     pub kind: &'static str,
     /// Camera name if the message is about one camera.
     pub camera: Option<String>,
     pub message: String,
+    /// The alert it is about, "<camera id>~<alert id>" (the page links it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alert: Option<String>,
 }
 
 pub struct LogBuffer {
@@ -58,9 +62,9 @@ impl LogBuffer {
         self.file.locked().as_ref().map(|(p, _)| p.clone())
     }
 
-    fn push(&self, level: &'static str, kind: &'static str, message: String) {
+    fn push(&self, level: &'static str, kind: &'static str, message: String, alert: Option<String>) {
         let camera = message.strip_prefix('[').and_then(|r| r.split_once(']')).map(|(name, _)| name.to_string());
-        let entry = LogEntry { id: self.next_id.fetch_add(1, Ordering::SeqCst), time: Local::now(), level, kind, camera, message };
+        let entry = LogEntry { id: self.next_id.fetch_add(1, Ordering::SeqCst), time: Local::now(), level, kind, camera, message, alert };
         if let Some((path, file)) = self.file.locked().as_mut() {
             let _ = writeln!(file, "{} {:5} {}", entry.time.format("%Y-%m-%d %H:%M:%S"), level.to_uppercase(), entry.message);
             if file.metadata().map(|m| m.len() > MAX_FILE).unwrap_or(false) {
@@ -87,9 +91,11 @@ impl LogBuffer {
             .iter()
             .rev()
             .filter(|x| x.id > q.after.unwrap_or(0))
+            .take_while(|x| q.minutes.is_none_or(|m| x.time >= Local::now() - chrono::Duration::minutes(m as i64)))
             .filter(|x| level_rank(x.level) >= min)
             .filter(|x| q.kind.as_deref().is_none_or(|k| k.is_empty() || k == x.kind))
             .filter(|x| q.camera.as_deref().is_none_or(|c| c.is_empty() || x.camera.as_deref() == Some(c)))
+            .filter(|x| !q.alerts_only || x.alert.is_some())
             .filter(|x| text.as_ref().is_none_or(|t| x.message.to_lowercase().contains(t)))
             .take(q.limit.unwrap_or(500).min(5000))
             .cloned()
@@ -137,17 +143,25 @@ pub struct LogQuery {
     pub camera: Option<String>,
     pub q: Option<String>,
     pub after: Option<u64>,
+    /// Only the last this many minutes.
+    pub minutes: Option<u32>,
+    /// Only lines about an alert.
+    #[serde(default)]
+    pub alerts_only: bool,
     pub limit: Option<usize>,
 }
 
 /// tracing layer feeding the buffer.
 pub struct LogLayer;
 
-struct MessageVisitor(String);
+struct MessageVisitor(String, Option<String>);
 
 impl Visit for MessageVisitor {
     fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-        if field.name() == "message" {
+        if field.name() == "alert" {
+            let v = format!("{value:?}");
+            self.1 = Some(v.trim_matches('"').to_string()).filter(|v| !v.is_empty());
+        } else if field.name() == "message" {
             let _ = write!(self.0, "{value:?}");
         } else {
             let _ = write!(self.0, " {}={value:?}", field.name());
@@ -155,7 +169,9 @@ impl Visit for MessageVisitor {
     }
 
     fn record_str(&mut self, field: &Field, value: &str) {
-        if field.name() == "message" {
+        if field.name() == "alert" {
+            self.1 = Some(value.to_string()).filter(|v| !v.is_empty());
+        } else if field.name() == "message" {
             self.0.push_str(value);
         } else {
             let _ = write!(self.0, " {}={value}", field.name());
@@ -167,19 +183,22 @@ impl<S: Subscriber> Layer<S> for LogLayer {
     fn on_event(&self, event: &Event<'_>, _ctx: Context<'_, S>) {
         let meta = event.metadata();
         // Only our own messages (not library internals).
-        if !meta.target().starts_with("nvr") && meta.target() != "event" {
-            return;
-        }
+        let kind = match meta.target() {
+            "event" => "event",
+            "access" => "access",
+            "notify" | "webhook" | "health" => "notify",
+            t if t.starts_with("nvr") => "system",
+            _ => return,
+        };
         let level = match *meta.level() {
             Level::ERROR => "error",
             Level::WARN => "warn",
             Level::INFO => "info",
             _ => return,
         };
-        let kind = if meta.target() == "event" { "event" } else { "system" };
-        let mut v = MessageVisitor(String::new());
+        let mut v = MessageVisitor(String::new(), None);
         event.record(&mut v);
-        buffer().push(level, kind, v.0);
+        buffer().push(level, kind, v.0, v.1);
     }
 }
 
@@ -190,9 +209,9 @@ mod tests {
     #[test]
     fn filters() {
         let b = LogBuffer { entries: Mutex::new(VecDeque::new()), next_id: AtomicU64::new(1), file: Mutex::new(None) };
-        b.push("info", "system", "[Office] recorder: recording".into());
-        b.push("warn", "system", "[Garage] ffmpeg: Connection refused".into());
-        b.push("info", "event", "[Office] alert: person (88%)".into());
+        b.push("info", "system", "[Office] recorder: recording".into(), None);
+        b.push("warn", "system", "[Garage] ffmpeg: Connection refused".into(), None);
+        b.push("info", "event", "[Office] alert: person (88%)".into(), Some("office~e1".into()));
         assert_eq!(b.query(&LogQuery::default()).len(), 3);
         let w = b.query(&LogQuery { level: Some("warn".into()), ..Default::default() });
         assert_eq!(w.len(), 1);
@@ -201,5 +220,8 @@ mod tests {
         assert_eq!(ev[0].message, "[Office] alert: person (88%)");
         assert_eq!(b.query(&LogQuery { q: Some("REFUSED".into()), ..Default::default() }).len(), 1);
         assert_eq!(b.query(&LogQuery { after: Some(2), ..Default::default() }).len(), 1);
+        let a = b.query(&LogQuery { alerts_only: true, ..Default::default() });
+        assert_eq!((a.len(), a[0].alert.as_deref()), (1, Some("office~e1")));
+        assert_eq!(b.query(&LogQuery { minutes: Some(5), ..Default::default() }).len(), 3);
     }
 }

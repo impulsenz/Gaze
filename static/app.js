@@ -8675,9 +8675,13 @@ function logQuery(after) {
   if ($('lg-kind').value) q.set('kind', $('lg-kind').value);
   if ($('lg-cam').value) q.set('camera', $('lg-cam').value);
   if ($('lg-q').value.trim()) q.set('q', $('lg-q').value.trim());
+  if ($('lg-when').value) q.set('minutes', $('lg-when').value);
+  if ($('lg-alerts').checked) q.set('alerts_only', 'true');
   if (after) q.set('after', after);
   return 'api/logs?' + q;
 }
+// The second column when a line isn't about one camera.
+const LOG_WHO = {system: 'System', access: 'Accounts', notify: 'Notifications'};
 function reloadLogs() { logLast = 0; $('lg-list').innerHTML = ''; loadLogs(false); }
 async function loadLogs(incremental) {
   let rows;
@@ -8689,12 +8693,12 @@ async function loadLogs(incremental) {
   for (const r of rows) {
     if (box.querySelector('.empty')) box.innerHTML = '';
     logLast = Math.max(logLast, r.id);
-    box.insertAdjacentHTML('beforeend', `<div class="l ${r.kind}"><span class="muted">${fmtDate(r.time)}</span><span class="lv lv-${r.level}">${r.level.toUpperCase()}</span><span>${esc(r.camera || (r.kind === 'event' ? '' : 'System'))}</span><span class="msg">${esc(r.message.replace(/^\[[^\]]*\]\s*/, ''))}</span></div>`);
+    box.insertAdjacentHTML('beforeend', `<div class="l ${r.kind}"><span class="muted">${fmtDate(r.time)}</span><span class="lv lv-${r.level}">${r.level.toUpperCase()}</span><span>${esc(r.camera || LOG_WHO[r.kind] || '')}</span><span class="msg">${esc(r.message.replace(/^\[[^\]]*\]\s*/, ''))}${r.alert ? ` <a class="lg-open" href="#alerts?open=${esc(r.alert)}" title="Open the alert">Open alert ›</a>` : ''}</span></div>`);
   }
   while (box.children.length > 3000) box.firstChild.remove();
   if (atBottom || !incremental) box.scrollTop = box.scrollHeight;
 }
-for (const id of ['lg-level', 'lg-kind', 'lg-cam']) $(id).onchange = reloadLogs;
+for (const id of ['lg-level', 'lg-kind', 'lg-cam', 'lg-when', 'lg-alerts']) $(id).onchange = reloadLogs;
 let lgDeb; $('lg-q').oninput = () => { clearTimeout(lgDeb); lgDeb = setTimeout(reloadLogs, 300); };
 
 // ======================================================================

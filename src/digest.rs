@@ -268,7 +268,7 @@ pub async fn run(mgr: Arc<Manager>) {
             clip: None,
         };
         if let Err(e) = crate::notify::send(n, msg).await {
-            tracing::warn!("daily digest: {e:#}");
+            tracing::warn!(target: "notify", "daily digest: {e:#}");
         }
     }
 }

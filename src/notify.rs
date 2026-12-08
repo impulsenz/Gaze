@@ -137,11 +137,13 @@ pub fn snooze_ok(data_dir: &std::path::Path, camera: &str, minutes: i64, exp: i6
 /// Send one notification: to the ntfy topic and/or by email. One channel
 /// failing never stops the other; the error names whichever failed.
 pub async fn send(cfg: &NotifyConfig, m: Message<'_>) -> Result<()> {
-    send_to(cfg, m, true, true).await
+    send_to(cfg, m, true, true, None).await
 }
 
-/// Send to some channels only (each still only if it is set up).
-async fn send_to(cfg: &NotifyConfig, m: Message<'_>, phone: bool, mail: bool) -> Result<()> {
+/// Send to some channels only (each still only if it is set up). Each
+/// channel's success or failure goes in the log (Logs → Notifications
+/// sent), linked to `alert` ("<camera>~<alert id>") when it is about one.
+async fn send_to(cfg: &NotifyConfig, m: Message<'_>, phone: bool, mail: bool, alert: Option<String>) -> Result<()> {
     let ntfy = phone && cfg.phone();
     let email = mail && cfg.email.ready();
     if !ntfy && !email {
@@ -151,11 +153,25 @@ async fn send_to(cfg: &NotifyConfig, m: Message<'_>, phone: bool, mail: bool) ->
         return Ok(());
     }
     let mut errors = Vec::new();
-    if ntfy && let Err(e) = send_ntfy(cfg, &m).await {
-        errors.push(format!("{e:#}"));
+    let a = alert.unwrap_or_default();
+    if ntfy {
+        match send_ntfy(cfg, &m).await {
+            Ok(()) => info!(target: "notify", alert = %a, "sent to the phone (ntfy): {}", m.title),
+            Err(e) => {
+                warn!(target: "notify", alert = %a, "not sent to the phone (ntfy): {} — {e:#}", m.title);
+                errors.push(format!("{e:#}"));
+            }
+        }
     }
-    if email && let Err(e) = crate::mail::send(&cfg.email, &m).await {
-        errors.push(format!("email: {e:#}"));
+    if email {
+        let video = if m.clip.is_some() { ", with the video" } else { "" };
+        match crate::mail::send(&cfg.email, &m).await {
+            Ok(()) => info!(target: "notify", alert = %a, "emailed to {}{video}: {}", cfg.email.to.trim(), m.title),
+            Err(e) => {
+                warn!(target: "notify", alert = %a, "not emailed: {} — {e:#}", m.title);
+                errors.push(format!("email: {e:#}"));
+            }
+        }
     }
     if errors.is_empty() { Ok(()) } else { bail!("{}", errors.join("; ")) }
 }
@@ -404,7 +420,7 @@ impl Notifier {
                 self.retry_after = Some(std::time::Instant::now() + Duration::from_secs(30));
                 let msg = format!("{e:#}");
                 if msg != self.last_error {
-                    warn!("notifications: {msg}");
+                    warn!(target: "notify", "notifications: {msg}");
                     self.last_error = msg.clone();
                 }
                 STATUS.locked().last_error = Some(msg);
@@ -506,8 +522,7 @@ impl Notifier {
                         }),
                         clip: None,
                     };
-                    if self.report(send(n, msg).await) {
-                        info!("[{}] notification sent: {head}", rt.cfg.name);
+                    if self.report(send_to(n, msg, true, true, Some(format!("{}~{}", rt.cfg.id, e.id))).await) {
                         self.last.insert(rt.cfg.id.clone(), now);
                         // A follow-up comes when it can still say who it
                         // was, or bring the HD video.
@@ -547,7 +562,7 @@ impl Notifier {
                         Ok(None) if waited < 600 => continue,
                         Ok(None) => None,
                         Err(err) => {
-                            warn!("[{}] alert video not emailed: {err:#}", rt.cfg.name);
+                            warn!(target: "notify", alert = %format!("{}~{}", rt.cfg.id, e.id), "[{}] alert video not emailed: {err:#}", rt.cfg.name);
                             None
                         }
                     }
@@ -579,11 +594,7 @@ impl Notifier {
                     actions: None,
                     clip,
                 };
-                let with_clip = msg.clip.is_some();
-                if self.report(send_to(n, msg, phone, mail).await) {
-                    if with_clip {
-                        info!("[{}] alert video emailed: {head}", rt.cfg.name);
-                    }
+                if self.report(send_to(n, msg, phone, mail, Some(format!("{}~{}", rt.cfg.id, e.id))).await) {
                     self.last.insert(rt.cfg.id.clone(), now);
                     e.notified = DONE;
                     rt.events.save(e);
