@@ -1,6 +1,7 @@
 # What's new in GAZE
 
 ## Next version
+- New installs download every AI and voice model in the background (faces & number plates, sound detection, description search and all the Piper voices), shown as one task on the Tasks page, so nothing waits for a download the first time it is used. If it's cut short (no internet, GAZE closed), it carries on at the next start. Existing installs are unchanged: models still download when first needed.
 - First run: next to scanning the network and adding a camera by hand, **Import settings** brings in a backup from another GAZE (cameras and settings; the account you just made stays).
 - Streaming live (camera → General → Broadcast live): choose YouTube, Facebook or Twitch and paste only the stream key; "Other" still takes a whole rtmp:// address. Saved addresses are read back into the right service.
 - Live view & display: "Keep HD streams ready in the background" is gone (it made the computer decode every camera's full-quality video all the time). A settings file that has it still loads; the value is ignored. The shared on-screen display no longer offers "Extra text" (the same words on every camera); each camera's own extra text stays, and a shared one already set can still be cleared there.

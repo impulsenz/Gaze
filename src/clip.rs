@@ -230,17 +230,28 @@ pub async fn model(models_dir: &Path) -> Result<Arc<Clip>> {
     {
         return Ok(c.clone());
     }
+    missing(models_dir).await?;
+    let d: PathBuf = models_dir.to_path_buf();
+    let c = Arc::new(tokio::task::spawn_blocking(move || Clip::load(&d)).await??);
+    tracing::info!("description search: models loaded");
+    *m = Some(c.clone());
+    Ok(c)
+}
+
+async fn missing(models_dir: &Path) -> Result<()> {
     for (src, name, sum) in FILES {
         let p = models_dir.join(name);
         if !p.exists() {
             download(src, &p, sum).await?;
         }
     }
-    let d: PathBuf = models_dir.to_path_buf();
-    let c = Arc::new(tokio::task::spawn_blocking(move || Clip::load(&d)).await??);
-    tracing::info!("description search: models loaded");
-    *m = Some(c.clone());
-    Ok(c)
+    Ok(())
+}
+
+/// Download the model without loading it (first install, `prefetch`).
+pub async fn fetch(models_dir: &Path) -> Result<()> {
+    let _m = MODEL.lock().await;
+    missing(models_dir).await
 }
 
 /// Loaded already (searching right away doesn't wait for a download)?

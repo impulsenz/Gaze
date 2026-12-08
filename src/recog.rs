@@ -87,6 +87,19 @@ impl Recog {
         }
     }
 
+    /// Download every faces & plates model without loading them (first
+    /// install, `prefetch`).
+    pub async fn fetch_all(&self) -> Result<()> {
+        let _g = self.gate.lock().await;
+        for which in [YUNET, SFACE, PLATE_DET, PLATE_OCR] {
+            let path = self.dir.join(which.0);
+            if !path.exists() {
+                download(which.1, &path).await.map_err(|e| anyhow!("downloading {}: {e:#}", which.0))?;
+            }
+        }
+        Ok(())
+    }
+
     /// `u8_input`: the model takes this fixed shape of bytes (plate reader).
     async fn model(&self, which: (&str, &str), pick: fn(&mut Loaded) -> &mut Option<Plan>, u8_input: Option<[usize; 4]>) -> Result<Plan> {
         {

@@ -123,6 +123,13 @@ async fn model(models_dir: &Path) -> Result<Arc<Yamnet>> {
     Ok(y)
 }
 
+/// Download the model without loading it (first install, `prefetch`).
+pub async fn fetch(models_dir: &Path) -> Result<()> {
+    let _m = MODEL.lock().await;
+    let path = models_dir.join("yamnet.onnx");
+    if path.exists() { Ok(()) } else { download(&path).await }
+}
+
 async fn download(path: &Path) -> Result<()> {
     info!("sound detection: downloading the model (16 MB)");
     std::fs::create_dir_all(path.parent().context("no folder")?)?;

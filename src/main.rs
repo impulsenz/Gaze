@@ -54,6 +54,7 @@ mod overview;
 mod picturelog;
 mod piper;
 mod plan;
+mod prefetch;
 mod ptz_auto;
 mod recog;
 mod recorder;
@@ -279,6 +280,7 @@ async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
     // A settings file that can't be read: start in safe mode (nothing is
     // saved over it) so it can be fixed from the web page; a good one is
     // kept as the last good copy.
+    let first_install = !path.exists();
     let (mut cfg, needs_save) = match config::Config::load_or_create(&path) {
         Ok(x) => {
             if path.exists() {
@@ -297,6 +299,9 @@ async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
     // Logs, statistics and AI models live next to the config file.
     let data_dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new(".")).join("nvr-data");
     std::fs::create_dir_all(&data_dir).with_context(|| format!("creating {}", data_dir.display()))?;
+    if first_install {
+        prefetch::mark_first_install(&data_dir);
+    }
     // GAZE is running: a "closed on purpose" mark for the watchdog no longer holds.
     watchdog_ctl::clear_quit(&data_dir);
     logs::buffer().set_file(data_dir.join("nvr.log"));
@@ -458,6 +463,7 @@ async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
         });
     }
     tokio::spawn(piper::keep_ready(mgr.clone()));
+    tokio::spawn(prefetch::run(mgr.clone()));
     tokio::spawn(sound::run(mgr.clone()));
     tokio::spawn(clip::run(mgr.clone()));
     tokio::spawn(ptz_auto::run(mgr.clone()));

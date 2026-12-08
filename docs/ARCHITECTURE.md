@@ -205,7 +205,7 @@ ETag, 304 (`pack`, `static_text`).
 notifications (ntfy push and email, `notify.rs` + `mail.rs`: every channel switched on gets each message; Windows notifications, `desktop.rs` (Windows only): confirmed alerts of the chosen kinds go to `nvr-data/desktop/alerts.json` with a 96-px picture, and the tray icon — in-process or the service's companion — polls it every 3 s and shows a balloon/toast whose click opens `#alerts?open=…`; after an alert, email can carry its video, cut from the recordings with `library::export_plan` + `ffmpeg::export_progress` into `nvr-data/tmp`), housekeeping (retention), system monitor, cloud backup, **archive mover**,
 watchdog sync, prebuilt time-lapse, finalize, discovery, identify, talk mixing,
 notifications, health, MQTT, hooks, ONVIF events, voices, sound detection,
-CLIP indexing, PTZ auto, RTMP restream, updates. Each has its own backoff;
+CLIP indexing, PTZ auto, RTMP restream, updates, first-install model download (`prefetch.rs`: while `nvr-data/models/.prefetch-pending` exists — written when the settings file didn't exist at start — it fetches faces & plates, sound, CLIP and every Piper voice as one task, with each module's own download function, then removes the marker). Each has its own backoff;
 work that can wait pauses for CPU (`load.rs`) and can be paused by the user
 (System → Tasks).
 
