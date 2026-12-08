@@ -96,10 +96,24 @@ struct Session {
 /// minutes of no activity before signing out (0 = never).
 static REMEMBER_DAYS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(30);
 static IDLE_MINUTES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static ADMIN_IDLE_MINUTES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(5);
 
-pub fn set_sign_in_policy(remember_days: u32, idle_minutes: u32) {
+pub fn set_sign_in_policy(remember_days: u32, idle_minutes: u32, admin_idle_minutes: u32) {
     REMEMBER_DAYS.store(remember_days.clamp(1, 365), std::sync::atomic::Ordering::Relaxed);
     IDLE_MINUTES.store(idle_minutes.min(24 * 60), std::sync::atomic::Ordering::Relaxed);
+    ADMIN_IDLE_MINUTES.store(admin_idle_minutes.min(24 * 60), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Minutes of no activity before this kind of user is signed out (0 =
+/// never). Administrators: the shorter of their own limit and everyone's.
+pub fn idle_minutes_for(role: Role) -> u32 {
+    let all = idle_minutes();
+    let admin = ADMIN_IDLE_MINUTES.load(std::sync::atomic::Ordering::Relaxed);
+    match (role, all, admin) {
+        (Role::Admin, 0, a) => a,
+        (Role::Admin, x, a) if a > 0 => x.min(a),
+        (_, x, _) => x,
+    }
 }
 
 pub fn remember_days() -> u32 {
@@ -694,7 +708,8 @@ impl Users {
             }
             // Nothing for longer than allowed (the app or browser closed,
             // the computer asleep): signed out.
-            let idle = idle_minutes();
+            let role = self.users.reader().iter().find(|u| u.username == sess.user).map(|u| u.role).unwrap_or(Role::Viewer);
+            let idle = idle_minutes_for(role);
             if idle > 0 && now - sess.last_seen > Duration::minutes(idle as i64) {
                 s.remove(&key);
                 drop(s);

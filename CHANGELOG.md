@@ -1,6 +1,9 @@
 # What's new in GAZE
 
 ## Next version
+- Security: on Windows, the passwords saved in the settings file (camera logins, email, MQTT, NAS and other GAZE servers' passwords and tokens, live-stream keys) are now stored encrypted with Windows' own data protection, so a copy of the file on another computer doesn't give them away. Account passwords were already stored only as Argon2 hashes. GAZE's backup (Settings → Backup) still works on another computer.
+- Security: a user limited to some cameras now only sees those cameras' alerts in the count of alerts still to review.
+- Administrators are signed out after 5 minutes with no activity (Settings → Users → Signing in → Administrators; other users keep their own setting).
 - Fixed: videos exported from the timeline that mix HD and the sub-stream showed the HD parts as coloured blocks. Each stretch of the same stream is now re-encoded on its own and the stretches are then joined, so the whole video plays cleanly, with sound throughout.
 
 ## 1.0.3 — December 2026

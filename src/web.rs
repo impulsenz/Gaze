@@ -500,7 +500,8 @@ async fn status_value(m: &Arc<Manager>, user: &Option<axum::Extension<CurrentUse
             .filter(|j| j.kind == "download" && j.finished.is_none())
             .map(|j| json!({"title": j.title, "done": j.done, "total": j.total}))
             .collect::<Vec<_>>(),
-        "alerts_unseen": library::unseen_count(m),
+        // (Only of the cameras this user may see.)
+        "alerts_unseen": library::unseen_count(m, vis.as_deref()),
         "say_phrases": m.config().tts.phrases,
         "ffmpeg_missing": crate::getffmpeg::MISSING.load(std::sync::atomic::Ordering::SeqCst),
         "storage_unreachable": crate::storage::unreachable(),
@@ -6641,7 +6642,7 @@ fn visible(user: &Option<axum::Extension<CurrentUser>>) -> Option<Vec<String>> {
 async fn auth_state(State(m): App, headers: axum::http::HeaderMap) -> Response {
     let me =
         session_token(&headers).and_then(|t| m.users.session_user(&t)).map(|u| crate::users::Me { two_step: u.two_step(), username: u.username, role: u.role, cameras: u.cameras });
-    Json(json!({ "setup_needed": m.users.setup_needed(), "user": me, "name": m.config().server.name, "idle_minutes": crate::users::idle_minutes() })).into_response()
+    Json(json!({ "setup_needed": m.users.setup_needed(), "user": me, "name": m.config().server.name, "idle_minutes": me.as_ref().map_or_else(crate::users::idle_minutes, |u| crate::users::idle_minutes_for(u.role)) })).into_response()
 }
 
 #[derive(Deserialize)]

@@ -10,6 +10,8 @@ Watchdog). Per-browser preferences (theme, layout, picture size, timeline
 orientation …) are in the browser's `localStorage` through `store.get/set` in
 `app.js` and are never sent to the server.
 
+**Secrets in the file.** On Windows, passwords, tokens and addresses holding a login or key are written sealed (`secrets.rs`, DPAPI machine scope: `gaze-sealed:1:…`) and opened when the file is read (`Config::from_toml`); GAZE's backup is written from memory, so it's portable.
+
 **How a setting flows.** page form → `PUT /api/settings` (or
 `/api/cameras/{id}`) → `manager.rs` (`update_settings`, `update_camera`;
 `validate()`, `check_urls()`) → `Config::to_toml` → file → running parts read
@@ -46,7 +48,7 @@ another. Defaults were not re-evaluated one by one (not done).
 
 | Area | Struct | Applied in |
 |---|---|---|
-| Server (listen, https, ffmpeg path, update repo) | `ServerConfig`, `UpdateConfig` | `main.rs`, `tls.rs`, `update.rs` |
+| Server (listen, https, ffmpeg path, update repo; signing in: `remember_days`, `idle_minutes` (0 = never), `admin_idle_minutes` (5; absent in old files = 5)) | `ServerConfig`, `UpdateConfig` | `main.rs`, `tls.rs`, `update.rs`, `users.rs` (`idle_minutes_for`) |
 | Long-term time-lapse (`longlapse`: camera, time, on) | `LongLapse` | `longlapse.rs` |
 | Storage (folders, retention, limits, time-lapse; how long downloads are kept: `downloads_keep_days` 7, `downloads_max_gb` 20) | `StorageConfig` | `storage.rs`, `picturelog.rs`, `downloads.rs` (`Manager::housekeeping` → `downloads::tidy`) |
 | Deep storage | `StorageConfig.archive` (`ArchiveConfig`), `CameraConfig.archive_*` | `archive.rs`, `Config::archive_for` |

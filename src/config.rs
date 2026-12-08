@@ -359,6 +359,9 @@ pub struct ServerConfig {
     pub remember_days: u32,
     /// Sign out after this many minutes with no activity (0 = never).
     pub idle_minutes: u32,
+    /// The same for administrators (0 = as everyone else): 5 minutes by
+    /// default, settings files from before it included.
+    pub admin_idle_minutes: u32,
 }
 
 impl Default for ServerConfig {
@@ -374,6 +377,7 @@ impl Default for ServerConfig {
             https_key: String::new(),
             remember_days: 30,
             idle_minutes: 0,
+            admin_idle_minutes: 5,
         }
     }
 }
@@ -1669,6 +1673,7 @@ impl Config {
 
     /// Parse (and migrate) config text, e.g. from an imported backup.
     pub fn from_toml(text: &str) -> Result<(Self, bool)> {
+        let text = &crate::secrets::open(text);
         let mut cfg: Config = toml::from_str(text).context("not a valid NVR configuration")?;
         let migrated = cfg.migrate();
         cfg.validate()?;
@@ -1834,7 +1839,8 @@ impl Config {
             return Ok(());
         }
         // Camera passwords and API keys are in here: only the owner reads it.
-        let text = self.to_toml()?;
+        // (Sealed on Windows: see secrets.rs.)
+        let text = crate::secrets::seal(&self.to_toml()?);
         let tmp = path.with_extension("toml.tmp");
         std::fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
         private_file(&tmp);

@@ -234,6 +234,12 @@ pub struct SettingsUpdate {
 pub struct SignInUpdate {
     pub remember_days: u32,
     pub idle_minutes: u32,
+    #[serde(default = "five")]
+    pub admin_idle_minutes: u32,
+}
+
+fn five() -> u32 {
+    5
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -340,7 +346,7 @@ impl Manager {
         crate::infer::set_accelerator(&config.ai.accelerator, &config.ai.openvino_device);
         crate::picturelog::configure(&config.storage);
         crate::load::set_balance(config.hardware.balance);
-        crate::users::set_sign_in_policy(config.server.remember_days, config.server.idle_minutes);
+        crate::users::set_sign_in_policy(config.server.remember_days, config.server.idle_minutes, config.server.admin_idle_minutes);
         let _ = std::fs::create_dir_all(data_dir.join("tmp"));
         let ai = Arc::new(AiHandle::new(config.ai.clone(), &data_dir));
         let data_dir_c = data_dir.clone();
@@ -718,7 +724,8 @@ impl Manager {
         if let Some(s) = up.sign_in {
             cfg.server.remember_days = s.remember_days.clamp(1, 365);
             cfg.server.idle_minutes = s.idle_minutes.min(24 * 60);
-            crate::users::set_sign_in_policy(cfg.server.remember_days, cfg.server.idle_minutes);
+            cfg.server.admin_idle_minutes = s.admin_idle_minutes.min(24 * 60);
+            crate::users::set_sign_in_policy(cfg.server.remember_days, cfg.server.idle_minutes, cfg.server.admin_idle_minutes);
         }
         if let Some(mut s) = up.storage {
             // The form never receives the saved password; empty means "keep".

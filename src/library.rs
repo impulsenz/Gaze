@@ -569,9 +569,16 @@ pub fn export_parts(rt: &Arc<CameraRuntime>, from: DateTime<Local>, to: DateTime
 
 /// New (not yet viewed) alerts in the last week. Plain motion (nothing
 /// recognised) isn't counted: it's there to look up, not to review.
-pub fn unseen_count(mgr: &Manager) -> usize {
+/// Alerts of the last week not viewed yet, of these cameras (None: all).
+pub fn unseen_count(mgr: &Manager, cameras: Option<&[String]>) -> usize {
     let from = Local::now() - CDuration::days(7);
-    mgr.cameras().iter().flat_map(|rt| rt.events.between(from, Local::now())).filter(|e| !e.labels.is_empty()).filter(|e| !mgr.seen.is_seen(&e.id, e.start)).count()
+    mgr.cameras()
+        .iter()
+        .filter(|rt| cameras.is_none_or(|c| c.contains(&rt.cfg.id)))
+        .flat_map(|rt| rt.events.between(from, Local::now()))
+        .filter(|e| !e.labels.is_empty())
+        .filter(|e| !mgr.seen.is_seen(&e.id, e.start))
+        .count()
 }
 
 /// Which stream a recording is ("main" or "sub"): told by its picture size

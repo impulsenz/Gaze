@@ -11091,6 +11091,7 @@ async function boot() {
 // keyboard or touch for that long on this page. (GAZE also signs out a
 // session nothing has used for that long, e.g. with the app closed.)
 let idleTimer = null, idleLimit = 0, idleLast = Date.now();
+const idleOpts = (cur) => [[0, 'Never'], [5, 'After 5 minutes'], [10, 'After 10 minutes'], [15, 'After 15 minutes'], [30, 'After 30 minutes'], [60, 'After 1 hour'], [120, 'After 2 hours'], [480, 'After 8 hours']].map(([m, t]) => `<option value="${m}" ${m === cur ? 'selected' : ''}>${t}</option>`).join('');
 function watchIdle(minutes) {
   idleLimit = minutes; idleLast = Date.now();
   clearInterval(idleTimer); idleTimer = null;
@@ -12152,7 +12153,9 @@ async function renderUsers(body) {
       <label for="si-days">Stay signed in for${tip('With “Keep me signed in” ticked when signing in, how long GAZE remembers this browser or app — also while it’s closed. After that it asks for the password again. Without the tick, GAZE forgets it when the browser is closed.')}</label>
         <div class="row"><select id="si-days">${[[1, '1 day'], [3, '3 days'], [7, '1 week'], [14, '2 weeks'], [30, '30 days'], [90, '90 days'], [365, '1 year']].map(([d, t]) => `<option value="${d}" ${d === (settings.server.remember_days || 30) ? 'selected' : ''}>${t}</option>`).join('')}</select><span class="muted">with “Keep me signed in”</span></div>
       <label for="si-idle">Sign out when not used${tip('Signs out after this long with no mouse, keyboard or touch on GAZE’s page, and when GAZE hasn’t been used at all for that long (the app or browser closed). Handy on a shared or wall-mounted screen. Note: just watching the Live page without touching it counts as not used.')}</label>
-        <div class="row"><select id="si-idle">${[[0, 'Never'], [5, 'After 5 minutes'], [10, 'After 10 minutes'], [15, 'After 15 minutes'], [30, 'After 30 minutes'], [60, 'After 1 hour'], [120, 'After 2 hours'], [480, 'After 8 hours']].map(([m, t]) => `<option value="${m}" ${m === (settings.server.idle_minutes || 0) ? 'selected' : ''}>${t}</option>`).join('')}</select><span class="muted">with no activity</span></div>
+        <div class="row"><select id="si-idle">${idleOpts(settings.server.idle_minutes || 0)}</select><span class="muted">with no activity</span></div>
+      <label for="si-aidle">Administrators${tip('Administrators can change every setting, so their sign-in ends sooner: after this long with no activity (or sooner, if the setting above is shorter).')}</label>
+        <div class="row"><select id="si-aidle">${idleOpts(settings.server.admin_idle_minutes ?? 5)}</select><span class="muted">with no activity</span></div>
     </div><div class="actions"><button class="primary">Save</button></div></form>
     <form class="card" id="u-new"><h2>Add a user</h2><div class="form">
       <label for="un-name">User name</label><div><input type="text" id="un-name" required autocomplete="off"></div>
@@ -12180,8 +12183,9 @@ async function renderUsers(body) {
   });
   $('u-signin').onsubmit = async (e) => {
     e.preventDefault();
-    const remember_days = +val('si-days'), idle_minutes = +val('si-idle');
-    if (await saveSettings({sign_in: {remember_days, idle_minutes}}, 'Saved — applies from the next sign-in (“no activity” applies now)')) watchIdle(idle_minutes);
+    const remember_days = +val('si-days'), idle_minutes = +val('si-idle'), admin_idle_minutes = +val('si-aidle');
+    const mine = isAdmin() ? [idle_minutes, admin_idle_minutes].filter(Boolean).reduce((a, b) => Math.min(a, b), Infinity) : idle_minutes;
+    if (await saveSettings({sign_in: {remember_days, idle_minutes, admin_idle_minutes}}, 'Saved — applies from the next sign-in (“no activity” applies now)')) watchIdle(mine === Infinity ? 0 : mine);
   };
   $('u-new').onsubmit = async (e) => {
     e.preventDefault();

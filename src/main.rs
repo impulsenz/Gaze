@@ -60,6 +60,7 @@ mod relay;
 mod remote;
 mod rtmp;
 mod scrub;
+mod secrets;
 mod seen;
 mod siren;
 mod smart;

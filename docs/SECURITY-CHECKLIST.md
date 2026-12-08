@@ -36,6 +36,13 @@ the page. Findings and history: `AUDIT-2026-11.md` (section E).
 
 - [ ] Passwords hashed with Argon2 only; sessions are random tokens; cookies
       stay `HttpOnly; SameSite=Lax` (+ `Secure` on https).
+- [ ] Other secrets (camera logins, email/MQTT/NAS passwords, tokens, stream
+      keys) stay in `nvr.toml` under a key `secrets.rs` seals (`password`,
+      `token`, or an address with a login): a new secret setting with another
+      name must be added there.
+- [ ] Counts and lists shown to a user cover only the cameras they may see
+      (`visible()`), alert counts included (`unseen_count`).
+- [ ] Administrators are signed out after `admin_idle_minutes` with no activity.
 - [ ] State-changing requests must pass the origin check (including WebSocket
       upgrades). Don't add routes before the `auth` layer.
 - [ ] Open (no sign-in) paths are listed in `check_access`: keep that list
