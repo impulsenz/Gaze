@@ -1,6 +1,12 @@
 # What's new in GAZE
 
 ## Next version
+- First run: next to scanning the network and adding a camera by hand, **Import settings** brings in a backup from another GAZE (cameras and settings; the account you just made stays).
+- Streaming live (camera → General → Broadcast live): choose YouTube, Facebook or Twitch and paste only the stream key; "Other" still takes a whole rtmp:// address. Saved addresses are read back into the right service.
+- Live view & display: "Keep HD streams ready in the background" is gone (it made the computer decode every camera's full-quality video all the time). A settings file that has it still loads; the value is ignored. The shared on-screen display no longer offers "Extra text" (the same words on every camera); each camera's own extra text stays, and a shared one already set can still be cleared there.
+- Daily summary: the kinds to show are person, vehicle, dog and cat, with every other kind under "More kinds" (opened by itself when one of them is chosen). New setups show those four.
+- Smart home is reorganised: a strip at the top jumps to Home Assistant, Camera links or Webhooks; the overview picture sits beside its link; webhooks come last.
+- Camera links: asking for more pictures a second than the live view makes (up to 30) now really gives them: the camera's live stream runs that fast while the link is open. Before, a link was capped at the live view's rate (5 a second for the sub-stream by default). 20, 25 and 30 fps were added to the choices.
 - Windows notifications: when the AI confirms an alert of a kind you chose (Notifications → What to be told about), Windows shows "Front Door — Person detected" (or who it was) with a small picture of what was seen, from the GAZE icon next to the clock. Clicking it opens that alert in the browser. Works when GAZE runs as a Windows service too (the icon of the signed-in user shows it). Switch: Settings → Notifications → Windows.
 - The alert player marks when the AI first and last saw a person and a vehicle (green and amber marks on its bar; click one to go there), for alerts made from this version on.
 - Faces: when a person was seen but no face found, GAZE now looks through the full-quality video while the person was actually in view, with more pictures (10) when not even an unknown face was found. An opened alert with a person and nobody recognised has **Look for faces again**, which looks once more and updates the alert.

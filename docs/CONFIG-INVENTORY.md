@@ -29,9 +29,10 @@ address is entered (`stream_url_ok`).
 
 * **Mentioned only by the page:** the camera's `brand` (1.7.48: a label in the camera window, so the chosen brand is shown again), the on-screen display layout (`OsdConfig.*`),
   `DisplayConfig.clock_format`, `ViewConfig.grid_quality` (no longer offered in the camera window since 1.7.48 — the Live page's Stream 1 / Stream 2 decides — and kept as it was),
-  `LiveConfig.preload_hd_streams`, dewarp view (`yaw/pitch/lens`),
+  dewarp view (`yaw/pitch/lens`),
   `ModesConfig.auto_night`, schedule, deep-storage and privacy-mode fields.
   These are stored by the server for the page to apply; not dead.
+* **Removed in 1.0.5:** `live.preload_hd_streams` ("Keep HD streams ready in the background"; a file that has it still loads, the value is ignored and dropped on the next save).
 * **Removed in 1.7.43** (beta: old settings files lose these values, nothing
   else): the one-off upgrade markers `tts.phrases_version`,
   `storage.files_version`, `detect.defaults_version` and their migrations; the

@@ -484,15 +484,11 @@ pub struct LiveConfig {
     pub quality: u32,
     /// Frame rate of the full-quality view.
     pub hd_fps: u32,
-    /// Keep full-quality streams decoding in the background so opening a
-    /// camera is instant. Off by default: it costs a lot of GPU/CPU.
-    /// (Named differently from the 0.3 setting, which defaulted to on.)
-    pub preload_hd_streams: bool,
 }
 
 impl Default for LiveConfig {
     fn default() -> Self {
-        Self { fps: 5, width: 960, quality: 6, hd_fps: 15, preload_hd_streams: false }
+        Self { fps: 5, width: 960, quality: 6, hd_fps: 15 }
     }
 }
 
@@ -758,7 +754,7 @@ impl Default for SummaryConfig {
             time: "06:30".into(),
             hours: 24,
             cameras: Vec::new(),
-            objects: ["person", "vehicle", "dog", "cat", "bird"].map(String::from).to_vec(),
+            objects: ["person", "vehicle", "dog", "cat"].map(String::from).to_vec(),
             seconds: 60,
             speed: 2.0,
             keep_days: 30,

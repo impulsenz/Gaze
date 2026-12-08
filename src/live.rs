@@ -55,6 +55,28 @@ pub struct Live {
     /// Per-camera live-view options; changing them restarts only the live stream.
     view: Mutex<crate::config::ViewConfig>,
     view_changed: tokio::sync::Notify,
+    /// Faster rates asked for by open camera links (Smart home → each
+    /// camera's link, `?fps=`): the stream runs at the fastest while any is open.
+    boosts: Mutex<Vec<(u64, u32)>>,
+}
+
+/// Highest rate a camera link may ask for.
+pub const BOOST_MAX: u32 = 30;
+
+/// Keeps a faster rate while it lives (see `Live::boost`).
+pub struct Boost {
+    live: Arc<Live>,
+    id: u64,
+}
+
+impl Drop for Boost {
+    fn drop(&mut self) {
+        let before = self.live.target_fps();
+        self.live.boosts.locked().retain(|(i, _)| *i != self.id);
+        if self.live.target_fps() != before {
+            self.live.view_changed.notify_waiters();
+        }
+    }
 }
 
 impl Live {
@@ -83,6 +105,7 @@ impl Live {
             use_gpu: AtomicBool::new(use_gpu),
             view: Mutex::new(cam_view),
             view_changed: tokio::sync::Notify::new(),
+            boosts: Mutex::new(Vec::new()),
             cancel,
         })
     }
@@ -99,13 +122,30 @@ impl Live {
 
     /// Frames per second this stream is produced at.
     pub fn target_fps(&self) -> u32 {
-        let v = self.view.locked();
-        match self.quality {
-            Quality::Sub if v.grid_fps > 0 => v.grid_fps,
-            Quality::Sub => self.env.live.fps,
-            Quality::Main if v.hd_fps > 0 => v.hd_fps,
-            Quality::Main => self.env.live.hd_fps,
+        let base = {
+            let v = self.view.locked();
+            match self.quality {
+                Quality::Sub if v.grid_fps > 0 => v.grid_fps,
+                Quality::Sub => self.env.live.fps,
+                Quality::Main if v.hd_fps > 0 => v.hd_fps,
+                Quality::Main => self.env.live.hd_fps,
+            }
+        };
+        let boost = self.boosts.locked().iter().map(|(_, f)| *f).max().unwrap_or(0);
+        base.max(boost)
+    }
+
+    /// Run at least `fps` (up to `BOOST_MAX`) while the returned guard lives:
+    /// a camera link asking for smoother video than the live view uses.
+    pub fn boost(self: &Arc<Self>, fps: u32) -> Boost {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let before = self.target_fps();
+        self.boosts.locked().push((id, fps.clamp(1, BOOST_MAX)));
+        if self.target_fps() != before {
+            self.view_changed.notify_waiters();
         }
+        Boost { live: self.clone(), id }
     }
 
     /// Apply new live-view options (restarts this stream if the rate changes).

@@ -5064,11 +5064,16 @@ fn sub() -> Quality {
 
 async fn live_mjpeg(State(m): App, Path(id): Path<String>, Query(q): Query<QualityQuery>) -> Response {
     let c = camera!(m, id);
-    let mut rx = c.live(q.q).subscribe();
+    let live = c.live(q.q);
+    let mut rx = live.subscribe();
     drop(c);
-    let every = q.fps.filter(|f| *f > 0.0).map(|f| Duration::from_secs_f32(1.0 / f.clamp(0.2, 30.0)));
+    let every = q.fps.filter(|f| *f > 0.0).map(|f| Duration::from_secs_f32(1.0 / f.clamp(0.2, crate::live::BOOST_MAX as f32)));
+    // Smoother than the live view runs at: make the stream that fast while this link is open.
+    let boost = q.fps.filter(|f| *f >= 1.0).map(|f| live.boost(f.round() as u32));
+    drop(live);
     let (tx, mut out) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(2);
     tokio::spawn(async move {
+        let _boost = boost;
         let mut last: Option<Instant> = None;
         while rx.changed().await.is_ok() {
             let Some((_, frame)) = rx.borrow_and_update().clone() else {
