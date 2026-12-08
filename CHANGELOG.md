@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## Next version
+## 1.0.8 — December 2026
 - Alert and recording videos on phones (and other browsers that can't play the camera's H.265): when the converted copy couldn't be made — most often the graphics card's encoder failing to start, e.g. in a virtual machine without the card passed through — the player said "No recorded footage here" though the recording was there. GAZE now falls back to the processor when the graphics card fails, and otherwise shows (and logs, Settings → Logs) why the video couldn't be converted.
 
 ## 1.0.7 — December 2026
