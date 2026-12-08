@@ -183,7 +183,7 @@ deep storage <archive dir>/<camera folder>/*.mp4     archive::retention (days, G
 | Users, sessions, tokens | `users.rs` (Argon2), files in `nvr-data/` |
 | Cases | `nvr-data/cases/cases.json` + files |
 | Windows notifications | `nvr-data/desktop/alerts.json` (last 20) + `<seq>.jpg` (`desktop.rs`, read by `tray.rs`) |
-| Learned states | `nvr-data/states.json` (CLIP numbers per example) + `nvr-data/states/<id>/` example pictures (`states.rs`) |
+| Learned states | `nvr-data/states.json` (CLIP numbers per example) + `nvr-data/states/<id>/` example pictures (`states.rs`); in backups as `states.json` + `states/<id>/<file>` |
 | Watchdog | `nvr-data/watchdog/{settings.toml,status.json,commands/,watchdog.log}` |
 | Global runtime state | 72 `static` Mutex/LazyLock/OnceLock (jobs, snooze, cloud/archive status, registries …); locked through `sync.rs` (`.locked()`, `.reader()`, `.writer()`), which ignores poisoning |
 

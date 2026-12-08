@@ -1761,6 +1761,9 @@ struct ExportCfgQuery {
     /// What GAZE has learned along the way: which alerts have been viewed.
     #[serde(default = "yes")]
     learned: bool,
+    /// Learned states (garage door open / shut…) with their example pictures.
+    #[serde(default = "yes")]
+    states: bool,
     /// The Evidence Locker: every case with its notes, videos and pictures.
     /// Off by default (it can be many gigabytes).
     #[serde(default)]
@@ -1847,6 +1850,17 @@ async fn export_config(
                 z.write_all(&b)?;
             }
             parts.push("people");
+        }
+        if q.states {
+            let (states, pictures) = m2.states.export();
+            z.start_file("states.json", opt)?;
+            z.write_all(&states)?;
+            let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+            for (name, b) in pictures {
+                z.start_file(name, stored)?;
+                z.write_all(&b)?;
+            }
+            parts.push("states");
         }
         if q.learned {
             // (Whitelisted small files of the data folder.)
@@ -2032,6 +2046,7 @@ async fn import_config_inner(m: &Arc<Manager>, q: ImportQuery, body: Body, tmp: 
         };
         let users = read("users.json");
         let known = read("known.json");
+        let states = read("states.json");
         let mut parts = Vec::new();
         let (mut n, mut restart) = (0, false);
         if let Some(text) = text {
@@ -2057,6 +2072,10 @@ async fn import_config_inner(m: &Arc<Manager>, q: ImportQuery, body: Body, tmp: 
         if let Some(k) = known {
             let got = m.known.import(&k, |id, p| read(&format!("known/{id}/{p}")))?;
             parts.push(format!("{got} people & vehicles"));
+        }
+        if let Some(st) = states {
+            let got = m.states.import(&st, |id, f| read(&format!("states/{id}/{f}")))?;
+            parts.push(format!("{got} learned state(s)"));
         }
         // Which alerts have been viewed (read again when GAZE restarts).
         if let Some(b) = read("data/alerts-seen.json")

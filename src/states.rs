@@ -270,6 +270,53 @@ impl StateStore {
         Ok(())
     }
 
+    /// For a backup: `states.json` and every example picture, as
+    /// `states/<id>/<file>`.
+    pub fn export(&self) -> (Vec<u8>, Vec<(String, Vec<u8>)>) {
+        let items = self.all();
+        let mut pictures = Vec::new();
+        for s in &items {
+            for e in s.labels.iter().flat_map(|l| &l.examples) {
+                if let Ok(b) = std::fs::read(self.dir.join(&s.id).join(&e.thumb)) {
+                    pictures.push((format!("states/{}/{}", s.id, e.thumb), b));
+                }
+            }
+        }
+        (serde_json::to_vec_pretty(&items).unwrap_or_default(), pictures)
+    }
+
+    /// From a backup: states in it replace those with the same id here
+    /// (others here are kept); `picture(id, file)` gives an example
+    /// picture's bytes. An example whose picture is missing keeps working
+    /// (it is the numbers that count) but shows no picture. Returns how
+    /// many were brought in.
+    pub fn import(&self, json: &[u8], picture: impl Fn(&str, &str) -> Option<Vec<u8>>) -> Result<usize> {
+        let incoming: Vec<State> = serde_json::from_slice(json)?;
+        let ok = |s: &str| !s.is_empty() && s.len() <= 80 && !s.contains(['/', '\\', ':']) && !s.starts_with('.');
+        let mut n = 0;
+        {
+            let mut items = self.items.writer();
+            for s in incoming {
+                if !ok(&s.id) || !s.labels.iter().flat_map(|l| &l.examples).all(|e| ok(&e.thumb)) {
+                    continue;
+                }
+                let dir = self.dir.join(&s.id);
+                std::fs::create_dir_all(&dir)?;
+                for e in s.labels.iter().flat_map(|l| &l.examples) {
+                    if let Some(b) = picture(&s.id, &e.thumb) {
+                        std::fs::write(dir.join(&e.thumb), b)?;
+                    }
+                }
+                self.current.locked().remove(&s.id);
+                items.retain(|x| x.id != s.id);
+                items.push(s);
+                n += 1;
+            }
+        }
+        self.save()?;
+        Ok(n)
+    }
+
     pub fn all(&self) -> Vec<State> {
         self.items.reader().clone()
     }
@@ -366,11 +413,16 @@ impl StateStore {
                     s.labels.len() - 1
                 }
             };
-            let l = &mut s.labels[pos];
-            if l.examples.len() >= MAX_EXAMPLES {
+            if s.labels[pos].examples.len() >= MAX_EXAMPLES {
                 bail!("{} examples already: remove one first", MAX_EXAMPLES);
             }
-            let file = format!("{}.jpg", Local::now().timestamp_millis());
+            // (Unique in the state: two added in the same millisecond.)
+            let mut t = Local::now().timestamp_millis();
+            while s.labels.iter().flat_map(|l| &l.examples).any(|e| e.thumb == format!("{t}.jpg")) {
+                t += 1;
+            }
+            let file = format!("{t}.jpg");
+            let l = &mut s.labels[pos];
             l.examples.push(Example { v: pack(v), thumb: file.clone() });
             file
         };
@@ -677,6 +729,35 @@ mod tests {
     fn numbers_survive_packing_exactly() {
         let v: Vec<f32> = (0..512).map(|i| (i as f32 * 0.37).sin() / 23.0).collect();
         assert_eq!(unpack(&pack(&v)), v);
+    }
+
+    #[test]
+    fn a_backup_brings_states_and_their_pictures_back() {
+        let base = std::env::temp_dir().join(format!("nvr-states-bk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (a, b) = (base.join("a"), base.join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        let from = StateStore::open(&a);
+        let id = from.create("garage", "Door", None, 10, false, &["open".into(), "shut".into()]).unwrap();
+        from.add_example(&id, "open", &at(0.0), b"jpeg-1").unwrap();
+        from.add_example(&id, "shut", &at(90.0), b"jpeg-2").unwrap();
+        let (json, pics) = from.export();
+        assert_eq!(pics.len(), 2);
+        let to = StateStore::open(&b);
+        let got = to.import(&json, |id, f| pics.iter().find(|p| p.0 == format!("states/{id}/{f}")).map(|p| p.1.clone())).unwrap();
+        assert_eq!(got, 1);
+        let s = to.get(&id).unwrap();
+        assert!(s.ready());
+        let thumb = &s.labels[0].examples[0].thumb;
+        assert_eq!(std::fs::read(to.example_path(&id, thumb).unwrap()).unwrap(), b"jpeg-1");
+        // Opened again (after a restart): still there.
+        assert!(StateStore::open(&b).get(&id).is_some());
+        // A name that is a path is refused.
+        let bad = json.clone();
+        let bad = String::from_utf8(bad).unwrap().replace(&id, "../evil");
+        assert_eq!(to.import(bad.as_bytes(), |_, _| None).unwrap(), 0);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

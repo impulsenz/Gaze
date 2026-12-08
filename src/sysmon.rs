@@ -202,6 +202,10 @@ impl Monitor {
         // (None where the network counters can't be read: shown as 0.)
         let mut nets = sysinfo::Networks::new_with_refreshed_list().ok();
         let mut net_at = std::time::Instant::now();
+        // Windows: the adapters' own byte counters (`win_net_octets`), the
+        // last totals read.
+        #[cfg(windows)]
+        let mut win_net: Option<(u64, u64)> = None;
         loop {
             tick.tick().await;
             if let Some(n) = nets.as_mut() {
@@ -216,6 +220,14 @@ impl Monitor {
                 }
                 rx += n.received();
                 tx += n.transmitted();
+            }
+            #[cfg(windows)]
+            if let Some(now) = win_net_octets() {
+                // (A counter that went back — adapter restarted: one 0.)
+                if let Some(was) = win_net {
+                    (rx, tx) = (now.0.saturating_sub(was.0), now.1.saturating_sub(was.1));
+                }
+                win_net = Some(now);
             }
             sys.refresh_cpu_usage();
             sys.refresh_memory();
@@ -365,6 +377,40 @@ impl Monitor {
 }
 
 /// The computer talking to itself (not network traffic).
+/// Windows: bytes received and sent so far by every network adapter that
+/// is a device (real, or a virtual machine's — VirtIO, Hyper-V, VMware),
+/// connected and up; not the filter layers stacked on each adapter (they
+/// count the same bytes again), loopback or tunnels. sysinfo's own list
+/// guesses at this and can leave a virtual machine's adapter out (all 0
+/// on a Proxmox VM). None if Windows can't list them.
+#[cfg(windows)]
+fn win_net_octets() -> Option<(u64, u64)> {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_ROW2, MIB_IF_TABLE2};
+    const IF_TYPE_SOFTWARE_LOOPBACK: u32 = 24;
+    const IF_TYPE_TUNNEL: u32 = 131;
+    const OPER_UP: i32 = 1;
+    let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
+    // SAFETY: GetIfTable2 fills `table` with a block of NumEntries rows that
+    // stays valid until FreeMibTable, which is called once below.
+    unsafe {
+        if GetIfTable2(&mut table) != 0 || table.is_null() {
+            return None;
+        }
+        let rows = std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize);
+        // Up, not a filter layer, loopback or tunnel; devices first, and if
+        // Windows marks none as one (some virtual adapters), all of those.
+        let up: Vec<_> = rows
+            .iter()
+            .filter(|r| r.InterfaceAndOperStatusFlags._bitfield & 2 == 0 && r.OperStatus == OPER_UP && r.Type != IF_TYPE_SOFTWARE_LOOPBACK && r.Type != IF_TYPE_TUNNEL)
+            .collect();
+        let device = |r: &&MIB_IF_ROW2| r.InterfaceAndOperStatusFlags._bitfield & 1 != 0;
+        let counted: Vec<_> = if up.iter().any(device) { up.into_iter().filter(device).collect() } else { up };
+        let (rx, tx) = counted.iter().fold((0u64, 0u64), |a, r| (a.0 + r.InOctets, a.1 + r.OutOctets));
+        FreeMibTable(table as *const _);
+        Some((rx, tx))
+    }
+}
+
 fn is_loopback(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     n == "lo" || n.starts_with("lo0") || n.contains("loopback")

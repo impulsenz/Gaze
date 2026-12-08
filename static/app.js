@@ -10971,6 +10971,7 @@ function renderBackup(body) {
       <label class="check"><input type="checkbox" id="bk-set" checked> Cameras and all settings (zones, masks, modes, notifications, voices, smart home, other GAZE servers)</label>
       <label class="check"><input type="checkbox" id="bk-ppl" checked> Faces &amp; vehicles — every known person with their photos and faceprints (face recognition data, corrections included), every known vehicle with its number plates (vehicle recognition data)</label>
       <label class="check"><input type="checkbox" id="bk-usr" checked> Users, with all their settings, camera access and layouts</label>
+      <label class="check"><input type="checkbox" id="bk-st" checked> Learned states (garage door open / shut…) with their example pictures</label>
       <label class="check"><input type="checkbox" id="bk-lrn" checked> What GAZE has learned along the way (which alerts have been viewed)</label>
       <label class="check"><input type="checkbox" id="bk-lck" disabled> <span id="bk-lck-t">Evidence Locker — checking…</span></label></div>
     <label class="check"><input type="checkbox" id="bk-pw"> Include passwords, keys and tokens${tip('Camera passwords, users’ passwords (stored scrambled) and two-step sign-in, API tokens, notification and MQTT passwords, live-streaming keys. Without them, importing on this computer keeps the passwords it has now; on a new computer you type them in again.')} (keep the file somewhere safe)</label>
@@ -10996,7 +10997,7 @@ function renderBackup(body) {
     const b = $('bk-export'); b.disabled = true;
     try {
       const r = await fetch('api/config/export', {method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({password: pw, passwords: chk('bk-pw'), settings: chk('bk-set'), people: chk('bk-ppl'), users: chk('bk-usr'), learned: chk('bk-lrn'), locker: chk('bk-lck')})});
+        body: JSON.stringify({password: pw, passwords: chk('bk-pw'), settings: chk('bk-set'), people: chk('bk-ppl'), users: chk('bk-usr'), learned: chk('bk-lrn'), states: chk('bk-st'), locker: chk('bk-lck')})});
       if (!r.ok) { const t = await r.text(); let m = ''; try { m = JSON.parse(t).error; } catch (_) {} throw new Error(m || t || r.statusText); }
       const blob = await r.blob(), a = document.createElement('a');
       const name = (r.headers.get('content-disposition') || '').match(/filename="([^"]+)"/);
