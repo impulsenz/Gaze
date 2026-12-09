@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## Next version
+## 1.0.10 — December 2026
 - Recordings: **right-click the timeline** for **[ Clip start here**, **Clip end ] here**, **▶ Play from here** and **✕ Clear clip** at the moment under the pointer (both the horizontal and the vertical timeline). A right-click no longer moves the playhead.
 
 ## 1.0.9 — December 2026
