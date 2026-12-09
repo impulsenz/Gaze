@@ -593,12 +593,15 @@ dialog.alert-dlg[open] { display: flex; flex-direction: column; }
 dialog.alert-dlg .head { display: flex; align-items: center; gap: 6px; padding: 10px 14px; border-bottom: 1px solid var(--border); }
 dialog.alert-dlg .head h2 { margin: 0; font-size: 15px; }
 .ad-body { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 14px; padding: 14px; flex: 1; min-height: 0; overflow: hidden; }
-.ad-main { min-height: 0; display: flex; flex-direction: column; justify-content: center; }
+.ad-main { min-height: 0; display: flex; flex-direction: column; justify-content: flex-start; }
 .ad-main .surface { aspect-ratio: 16/9; width: min(100%, calc((92vh - 90px) * 16 / 9)); margin: 0 auto; }
 .ad-side { min-height: 0; overflow-y: auto; padding-right: 4px; }
 .ad-side .what { background: var(--panel2); border-left: 3px solid var(--accent); padding: 8px 10px; border-radius: 6px; margin-bottom: 10px; line-height: 1.4; }
 .ad-side .what .small { font-size: 11px; text-transform: uppercase; letter-spacing: .5px; margin-bottom: 2px; }
-@media (max-width: 900px) { .ad-body { grid-template-columns: minmax(0, 1fr); overflow: auto; } .ad-main { display: block; } .ad-main .surface { width: 100%; } .ad-side { overflow: visible; }
+/* Stacked (video on top, details below) on narrow screens, and on any
+   upright screen: a phone in "Desktop site" mode is wider than 900 px but
+   still tall and thin. */
+@media (max-width: 900px), (orientation: portrait) and (max-width: 1400px) { .ad-body { grid-template-columns: minmax(0, 1fr); align-content: start; overflow: auto; } .ad-main { display: block; } .ad-main .surface { width: 100%; } .ad-side { overflow: visible; }
   dialog.alert-dlg { width: 100vw; max-width: 100vw; max-height: 100vh; height: 100vh; border-radius: 0; } }
 /* Banner across the top (e.g. model download) */
 /* Notices (new camera found, smart search problem): a small box in the
@@ -965,6 +968,14 @@ table.where td:first-child { width: 44px; }
   dialog.alert-dlg #ad-title { font-size: 14px; line-height: 1.25; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin: 0; }
   dialog.alert-dlg > .head .spacer { display: none; }
   dialog.alert-dlg > .head button { min-height: 44px; min-width: 44px; padding: 0 10px; }
+  /* Title and ✕ on the first line; the actions below, as even icon
+     buttons (with their words they didn't fit: "Sha…", "Del…"). */
+  dialog.alert-dlg > .head { flex-wrap: wrap; row-gap: 6px; }
+  dialog.alert-dlg > .head #ad-title { order: 0; flex: 1 1 calc(100% - 60px); }
+  dialog.alert-dlg > .head #ad-close { order: 1; }
+  dialog.alert-dlg > .head button:not(#ad-close) { order: 2; flex: 1 1 0; font-size: 17px; }
+  dialog.alert-dlg > .head button:not(#ad-close)[hidden] { display: none; }
+  dialog.alert-dlg > .head .lbl { display: none; }
   .surface.has-pov:not(:fullscreen) .pov { padding: 18px 6px 4px; }
   .surface.has-pov:not(:fullscreen) .pov .controls { flex-wrap: nowrap; gap: 4px; }
   .surface.has-pov:not(:fullscreen) .pov .p-speed, .surface.has-pov:not(:fullscreen) .pov .p-in,

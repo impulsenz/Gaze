@@ -1,5 +1,8 @@
 # What's new in GAZE
 
+## Next version
+- The alert window on phones: the video is at the top with the details straight under it on any upright screen, also in the browser's "Desktop site" mode (it used to show the desktop's two columns there, with the video floating halfway down an empty column). On narrow phones the title and ✕ share the first line and the actions (◀ ▶ share, case, mark new, delete) are a row of even icon buttons — their words no longer get cut off. On a computer the video sits at the top of its column.
+
 ## 1.0.8 — December 2026
 - Alert and recording videos on phones (and other browsers that can't play the camera's H.265): when the converted copy couldn't be made — most often the graphics card's encoder failing to start, e.g. in a virtual machine without the card passed through — the player said "No recorded footage here" though the recording was there. GAZE now falls back to the processor when the graphics card fails, and otherwise shows (and logs, Settings → Logs) why the video couldn't be converted.
 
