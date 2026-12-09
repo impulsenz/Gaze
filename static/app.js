@@ -7652,6 +7652,36 @@ function slideDraw() {
   });
 }
 // Scrubbing the timeline shows sprite previews on every camera.
+// Right-click on the timeline: set the clip's start or end at that moment
+// (as the buttons do at the playhead), play from there, or clear the clip.
+function tlMenu(e, t) {
+  if (t == null) return;
+  e.preventDefault();
+  t = Math.min(t, Date.now());
+  document.querySelectorAll('.tl-ctx').forEach(x => x.remove());
+  const m = document.createElement('div');
+  m.className = 'tl-ctx'; m.setAttribute('role', 'menu');
+  const items = [['in', `${CLIP_IN} here`], ['out', `${CLIP_OUT} here`], ['go', '▶ Play from here']];
+  if (tl.inT != null || tl.outT != null) items.push(['clear', '✕ Clear clip']);
+  m.innerHTML = `<div class="t">${esc(fmtDate(new Date(t)))}</div>` + items.map(([k, l]) => `<button type="button" role="menuitem" data-k="${k}">${esc(l)}</button>`).join('');
+  (document.fullscreenElement || document.body).appendChild(m);
+  const r = m.getBoundingClientRect();
+  m.style.left = Math.max(8, Math.min(innerWidth - r.width - 8, e.clientX)) + 'px';
+  m.style.top = Math.max(8, e.clientY + r.height + 8 > innerHeight ? e.clientY - r.height : e.clientY) + 'px';
+  const close = (ev) => { if (ev && ev.type === 'pointerdown' && m.contains(ev.target)) return; m.remove(); document.removeEventListener('pointerdown', close, true); document.removeEventListener('keydown', key, true); removeEventListener('blur', close); };
+  const key = (ev) => { if (ev.key === 'Escape') { ev.stopPropagation(); close(); } };
+  setTimeout(() => { document.addEventListener('pointerdown', close, true); document.addEventListener('keydown', key, true); addEventListener('blur', close); });
+  m.querySelectorAll('button').forEach(b => b.onclick = () => {
+    close();
+    const k = b.dataset.k;
+    if (k === 'in') { tl.inT = t; if (tl.outT != null && tl.outT <= tl.inT) tl.outT = null; }
+    else if (k === 'out') { tl.outT = t; if (tl.inT == null || tl.inT >= tl.outT) tl.inT = tl.outT - 30000; }
+    else if (k === 'clear') tl.inT = tl.outT = null;
+    else { tlLeaveLive(); tl.T = t; drawTimeline(); tlSync(true); tlPlay(true); return; }
+    drawTimeline();
+  });
+  m.querySelector('button').focus();
+}
 (function wireTimeline() {
   const box = $('tl');
   let drag = false, was = false;
@@ -7688,7 +7718,10 @@ function slideDraw() {
     edgeRaf = requestAnimationFrame(edgeStep);
   };
   const edgeWatch = (e) => { lastX = e.clientX; if (drag && !edgeRaf) edgeRaf = requestAnimationFrame(edgeStep); };
+  // (The right button opens the menu instead of moving the playhead.)
+  box.addEventListener('contextmenu', (e) => { const lane = box.querySelector('.lane'); if (lane && e.clientX >= lane.getBoundingClientRect().left) tlMenu(e, tAt(e)); });
   box.addEventListener('pointerdown', (e) => {
+    if (e.button === 2) return;
     // Clip start / end handles: drag to change the clip.
     const hd = e.target.closest('.tl-h');
     if (hd) { e.preventDefault(); handle = hd.classList.contains('in') ? 'in' : 'out'; box.setPointerCapture(e.pointerId); return; }
@@ -7947,7 +7980,9 @@ function drawVHead() {
     }
     raf = requestAnimationFrame(edgeStep);
   };
+  box.addEventListener('contextmenu', (e) => tlMenu(e, tAt(e)));
   box.addEventListener('pointerdown', (e) => {
+    if (e.button === 2) return;
     // Clip start / end handles: drag to change the clip.
     const hd = e.target.closest('.vh');
     if (hd) { e.preventDefault(); handle = hd.classList.contains('in') ? 'in' : 'out'; box.setPointerCapture(e.pointerId); return; }

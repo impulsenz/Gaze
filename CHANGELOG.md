@@ -1,5 +1,8 @@
 # What's new in GAZE
 
+## Next version
+- Recordings: **right-click the timeline** for **[ Clip start here**, **Clip end ] here**, **▶ Play from here** and **✕ Clear clip** at the moment under the pointer (both the horizontal and the vertical timeline). A right-click no longer moves the playhead.
+
 ## 1.0.9 — December 2026
 - **Playback quality for slow connections** (phones over Tailscale or weak Wi-Fi): recordings and alerts can play as a lighter copy that GAZE makes as they play — **720p** (about 1.5 Mbit/s), **480p** (about 0.6) or **360p** (about 0.3), always H.264. Choose it in the player next to the time, above the Recordings timeline, or in Settings → Live view & display → Playback quality (this browser). **Auto** (the default) goes by how playback actually goes on that device, not by whether it looks like a phone (which the browser's "Desktop site" mode hid): it starts small when the browser reports a slow link or the data saver is on, drops a level when the picture keeps stopping to wait for footage (and carries on from the same moment), and tries a level better after a few smooth minutes. On the Recordings page a slow level plays the camera's sub-stream recording where there is one (small already, nothing to convert) and converts HD footage only where there isn't. Recording itself is unchanged.
 - Data saver: live view now plays the cameras' sub-stream as smooth video instead of a few still pictures a second (usually no more data), and opens a camera on its sub-stream unless HD is chosen with the S1/S2 button. HD live stays pictures on the data saver.
