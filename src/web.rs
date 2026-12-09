@@ -4590,10 +4590,41 @@ struct TimelapseQuery {
     /// Pictures per second in the video (how fast it goes).
     #[serde(default)]
     fps: Option<u32>,
+    /// "video": frames taken from the recorded video (the sub-stream, or
+    /// the main stream where there's no sub-stream recording) instead of
+    /// the time-lapse pictures.
+    #[serde(default)]
+    source: String,
+    /// From the video: one frame every this many seconds.
+    #[serde(default)]
+    every: Option<u32>,
+}
+
+/// Recorded footage for a time-lapse made from the video: (file, from
+/// seconds into it, for seconds), in order, no stretch twice. The
+/// sub-stream where it was recorded; otherwise the main stream.
+fn timelapse_footage(segs: Vec<library::Segment>, dir: &std::path::Path, from: DateTime<Local>, to: DateTime<Local>) -> Vec<(PathBuf, f64, f64)> {
+    let rec = |s: &library::Segment| s.kind != "clip";
+    let stream = if segs.iter().any(|s| rec(s) && s.stream == "sub") { "sub" } else { "main" };
+    let mut segs: Vec<_> = segs.into_iter().filter(|s| rec(s) && s.stream == stream).collect();
+    segs.sort_by_key(|s| s.start);
+    let mut out = Vec::new();
+    let mut cursor = from;
+    for s in segs {
+        let (a, b) = (s.start.max(cursor), s.end.min(to));
+        if (b - a).num_milliseconds() < 1000 {
+            continue;
+        }
+        out.push((library::segment_path(dir, &s), (a - s.start).num_milliseconds() as f64 / 1000.0, (b - a).num_milliseconds() as f64 / 1000.0));
+        cursor = b;
+    }
+    out
 }
 
 /// A time-lapse video (MP4) of any stretch of time, made from the
-/// time-lapse pictures already kept: a whole day takes seconds to make.
+/// time-lapse pictures already kept (a whole day takes seconds), or from
+/// frames of the recorded video (`source=video`: sharper and at any
+/// spacing, but the footage is read through, so it takes longer).
 async fn timelapse_export(State(m): App, user: Option<axum::Extension<CurrentUser>>, Query(q): Query<TimelapseQuery>) -> Response {
     if let Some(denied) = camera_denied(&user, &q.camera) {
         return denied;
@@ -4603,10 +4634,27 @@ async fn timelapse_export(State(m): App, user: Option<axum::Extension<CurrentUse
     if to <= from || (to - from).num_days() > 31 {
         return err(StatusCode::BAD_REQUEST, "choose up to 31 days");
     }
-    let pics = crate::picturelog::between(&c.dir, from.timestamp_millis(), to.timestamp_millis());
-    if pics.len() < 2 {
-        return err(StatusCode::NOT_FOUND, "no time-lapse pictures for that time (time-lapse previews are kept as the camera records)");
-    }
+    let from_video = q.source == "video";
+    let every = q.every.unwrap_or(10).clamp(1, 3600);
+    let (pics, footage) = if from_video {
+        let (m2, id, dir) = (m.clone(), c.cfg.id.clone(), c.dir.clone());
+        let footage = tokio::task::spawn_blocking(move || {
+            let segs = library::timeline(&m2, std::slice::from_ref(&id), from, to).into_iter().flat_map(|x| x.segments).collect();
+            timelapse_footage(segs, &dir, from, to)
+        })
+        .await
+        .unwrap_or_default();
+        if footage.is_empty() {
+            return err(StatusCode::NOT_FOUND, "no recorded video for that time");
+        }
+        (Vec::new(), footage)
+    } else {
+        let pics = crate::picturelog::between(&c.dir, from.timestamp_millis(), to.timestamp_millis());
+        if pics.len() < 2 {
+            return err(StatusCode::NOT_FOUND, "no time-lapse pictures for that time (time-lapse previews are kept as the camera records)");
+        }
+        (pics, Vec::new())
+    };
     let fps = q.fps.unwrap_or(30).clamp(1, 120);
     let Ok(_permit) = CONVERSIONS.clone().try_acquire_owned() else {
         return err(StatusCode::SERVICE_UNAVAILABLE, "too many videos are being made right now — try again in a moment");
@@ -4627,6 +4675,7 @@ async fn timelapse_export(State(m): App, user: Option<axum::Extension<CurrentUse
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
     let mut stdin = child.stdin.take().unwrap();
+    let ffmpeg2 = ffmpeg_path.clone();
     tokio::spawn(async move {
         use tokio::io::AsyncWriteExt;
         for p in pics {
@@ -4636,6 +4685,32 @@ async fn timelapse_export(State(m): App, user: Option<axum::Extension<CurrentUse
                 break;
             }
         }
+        // From the video: each file in turn gives one picture every
+        // `every` seconds (a damaged file is skipped, not the end).
+        for (file, at, len) in footage {
+            let mut x = crate::load::cmd(&ffmpeg2);
+            x.args(["-hide_banner", "-loglevel", "error"]);
+            // Spaced out: only the key frames are decoded (a camera sends
+            // one every 1–4 s), much faster than every frame.
+            if every >= 4 {
+                x.args(["-skip_frame", "nokey"]);
+            }
+            x.args(["-ss", &format!("{at:.3}"), "-i"])
+                .arg(&file)
+                .args(["-t", &format!("{len:.3}"), "-map", "0:v:0", "-an"])
+                .args(["-vf", &format!("fps=1/{every},scale='min(1280,iw)':-2"), "-f", "image2pipe", "-c:v", "mjpeg", "-q:v", "3", "pipe:1"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .kill_on_drop(true);
+            let Ok(mut ch) = x.spawn() else { break };
+            let mut out = ch.stdout.take().unwrap();
+            if tokio::io::copy(&mut out, &mut stdin).await.is_err() {
+                // The download was stopped.
+                break;
+            }
+            let _ = ch.wait().await;
+        }
         let _ = stdin.shutdown().await;
     });
     let stdout = child.stdout.take().unwrap();
@@ -4643,7 +4718,8 @@ async fn timelapse_export(State(m): App, user: Option<axum::Extension<CurrentUse
         use futures_util::StreamExt;
         r.next().await.map(|x| (x, (r, c, p)))
     });
-    let name = format!("{} time-lapse {} to {}.mp4", file_safe(&c.cfg.name), from.format("%Y-%m-%d %H-%M"), to.format("%Y-%m-%d %H-%M"));
+    let name =
+        format!("{} time-lapse{} {} to {}.mp4", file_safe(&c.cfg.name), if from_video { " (video)" } else { "" }, from.format("%Y-%m-%d %H-%M"), to.format("%Y-%m-%d %H-%M"));
     let mut res = Response::builder().header(header::CONTENT_TYPE, "video/mp4").header(header::CACHE_CONTROL, "no-store").body(Body::from_stream(stream)).unwrap();
     if let Ok(v) = HeaderValue::from_str(&attachment(&name)) {
         res.headers_mut().insert(header::CONTENT_DISPOSITION, v);
@@ -7226,6 +7302,40 @@ mod tests {
         assert_ne!(pack("other").etag, p.etag);
     }
     use super::*;
+
+    #[test]
+    fn a_video_timelapse_uses_the_sub_stream_once_over() {
+        let t0 = Local::now() - chrono::Duration::hours(2);
+        let at = |m: i64| t0 + chrono::Duration::minutes(m);
+        let seg = |a: i64, b: i64, kind: &'static str, stream: &'static str, name: &str| library::Segment {
+            start: at(a),
+            end: at(b),
+            url: String::new(),
+            name: name.into(),
+            kind,
+            stream,
+            archived: false,
+        };
+        let dir = std::path::Path::new("/cam");
+        let segs = vec![
+            seg(0, 30, "recording", "main", "m1.mp4"),
+            seg(0, 30, "sub", "sub", "s1.mp4"),
+            // Overlaps the one before: only its new part.
+            seg(20, 60, "recording", "sub", "s2.mp4"),
+            seg(10, 12, "clip", "sub", "c.mp4"),
+        ];
+        let f = timelapse_footage(segs, dir, at(5), at(50));
+        let names: Vec<_> = f.iter().map(|(p, ..)| p.file_name().unwrap().to_string_lossy().to_string()).collect();
+        assert_eq!(names, ["s1.mp4", "s2.mp4"]);
+        // The sub-stream copy lives in the timeline folder.
+        assert_eq!(f[0].0, storage::timeline_dir(dir).join("s1.mp4"));
+        // From 5 minutes into the first; the second from where the first ended, up to the end asked for.
+        assert_eq!((f[0].1, f[0].2), (300.0, 1500.0));
+        assert_eq!((f[1].1, f[1].2), (600.0, 1200.0));
+        // No sub-stream at all: the main stream.
+        let f = timelapse_footage(vec![seg(0, 30, "recording", "main", "m1.mp4")], dir, at(0), at(30));
+        assert_eq!(f.len(), 1);
+    }
 
     #[test]
     fn playback_quality_levels() {

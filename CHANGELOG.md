@@ -2,6 +2,10 @@
 
 ## Next version
 - Learned states: the notification of a change (garage door open / shut…) comes with the camera's picture of that moment, the state's area boxed and labelled ("Garage door: open"), by phone and by email.
+- Time-lapse video (Recordings → 🎞 Time-lapse video): **Made from** the time-lapse pictures (quick, as before) or the **recorded video** — a frame taken from the sub-stream recording (the main stream where there is none) every 2 s, 5 s, 10 s, 30 s, minute or 5 minutes. Smoother and often sharper; the footage is read through, so a long stretch takes a few minutes to start.
+- Recordings timeline: right-click inside the clip for **⇩ Download clip** (each camera on the timeline its own). The clip's orange edges now show over the alert pictures, and the playhead over both.
+- An opened camera's timeline (Live) has the same right-click menu: clip start / end here, download clip, play from here, clear. The clip shows on that timeline, and the bar's Clip start / Clip end buttons and ⇩ Download clip use the same one.
+- Recordings: the "Time-lapse / Loading / Loaded" label on each camera's coloured outline is at the bottom right, clear of the camera's name.
 - Every notification says it's from GAZE: phone notifications start "GAZE:" as email subjects already did, emails come from "GAZE" (unless the From address has a name of its own) and end "Sent by GAZE".
 
 ## 1.0.10 — December 2026

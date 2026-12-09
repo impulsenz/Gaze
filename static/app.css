@@ -278,10 +278,11 @@ button.dayhead.fold:active { transform: none; background: var(--panel3); }
 .tl-row .seg { position: absolute; top: 30%; height: 40%; background: #2d5a3a; border-radius: 2px; }
 .tl-row .seg.clip { background: #5b3f8f; }
 .tl-row .ev.motion { background: rgba(245,158,11,.55); }
-.tl-head { position: absolute; top: 0; bottom: 0; width: 2px; background: #fff; pointer-events: none; z-index: 3; }
+.tl-head { position: absolute; top: 0; bottom: 0; width: 2px; background: #fff; pointer-events: none; z-index: 7; }
 /* (No z-index of its own: the band stays under the alert pictures while its
    handles, below, go above them, so they can always be grabbed.) */
-.tl-sel { position: absolute; top: 30px; bottom: 0; background: rgba(245,158,11,.18); border-left: 2px solid var(--amber); border-right: 2px solid var(--amber); pointer-events: none; }
+/* Above the alert pictures (z-index 2, 4 on hover): the clip's edges stay visible. */
+.tl-sel { position: absolute; top: 30px; bottom: 0; background: rgba(245,158,11,.18); border-left: 2px solid var(--amber); border-right: 2px solid var(--amber); pointer-events: none; z-index: 6; }
 
 /* settings */
 .settings { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 16px; align-items: start; }
@@ -1547,7 +1548,7 @@ select option, select optgroup { background-color: var(--panel); color: var(--te
 #tl-videos .surface.src-sub, #tl-videos .surface.src-hd { --src: var(--green); --src-glow: color-mix(in srgb, var(--green) 50%, transparent); }
 #tl-videos .surface.src-quiet { --src: transparent; --src-glow: transparent; }
 #tl-videos .surface::after { content: ''; position: absolute; inset: 0; border: 2px solid var(--src); border-radius: inherit; pointer-events: none; z-index: 6; box-shadow: inset 0 0 14px var(--src-glow); transition: border-color .25s ease, box-shadow .25s ease; }
-#tl-videos .surface::before { content: ''; position: absolute; left: 2px; bottom: 2px; z-index: 7; padding: 2px 9px 2px 8px; border-radius: 0 8px 0 0; background: var(--src); color: #fff; font: 700 11px/1.3 var(--font, system-ui, sans-serif); letter-spacing: .06em; pointer-events: none; opacity: 0; transition: opacity .25s ease; }
+#tl-videos .surface::before { content: ''; position: absolute; right: 2px; bottom: 2px; z-index: 7; padding: 2px 8px 2px 9px; border-radius: 8px 0 0 0; background: var(--src); color: #fff; font: 700 11px/1.3 var(--font, system-ui, sans-serif); letter-spacing: .06em; pointer-events: none; opacity: 0; transition: opacity .25s ease; }
 #tl-videos .surface.src-tl::before { content: '⏩ TIME-LAPSE'; opacity: 1; }
 #tl-videos .surface.src-load::before { content: '● LOADING'; opacity: 1; }
 #tl-videos .surface.src-sub::before { content: '● LOADED'; opacity: 1; }
@@ -1748,7 +1749,10 @@ body.has-hw-bar main { padding-bottom: 52px; }
 .vev { position: absolute; right: 0; width: 9px; background: var(--evc, #f59e0b); min-height: 3px; cursor: pointer; opacity: .95; }
 .vev.cat-person { --evc: var(--cat-person); } .vev.cat-vehicle { --evc: #fbbf24; } .vev.cat-animal { --evc: #34d399; } .vev.cat-package { --evc: #f472b6; } .vev.cat-motion { --evc: #f59e0b; }
 .vprune { position: absolute; left: 4px; font-size: 11px; opacity: .8; }
-.vsel { position: absolute; background: rgba(245,158,11,.22); border-top: 1px solid var(--amber); border-bottom: 1px solid var(--amber); z-index: 3; pointer-events: none; }
+/* An opened camera's clip (right-click its timeline): over the alert pictures. */
+.ctl-sel { position: absolute; top: 0; bottom: 0; background: rgba(245,158,11,.18); border-left: 2px solid var(--amber); border-right: 2px solid var(--amber); pointer-events: none; z-index: 6; }
+.ctl-sel.one { background: none; border-right: 0; }
+.vsel { position: absolute; background: rgba(245,158,11,.22); border-top: 1px solid var(--amber); border-bottom: 1px solid var(--amber); z-index: 6; pointer-events: none; }
 .vsel .vh { pointer-events: auto; }
 .vsel1 { background: none; border-bottom: 0; height: 0; }
 .vh { position: absolute; left: -4px; right: -4px; height: 6px; background: var(--amber); border-radius: 3px; cursor: ns-resize; box-shadow: 0 0 0 1px rgba(0,0,0,.4); }

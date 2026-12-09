@@ -4223,9 +4223,10 @@ function openAlertPicker(anchor, g, pick) {
   pop.querySelectorAll('.it').forEach(b => b.onclick = () => { close(); pick(g.evs[+b.dataset.i]); });
 }
 const camTl = {
-  id: null, data: null, zoom: 21600, end: null, loadedAt: 0, pv: new Map(), pfGen: 0,
+  id: null, data: null, zoom: 21600, end: null, loadedAt: 0, pv: new Map(), pfGen: 0, inT: null, outT: null,
   open(id) {
     hlsReady();  // for playing recordings (see Player.openHls)
+    if (id !== this.id) this.inT = this.outT = null;
     this.id = id; this.zoom = +$('ctl-zoom').value; this.end = null;
     this.load();
   },
@@ -4261,11 +4262,24 @@ const camTl = {
     }
     this.groups = [];
     lane += evMarks(this.data.events, pct, '', this.id, $('ctl-lane').clientWidth, this.groups);
+    // The clip chosen by right-click (over the alert pictures, as on Recordings).
+    if (this.inT != null || this.outT != null) {
+      const x0 = pct(this.inT ?? this.outT), x1 = pct(this.outT ?? this.inT);
+      if (x1 >= 0 && x0 <= 100) lane += `<div class="ctl-sel${this.inT != null && this.outT != null ? '' : ' one'}" style="left:${Math.max(0, x0)}%;width:${Math.max(0, Math.min(100, x1) - Math.max(0, x0))}%" title="Clip ${esc(fmtTime(new Date(this.inT ?? this.outT)))}${this.inT != null && this.outT != null ? ' – ' + esc(fmtTime(new Date(this.outT))) : ''} — right-click it to download"></div>`;
+    }
     const lb = $('ctl-lane'), pv = lb.querySelector('.preview');
     lb.innerHTML = lane + '<div class="head" hidden><em></em></div><div class="hover-line" hidden></div>';
     lb.appendChild(pv);
     $('cam-tl').querySelector('.legend').innerHTML = legendHtml('cam', [{...this.data, camera: this.id}]);
     this.paintStrip(); this.paintHead();
+  },
+  // For the right-click menu (tlMenu).
+  menuTarget() {
+    const c = cam(this.id);
+    return {
+      clip: () => [this.inT ?? null, this.outT ?? null], set: (a, b) => { this.inT = a; this.outT = b; this.draw(); },
+      cams: () => [{id: this.id, name: c ? c.name : this.id}], play: (t) => this.playAt(t),
+    };
   },
   // Which parts of the time-lapse are ready to scrub.
   paintStrip() {
@@ -4357,8 +4371,9 @@ $('ctl-now').onclick = () => { camTl.end = null; camTl.load(); };
     lane.querySelector('.preview').hidden = true;
     const [T] = tAt(e); camTl.scrubT = T; camTl.paintHead(T); camTl.scrubTo(T);
   };
-  lane.addEventListener('pointerdown', down);
-  strip.addEventListener('pointerdown', (e) => { lane.dispatchEvent(new PointerEvent('pointerdown', e)); });
+  lane.addEventListener('pointerdown', (e) => { if (e.button !== 2) down(e); });
+  lane.addEventListener('contextmenu', (e) => { if (camTl.data) tlMenu(e, tAt(e)[0], camTl.menuTarget()); });
+  strip.addEventListener('pointerdown', (e) => { if (e.button !== 2) lane.dispatchEvent(new PointerEvent('pointerdown', e)); });
   // The marker nearest the pointer lights up; a guide line follows it.
   let hot = null;
   const setHot = (m) => { if (hot === m) return; if (hot) hot.classList.remove('hot'); hot = m; if (hot) hot.classList.add('hot'); lane.style.cursor = hot ? 'pointer' : ''; };
@@ -5744,18 +5759,21 @@ $('f-tlx').onclick = () => {
       <label>Quick</label><div class="row tx-quick">${[24, 12, 6, 3, 1].map(h => `<button type="button" class="small" data-h="${h}">Last ${h} hour${h === 1 ? '' : 's'}</button>`).join('')}</div>
       <label for="tx-from">From</label><div><input type="datetime-local" id="tx-from" value="${local(day)}"></div>
       <label for="tx-to">To</label><div><input type="datetime-local" id="tx-to" value="${local(new Date(Math.min(Date.now(), day.getTime() + 86400000)))}"></div>
+      <label for="tx-src">Made from${tip('Time-lapse pictures: the pictures GAZE already keeps (one every ' + (status.timelapse_seconds || 10) + ' seconds) — ready in seconds. Recorded video: a frame taken from the sub-stream recording (the main stream where there is none) as often as you choose — smoother and often sharper, but the footage is read through, so a long stretch takes a few minutes.')}</label><div class="row"><select id="tx-src"><option value="pictures">Time-lapse pictures (quick)</option><option value="video">Recorded video (sub-stream)</option></select>
+        <label class="tx-every-l" hidden>one frame every <select id="tx-every">${[[2, '2 seconds'], [5, '5 seconds'], [10, '10 seconds'], [30, '30 seconds'], [60, 'minute'], [300, '5 minutes']].map(([v, t]) => `<option value="${v}" ${v === 10 ? 'selected' : ''}>${t}</option>`).join('')}</select></label></div>
       <label for="tx-fps">Speed${tip('How many time-lapse pictures are shown each second. With one picture every 10 seconds (the standard), 30 per second turns a whole day into about 5 minutes; 60 into about 2½.')}</label><div><select id="tx-fps"><option value="10">Slow (10 pictures a second)</option><option value="30" selected>Normal (30 a second)</option><option value="60">Fast (60 a second)</option></select><div class="hint" id="tx-len"></div></div>
       <span></span><div class="actions" style="margin:0"><button type="button" data-x>Cancel</button><a class="btn primary" id="tx-go">⇩ Download video</a></div></div>`;
   document.body.appendChild(dlg); dlg.showModal();
   const close = () => { dlg.close(); dlg.remove(); };
   dlg.querySelectorAll('[data-x]').forEach(b => b.onclick = close);
   const upd = () => {
-    const a = new Date(val('tx-from')), b = new Date(val('tx-to')), secs = (b - a) / 1000;
-    const pics = secs / (status.timelapse_seconds || 10), len = pics / (+val('tx-fps') || 30);
-    $('tx-len').textContent = secs > 0 ? `About ${fmtDur(len)} of video` : 'The end must be after the start';
-    $('tx-go').href = `api/timelapse-export?camera=${enc(val('tx-cam'))}&from=${enc(a.toISOString())}&to=${enc(b.toISOString())}&fps=${val('tx-fps')}`;
+    const a = new Date(val('tx-from')), b = new Date(val('tx-to')), secs = (b - a) / 1000, video = val('tx-src') === 'video';
+    dlg.querySelector('.tx-every-l').hidden = !video;
+    const pics = secs / (video ? +val('tx-every') : (status.timelapse_seconds || 10)), len = pics / (+val('tx-fps') || 30);
+    $('tx-len').textContent = secs > 0 ? `About ${fmtDur(len)} of video${video && secs > 3 * 3600 ? ' — made from the recordings, so it can take a few minutes to start' : ''}` : 'The end must be after the start';
+    $('tx-go').href = `api/timelapse-export?camera=${enc(val('tx-cam'))}&from=${enc(a.toISOString())}&to=${enc(b.toISOString())}&fps=${val('tx-fps')}` + (video ? `&source=video&every=${val('tx-every')}` : '');
   };
-  ['tx-cam', 'tx-from', 'tx-to', 'tx-fps'].forEach(i => $(i).oninput = upd); upd();
+  ['tx-cam', 'tx-from', 'tx-to', 'tx-fps', 'tx-src', 'tx-every'].forEach(i => $(i).oninput = upd); upd();
   // Last 24 / 12 / 6 / 3 / 1 hours, up to now.
   dlg.querySelectorAll('.tx-quick [data-h]').forEach(b => b.onclick = () => {
     const now = new Date();
@@ -7535,9 +7553,12 @@ function liveFsBar(el, camId, inline = false) {
   if (q('.p-say')) { const sb = q('.p-say'), hid = sb.hidden; setupSayButton(c, sb); sb.hidden = hid; }
   if (q('.p-siren')) { const sb = q('.p-siren'), hid = sb.hidden; setupSirenButton(c, sb); sb.hidden = hid; }
   // Clip marks: of what's playing (the player's), or of the live picture
-  // (from the recording, between the marks).
-  let a = null, b = null;
-  const clip = q('.p-clip');
+  // (from the recording, between the marks). The live picture's are the
+  // camera timeline's clip (`camTl.inT/outT`): shown on it, and also set
+  // by right-clicking it (tlMenu).
+  const clip = q('.p-clip'), own = {inT: null, outT: null};
+  // (A grid camera in full screen has no timeline: its own marks.)
+  const marks = () => camId === camTl.id ? camTl : own;
   const paintClip = () => {
     if (playing()) {
       const pc = pq('.p-clip'); clip.hidden = !pc || pc.hidden;
@@ -7545,13 +7566,15 @@ function liveFsBar(el, camId, inline = false) {
       q('.p-in').classList.toggle('on', focusPlayer.inT != null && focusPlayer.outT == null);
       return;
     }
+    const a = marks().inT, b = marks().outT;
     clip.hidden = !(a && b);
     if (a && b) { clip.href = fsClipHref(camId, a, b); clip.textContent = `⇩ Download clip (${fmtClock((b - a) / 1000)})`; }
     q('.p-in').classList.toggle('on', !!a && !b);
   };
-  q('.p-in').onclick = () => { if (playing()) { pq('.p-in').click(); return paintClip(); } a = Date.now(); b = null; paintClip(); toast(`Clip start marked — press ${CLIP_OUT} to finish it`); };
-  q('.p-out').onclick = () => { if (playing()) { pq('.p-out').click(); return paintClip(); } if (!a) a = Date.now() - 30000; b = Date.now(); paintClip(); };
-  clip.onclick = (e) => { e.preventDefault(); if (playing()) focusPlayer.downloadClip(); else exportVideo(camId, a, b); };
+  const mark = (a, b) => { const m = marks(); m.inT = a; m.outT = b; if (m === camTl) camTl.draw(); paintClip(); };
+  q('.p-in').onclick = () => { if (playing()) { pq('.p-in').click(); return paintClip(); } mark(Date.now(), null); toast(`Clip start marked — press ${CLIP_OUT} to finish it`); };
+  q('.p-out').onclick = () => { if (playing()) { pq('.p-out').click(); return paintClip(); } mark(marks().inT || Date.now() - 30000, Date.now()); };
+  clip.onclick = (e) => { e.preventDefault(); if (playing()) focusPlayer.downloadClip(); else exportVideo(camId, marks().inT, marks().outT); };
   const refresh = () => {
     const pl = playing();
     bar.classList.toggle('playing', pl);
@@ -7654,15 +7677,30 @@ function slideDraw() {
 // Scrubbing the timeline shows sprite previews on every camera.
 // Right-click on the timeline: set the clip's start or end at that moment
 // (as the buttons do at the playhead), play from there, or clear the clip.
-function tlMenu(e, t) {
+// `on` is the timeline it's for: the Recordings one (the default) or an
+// opened camera's (`camTl.menuTarget()`), each with its own clip.
+const recMenuTarget = () => ({
+  clip: () => [tl.inT, tl.outT], set: (a, b) => { tl.inT = a; tl.outT = b; drawTimeline(); },
+  cams: () => (tl.data || []).map(c => ({id: c.camera, name: c.name})),
+  play: (t) => { tlLeaveLive(); tl.T = t; drawTimeline(); tlSync(true); tlPlay(true); },
+});
+function tlMenu(e, t, on = recMenuTarget()) {
   if (t == null) return;
   e.preventDefault();
   t = Math.min(t, Date.now());
   document.querySelectorAll('.tl-ctx').forEach(x => x.remove());
   const m = document.createElement('div');
   m.className = 'tl-ctx'; m.setAttribute('role', 'menu');
-  const items = [['in', `${CLIP_IN} here`], ['out', `${CLIP_OUT} here`], ['go', '▶ Play from here']];
-  if (tl.inT != null || tl.outT != null) items.push(['clear', '✕ Clear clip']);
+  const items = [];
+  // Inside the clip: download it (each camera on the timeline its own).
+  const [inT, outT] = on.clip();
+  if (inT != null && outT != null && t >= inT && t <= outT) {
+    const cams = on.cams();
+    if (cams.length === 1) items.push(['dl:' + cams[0].id, '⇩ Download clip']);
+    else for (const c of cams) items.push(['dl:' + c.id, `⇩ Download clip — ${c.name}`]);
+  }
+  items.push(['in', `${CLIP_IN} here`], ['out', `${CLIP_OUT} here`], ['go', '▶ Play from here']);
+  if (inT != null || outT != null) items.push(['clear', '✕ Clear clip']);
   m.innerHTML = `<div class="t">${esc(fmtDate(new Date(t)))}</div>` + items.map(([k, l]) => `<button type="button" role="menuitem" data-k="${k}">${esc(l)}</button>`).join('');
   (document.fullscreenElement || document.body).appendChild(m);
   const r = m.getBoundingClientRect();
@@ -7674,11 +7712,11 @@ function tlMenu(e, t) {
   m.querySelectorAll('button').forEach(b => b.onclick = () => {
     close();
     const k = b.dataset.k;
-    if (k === 'in') { tl.inT = t; if (tl.outT != null && tl.outT <= tl.inT) tl.outT = null; }
-    else if (k === 'out') { tl.outT = t; if (tl.inT == null || tl.inT >= tl.outT) tl.inT = tl.outT - 30000; }
-    else if (k === 'clear') tl.inT = tl.outT = null;
-    else { tlLeaveLive(); tl.T = t; drawTimeline(); tlSync(true); tlPlay(true); return; }
-    drawTimeline();
+    if (k.startsWith('dl:')) return exportVideo(k.slice(3), inT, outT);
+    if (k === 'in') on.set(t, outT != null && outT <= t ? null : outT);
+    else if (k === 'out') on.set(inT == null || inT >= t ? t - 30000 : inT, t);
+    else if (k === 'clear') on.set(null, null);
+    else on.play(t);
   });
   m.querySelector('button').focus();
 }
