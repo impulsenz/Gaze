@@ -2536,66 +2536,22 @@ function convertedAt(url, t) {
 // ---------- playback quality ----------
 // Recordings and alerts can be sent smaller for slow connections: GAZE
 // converts them as they play (H.264, which every phone plays) to 720p,
-// 480p or 360p. Chosen in the player, per browser. "Auto" goes by how
-// playback actually goes here, not by the kind of device: it starts where
-// it last played smoothly (480p on a data saver, or when the browser
-// reports a slow link) and steps down when the picture keeps stopping to
-// wait for footage, back up after a few smooth minutes.
+// 480p or 360p. Chosen in the player, per browser. "Auto" is the
+// recording as it is, or 480p with the data saver on. (1.0.9's Auto also
+// guessed from the browser's speed estimate and stepped down after
+// pauses: on computers it often converted everything, which made playback
+// and seeking slow. Undone in 1.0.11; its saved level is forgotten.)
 const PQ_LEVELS = [0, 720, 480, 360]; // 0: the recording as it is
 const pqName = (lv) => lv ? lv + 'p' : 'Original';
-let pqMode = store_get('play-quality', 'auto'), pqAuto = store_get('play-quality-auto', null);
+let pqMode = store_get('play-quality', 'auto');
+try { localStorage.removeItem('nvr-play-quality-auto'); } catch (_) {}
 function playLevel() { return pqMode !== 'auto' ? +pqMode || 0 : autoLevel(); }
 // What Auto plays here now.
-function autoLevel() {
-  let lv = pqAuto;
-  if (lv == null) {
-    const d = navigator.connection && navigator.connection.downlink;
-    lv = d ? (d < 1.5 ? 360 : d < 4 ? 480 : d < 8 ? 720 : 0) : 0;
-  }
-  // The data saver: never more than 480p.
-  return dataSaver && (lv === 0 || lv > 480) ? 480 : lv;
-}
+function autoLevel() { return dataSaver ? 480 : 0; }
 function setPlayQuality(mode) {
   pqMode = mode;
   try { localStorage.setItem('nvr-play-quality', JSON.stringify(mode)); } catch (_) {}
 }
-// Auto: one level smaller (true) or bigger (false). Returns the new level,
-// or null when there's nowhere to go or the level was chosen by hand.
-function pqStep(down) {
-  if (pqMode !== 'auto') return null;
-  const now = autoLevel(), i = PQ_LEVELS.indexOf(now), j = i + (down ? 1 : -1);
-  if (i < 0 || j < 0 || j >= PQ_LEVELS.length) return null;
-  pqAuto = PQ_LEVELS[j];
-  try { localStorage.setItem('nvr-play-quality-auto', JSON.stringify(pqAuto)); } catch (_) {}
-  return autoLevel() === now ? null : autoLevel();
-}
-// Watches one video for stalls while it plays: `onSlow` when it keeps
-// stopping to wait for footage (twice within 30 s, or 4 s in one go);
-// after three smooth minutes with footage well ahead, the next video
-// starts one level better.
-function watchStalls(video, onSlow) {
-  let since = 0, stalls = [], waitT = null, smooth = 0;
-  const fresh = () => performance.now() - since < 4000;
-  video.addEventListener('loadstart', () => { since = performance.now(); stalls = []; smooth = 0; clearTimeout(waitT); });
-  video.addEventListener('waiting', () => {
-    if (video.paused || video.seeking || fresh()) return;
-    const now = performance.now();
-    stalls = stalls.filter(t => now - t < 30000); stalls.push(now); smooth = 0;
-    clearTimeout(waitT);
-    if (stalls.length >= 2) { stalls = []; onSlow(); return; }
-    waitT = setTimeout(() => { if (!video.paused && video.readyState < 3) { stalls = []; onSlow(); } }, 4000);
-  });
-  for (const ev of ['playing', 'pause', 'seeking', 'emptied']) video.addEventListener(ev, () => clearTimeout(waitT));
-  let last = 0;
-  video.addEventListener('timeupdate', () => {
-    const now = performance.now(), dt = Math.min(1000, now - (last || now)); last = now;
-    if (video.paused || video.playbackRate !== 1) return;
-    const b = video.buffered, ahead = b.length ? b.end(b.length - 1) - video.currentTime : 0;
-    smooth = ahead > 10 ? smooth + dt : 0;
-    if (smooth > 180000) { smooth = -Infinity; pqStep(false); }
-  });
-}
-
 // ---------- data saver ----------
 // Smaller live pictures, fewer frames per second, and recordings streamed
 // as small low-bitrate video. Settings → Live view & display, per browser:
@@ -2740,7 +2696,6 @@ class Player {
   }
   wire(video) {
     watchFps(video);
-    watchStalls(video, () => { if (video === this.video) this.slow(); });
     const on = (ev, f) => video.addEventListener(ev, (e) => { if (video === this.video) f(e); });
     video.controls = false;
     on('timeupdate', () => { this.paint(); this.prepareNext(); });
@@ -2807,7 +2762,7 @@ class Player {
         <button type="button" class="p-fwd" title="Forward one frame (pauses)">+1 frame</button>
         <select class="p-speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option><option value="8">8×</option><option value="16">16×</option></select>
         <span class="timecode p-time"></span>
-        <select class="p-q" title="Picture quality. Smaller plays smoothly on a slow connection (GAZE makes a lighter copy as it plays). Auto picks it from how playback goes on this device."></select>
+        <select class="p-q" title="Picture quality. Smaller plays smoothly on a slow connection (GAZE makes a lighter copy as it plays). Auto: full quality, or 480p with the data saver on."></select>
         <span class="spacer"></span>
         <button type="button" class="p-in" title="The clip starts here">${CLIP_IN}</button>
         <button type="button" class="p-out" title="The clip ends here">${CLIP_OUT}</button>
@@ -2866,14 +2821,6 @@ class Player {
     const {inT, outT} = this, playing = !this.video.paused;
     this.load({...this.item, offset: this.cur()}, playing);
     this.inT = inT; this.outT = outT; this.paint();
-  }
-  // Auto: the picture keeps stopping to wait for footage — one level smaller.
-  slow() {
-    if (!this.item || !convertedUrl(this.item.url)) return;
-    const lv = pqStep(true);
-    if (lv == null) return;
-    this.requality();
-    if (this.msg) { this.msg.hidden = false; this.msg.textContent = `Slow connection — playing at ${pqName(lv)}`; }
   }
   // Switch to the converted stream, keeping the position.
   useConverted() {
@@ -6250,8 +6197,6 @@ function buildTimelineVideos() {
       el._hlsV.addEventListener(ev, () => { if (el._mode === 'hls' && el._hlsV.readyState >= 2 && !el._hlsV.seeking) showHls(el); });
     el._active = 0;
     el._tc = false;
-    // Auto quality: the picture keeps stopping — one level smaller.
-    for (const v of [el._hlsV, ...el._vids]) watchStalls(v, () => { if (tl.playing && v === activeVideo(el) && pqStep(true) != null) { paintTlPq(); tlSync(true); } });
     // Files of a stream this browser can't show (no picture, or an error):
     // that stream is converted from then on (just that one).
     const fallback = (v) => {
@@ -10860,8 +10805,8 @@ function renderDisplay(body) {
         <option value="auto" ${dsMode === 'auto' ? 'selected' : ''}>Automatic — on for phones (mobile data), off on computers</option>
         <option value="on" ${dsMode === 'on' ? 'selected' : ''}>Always on</option><option value="off" ${dsMode === 'off' ? 'selected' : ''}>Off</option></select>
       <div class="hint">Live view on the sub-stream, and light video for recordings. Saved in this browser only; now ${dataSaver ? '<b>on</b>' : 'off'} here.</div></div>
-    <label for="l-pq">Playback quality (this browser)${tip('Recordings and alerts can be sent smaller when the connection is slow: GAZE makes a lighter H.264 copy as they play (720p about 1.5 Mbit/s, 480p about 0.6, 360p about 0.3). Auto starts small on a slow connection and steps down when the picture keeps stopping to wait. Also in the player, next to the time.')}</label><div><select id="l-pq">
-        <option value="auto" ${pqMode === 'auto' ? 'selected' : ''}>Auto — by how playback goes here (now ${pqName(autoLevel())})</option>${PQ_LEVELS.map(l => `<option value="${l}" ${pqMode === String(l) ? 'selected' : ''}>${l ? l + 'p' : 'Original (full quality)'}</option>`).join('')}</select></div>
+    <label for="l-pq">Playback quality (this browser)${tip('Recordings and alerts can be sent smaller when the connection is slow: GAZE makes a lighter H.264 copy as they play (720p about 1.5 Mbit/s, 480p about 0.6, 360p about 0.3). Auto is full quality, or 480p when the data saver is on. Also in the player, next to the time.')}</label><div><select id="l-pq">
+        <option value="auto" ${pqMode === 'auto' ? 'selected' : ''}>Auto — full quality, 480p with the data saver (now ${pqName(autoLevel())})</option>${PQ_LEVELS.map(l => `<option value="${l}" ${pqMode === String(l) ? 'selected' : ''}>${l ? l + 'p' : 'Original (full quality)'}</option>`).join('')}</select></div>
     <label for="l-video">Live pictures (this browser)${tip('Smooth video plays the camera\u2019s own video at its full frame rate, with half a second of buffer to smooth out Wi-Fi hiccups \u2014 and uses much less of this computer. Pictures is the older way: a series of still images, a few per second. With the data saver on, only the sub-stream plays as video.')}</label><div><select id="l-video">
         <option value="1" ${store.get('live-video', true) !== false ? 'selected' : ''}>Smooth video (recommended)</option><option value="0" ${store.get('live-video', true) === false ? 'selected' : ''}>Pictures</option></select></div>
     </div><div class="disp-split"><div class="disp-left"><h3>Overlays on live video</h3><div class="form">

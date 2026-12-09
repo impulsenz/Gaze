@@ -1,6 +1,7 @@
 # What's new in GAZE
 
-## Next version
+## 1.0.11 — December 2026
+- **Video loads at full speed again.** 1.0.9's automatic playback quality could switch a computer to a converted copy of every recording without anything being wrong (it went by the browser's speed estimate, which often reads low on a good home network, and stepped down after short pauses while seeking): GAZE then re-encoded the video as it played and restarted that on every jump, which made playback and the timeline slow. **Auto** is back to what it was before: the recording as it is, or the light 480p copy with the data saver on (phones). A level Auto had settled on is forgotten. Choosing 720p, 480p or 360p by hand still works as in 1.0.9.
 - Learned states: the notification of a change (garage door open / shut…) comes with the camera's picture of that moment, the state's area boxed and labelled ("Garage door: open"), by phone and by email.
 - Time-lapse video (Recordings → 🎞 Time-lapse video): **Made from** the time-lapse pictures (quick, as before) or the **recorded video** — a frame taken from the sub-stream recording (the main stream where there is none) every 2 s, 5 s, 10 s, 30 s, minute or 5 minutes. Smoother and often sharper; the footage is read through, so a long stretch takes a few minutes to start.
 - Recordings timeline: right-click inside the clip for **⇩ Download clip** (each camera on the timeline its own). The clip's orange edges now show over the alert pictures, and the playhead over both.
