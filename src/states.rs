@@ -589,6 +589,8 @@ pub async fn run(mgr: Arc<crate::manager::Manager>) {
             if hd {
                 hd_frames.insert(s.camera.clone(), frame.clone());
             }
+            // (Kept for the notification's picture, if the state changes.)
+            let shot = frame.clone();
             let labels: Vec<(String, Vec<Vec<f32>>)> = s.labels.iter().map(|l| (l.name.clone(), l.examples.iter().map(|e| unpack(&e.v)).collect())).collect();
             let (c2, s2) = (clip.clone(), s.clone());
             let verdict = tokio::task::spawn_blocking(move || -> Result<Verdict> {
@@ -626,7 +628,7 @@ pub async fn run(mgr: Arc<crate::manager::Manager>) {
                     && s.notify
                 {
                     tracing::info!("learned states: {} / {}: {old} → {new}", rt.cfg.name, s.name);
-                    notify_change(&mgr, &rt.cfg.name, &s, &old, &new).await;
+                    notify_change(&mgr, &rt.cfg.name, &s, &old, &new, shot).await;
                 }
             }
             mgr.states.set_current(&s.id, cur);
@@ -638,18 +640,20 @@ pub async fn run(mgr: Arc<crate::manager::Manager>) {
     }
 }
 
-async fn notify_change(mgr: &crate::manager::Manager, camera: &str, s: &State, old: &str, new: &str) {
+async fn notify_change(mgr: &crate::manager::Manager, camera: &str, s: &State, old: &str, new: &str, shot: crate::imgutil::Frame) {
     let cfg = mgr.config().notify;
     if !cfg.delivers() {
         return;
     }
+    let (s2, new2) = (s.clone(), new.to_string());
+    let picture = tokio::task::spawn_blocking(move || change_picture(&s2, &new2, &shot)).await.ok().flatten();
     let msg = crate::notify::Message {
         title: format!("{camera}: {} is now {new}", s.name),
         body: format!("{} changed from {old} to {new}.", s.name),
         tags: "eyes",
         priority: 3,
         click: (!cfg.link.trim().is_empty()).then(|| cfg.link.trim().to_string()),
-        picture: None,
+        picture,
         actions: None,
         clip: None,
     };
@@ -658,9 +662,35 @@ async fn notify_change(mgr: &crate::manager::Manager, camera: &str, s: &State, o
     }
 }
 
+/// The picture sent with a change: the camera's whole picture (the one the
+/// change was seen in, full quality when that was used), with a box around
+/// the state's area labelled "Garage door: open".
+fn change_picture(s: &State, new: &str, f: &crate::imgutil::Frame) -> Option<Vec<u8>> {
+    let label = format!("{}: {new}", s.name);
+    let out = match s.region {
+        Some([x, y, w, h]) => crate::draw::boxes(f, &[crate::draw::Mark { x, y, w, h, label: &label }]),
+        None => f.clone(),
+    };
+    out.fit(1280).jpeg(85).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_change_is_sent_with_the_picture_and_the_area_marked() {
+        let f = crate::imgutil::Frame { width: 1920, height: 1080, rgb: Arc::new(vec![90; 1920 * 1080 * 3]) };
+        let s = State { id: "a".into(), camera: "c".into(), name: "Garage door".into(), region: Some([0.2, 0.2, 0.3, 0.3]), interval_secs: 10, notify: true, labels: vec![] };
+        let jpg = change_picture(&s, "open", &f).unwrap();
+        let back = crate::imgutil::decode_jpeg(&jpg).unwrap();
+        // The whole picture (made smaller to send), with the box drawn on it.
+        assert_eq!((back.width, back.height), (1280, 720));
+        assert!(back.rgb.iter().any(|&v| v.abs_diff(90) > 40));
+        // No area: the picture as it is.
+        let plain = crate::imgutil::decode_jpeg(&change_picture(&State { region: None, ..s }, "open", &f).unwrap()).unwrap();
+        assert!(plain.rgb.iter().all(|&v| v.abs_diff(90) < 12));
+    }
 
     /// A unit vector at an angle in a plane: similar angles = similar pictures.
     fn at(deg: f32) -> Vec<f32> {

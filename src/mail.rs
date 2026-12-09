@@ -1,6 +1,6 @@
 //! Email notifications (Settings → Notifications → Email): the same message
 //! as the ntfy push, sent through an SMTP server, with "GAZE: " before every
-//! subject. The alert picture is attached, and after the alert its HD video
+//! subject, from "GAZE <address>" and signed "Sent by GAZE". The alert picture is attached, and after the alert its HD video
 //! (`EmailConfig::hd_clip`). Nothing here touches recording; a mail server that is down only
 //! loses the email (the error shows on the Notifications page).
 
@@ -38,7 +38,12 @@ pub fn build(cfg: &EmailConfig, m: &Message<'_>) -> Result<lettre::Message> {
     if from.trim().is_empty() {
         bail!("enter a From address");
     }
-    let mut b = lettre::Message::builder().from(mailbox(from)?).subject(subject(m));
+    // Shown as from "GAZE" unless the From address has a name of its own.
+    let mut from = mailbox(from)?;
+    if from.name.as_deref().is_none_or(|n| n.trim().is_empty()) {
+        from.name = Some("GAZE".into());
+    }
+    let mut b = lettre::Message::builder().from(from).subject(subject(m));
     for r in cfg.recipients() {
         b = b.to(mailbox(&r)?);
     }
@@ -49,6 +54,7 @@ pub fn build(cfg: &EmailConfig, m: &Message<'_>) -> Result<lettre::Message> {
     if let Some(c) = &m.click {
         text.push_str(&format!("\n\nOpen in GAZE: {c}"));
     }
+    text.push_str("\n\n— Sent by GAZE, your video recorder");
     let text = SinglePart::builder().header(ContentType::TEXT_PLAIN).body(text);
     let msg = if m.picture.is_none() && m.clip.is_none() {
         b.singlepart(text)
@@ -127,6 +133,11 @@ mod tests {
         assert!(raw.contains("a@example.com") && raw.contains("b@example.com"));
         assert!(!raw.lines().any(|l| l.starts_with("second line")), "a line break in the title must not start a new header/body line");
         assert!(!raw.contains("X-Priority"));
+        // Says it's from GAZE: the sender's name, the subject and the last line.
+        assert!(raw.lines().any(|l| l.starts_with("From: GAZE <")), "{raw}");
+        assert!(raw.contains("Subject: GAZE: ") && raw.contains("Sent by GAZE"));
+        let named = EmailConfig { from: "Home Cameras <cams@example.com>".into(), ..cfg() };
+        assert!(String::from_utf8_lossy(&build(&named, &msg(3, false)).unwrap().formatted()).contains("From: \"Home Cameras\" <cams@example.com>"));
         let hi = String::from_utf8_lossy(&build(&cfg(), &msg(5, false)).unwrap().formatted()).to_string();
         assert!(hi.contains("X-Priority") && !hi.contains("multipart/mixed"));
         let clip = Message { clip: Some(vec![0, 0, 0, 24]), ..msg(3, true) };

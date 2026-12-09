@@ -176,10 +176,15 @@ async fn send_to(cfg: &NotifyConfig, m: Message<'_>, phone: bool, mail: bool, al
     if errors.is_empty() { Ok(()) } else { bail!("{}", errors.join("; ")) }
 }
 
+/// Every phone notification says it's from GAZE (as every email subject does).
+fn phone_title(t: &str) -> String {
+    if t.starts_with("GAZE") { t.to_string() } else { format!("GAZE: {t}") }
+}
+
 async fn send_ntfy(cfg: &NotifyConfig, m: &Message<'_>) -> Result<()> {
     let url = format!("{}/{}", cfg.server.trim().trim_end_matches('/'), cfg.topic.trim());
     let client = reqwest::Client::builder().timeout(Duration::from_secs(30)).build()?;
-    let mut req = client.put(&url).header("Title", header(&m.title)).header("Tags", m.tags).header("Priority", m.priority.to_string());
+    let mut req = client.put(&url).header("Title", header(&phone_title(&m.title))).header("Tags", m.tags).header("Priority", m.priority.to_string());
     if let Some(c) = &m.click {
         req = req.header("Click", header(c));
     }
@@ -630,6 +635,12 @@ pub async fn run(mgr: Arc<Manager>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn phone_notifications_say_they_are_from_gaze() {
+        assert_eq!(phone_title("Front Door: Person"), "GAZE: Front Door: Person");
+        assert_eq!(phone_title("GAZE: test"), "GAZE: test");
+    }
 
     #[test]
     fn snooze_links_are_signed() {

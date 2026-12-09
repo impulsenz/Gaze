@@ -1,5 +1,9 @@
 # What's new in GAZE
 
+## Next version
+- Learned states: the notification of a change (garage door open / shut…) comes with the camera's picture of that moment, the state's area boxed and labelled ("Garage door: open"), by phone and by email.
+- Every notification says it's from GAZE: phone notifications start "GAZE:" as email subjects already did, emails come from "GAZE" (unless the From address has a name of its own) and end "Sent by GAZE".
+
 ## 1.0.10 — December 2026
 - Recordings: **right-click the timeline** for **[ Clip start here**, **Clip end ] here**, **▶ Play from here** and **✕ Clear clip** at the moment under the pointer (both the horizontal and the vertical timeline). A right-click no longer moves the playhead.
 
