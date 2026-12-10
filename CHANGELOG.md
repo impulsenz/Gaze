@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## Next version
+## 1.0.12 — December 2026
 - **Playback quality removed** (the 720p / 480p / 360p choice in the player, above the Recordings timeline and in Settings → Live view & display). A level chosen there stayed saved in the browser after 1.0.11, so GAZE kept re-encoding every recording and alert as it played. Only a few conversions run at once, shared by every camera, local disk and NAS alike, so one camera's footage waited for another's: slow on the local disk, and the NAS's not loading at all while the local disk's did (alerts too). Recordings and alerts play as the files themselves again, and the saved choice is forgotten. The data saver (phones) is as it was in 1.0.8: the light copy of recordings, and still pictures for live view.
 
 ## 1.0.11 — December 2026
