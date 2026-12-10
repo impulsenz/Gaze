@@ -2583,13 +2583,22 @@ setInterval(() => {
 // through the slow conversion until the browser's data was cleared.
 const NO_NATIVE_DAYS = 3;
 const noNativeSince = (() => {
-  let m = {}; try { m = JSON.parse(localStorage.getItem('nvr-no-native3') || '{}') || {}; } catch (_) {}
+  let m = {}; try { m = JSON.parse(localStorage.getItem('nvr-no-native4') || '{}') || {}; } catch (_) {}
   const now = Date.now();
   for (const k of Object.keys(m)) if (!(now - m[k] < NO_NATIVE_DAYS * 86400e3)) delete m[k];
   return m;
 })();
 const noNativePlayback = new Set(Object.keys(noNativeSince));
-try { localStorage.removeItem('nvr-no-native'); localStorage.removeItem('nvr-no-native2'); localStorage.setItem('nvr-no-native3', JSON.stringify(noNativeSince)); } catch (_) {}
+// (1.0.13 and before also marked a stream after a damaged stretch of one video: alerts of that camera were then
+// converted for 3 days — slow, and smeared. Those marks are forgotten.)
+try { ['nvr-no-native', 'nvr-no-native2', 'nvr-no-native3'].forEach(k => localStorage.removeItem(k)); localStorage.setItem('nvr-no-native4', JSON.stringify(noNativeSince)); } catch (_) {}
+// This browser plays H.265 itself (Edge, Safari, Chrome with a graphics card that decodes it): a video error is
+// then damaged data at that point, never a reason to convert.
+const playsHevc = (() => {
+  const t = ['video/mp4; codecs="hvc1.1.6.L120.90"', 'video/mp4; codecs="hev1.1.6.L120.90"'];
+  try { const v = document.createElement('video'); if (t.some(x => v.canPlayType(x))) return true; } catch (_) {}
+  try { return !!(window.MediaSource && t.some(x => MediaSource.isTypeSupported(x))); } catch (_) { return false; }
+})();
 function store_get(k, d) { try { const v = localStorage.getItem('nvr-' + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } }
 // The stream's codec as GAZE sees it ("camera|main" / "camera|sub").
 function streamCodec(key) {
@@ -2599,8 +2608,8 @@ function streamCodec(key) {
   return i && i.codec ? String(i.codec) : '';
 }
 function markNoNative(key) {
-  // H.264 always plays: whatever went wrong wasn't the format.
-  if (/h264|avc/i.test(streamCodec(key))) return false;
+  // H.264 always plays, and H.265 where the browser says so: whatever went wrong wasn't the format.
+  if (/h264|avc/i.test(streamCodec(key)) || playsHevc) return false;
   noNativePlayback.add(key);
   noNativeSince[key] = Date.now();
   try { localStorage.setItem('nvr-no-native3', JSON.stringify(noNativeSince)); } catch (e) {}
@@ -2691,7 +2700,12 @@ class Player {
       if (!video.getAttribute('src') || !this.item) return;
       // (Converted only when the browser can't decode it; a network error
       // is just reported.)
-      if (!this.tc && convertedUrl(this.item.url) && formatError(video)) return this.useConverted();
+      if (!this.tc && convertedUrl(this.item.url) && formatError(video)) {
+        // It showed a picture already, or the browser plays this format: the file is damaged here (the camera's
+        // picture lost on the way), not unplayable. Skipped past, as it was — not converted.
+        if (this._pic || playsHevc) return this.skipDamage();
+        return this.useConverted();
+      }
       if (!this.msg) return;
       this.msg.hidden = false;
       this.msg.textContent = video.error && video.error.code === 4 && this.tc ? 'No recorded footage here — the file may have been deleted, or the camera was offline.'
@@ -2711,7 +2725,7 @@ class Player {
     on('loadeddata', () => {
       if (!this.tc && this.item && video.videoWidth === 0 && convertedUrl(this.item.url)) this.useConverted();
     });
-    on('playing', () => { if (this.msg) this.msg.hidden = true; });
+    on('playing', () => { if (this.msg) this.msg.hidden = true; if (video.videoWidth > 0) this._pic = true; });
     video.addEventListener('click', singleClick(() => { if (video === this.video) video.paused ? video.play() : video.pause(); }));
   }
   setHidden(h) { for (const v of [this.video, this.alt]) v.hidden = h; }
@@ -2785,6 +2799,17 @@ class Player {
     if (wasPlaying) this.video.play().catch(() => {});
     this.paint();
   }
+  // A damaged stretch of the file: open it again a second further on (a few times per video at most).
+  skipDamage() {
+    const v = this.video, t = (v.currentTime || 0) + 1;
+    this._skips = (this._skips || 0) + 1;
+    if (this._skips > 5 || !this.item) {
+      if (this.msg) { this.msg.hidden = false; this.msg.textContent = 'This video is damaged here. Use Download and play it in VLC.'; }
+      return;
+    }
+    if (this.msg) { this.msg.hidden = false; this.msg.textContent = 'Part of this video is damaged — skipped ahead'; }
+    this.openFile(this.item, t, true);
+  }
   // Switch to the converted stream, keeping the position.
   useConverted() {
     const t = this.tc ? this.cur() : (this.video.currentTime || this.item.offset || 0);
@@ -2796,7 +2821,7 @@ class Player {
   wallAt(t) { return new Date(new Date(this.item.file_start).getTime() + t * 1000); }
   async load(item, autoplay = true) {
     if (!this.el) this.build();
-    this.item = item; this.inT = this.outT = null;
+    this.item = item; this.inT = this.outT = null; this._pic = false; this._skips = 0;
     if (this.msg) this.msg.hidden = true;
     const start = item.offset || 0;
     // Known not to play here: go straight to the converted stream.
@@ -2823,10 +2848,12 @@ class Player {
   }
   openFile(item, start, autoplay) {
     const v = this.video;
+    // Setting src always starts a fresh load (readyState can still read the
+    // old file's value for a moment), so seek once the new file's metadata is in.
+    const seek = () => { v.currentTime = start; if (autoplay) v.play().catch(() => {}); };
+    v.addEventListener('loadedmetadata', seek, {once: true});
     v.src = item.url;
     v.playbackRate = +this.box.querySelector('.p-speed').value;
-    const seek = () => { v.currentTime = start; if (autoplay) v.play().catch(() => {}); };
-    if (v.readyState >= 1) seek(); else v.addEventListener('loadedmetadata', seek, {once: true});
   }
   openHls(url, item, start, autoplay) {
     const v = this.video;
@@ -6198,7 +6225,10 @@ function buildTimelineVideos() {
       el._vids.forEach(x => delete x.dataset.url); tlSync(true);
     };
     for (const v of el._vids) {
-      v.addEventListener('error', () => { if (formatError(v)) fallback(v); });
+      // (Only a video that never showed a picture: a damaged stretch of one that did is no reason to convert.)
+      v.addEventListener('error', () => { if (formatError(v) && !v._pic) fallback(v); });
+      v.addEventListener('playing', () => { if (v.videoWidth > 0) v._pic = true; });
+      v.addEventListener('emptied', () => { v._pic = false; });
       v.addEventListener('loadeddata', () => { if (v.videoWidth === 0) fallback(v); });
     }
     box.appendChild(el);

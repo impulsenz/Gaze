@@ -1,6 +1,7 @@
 # What's new in GAZE
 
 ## Next version
+- Alerts play straight from the file again, as they did before 1.0.12. A damaged stretch in a clip (a decode error after the picture had shown) used to switch the whole video to "Converting for this browser…" and mark that camera as unplayable for three days, so every later alert from it converted too, often badly. Now the player skips a second past the damage and carries on; a camera is only marked when its file never shows a picture at all, and never for H.264, or H.265 the browser plays. Earlier marks are forgotten.
 - The sign-in page no longer has **Keep me signed in on this device**: it was always ticked, and with the sign-out after a few idle minutes it promised more than it did. Signing in works as it did with the box ticked: how long a sign-in lasts and when an idle one ends are set in Settings → Users → Signing in.
 
 ## 1.0.13 — December 2026
