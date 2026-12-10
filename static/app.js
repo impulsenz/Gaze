@@ -5133,11 +5133,13 @@ const Calendar = {
       const d = new Date(first); d.setDate(first.getDate() + i);
       const t = d.getTime(), lo = Math.min(this.a, this.b ?? this.a), hi = Math.max(this.a, this.b ?? this.a);
       const cls = [d.getMonth() !== m.getMonth() ? 'other' : '', t === today ? 'today' : '', (t === lo || t === hi) ? 'edge' : (t > lo && t < hi ? 'inrange' : '')].join(' ');
-      cells += `<button type="button" class="${cls}" data-t="${t}" ${t > today ? 'disabled' : ''}>${d.getDate()}</button>`;
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      cells += `<button type="button" class="${cls}" data-t="${t}" data-day="${key}" ${t > today ? 'disabled' : ''}><span class="n">${d.getDate()}</span><span class="al"></span><span class="bars"><i class="s"></i><i class="m"></i></span></button>`;
     }
     p.innerHTML = `<div class="cal">
       <div class="head"><button type="button" class="small" data-nav="-1">◀</button><b>${MONTHS[m.getMonth()]} ${m.getFullYear()}</b><button type="button" class="small" data-nav="1">▶</button></div>
       <div class="days">${DAYS.map(d => `<span>${d.slice(0, 2)}</span>`).join('')}${cells}</div>
+      <div class="cal-key"><span><i class="s"></i>Sub-stream</span><span><i class="m"></i>HD</span><span><b class="al-k">3</b>alerts</span></div>
       <div class="hint">${this.first != null ? 'Click another day to show the days in between too.' : 'Click a day to show it; click a second day for a range.'}</div>
       <div class="row" style="margin-top:8px;flex-wrap:wrap"><button type="button" class="small" data-p24>Last 24 hours</button><button type="button" class="small" data-p="0">Today</button><button type="button" class="small" data-p="1">Yesterday</button><button type="button" class="small" data-p="7">Last 7 days</button><button type="button" class="small" data-p="30">Last 30 days</button><button type="button" class="small" data-p="all">All time</button></div>
       <div class="row" style="margin-top:10px"><span class="muted">Only between</span><input type="time" id="cal-tf" value="${rec.todFrom}" style="width:auto"><span class="muted">and</span><input type="time" id="cal-tt" value="${rec.todTo}" style="width:auto"></div>
@@ -5176,6 +5178,33 @@ const Calendar = {
     };
     p.querySelectorAll('#cal-tf, #cal-tt').forEach(i => i.onchange = () => this.apply(false));
     p.querySelector('[data-apply]').onclick = () => this.apply(true);
+    this.mkey = first.getTime(); this.marks(first);
+  },
+  // Each day's footage (green: sub-stream, purple: HD, as on the timeline) and its number of alerts, for the
+  // cameras chosen. Asked once per month and choice of cameras, kept for a minute.
+  cache: new Map(),
+  // (Some recordings' picture size not read yet: GAZE reads them now and the page asks again a few times.)
+  async marks(first, again = 0) {
+    const last = new Date(first); last.setDate(first.getDate() + 42);
+    const q = new URLSearchParams({from: first.toISOString(), to: last.toISOString()});
+    if (rec.cameras.size) q.set('cameras', [...rec.cameras].join(','));
+    const key = q.toString(), had = this.cache.get(key);
+    let r = !again && had && Date.now() - had.at < 60000 ? had.r : null;
+    if (!r) {
+      try { r = await api('api/calendar?' + q); } catch (_) { return; }
+      this.cache.set(key, {at: Date.now(), r: r.settling ? {days: r.days} : r});
+    }
+    const p = $('f-date-pop');
+    if (p.hidden || !p.querySelector(`[data-day]`) || this.mkey !== undefined && this.mkey !== first.getTime()) return;
+    if (r.settling && again < 5) { clearTimeout(this.mt); this.mt = setTimeout(() => this.marks(first, again + 1), 2500); }
+    const days = r.days || [];
+    for (const d of days) {
+      const b = p.querySelector(`[data-day="${d.day}"]`); if (!b) continue;
+      b.classList.toggle('has-s', d.sub); b.classList.toggle('has-m', d.main);
+      const al = b.querySelector('.al');
+      al.textContent = d.alerts ? (d.alerts > 999 ? '999+' : String(d.alerts)) : '';
+      b.title = [d.sub && d.main ? 'HD and sub-stream recordings' : d.main ? 'HD recordings' : d.sub ? 'Sub-stream recordings' : 'No recordings', d.alerts ? `${d.alerts} alert${d.alerts === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ');
+    }
   },
 };
 

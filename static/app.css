@@ -222,12 +222,27 @@ dt { color: var(--muted); } dd { margin: 0; text-align: right; word-break: break
 .popover { position: absolute; z-index: 30; background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
   padding: 12px; box-shadow: 0 12px 40px rgba(0,0,0,.55); }
 .dropdown { position: relative; display: inline-block; }
-.cal { width: 280px; }
+/* The Recordings calendar: each day shows its footage (green sub-stream, purple HD, as on the timeline) and
+   its number of alerts, so it is wider and its days taller. */
+.cal { width: min(430px, calc(100vw - 48px)); }
 .cal .head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
-.cal .days { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; text-align: center; }
-.cal .days span { font-size: 11px; color: var(--muted); padding: 2px 0; }
-.cal .days button { padding: 6px 0; justify-content: center; border-color: transparent; background: transparent; font-size: 13px; }
-.cal .days button.other { color: #555; }
+.cal .days { display: grid; grid-template-columns: repeat(7, 1fr); gap: 3px; text-align: center; }
+.cal .days > span { font-size: 11px; color: var(--muted); padding: 2px 0; }
+.cal .days button { position: relative; display: block; height: 50px; padding: 5px 0 0; border-color: transparent; background: transparent; font-size: 14px; text-align: center; }
+.cal .days button .n { display: block; line-height: 1.2; }
+.cal .days button .al { position: absolute; top: 2px; right: 3px; min-width: 15px; padding: 0 3px; border-radius: 8px; font-size: 10px; line-height: 15px; font-weight: 700; color: #fff; background: var(--amber); }
+.cal .days button .al:empty { display: none; }
+.cal .days button .bars { position: absolute; left: 6px; right: 6px; bottom: 6px; display: flex; flex-direction: column; gap: 2px; }
+.cal .days button .bars i, .cal-key i { display: block; height: 4px; border-radius: 2px; }
+.cal .days button .bars i { visibility: hidden; }
+.cal .days button.has-s .bars i.s, .cal .days button.has-m .bars i.m { visibility: visible; }
+.cal .bars i.s, .cal-key i.s { background: var(--green); }
+.cal .bars i.m, .cal-key i.m { background: var(--purple); }
+.cal-key { display: flex; gap: 14px; align-items: center; margin: 8px 0 2px; font-size: 12px; color: var(--muted); }
+.cal-key span { display: inline-flex; align-items: center; gap: 5px; }
+.cal-key i { width: 16px; }
+.cal-key .al-k { min-width: 15px; padding: 0 3px; border-radius: 8px; font-size: 10px; line-height: 15px; text-align: center; color: #fff; background: var(--amber); }
+.cal .days button.other { color: var(--muted); opacity: .6; }
 .cal .days button.inrange { background: var(--accent2); border-radius: 0; }
 .cal .days button.edge { background: var(--accent); color: #fff; }
 .cal .days button.today { border-color: var(--border); }

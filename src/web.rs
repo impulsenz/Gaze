@@ -206,6 +206,7 @@ pub fn router(mgr: Arc<Manager>) -> Router {
         .route("/api/cameras/{id}/events/{eid}/look-again", post(event_look_again))
         .route("/api/recordings", get(search))
         .route("/api/timeline", get(timeline))
+        .route("/api/calendar", get(calendar))
         .route("/api/export", get(export_clip).post(export_start))
         .route("/api/export/{id}", get(export_status))
         .route("/api/downloads", get(downloads_list))
@@ -2848,6 +2849,18 @@ async fn json_maybe_gz<T: serde::Serialize + Send + 'static>(headers: &axum::htt
     r
 }
 
+/// The Recordings calendar: for each day of the month shown, whether there is HD and sub-stream footage, and how many
+/// alerts (the cameras chosen, of those the user may see; cameras brought in from other servers are left out).
+async fn calendar(State(m): App, user: Option<axum::Extension<CurrentUser>>, Query(q): Query<SearchQuery>) -> Response {
+    let (from, to) = range(q.from, q.to);
+    if to <= from || (to - from).num_days() > 62 {
+        return err(StatusCode::BAD_REQUEST, "choose up to two months");
+    }
+    let cams = allowed_cameras(split_list(&q.cameras), visible(&user));
+    let (days, settling) = tokio::task::spawn_blocking(move || library::calendar(&m, &cams, from, to)).await.unwrap_or_default();
+    Json(json!({"days": days, "settling": settling})).into_response()
+}
+
 async fn timeline(State(m): App, user: Option<axum::Extension<CurrentUser>>, headers: axum::http::HeaderMap, Query(q): Query<SearchQuery>) -> Response {
     let (from, to) = range(q.from, q.to);
     let cams = allowed_cameras(split_list(&q.cameras), visible(&user));
@@ -4944,6 +4957,8 @@ async fn delete_all_footage(State(m): App) -> Response {
     crate::vstore::close_all();
     let res = tokio::task::spawn_blocking(move || {
         let (mut files, mut bytes, mut alerts) = (0u64, 0u64, 0usize);
+        // Files still being written (Windows won't delete an open file): left, and counted.
+        let mut open_now = 0usize;
         let busy = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().unwrap_or_default() < Duration::from_secs(20));
         // Every camera's alerts, also cameras that aren't running — except
         // those locked in an Evidence Locker case.
@@ -4981,7 +4996,11 @@ async fn delete_all_footage(State(m): App) -> Response {
                     let p = e.path();
                     let ext = p.extension().and_then(|x| x.to_str()).unwrap_or("");
                     // Pictures always; video files unless being written right now.
-                    if !p.is_file() || !["mp4", "jpg", "ts", "part"].contains(&ext) || (ext != "jpg" && busy(&p)) || keep.contains(&p) {
+                    if !p.is_file() || !["mp4", "jpg", "ts", "part"].contains(&ext) || keep.contains(&p) {
+                        continue;
+                    }
+                    if ext != "jpg" && busy(&p) {
+                        open_now += 1;
                         continue;
                     }
                     let size = e.metadata().map(|m| m.len()).unwrap_or(0);
@@ -4992,19 +5011,37 @@ async fn delete_all_footage(State(m): App) -> Response {
                 }
             }
         }
-        // Footage moved to deep storage (not what an Evidence Locker case holds).
+        // Footage moved to deep storage (not what an Evidence Locker case holds): every camera's folder there, also
+        // a camera whose deep storage is off now, or all of it switched off after footage had moved (before, that
+        // footage was left and still showed).
         let cfg = m.config();
         let mut deep = 0u64;
+        let mut unreachable: Vec<String> = Vec::new();
+        let deep_root = cfg.storage.archive.dir.clone();
         for c in m.cameras() {
-            let Some(plan) = cfg.archive_for(&c.cfg) else { continue };
+            let dest = match cfg.archive_for(&c.cfg) {
+                Some(plan) => plan.dest,
+                None if !deep_root.as_os_str().is_empty() => match cfg.camera_dir(&c.cfg).file_name() {
+                    Some(n) => deep_root.join(n),
+                    None => continue,
+                },
+                None => continue,
+            };
+            if !dest.is_dir() {
+                // Not there: nothing moved yet, or the network drive can't be reached (then its footage stays).
+                if cfg.archive_for(&c.cfg).is_some() && !deep_root.is_dir() {
+                    unreachable.push(c.cfg.name.clone());
+                }
+                continue;
+            }
             let mut kept_here = false;
-            for r in crate::storage::list_fresh(&plan.dest) {
+            for r in crate::storage::list_fresh(&dest) {
                 if crate::cases::locks_time(&c.cfg.id, r.start, r.end).is_some() {
                     kept_here = true;
                     continue;
                 }
                 bytes += r.size;
-                if crate::storage::delete_recording(&plan.dest, &r.name).is_ok() {
+                if crate::storage::delete_recording(&dest, &r.name).is_ok() {
                     files += 1;
                     deep += 1;
                 }
@@ -5012,7 +5049,7 @@ async fn delete_all_footage(State(m): App) -> Response {
             crate::storage::flush_pending_thumbs();
             // The previews kept beside the footage in deep storage (also those of files deleted long ago).
             if !kept_here {
-                let _ = std::fs::remove_dir_all(plan.dest.join(".thumbs"));
+                let _ = std::fs::remove_dir_all(dest.join(".thumbs"));
             }
         }
         crate::storage::forget_index();
@@ -5051,16 +5088,25 @@ async fn delete_all_footage(State(m): App) -> Response {
             }
         }
         crate::storage::flush_pending_thumbs();
-        (files, bytes, alerts, kept, deep, data)
+        // What is remembered of the folders goes too: the page's next look must not get the deleted files back.
+        crate::storage::forget_lists();
+        crate::storage::forget_index();
+        (files, bytes, alerts, kept, deep, data, open_now, unreachable)
     })
     .await;
     match res {
-        Ok((files, bytes, alerts, kept, deep, data)) => {
+        Ok((files, bytes, alerts, kept, deep, data, open_now, unreachable)) => {
             tracing::warn!(
                 "all saved data deleted from the toolbar: {files} file(s) ({deep} in deep storage), {:.1} GB, {alerts} alert(s), {data} time-lapse / heat-map / summary folder(s)",
                 bytes as f64 / 1e9
             );
-            let locked = if kept > 0 { format!(" {kept} alert(s) and their footage locked in Evidence Locker cases were kept.") } else { String::new() };
+            let mut locked = if kept > 0 { format!(" {kept} alert(s) and their footage locked in Evidence Locker cases were kept.") } else { String::new() };
+            if open_now > 0 {
+                locked += &format!(" The {open_now} file(s) the cameras are recording into right now stay (they're open); delete again once they're finished to remove them too.");
+            }
+            if !unreachable.is_empty() {
+                locked += &format!(" Deep storage couldn't be reached for {}: its footage is still there.", unreachable.join(", "));
+            }
             Json(json!({"ok": true, "message": format!(
                 "Deleted {files} file(s) ({:.1} GB, {deep} of them in deep storage), {alerts} alert(s), and the time-lapse, heat maps, floor-plan walks and summaries. Settings stay and recording carries on.{locked}",
                 bytes as f64 / 1e9

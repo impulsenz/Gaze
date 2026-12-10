@@ -1,5 +1,9 @@
 # What's new in GAZE
 
+## Next version
+- Recordings → the calendar (the date button) is bigger and shows what each day holds: a **green** line for sub-stream recordings and a **purple** line for HD, as on the timeline, and an amber badge with the **number of alerts**. It follows the cameras chosen; hover a day for the details. Deep storage counts too.
+- **Delete all footage** missed things: the page could show deleted recordings again straight away, because GAZE answered from the folder lists it had read a moment before, and the page only asked for new footage after that. A NAS's list could even come back an hour later. Those lists are now forgotten when footage is deleted, and a folder read that began before the delete no longer puts the old files back. Footage moved to deep storage is now deleted also for a camera whose deep storage was switched off since (or with deep storage switched off altogether). The message now says when the NAS couldn't be reached (its footage stays), and how many files the cameras are recording into at that moment (Windows won't delete an open file: delete again once they're finished).
+
 ## 1.0.12 — December 2026
 - **Playback quality removed** (the 720p / 480p / 360p choice in the player, above the Recordings timeline and in Settings → Live view & display). A level chosen there stayed saved in the browser after 1.0.11, so GAZE kept re-encoding every recording and alert as it played. Only a few conversions run at once, shared by every camera, local disk and NAS alike, so one camera's footage waited for another's: slow on the local disk, and the NAS's not loading at all while the local disk's did (alerts too). Recordings and alerts play as the files themselves again, and the saved choice is forgotten. The data saver (phones) is as it was in 1.0.8: the light copy of recordings, and still pictures for live view.
 

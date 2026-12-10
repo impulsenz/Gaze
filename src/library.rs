@@ -375,6 +375,76 @@ pub fn timeline(mgr: &Manager, cameras: &[String], from: DateTime<Local>, to: Da
     out
 }
 
+/// One day of the Recordings calendar: is there HD (main-stream) footage, sub-stream footage, and how many alerts.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct CalendarDay {
+    /// The day (YYYY-MM-DD, this computer's time).
+    pub day: String,
+    pub main: bool,
+    pub sub: bool,
+    pub alerts: usize,
+}
+
+/// The calendar's days between `from` and `to` (only days with something): from the folder lists
+/// already kept (`storage::list_quick`, deep storage's index) and the picture sizes already known,
+/// so it never waits for the drive. Cameras as for `timeline` (empty: all). The second value: some files' picture
+/// sizes (HD or sub-stream) aren't known yet — they're read in the background, and the page asks again shortly.
+pub fn calendar(mgr: &Manager, cameras: &[String], from: DateTime<Local>, to: DateTime<Local>) -> (Vec<CalendarDay>, bool) {
+    let mut settling = false;
+    let mut days: std::collections::BTreeMap<chrono::NaiveDate, CalendarDay> = std::collections::BTreeMap::new();
+    let (first, last) = (from.date_naive(), to.date_naive());
+    let mut mark = |a: DateTime<Local>, b: DateTime<Local>, f: &dyn Fn(&mut CalendarDay)| {
+        for d in days_of(a, b, first, last) {
+            f(days.entry(d).or_insert_with(|| CalendarDay { day: d.format("%Y-%m-%d").to_string(), ..Default::default() }));
+        }
+    };
+    for rt in mgr.cameras() {
+        if !cameras.is_empty() && !cameras.contains(&rt.cfg.id) {
+            continue;
+        }
+        // (Which stream: told by the picture size already known; deep storage's files by their own folder.)
+        let deep = storage::archive_of(&rt.dir);
+        let local = recordings(&rt).into_iter().map(|r| (r, rt.dir.clone()));
+        let moved = deep.iter().flat_map(|d| storage::list_archived(&rt.dir).into_iter().map(move |r| (r, d.clone())));
+        let mut names: std::collections::HashMap<PathBuf, Vec<String>> = std::collections::HashMap::new();
+        for (r, dir) in local.chain(moved).filter(|(r, _)| r.end >= from && r.start <= to) {
+            let main = recording_stream_in(&rt, &dir, &r.name) == "main";
+            mark(r.start, r.end, &|d| if main { d.main = true } else { d.sub = true });
+            names.entry(dir).or_default().push(r.name);
+        }
+        for (dir, mut n) in names {
+            // (The newest is still being written: no header yet.)
+            if dir == rt.dir {
+                n.retain(|x| recordings(&rt).first().is_none_or(|f| f.name != *x));
+            }
+            if unknown_heights(&dir, &n) {
+                settling = true;
+                prefetch_heights_soon(&dir, n);
+            }
+        }
+        for r in timeline_recordings(&rt).into_iter().filter(|r| r.end >= from && r.start <= to) {
+            mark(r.start, r.end, &|d| d.sub = true);
+        }
+        for e in rt.events.between(from, to) {
+            mark(e.start, e.start, &|d| d.alerts += 1);
+        }
+    }
+    (days.into_values().collect(), settling)
+}
+
+/// The days (this computer's time) that `a`..`b` touches, kept within `first`..=`last`: a recording
+/// that runs past midnight counts on both days.
+fn days_of(a: DateTime<Local>, b: DateTime<Local>, first: chrono::NaiveDate, last: chrono::NaiveDate) -> Vec<chrono::NaiveDate> {
+    let (mut d, end) = (a.date_naive().max(first), b.max(a).date_naive().min(last));
+    let mut out = Vec::new();
+    while d <= end {
+        out.push(d);
+        let Some(n) = d.succ_opt() else { break };
+        d = n;
+    }
+    out
+}
+
 /// A recording's end on the timeline. The listing's end is the file's
 /// modified time, which can be far too late (a file copied or moved without
 /// its time, e.g. to deep storage before 1.7.35): the timeline then showed
@@ -980,5 +1050,25 @@ mod tod_tests {
         let mut ok = vec![seg("recording", "main", t(17, 0), t(17, 4), "a"), seg("recording", "main", t(17, 5), t(17, 9), "b")];
         true_ends(&mut ok, |_| None);
         assert_eq!((ok[0].end, ok[1].end), (t(17, 4), t(17, 9)));
+    }
+}
+
+#[cfg(test)]
+mod calendar_tests {
+    use chrono::{Local, NaiveDate, TimeZone};
+
+    #[test]
+    fn a_recording_counts_on_each_day_it_touches_within_the_month() {
+        let at = |d: u32, h: u32| Local.with_ymd_and_hms(2026, 12, d, h, 0, 0).unwrap();
+        let day = |d: u32| NaiveDate::from_ymd_opt(2026, 12, d).unwrap();
+        // Past midnight: both days.
+        assert_eq!(super::days_of(at(3, 23), at(4, 1), day(1), day(31)), vec![day(3), day(4)]);
+        // Within one day.
+        assert_eq!(super::days_of(at(5, 9), at(5, 10), day(1), day(31)), vec![day(5)]);
+        // Kept to the days asked for.
+        assert_eq!(super::days_of(at(1, 1), at(9, 1), day(7), day(31)), vec![day(7), day(8), day(9)]);
+        assert!(super::days_of(at(1, 1), at(2, 1), day(7), day(31)).is_empty());
+        // An end before the start (a clock change): the start's day.
+        assert_eq!(super::days_of(at(5, 9), at(5, 8), day(1), day(31)), vec![day(5)]);
     }
 }

@@ -201,9 +201,7 @@ pub fn list(dir: &Path) -> Vec<Recording> {
             let d = dir.to_path_buf();
             std::thread::spawn(move || {
                 // A drive that can't be read right now (off, asleep) keeps what was known, not an empty list.
-                if let Some(v) = list_try(&d) {
-                    list_store(&d, v);
-                }
+                read_and_store(&d);
                 REFRESHING.locked().remove(&d);
             });
         }
@@ -215,9 +213,7 @@ pub fn list(dir: &Path) -> Vec<Recording> {
         if REFRESHING.locked().insert(dir.to_path_buf()) {
             let d = dir.to_path_buf();
             std::thread::spawn(move || {
-                if let Some(v) = list_try(&d) {
-                    list_store(&d, v);
-                }
+                read_and_store(&d);
                 REFRESHING.locked().remove(&d);
             });
         }
@@ -257,9 +253,7 @@ pub fn list_quick(dir: &Path) -> Vec<Recording> {
     if age >= ttl && REFRESHING.locked().insert(dir.to_path_buf()) {
         let d = dir.to_path_buf();
         std::thread::spawn(move || {
-            if let Some(v) = list_try(&d) {
-                list_store(&d, v);
-            }
+            read_and_store(&d);
             REFRESHING.locked().remove(&d);
         });
     }
@@ -299,9 +293,7 @@ pub fn list_added(dir: &Path, r: &Recording) {
 pub fn warm_deep(dirs: &[PathBuf]) {
     for d in dirs {
         if REFRESHING.locked().insert(d.clone()) {
-            if let Some(v) = list_try(d) {
-                list_store(d, v);
-            }
+            read_and_store(d);
             REFRESHING.locked().remove(d);
         }
     }
@@ -361,6 +353,29 @@ pub fn list_removed(dir: &Path, name: &str) {
 }
 
 /// The recordings in a folder, read now.
+/// Raised when every recording was deleted at once (`forget_lists`): a folder read begun before that
+/// (behind the scenes, slowly on a NAS) would put the deleted files back on the timeline.
+static LIST_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Read a folder and remember what is in it, unless everything was deleted meanwhile.
+fn read_and_store(dir: &Path) {
+    let g = LIST_GEN.load(std::sync::atomic::Ordering::SeqCst);
+    if let Some(v) = list_try(dir)
+        && LIST_GEN.load(std::sync::atomic::Ordering::SeqCst) == g
+    {
+        list_store(dir, v);
+    }
+}
+
+/// Forget every folder list kept in memory (after all footage was deleted): the pages' next look reads
+/// the folders as they are now, not the files that were there a moment ago.
+pub fn forget_lists() {
+    LIST_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    LIST_CACHE.locked().take();
+    NAMES_CACHE.locked().clear();
+    RECENT_ADDED.locked().clear();
+}
+
 fn list_now(dir: &Path) -> Vec<Recording> {
     list_try(dir).unwrap_or_default()
 }
@@ -1248,6 +1263,25 @@ mod tests {
         assert!(list_try(&base.join("nope")).is_none());
         set_archive(&local, None);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn after_deleting_everything_a_folder_is_read_afresh() {
+        let dir = std::env::temp_dir().join(format!("gaze-forget-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for n in 0..2 {
+            std::fs::write(dir.join(format!("cam_2026-11-19_10-0{n}-00.mp4")), b"x").unwrap();
+        }
+        assert_eq!(list(&dir).len(), 2);
+        for n in 0..2 {
+            std::fs::remove_file(dir.join(format!("cam_2026-11-19_10-0{n}-00.mp4"))).unwrap();
+        }
+        // (Kept a few seconds: the deleted files were still listed, and the page got them back.)
+        assert_eq!(list(&dir).len(), 2);
+        forget_lists();
+        assert!(list(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
