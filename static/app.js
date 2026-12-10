@@ -6306,7 +6306,14 @@ function hlsFor(el, cam) {
     h.ready = true; h.started = false;
     tlSync(true);
   });
+  // A piece being downloaded right now (a NAS can take many seconds per
+  // piece): the stuck-camera check in paintLoaded leaves it be meanwhile.
+  // (`netAt`: when anything last came in or went out for it.)
+  hls.on(hlsLib.Events.FRAG_LOADING, () => { h.fragAt = h.netAt = Date.now(); });
+  for (const e of [hlsLib.Events.FRAG_LOADED, hlsLib.Events.LEVEL_LOADED, hlsLib.Events.FRAG_BUFFERED]) hls.on(e, () => { h.netAt = Date.now(); });
+  hls.on(hlsLib.Events.FRAG_BUFFERED, () => { h.fragAt = 0; });
   hls.on(hlsLib.Events.ERROR, (_, d) => {
+    if (d.frag) h.fragAt = 0;
     // (What the browser refused, for the log: its format.)
     const why = d.mimeType ? ` [${d.mimeType}]` : d.error && d.error.message ? ` [${String(d.error.message).slice(0, 150)}]` : '';
     playbackNote(cam, d.details + (d.fatal ? ' (fatal)' : '') + why, hls);
@@ -7260,7 +7267,11 @@ function paintLoaded() {
         continue;
       }
       if (wait > 2000 && next != null) { playbackNote(el.dataset.cam, 'jumped a gap of ' + (next - t < 1 ? '<1' : Math.round(next - t)) + ' s', el._h && el._h.hls); v.currentTime = next + 0.05; el._waitSince = Date.now(); }
-      else if (!inside && wait > 8000 && el._h && !(el._restartAt && Date.now() - el._restartAt < 60000)) { el._restartAt = Date.now(); playbackNote(el.dataset.cam, 'nothing loaded for 8 s: restarted', el._h.hls); el._waitSince = Date.now(); try { el._h.hls.recoverMediaError(); } catch (_) {} el._h.ready = false; hlsLoad(el._h, tl.T, tlQ(el.dataset.cam)); }
+      // (Not while a piece is still on its way: starting again threw it away
+      // and asked for it again, so a slow drive never got there — red for good
+      // after the first drop, until the slider was moved again. The player
+      // gives up on a piece by itself after a while, see hlsFor's ERROR.)
+      else if (!inside && wait > 8000 && el._h && !(el._h.fragAt && Date.now() - el._h.fragAt < 30000) && Date.now() - (el._h.netAt || 0) > 8000 && !(el._restartAt && Date.now() - el._restartAt < 60000)) { el._restartAt = Date.now(); playbackNote(el.dataset.cam, 'nothing loaded for 8 s: restarted', el._h.hls); el._waitSince = Date.now(); try { el._h.hls.recoverMediaError(); } catch (_) {} el._h.ready = false; hlsLoad(el._h, tl.T, tlQ(el.dataset.cam)); }
     } else el._waitSince = 0;
     if (waiting) { const p = pct(tl.T); if (p >= 0 && p <= 100) html += `<i class="wait" style="left:${p}%" title="Loading this camera's video…"></i>`; }
     if (box && box._html !== html) { box._html = html; box.innerHTML = html; }
