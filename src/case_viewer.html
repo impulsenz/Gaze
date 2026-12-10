@@ -87,6 +87,7 @@ dialog::backdrop{background:rgba(0,0,0,.6)}
 .dlg{padding:18px 20px;display:flex;flex-direction:column;gap:12px;max-height:90vh;overflow:auto}.dlg h2{margin:0;font-size:19px}
 .dlg .bar{display:flex;gap:8px;flex-wrap:wrap}
 .rep-item{border-top:1px solid var(--line);padding-top:10px}.rep-item h3{margin:0 0 4px;font-size:15px}.rep-item img{max-width:260px;border-radius:6px;display:block;margin:4px 0}
+dialog.ask{width:min(420px,92vw)}dialog.ask p{margin:0;white-space:pre-line}dialog.ask .bar{justify-content:flex-end}button.del{background:var(--red);color:var(--bg);border-color:var(--red)}
 #busy{margin:16px auto auto;width:min(560px,94vw)}#busy::backdrop{background:rgba(0,0,0,.2)}
 .progress{height:8px;border-radius:4px;background:#2a3040;overflow:hidden}.progress div{height:100%;background:#5b8cff;width:0}
 @media print{header,#watch,dialog:not(.printing),.filters,.welcome,details.how{display:none!important}#list{display:block;padding:0}.card{break-inside:avoid;box-shadow:none;margin-bottom:10px}.grid{display:block}.card .m{display:none}.card .n{-webkit-line-clamp:unset}
@@ -220,7 +221,11 @@ const FOLDER=new Map();
 const src=p=>FOLDER.get(p)||relUrl(p);
 const playable=f=>f.web||f.path;
 // ---- little helpers ----
-let toastT;function toast(t,ms=3500){let el=document.querySelector('.screen .toast');const host=$('watch').hidden?null:$('screen');if(!host){alert(t);return}
+// A question or message in the page (never the browser's pop-up): resolves true for the main button.
+function ask(t,ok,no,red){return new Promise(res=>{const d=document.createElement('dialog');d.className='ask';d.innerHTML='<div class="dlg"><p></p><div class="bar"></div></div>';d.querySelector('p').textContent=t;const bar=d.querySelector('.bar'),end=v=>{d.close();d.remove();res(v)};
+ const mk=(l,v,c)=>{const b=document.createElement('button');b.textContent=l;if(c)b.className=c;b.onclick=()=>end(v);bar.append(b);return b};if(no)mk(no,false);const y=mk(ok||'OK',true,red?'del':'pri');
+ d.addEventListener('cancel',e=>{e.preventDefault();end(false)});document.body.append(d);d.showModal();y.focus()})}
+let toastT;function toast(t,ms=3500){let el=document.querySelector('.screen .toast');const host=$('watch').hidden?null:$('screen');if(!host){ask(t);return}
  if(!el){el=document.createElement('div');el.className='toast';host.appendChild(el)}el.textContent=t;clearTimeout(toastT);toastT=setTimeout(()=>el.remove(),ms)}
 function download(blob,name){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},4000)}
 
@@ -334,7 +339,7 @@ async function mineList(){const i=cur,list=mineOf(i.id);
  $('minelist').innerHTML=list.map(m=>`<div class="ent" data-k="${m.k}"><button class="when" data-t="${m.t}" title="Go to this moment">${m.kind==='picture'?'📷':m.kind==='clip'?'✂':'📝'} ${esc(hms(at(i,m.t)))}</button><div class="txt">${esc(m.text||'')}</div><button class="x" title="Delete">✕</button>${m.kind==='picture'?'<img alt="" data-pic="'+m.k+'">':''}</div>`).join('');
  for(const img of $('minelist').querySelectorAll('img[data-pic]'))img.src=await picUrl(img.dataset.pic)}
 $('minelist').onclick=e=>{const ent=e.target.closest('.ent');if(!ent)return;const m=MINE.find(x=>x.k===ent.dataset.k);if(!m)return;
- if(e.target.closest('.x')){if(!confirm('Delete this '+(m.kind==='picture'?'picture':m.kind==='clip'?'record of a clip':'note')+'?'))return;MINE=MINE.filter(x=>x!==m);PICS.del(m.k);saveMine();mineList();tick();return}
+ if(e.target.closest('.x')){ask('Delete this '+(m.kind==='picture'?'picture':m.kind==='clip'?'record of a clip':'note')+'?','Delete','Cancel',true).then(y=>{if(!y)return;MINE=MINE.filter(x=>x!==m);PICS.del(m.k);saveMine();mineList();tick()});return}
  const v=V();if(v){v.pause();v.currentTime=m.t}};
 // ---- pictures ----
 function stampOn(ctx,w,h,t){if(!$('stamp').checked)return;const fs=Math.max(14,Math.round(h/32)),txt=cur.camera_name+'   '+clockAt(cur,t);
@@ -359,8 +364,8 @@ let rec=null;
 async function saveClip(){const i=cur,v=V();if(!v||mark.a==null||mark.b==null)return;
  v.pause();const c=document.createElement('canvas');c.width=v.videoWidth;c.height=v.videoHeight;const ctx=c.getContext('2d');ctx.drawImage(v,0,0);
  let audio=[];try{if(!clean(c))throw 0;audio=v.captureStream?v.captureStream().getAudioTracks():(v.mozCaptureStream?v.mozCaptureStream().getAudioTracks():[])}catch{needFolder(saveClip);return}
- if(!window.MediaRecorder||!c.captureStream){alert('This browser cannot save clips. Try Chrome, Edge or Firefox.');return}
- const a=mark.a,b=mark.b,len=b-a;if(len>600&&!confirm('This clip is '+dur(len)+' long and takes that long to save. Go ahead?'))return;
+ if(!window.MediaRecorder||!c.captureStream){ask('This browser cannot save clips. Try Chrome, Edge or Firefox.');return}
+ const a=mark.a,b=mark.b,len=b-a;if(len>600&&!await ask('This clip is '+dur(len)+' long and takes that long to save. Go ahead?','Save it','Cancel'))return;
  const types=['video/mp4;codecs=avc1','video/mp4','video/webm;codecs=vp9,opus','video/webm;codecs=vp8,opus','video/webm'],type=types.find(x=>MediaRecorder.isTypeSupported(x))||'';
  const stream=new MediaStream([...c.captureStream(30).getVideoTracks(),...audio]);
  const r=new MediaRecorder(stream,type?{mimeType:type,videoBitsPerSecond:8e6}:{}),parts=[];r.ondataavailable=e=>e.data.size&&parts.push(e.data);
@@ -374,7 +379,7 @@ async function saveClip(){const i=cur,v=V();if(!v||mark.a==null||mark.b==null)re
  const done=new Promise(ok=>r.onstop=ok);
  await v.play().catch(()=>{});requestAnimationFrame(draw);await done;
  v.playbackRate=wasRate;v.muted=wasMuted;$('busy').close();
- if(rec.stop&&!confirm('Stopped early. Keep the part that was saved?')){rec=null;return}rec=null;
+ if(rec.stop&&!await ask('Stopped early. Keep the part that was saved?','Keep it','Throw it away')){rec=null;return}rec=null;
  const ext=/mp4/.test(r.mimeType||type)?'mp4':'webm',name=safeName(i.camera_name)+' '+fileStamp(i,a)+' to '+hms(at(i,b)).replace(/:/g,'-')+'.'+ext;
  download(new Blob(parts,{type:r.mimeType||type||'video/webm'}),name);
  MINE.push({k:uid(),item:i.id,t:a,kind:'clip',text:'Clip saved: '+hms(at(i,a))+' to '+hms(at(i,b))+' ('+dur(len)+') as “'+name+'”',file:name,made:new Date().toISOString()});saveMine();mineList();
@@ -407,14 +412,14 @@ $('repsave').onclick=async()=>{const title=$('title').textContent,secs=[];
  for(const i of ITEMS){const m=mineOf(i.id);if(!m.length)continue;const rows=[];
   for(const x of m){const b=x.kind==='picture'?await PICS.get(x.k):null;rows.push(`<p><b>${esc(hms(at(i,x.t)))}</b> ${x.kind==='picture'?'📷 ':x.kind==='clip'?'✂ ':''}${esc(x.text||(x.kind==='picture'?'Picture: '+x.file:''))}</p>${b?`<img alt="" src="${await blobData(b)}">`:''}`)}
   secs.push(`<h2>${esc(i.title)}</h2><p class="m">${esc(i.camera_name)} · ${esc(dayOf(i.from_text))} ${esc(i.from_text.slice(11,19))} to ${esc(i.to_text.slice(11,19))}${D.cases.length>1?' · Case: '+esc(i.case):''}</p>${i.notes.trim()?`<p class="m">Notes from the case: ${esc(i.notes.trim())}</p>`:''}${rows.join('')}`)}
- if(!secs.length){alert('There is nothing to save yet.');return}
+ if(!secs.length){ask('There is nothing to save yet.');return}
  const html=`<!doctype html><meta charset="utf-8"><title>Review notes: ${esc(title)}</title><style>body{font:15px/1.5 system-ui,sans-serif;max-width:900px;margin:30px auto;padding:0 20px;color:#1d2230}h2{border-top:1px solid #ccc;padding-top:14px;font-size:18px}.m{color:#667085;margin:2px 0}img{max-width:100%;border-radius:6px}</style><h1>Review notes: ${esc(title)}</h1><p class="m">Evidence exported ${esc(D.exported)}. Notes written ${esc(new Date().toLocaleString())}. Times are as the recorder kept them (${esc(D.tz)}).</p>${secs.join('')}`;
  download(new Blob([html],{type:'text/html'}),'Review notes - '+safeName(title)+'.html')};
 $('reptxt').onclick=()=>{const out=['Review notes: '+$('title').textContent,'Evidence exported '+D.exported+'. Times as the recorder kept them ('+D.tz+').',''];
  for(const i of ITEMS){const m=mineOf(i.id);if(!m.length)continue;out.push(i.title,'  '+i.camera_name+', '+dayOf(i.from_text)+' '+i.from_text.slice(11,19),'');
   m.forEach(x=>out.push('  '+hms(at(i,x.t))+'  '+(x.kind==='picture'?'[picture] '+x.file+(x.text?' — '+x.text:''):x.text)));out.push('')}
  download(new Blob([out.join('\r\n')],{type:'text/plain'}),'Review notes - '+safeName($('title').textContent)+'.txt')};
-$('repwipe').onclick=async()=>{if(!MINE.length||!confirm('Delete all '+MINE.length+' of your notes and pictures on this page? (Files already in your Downloads stay.)'))return;MINE.forEach(m=>PICS.del(m.k));MINE=[];saveMine();await report();if(cur){mineList();tick()}};
+$('repwipe').onclick=async()=>{if(!MINE.length||!await ask('Delete all '+MINE.length+' of your notes and pictures on this page? (Files already in your Downloads stay.)','Delete all','Cancel',true))return;MINE.forEach(m=>PICS.del(m.k));MINE=[];saveMine();await report();if(cur){mineList();tick()}};
 // ---- keys ----
 document.addEventListener('keydown',e=>{if($('watch').hidden||document.querySelector('dialog[open]')||/INPUT|SELECT|TEXTAREA/.test(e.target.tagName)&&e.target.id!=='seek'||e.ctrlKey||e.metaKey||e.altKey)return;
  const k=e.key,act={' ':playPause,k:playPause,K:playPause,ArrowLeft:()=>seekBy(-10),ArrowRight:()=>seekBy(10),',':()=>seekBy(-1/(fps||25)),'.':()=>seekBy(1/(fps||25)),

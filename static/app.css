@@ -1066,6 +1066,9 @@ table.where td:first-child { width: 44px; }
 /* "You're now running GAZE x" after an update */
 dialog.wn-dlg { width: min(640px, 94vw); padding: 0; }
 dialog.wn-dlg.ask-dlg { width: min(420px, 92vw); }
+dialog.wn-dlg.ask-dlg .ask-text { display: block; margin: 0 0 12px; line-height: 1.45; }
+dialog.wn-dlg.ask-dlg .ask-in { width: 100%; margin-bottom: 4px; }
+dialog.wn-dlg.ask-dlg .actions { justify-content: flex-end; }
 dialog.wn-dlg .head { display: flex; align-items: center; gap: 8px; padding: 12px 16px; border-bottom: 1px solid var(--border); }
 dialog.wn-dlg .head h2 { margin: 0; font-size: 17px; }
 dialog.wn-dlg .body { padding: 14px 18px; max-height: 70vh; overflow-y: auto; }

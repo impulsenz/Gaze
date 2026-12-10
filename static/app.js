@@ -1425,7 +1425,7 @@ function planHint() {
   const st = $('pl-stage'); if (st) st.dataset.tool = t || '';
 }
 
-function planToolDown(e) {
+async function planToolDown(e) {
   const at = planPt(e); if (!at) return;
   const tool = planUI.tool, p = planUI.plan;
   if (tool === 'scale') {
@@ -1433,7 +1433,7 @@ function planToolDown(e) {
     drawPlanSvg();
     if (planUI.scalePts.length === 2) {
       const [a, b] = planUI.scalePts, px = Math.hypot((a[0] - b[0]) * p.image_w, (a[1] - b[1]) * p.image_h);
-      const m = parseFloat(prompt('How many metres is it between the two points you clicked?', ''));
+      const m = parseFloat(await askText('How many metres is it between the two points you clicked?', ''));
       planUI.scalePts = []; planUI.tool = null;
       if (m > 0) { p.px_per_m = px / m; planSave('Scale set'); }
       planHint(); renderPlanSide(); drawPlanSvg();
@@ -1606,7 +1606,7 @@ async function planUpload(ev) {
 async function planReplaceOk() {
   const p = planUI.plan;
   if (!p || !p.has_image || !(p.walls.length || p.cameras.some(c => c.calib) || p.px_per_m > 0)) return true;
-  return confirm('This replaces the current picture. If the new one is a different shape, the walls, the scale and the cameras’ calibrations are cleared (camera positions stay). Continue?');
+  return await askOk('This replaces the current picture. If the new one is a different shape, the walls, the scale and the cameras’ calibrations are cleared (camera positions stay). Continue?', 'Replace');
 }
 
 // ----- the side panel -----
@@ -1704,9 +1704,9 @@ function planBindSide() {
   tool('pl-scale', 'scale'); tool('wl-draw', 'wall'); tool('wl-erase', 'erase');
   const f = $('pl-file'); if (f) f.onchange = planUpload;
   const sat = $('pl-sat'); if (sat) sat.onclick = planMapPicker;
-  const rm = $('pl-rmimg'); if (rm) rm.onclick = async () => { if (!confirm('Remove the plan picture? The walls, the scale and calibrations go with it.')) return; try { await api('api/plan/image', {method: 'DELETE'}); await showPlan(); } catch (e) { toast(e.message, true); } };
+  const rm = $('pl-rmimg'); if (rm) rm.onclick = async () => { if (!await askOk('Remove the plan picture? The walls, the scale and calibrations go with it.')) return; try { await api('api/plan/image', {method: 'DELETE'}); await showPlan(); } catch (e) { toast(e.message, true); } };
   const undo = $('wl-undo'); if (undo) undo.onclick = () => { p.walls.pop(); planSave(); drawPlanSvg(); renderPlanSide(); };
-  const clr = $('wl-clear'); if (clr) clr.onclick = () => { if (!confirm(`Remove all ${p.walls.length} walls?`)) return; p.walls = []; planSave(); drawPlanSvg(); renderPlanSide(); };
+  const clr = $('wl-clear'); if (clr) clr.onclick = async () => { if (!await askOk(`Remove all ${p.walls.length} walls?`)) return; p.walls = []; planSave(); drawPlanSvg(); renderPlanSide(); };
   const ortho = $('wl-ortho'); if (ortho) ortho.onchange = () => { planUI.ortho = ortho.checked; };
   side.querySelectorAll('[data-add]').forEach(b => b.onclick = async () => { const id = b.dataset.add; p.cameras.push({id, x: 0.5, y: 0.5, rotation_deg: 0, fov_deg: 90, range_m: 15, size: 1}); planUI.cam = id; await planSave(); renderPlanSide(); drawPlanSvg(); });
   side.querySelectorAll('[data-sel]').forEach(b => b.onclick = () => { planUI.cam = b.dataset.sel; renderPlanSide(); drawPlanSvg(); });
@@ -1729,8 +1729,8 @@ function planBindSide() {
       return t;
     };
     $('tu-save').onclick = async () => { p.tuning = gather(); await planSave('Settings saved'); await showPlan(); };
-    $('tu-reset').onclick = async () => { if (!confirm('Put every following setting back to its default? (Follow people stays as it is.)')) return; const on = p.tuning.enabled; p.tuning = {enabled: on, labels: ['person'], min_score: 0.5, match_radius: 0.2, track_gap_seconds: 4, min_track_seconds: 1, smoothing: 0.4, max_gap_seconds: 30, overlap_seconds: 3, max_speed_mps: 3, slack_m: 3, min_link_score: 0.5, time_weight: 1, distance_weight: 1, colour_weight: 0.5, link_all_pairs: false, keep_days: 14}; await planSave('Defaults restored'); renderPlanSide(); };
-    $('tu-wipe').onclick = async () => { if (!confirm('Delete every stored walk? The plan and settings stay.')) return; try { const r = await api('api/plan/tracks', {method: 'DELETE'}); toast(`Deleted (${r.deleted_days} day file${r.deleted_days === 1 ? '' : 's'})`); await showPlan(); } catch (e) { toast(e.message, true); } };
+    $('tu-reset').onclick = async () => { if (!await askOk('Put every following setting back to its default? (Follow people stays as it is.)')) return; const on = p.tuning.enabled; p.tuning = {enabled: on, labels: ['person'], min_score: 0.5, match_radius: 0.2, track_gap_seconds: 4, min_track_seconds: 1, smoothing: 0.4, max_gap_seconds: 30, overlap_seconds: 3, max_speed_mps: 3, slack_m: 3, min_link_score: 0.5, time_weight: 1, distance_weight: 1, colour_weight: 0.5, link_all_pairs: false, keep_days: 14}; await planSave('Defaults restored'); renderPlanSide(); };
+    $('tu-wipe').onclick = async () => { if (!await askOk('Delete every stored walk? The plan and settings stay.')) return; try { const r = await api('api/plan/tracks', {method: 'DELETE'}); toast(`Deleted (${r.deleted_days} day file${r.deleted_days === 1 ? '' : 's'})`); await showPlan(); } catch (e) { toast(e.message, true); } };
   }
 }
 
@@ -2201,7 +2201,7 @@ async function refreshStatus(pushed) {
         ? `<button type="button" class="small" id="sm-fix">Fix the settings file…</button>${status.safe_mode_good_copy ? ' <button type="button" class="small primary" id="sm-restore">Restore the last good settings</button>' : ''}<div class="muted small" style="margin-top:4px">${esc(status.safe_mode)}</div>` : 'Ask the admin to fix it.'}`;
       if ($('sm-fix')) $('sm-fix').onclick = openSafeEditor;
       if ($('sm-restore')) $('sm-restore').onclick = async () => {
-        if (!confirm('Put back the settings from the last time GAZE started fine? The broken file is kept as nvr.toml.broken.')) return;
+        if (!await askOk('Put back the settings from the last time GAZE started fine? The broken file is kept as nvr.toml.broken.')) return;
         try { const r = await api('api/safe-mode/restore', {method: 'POST'}); toast(r.message); setTimeout(() => location.reload(), 6000); } catch (e) { toast(e.message, true); }
       };
     }
@@ -3333,7 +3333,7 @@ $('nc-add').onclick = () => openCameraDialog();
 $('nc-import').onclick = () => { if (!isAdmin()) return toast('Only an admin can import settings', true); $('nc-file').value = ''; $('nc-file').click(); };
 $('nc-file').onchange = async () => {
   const f = $('nc-file').files[0]; if (!f) return;
-  if (!confirm(`Import cameras and settings from “${f.name}”? Your sign-in stays as it is.`)) return;
+  if (!await askOk(`Import cameras and settings from “${f.name}”? Your sign-in stays as it is.`)) return;
   const b = $('nc-import'); b.disabled = true; b.textContent = 'Importing…';
   try {
     const r = await api('api/config/import?keep_login=true', {method: 'POST', body: f, headers: {'Content-Type': 'application/octet-stream'}});
@@ -3931,13 +3931,13 @@ function setupPtz(c) {
   $('ptz-del').onclick = async () => {
     const t = $('ptz-presets').value, p = ptzPresets.find(x => x.token === t);
     if (!p) return msg('Choose the preset to delete first', true);
-    if (!confirm(`Delete the preset “${p.name}”?`)) return;
+    if (!await askOk(`Delete the preset “${p.name}”?`)) return;
     try { await api(`api/cameras/${enc(id)}/ptz/presets/${enc(t)}`, {method: 'DELETE'}); loadPresets(); msg(''); }
     catch (e) { msg(e.message, true); }
   };
   placePtzPad(id);
   $('ptz-save').onclick = async () => {
-    const name = (prompt('Name for this position (e.g. Driveway, Gate):') || '').trim();
+    const name = (await askText('Name for this position (e.g. Driveway, Gate):') || '').trim();
     if (!name) return;
     try { await api(`api/cameras/${enc(id)}/ptz/presets`, {method: 'POST', json: {name}}); toast('Preset saved'); loadPresets(); }
     catch (e) { msg(e.message, true); }
@@ -4684,7 +4684,7 @@ function setupSirenButton(c, b = $('focus-siren')) {
       await api(`api/cameras/${enc(c.id)}/siren/stop`, {method: 'POST'}).catch(() => {});
       return refreshStatus();
     }
-    if (!confirm(`Sound the siren on ${c.name}? It's loud, with spoken warnings, until you stop it or the set time is up.`)) return;
+    if (!await askOk(`Sound the siren on ${c.name}? It's loud, with spoken warnings, until you stop it or the set time is up.`, 'Sound the siren')) return;
     b.disabled = true;
     try {
       const r = await api(`api/cameras/${enc(c.id)}/siren`, {method: 'POST'});
@@ -4766,7 +4766,7 @@ function updateFocus() {
     btn.innerHTML = r.paused ? '<i class="bi">⏺</i><span>Resume recording</span>' : '<i class="bi">⏸</i><span>Pause recording</span>';
     btn.classList.toggle('primary', r.paused);
     btn.onclick = async () => {
-      if (!r.paused && !confirm(`Pause recording for ${c.name}?\nIt resumes automatically when the NVR restarts.`)) return;
+      if (!r.paused && !await askOk(`Pause recording for ${c.name}?\nIt resumes automatically when the NVR restarts.`)) return;
       await api(`api/cameras/${enc(c.id)}/${r.paused ? 'resume' : 'pause'}`, {method: 'POST'}).catch(e => toast(e.message, true));
       refreshStatus();
     };
@@ -5366,7 +5366,7 @@ function renderRecordings() {
     card.querySelector('[data-a=del]').onclick = async (e) => {
       e.stopPropagation();
       const what = it.kind === 'event' ? 'this alert' + (it.event.clip ? ' and its clip' : '') : 'this recording';
-      if (!confirm(`Delete ${what} from ${fmtDate(it.start)}?`)) return;
+      if (!await askOk(`Delete ${what} from ${fmtDate(it.start)}?`)) return;
       try {
         if (it.kind === 'event') await api(`api/cameras/${enc(it.camera)}/events/${enc(it.event.id)}`, {method: 'DELETE'});
         else await api(`api/cameras/${enc(it.camera)}/recordings/${enc(it.name)}`, {method: 'DELETE'});
@@ -5440,7 +5440,7 @@ async function loadNewFaces() {
     let id = sel.value; if (!id) return;
     const face = sel.dataset.face === '1', g = (face ? inbox.faces : inbox.plates)[+sel.dataset.i];
     if (id === '+') {
-      const name = (prompt(face ? 'Name of this person:' : 'Name of the vehicle (e.g. Dad’s car):') || '').trim();
+      const name = (await askText(face ? 'Name of this person:' : 'Name of the vehicle (e.g. Dad’s car):') || '').trim();
       if (!name) { sel.value = ''; return; }
       try { id = (await api('api/known', {method: 'POST', json: {kind: face ? 'person' : 'vehicle', name, plates: []}})).id; } catch (e) { toast(e.message, true); sel.value = ''; return; }
       loadRecordings.who = 0;
@@ -5603,7 +5603,7 @@ async function playItem(it, card) {
   $('rp-info').querySelectorAll('.who').forEach(sel => sel.onchange = async () => {
     let id = sel.value; if (!id) return;
     if (id === '+') {
-      const name = (prompt('Name of this person:') || '').trim(); if (!name) { sel.value = ''; return; }
+      const name = (await askText('Name of this person:') || '').trim(); if (!name) { sel.value = ''; return; }
       try { id = (await api('api/known', {method: 'POST', json: {kind: 'person', name}})).id; } catch (err) { toast(err.message, true); return; }
     }
     try {
@@ -5877,7 +5877,7 @@ function openSummaries(sel) {
     const open = (iso) => { close(); openFootageAt(m.camera, new Date(iso).getTime()); };
     out.querySelectorAll('.syn-list [data-t]').forEach(b => b.onclick = () => open(b.dataset.t));
     $('sy-back').onclick = () => { shown = ''; out.innerHTML = ''; showList(sums.data || {cards: [], active: []}); };
-    $('sy-del').onclick = async (e) => { e.preventDefault(); if (!confirm('Delete this summary video? (The footage is not touched.)')) return; try { await api(sumUrl(m.camera, m.id), {method: 'DELETE'}); } catch (x) { toast(x.message, true); return; } out.innerHTML = ''; look(); };
+    $('sy-del').onclick = async (e) => { e.preventDefault(); if (!await askOk('Delete this summary video? (The footage is not touched.)')) return; try { await api(sumUrl(m.camera, m.id), {method: 'DELETE'}); } catch (x) { toast(x.message, true); return; } out.innerHTML = ''; look(); };
     // The object under the pointer opens its footage when clicked.
     const objAt = (x, y) => {
       const f = Math.floor((v.currentTime || 0) * m.fps); let best = null;
@@ -6078,7 +6078,7 @@ $('ad-prev').onclick = () => stepAlert(-1);
 $('ad-next').onclick = () => stepAlert(1);
 $('ad-del').onclick = async () => {
   const it = rec.items[alertIdx]; if (!it || !it.event) return;
-  if (!confirm(`Delete this alert${it.event.clip ? ' and its clip' : ''} from ${fmtDate(it.start)}?`)) return;
+  if (!await askOk(`Delete this alert${it.event.clip ? ' and its clip' : ''} from ${fmtDate(it.start)}?`)) return;
   try {
     await api(`api/cameras/${enc(it.camera)}/events/${enc(it.event.id)}`, {method: 'DELETE'});
     const i = alertIdx;
@@ -8567,7 +8567,7 @@ async function loadWhere() {
 
 // Header: delete all saved footage (for testing), after typing DELETE.
 $('wipe-btn').onclick = async () => {
-  const typed = prompt('Delete ALL saved data?\n\nEvery recording (also in deep storage), timeline copy, alert, clip and picture, the time-lapse (scrubbing and long-term), heat maps, floor-plan walks and daily summaries are removed on every camera. This cannot be undone.\n\nStays: settings, cameras, known people and vehicles, taught states, and anything locked in an Evidence Locker case. Recording carries on.\n\nType DELETE to confirm:');
+  const typed = await askText('Delete ALL saved data?\n\nEvery recording (also in deep storage), timeline copy, alert, clip and picture, the time-lapse (scrubbing and long-term), heat maps, floor-plan walks and daily summaries are removed on every camera. This cannot be undone.\n\nStays: settings, cameras, known people and vehicles, taught states, and anything locked in an Evidence Locker case. Recording carries on.\n\nType DELETE to confirm:', '', {ok: 'Delete everything'});
   if (typed === null) return;
   if (typed.trim().toUpperCase() !== 'DELETE') { toast('Not deleted (type DELETE to confirm)'); return; }
   try {
@@ -8602,7 +8602,7 @@ function renderTasks(body) {
     <div class="card"><h2>Run again</h2><div class="task-actions">${TASK_ACTIONS.map(([k, t, d]) => `<div class="task-action"><button type="button" data-k="${k}">${t}</button><div class="hint">${d}</div></div>`).join('')}</div></div>`;
   body.querySelectorAll('.task-actions button').forEach(b => b.onclick = async () => {
     const [k, , , json, ask] = TASK_ACTIONS.find(a => a[0] === b.dataset.k);
-    if (ask && !confirm(ask)) return;
+    if (ask && !await askOk(ask)) return;
     b.disabled = true;
     try { toast((await api('api/maintenance/' + k, {method: 'POST', json: json || {}})).message); setTimeout(loadJobs, 800); } catch (e) { toast(e.message, true); }
     setTimeout(() => { b.disabled = false; }, 3000);
@@ -9041,8 +9041,8 @@ function paintCamSummary() {
 
 async function deleteCamera(id) {
   const cfg = cameraCfgs.find(c => c.id === id);
-  if (!confirm(`Delete camera "${cfg.name}"?`)) return;
-  const delRecs = confirm(`Also delete all recordings and alerts from "${cfg.name}"?\n\nOK = delete them\nCancel = keep them on disk`);
+  if (!await askOk(`Delete camera "${cfg.name}"?`)) return;
+  const delRecs = (await askChoice('Its recordings', `Also delete all recordings and alerts from “${esc(cfg.name)}”?`, [['keep', 'Keep them on disk', true], ['del', 'Delete them']])) === 'del';
   // Gone from the list straight away (deleting recordings can take a while).
   document.querySelectorAll(`#cam-table .cam-card[data-id="${CSS.escape(id)}"]`).forEach(r => r.remove());
   cameraCfgs = cameraCfgs.filter(c => c.id !== id);
@@ -9698,6 +9698,43 @@ function askChoice(title, html, buttons) {
     const p = dlg.querySelector('.primary'); if (p) p.focus();
   });
 }
+// GAZE's own yes / no question, in the page (never the browser's pop-up):
+// resolves true for yes. The yes button is named after what it does
+// ("Delete", "Remove", …: red for those) unless `ok` names it.
+function askOk(text, ok) {
+  const verb = ok || (String(text).match(/^(Delete|Remove|Forget|Replace|Restart|Stop|Turn off|Pause|Sound|Update|Move|Import|Protect|Unprotect|Put back|Put every|Make|Close|Confirm)\b/) || [])[1] || 'OK';
+  const red = /^(Delete|Remove|Forget|Replace|Turn off|Stop|Sound)/.test(verb);
+  const label = verb === 'Put every' ? 'Reset' : verb === 'Put back' ? 'Put back' : verb === 'Close' ? 'Restart' : verb;
+  return new Promise((resolve) => {
+    const dlg = document.createElement('dialog'); dlg.className = 'wn-dlg ask-dlg';
+    dlg.innerHTML = `<div class="body"><p class="ask-text">${esc(text).replace(/\n/g, '<br>')}</p>
+      <div class="actions"><button type="button" data-k="no">Cancel</button><button type="button" data-k="yes" class="${red ? 'danger' : 'primary'}">${esc(label)}</button></div></div>`;
+    let done = false;
+    const end = (v) => { if (done) return; done = true; dlg.close(); dlg.remove(); resolve(v); };
+    dlg.querySelectorAll('[data-k]').forEach(b => b.onclick = () => end(b.dataset.k === 'yes'));
+    dlg.addEventListener('cancel', (e) => { e.preventDefault(); end(false); });
+    (document.fullscreenElement || document.body).appendChild(dlg); dlg.showModal();
+    dlg.querySelector('[data-k=yes]').focus();
+  });
+}
+// GAZE's own "type something" box, in the page: resolves with the text,
+// or null when cancelled. `opts.password`: hidden as it's typed.
+function askText(text, value = '', opts = {}) {
+  return new Promise((resolve) => {
+    const dlg = document.createElement('dialog'); dlg.className = 'wn-dlg ask-dlg';
+    dlg.innerHTML = `<form method="dialog" class="body"><label class="ask-text">${esc(text).replace(/\n/g, '<br>')}</label>
+      <input class="ask-in" type="${opts.password ? 'password' : 'text'}" autocomplete="${opts.password ? 'new-password' : 'off'}">
+      <div class="actions"><button type="button" data-k="no">Cancel</button><button type="submit" class="primary">${esc(opts.ok || 'OK')}</button></div></form>`;
+    const inp = dlg.querySelector('input'); inp.value = value || '';
+    let done = false;
+    const end = (v) => { if (done) return; done = true; dlg.close(); dlg.remove(); resolve(v); };
+    dlg.querySelector('[data-k=no]').onclick = () => end(null);
+    dlg.querySelector('form').onsubmit = (e) => { e.preventDefault(); end(inp.value); };
+    dlg.addEventListener('cancel', (e) => { e.preventDefault(); end(null); });
+    (document.fullscreenElement || document.body).appendChild(dlg); dlg.showModal();
+    inp.focus(); inp.select();
+  });
+}
 $('cam-dialog').addEventListener('close', () => { if (privUnbind) { privUnbind(); privUnbind = null; } if (pkgUnbind) { pkgUnbind(); pkgUnbind = null; } stopPreviews(); stopMotionMeter(); stopCamLog(); if (osdPrevUnbind) { osdPrevUnbind(); osdPrevUnbind = null; } if (zoneUnbind) { zoneUnbind(); zoneUnbind = null; } });
 
 // ---------- privacy areas: drawn on the picture ----------
@@ -10112,7 +10149,7 @@ async function setupRestartButton(id) {
   rows.forEach(x => x.hidden = false);
   $('c-restart-info').textContent = [r.info.manufacturer, r.info.model].filter(Boolean).join(' ');
   $('c-restart').onclick = async () => {
-    if (!confirm('Restart the camera now? It will be offline for about a minute.')) return;
+    if (!await askOk('Restart the camera now? It will be offline for about a minute.')) return;
     const b = $('c-restart'); b.disabled = true;
     try { await api(`api/cameras/${enc(id)}/device/reboot`, {method: 'POST'}); toast('The camera is restarting — it will be back in about a minute.'); }
     catch (e) { toast(e.message, true); }
@@ -10217,7 +10254,7 @@ async function loadDeviceTab() {
   const busy = async (btn, fn) => { const t0 = btn.textContent; btn.disabled = true; btn.textContent = 'Saving…'; try { await fn(); } catch (e) { toast(e.message, true); } finally { btn.disabled = false; btn.textContent = t0; } };
   const url = (p) => `api/cameras/${enc(editingId)}/device/${p}`;
   $('dv-reload').onclick = loadDeviceTab;
-  $('dv-reboot').onclick = () => { if (confirm('Restart the camera now? It will be offline for about a minute.')) busy($('dv-reboot'), async () => { await api(url('reboot'), {method: 'POST'}); toast('The camera is restarting.'); }); };
+  $('dv-reboot').onclick = async () => { if (await askOk('Restart the camera now? It will be offline for about a minute.')) busy($('dv-reboot'), async () => { await api(url('reboot'), {method: 'POST'}); toast('The camera is restarting.'); }); };
   box.querySelectorAll('[data-tz]').forEach(a => a.onclick = (e) => { e.preventDefault(); $('dv-tz').value = a.dataset.tz; });
   box.querySelectorAll('input[type=range]').forEach(el => el.oninput = () => { const v = $(el.id + '-v'); if (v) v.textContent = el.value; });
   const syncDhcp = () => { const d = document.querySelector('input[name=dv-dhcp]:checked'); if (!d) return; ['dv-ip', 'dv-prefix', 'dv-gw', 'dv-dns'].forEach(x => $(x).disabled = d.value === '1'); };
@@ -10241,7 +10278,7 @@ async function loadDeviceTab() {
       const body = {token: n.token, mac: n.mac, dhcp, ip: val('dv-ip').trim(), prefix: +val('dv-prefix'), gateway: val('dv-gw').trim(),
         dns: val('dv-dns').split(/[,\s]+/).filter(Boolean), dns_dhcp: n.dns_dhcp, hostname: val('dv-host').trim(), update_nvr: chk('dv-upd')};
       const changing = dhcp !== n.dhcp || body.ip !== n.ip || body.prefix !== n.prefix;
-      if (!changing || confirm((dhcp ? 'Switch the camera to an automatic (DHCP) address? Its address may change and the NVR will lose it until you enter the new address.'
+      if (!changing || await askOk((dhcp ? 'Switch the camera to an automatic (DHCP) address? Its address may change and the NVR will lose it until you enter the new address.'
         : `Change the camera's address from ${n.ip} to ${body.ip}?`) + '\n\nSome cameras restart to apply a new address; that is done automatically.')) {
         const r2 = await api(url('network'), {method: 'PUT', json: body});
         done.push('network' + (r2.nvr_updated ? ' (the NVR now uses the new address)' : '') + (r2.restarted ? ' — the camera is restarting' : ''));
@@ -10657,7 +10694,7 @@ async function renderStorage(body) {
   };
   const changeCam = async (id, dir) => {
     const c = cameraCfgs.find(x => x.id === id);
-    const move = confirm(`Move ${c.name}'s existing recordings to the new folder too?\n\nOK = move them\nCancel = leave them where they are (they will no longer show in the NVR)`);
+    const move = (await askChoice('Existing recordings', `Move ${esc(c.name)}’s existing recordings to the new folder too? Left where they are, they no longer show in GAZE.`, [['leave', 'Leave them'], ['move', 'Move them', true]])) === 'move';
     toast(move ? 'Moving recordings…' : 'Saving…');
     try {
       await api(`api/cameras/${enc(id)}?move_recordings=${move}`, {method: 'PUT', json: {...c, storage_dir: dir}});
@@ -10739,12 +10776,12 @@ function paintWd(w) {
   const on = (id, f) => { const b = $(id); if (b) b.onclick = f; };
   const cmd = async (c, msg) => { try { await api('api/watchdog/command', {method: 'POST', json: {cmd: c}}); toast(msg); setTimeout(refreshWd, 2500); } catch (e) { toast(e.message, true); } };
   on('wd-start', async () => { try { await api('api/watchdog/start', {method: 'POST'}); toast('Starting the watchdog…'); setTimeout(refreshWd, 2500); } catch (e) { toast(e.message, true); } });
-  on('wd-restart', () => { if (confirm('Close GAZE and open it again now? Recording pauses for a moment.')) cmd('restart-gaze', 'Restarting GAZE…'); });
+  on('wd-restart', async () => { if (await askOk('Close GAZE and open it again now? Recording pauses for a moment.')) cmd('restart-gaze', 'Restarting GAZE…'); });
   on('wd-check', () => cmd('check-update', 'Checking…'));
   on('wd-update', () => cmd('update', 'Updating the watchdog…'));
   on('wd-toggle', async () => { try { await api('api/watchdog/settings', {method: 'PUT', json: {enabled: !w.settings.enabled}}); toast(w.settings.enabled ? 'Watching is off' : 'Watching is on'); setTimeout(refreshWd, 1500); } catch (e) { toast(e.message, true); } });
   on('wd-remove', async () => {
-    if (!confirm('Remove the watchdog? It stops, and no longer starts with Windows. GAZE is not touched. Its settings are kept.')) return;
+    if (!await askOk('Remove the watchdog? It stops, and no longer starts with Windows. GAZE is not touched. Its settings are kept.')) return;
     try { await api('api/watchdog/uninstall', {method: 'POST'}); toast('The watchdog was removed'); drawSettings(); } catch (e) { toast(e.message, true); }
   });
   const lg = $('wd-log'); if (lg) { const atEnd = lg.scrollTop + lg.clientHeight >= lg.scrollHeight - 8; lg.textContent = (w.log || []).join('\n') || 'Nothing yet.'; if (atEnd) lg.scrollTop = lg.scrollHeight; }
@@ -11169,7 +11206,7 @@ function renderBackup(body) {
   $('bk-import').onclick = async () => {
     const f = $('bk-file').files[0];
     if (!f) return toast('Choose a setup file first.', true);
-    if (!confirm('Replace all cameras and settings with the imported file?')) return;
+    if (!await askOk('Replace all cameras and settings with the imported file?')) return;
     try {
       const r = await api('api/config/import?keep_login=' + chk('bk-keep'), {method: 'POST', body: f, headers: {'Content-Type': 'application/octet-stream'}});
       $('bk-result').innerHTML = `<div class="ok" style="margin-top:8px">✓ ${esc(r.message)}${r.restart_required ? ' Restart GAZE to use the new web address.' : ''}</div>`;
@@ -11370,7 +11407,7 @@ async function renderInfo(body) {
       catch (e) { toast(e.message, true); show(await api('api/update')); }
     };
     if ($('upd-go')) $('upd-go').onclick = async () => {
-      if (!confirm(`Update to GAZE ${u.latest} now? GAZE restarts (a few seconds without recording).`)) return;
+      if (!await askOk(`Update to GAZE ${u.latest} now? GAZE restarts (a few seconds without recording).`)) return;
       try { await api('api/update/install', {method: 'POST'}); poll(); } catch (e) { toast(e.message, true); }
     };
     if (u.state === 'restarting') waitForRestart();
@@ -11502,7 +11539,7 @@ $('um-ds').onchange = () => { setDataSaver(val('um-ds')); toast('Data saver: ' +
 // page waits for it and reloads.
 $('um-restart').onclick = async () => {
   $('um-pop').hidden = true;
-  if (!confirm('Restart GAZE now?\n\nRecording and live view stop for about half a minute while it starts again. This page reloads by itself when GAZE is back.')) return;
+  if (!await askOk('Restart GAZE now?\n\nRecording and live view stop for about half a minute while it starts again. This page reloads by itself when GAZE is back.')) return;
   try { await api('api/restart', {method: 'POST'}); } catch (e) { toast(e.message, true); return; }
   toast('Restarting GAZE… this page reloads when it\'s back');
   const t0 = Date.now();
@@ -11530,7 +11567,7 @@ $('um-tokens').onclick = async () => {
     dlg.querySelectorAll('[data-x]').forEach(b => b.onclick = close);
     if ($('tok-copy')) $('tok-copy').onclick = () => copyText(val('tok-val'));
     $('tok-make').onclick = async () => { try { const r = await api('api/auth/tokens', {method: 'POST', json: {name: val('tok-name')}}); draw(r.token); } catch (e) { toast(e.message, true); } };
-    dlg.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => { if (!confirm('Remove this token? Whatever uses it stops working.')) return; try { await api('api/auth/tokens/' + enc(b.dataset.del), {method: 'DELETE'}); draw(); } catch (e) { toast(e.message, true); } });
+    dlg.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => { if (!await askOk('Remove this token? Whatever uses it stops working.')) return; try { await api('api/auth/tokens/' + enc(b.dataset.del), {method: 'DELETE'}); draw(); } catch (e) { toast(e.message, true); } });
   };
   await draw(); dlg.showModal();
 };
@@ -11575,9 +11612,9 @@ $('um-2fa').onclick = async () => {
 };
 $('um-pass').onclick = async () => {
   $('um-pop').hidden = true;
-  const cur = prompt('Current password:'); if (cur == null) return;
-  const nw = prompt('New password (at least 8 characters):'); if (!nw) return;
-  if (prompt('New password again:') !== nw) return toast('The two passwords are different.', true);
+  const cur = await askText('Current password:', '', {password: true}); if (cur == null) return;
+  const nw = await askText('New password (at least 8 characters):', '', {password: true}); if (!nw) return;
+  if (await askText('New password again:', '', {password: true}) !== nw) return toast('The two passwords are different.', true);
   try { await api('api/auth/password', {method: 'POST', json: {current: cur, new: nw}}); toast('Password changed'); } catch (e) { toast(e.message, true); }
 };
 
@@ -11648,7 +11685,7 @@ async function renderFaces(body) {
     el.querySelector('.fc-fix').onchange = async (ev) => {
       let id = ev.target.value; if (!id) return;
       if (id === '+') {
-        const name = (prompt('Name of this person:') || '').trim(); if (!name) { ev.target.value = ''; return; }
+        const name = (await askText('Name of this person:') || '').trim(); if (!name) { ev.target.value = ''; return; }
         try { id = (await api('api/known', {method: 'POST', json: {kind: 'person', name}})).id; } catch (e) { toast(e.message, true); return; }
       }
       try { const r = await learn(f, id); toast(r.message); await loadKnownPeople().catch(() => {}); redraw(); } catch (e) { toast(e.message, true); }
@@ -11656,7 +11693,7 @@ async function renderFaces(body) {
   });
   const all1 = $('fc-all');
   if (all1) all1.onclick = async () => {
-    if (!confirm(`Confirm all ${shown.length} faces shown are who GAZE says? Each is added to that person's faces.`)) return;
+    if (!await askOk(`Confirm all ${shown.length} faces shown are who GAZE says? Each is added to that person's faces.`)) return;
     all1.disabled = true; let n = 0;
     for (const f of shown) { const id = idOf(f.name); if (!id) continue; try { await learn(f, id); n++; all1.textContent = `✓ ${n} of ${shown.length}…`; } catch (_) {} }
     toast(`Saved — ${n} face${n === 1 ? '' : 's'} confirmed`); redraw();
@@ -11732,7 +11769,7 @@ async function renderStates(body) {
     const an = el.querySelector('.st-addnew'); if (an) an.onclick = () => addEx(el.querySelector('.st-newl').value);
     el.querySelectorAll('.st-x').forEach(b => b.onclick = async () => { try { await api(`api/states/${enc(id)}/examples/${enc(b.dataset.f)}`, {method: 'DELETE'}); again(); } catch (e) { toast(e.message, true); } });
     const del = el.querySelector('.st-del'); if (!del) return;
-    del.onclick = async () => { if (confirm(`Forget “${st.name}” and all its examples?`)) { try { await api(`api/states/${enc(id)}`, {method: 'DELETE'}); again(); } catch (e) { toast(e.message, true); } } };
+    del.onclick = async () => { if (await askOk(`Forget “${st.name}” and all its examples?`)) { try { await api(`api/states/${enc(id)}`, {method: 'DELETE'}); again(); } catch (e) { toast(e.message, true); } } };
     let region = st.region;
     let areaChanged = false;
     el.querySelector('.st-area').onclick = () => {
@@ -11749,7 +11786,7 @@ async function renderStates(body) {
       box.querySelector('.st-whole').onclick = () => { region = null; areaChanged = true; show(); };
     };
     el.querySelector('.st-save').onclick = async () => {
-      if (areaChanged && String(region) !== String(st.region) && st.labels.some(l => l.examples.length) && !confirm('Changing the area removes the examples (they were of another piece of the picture). Continue?')) return;
+      if (areaChanged && String(region) !== String(st.region) && st.labels.some(l => l.examples.length) && !await askOk('Changing the area removes the examples (they were of another piece of the picture). Continue?')) return;
       try { await api(`api/states/${enc(id)}`, {method: 'PUT', json: {name: el.querySelector('.st-name').value, region, interval_secs: Math.round(+el.querySelector('.st-int').value) || 10, notify: el.querySelector('.st-not').checked}}); toast('Saved'); again(); } catch (e) { toast(e.message, true); }
     };
   });
@@ -11892,8 +11929,8 @@ async function renderKnown(body) {
       </div>`).join('')}</div></div>`;
   $('k-save-ai').onclick = async () => { await saveSettings({ai: {...settings.ai, api_key: '', faces: chk('k-faces'), plates: chk('k-plates')}}, 'Saved'); };
   const add = async (kind) => {
-    const name = (prompt(kind === 'person' ? 'Name of the person:' : 'Name of the vehicle (e.g. Dad’s car):') || '').trim(); if (!name) return;
-    const plates = kind === 'vehicle' ? (prompt('Number plate (optional):') || '').split(',').map(x => x.trim()).filter(Boolean) : [];
+    const name = (await askText(kind === 'person' ? 'Name of the person:' : 'Name of the vehicle (e.g. Dad’s car):') || '').trim(); if (!name) return;
+    const plates = kind === 'vehicle' ? (await askText('Number plate (optional):') || '').split(',').map(x => x.trim()).filter(Boolean) : [];
     try { await api('api/known', {method: 'POST', json: {kind, name, plates}}); renderKnown(body); } catch (e) { toast(e.message, true); }
   };
   // New faces & plates: assign or hide.
@@ -11901,7 +11938,7 @@ async function renderKnown(body) {
     let id = sel.value; if (!id) return;
     const face = sel.dataset.kind === 'face', g = (face ? inbox.faces : inbox.plates)[+sel.dataset.i];
     if (id === '+') {
-      const name = (prompt(face ? 'Name of this person:' : 'Name of the vehicle (e.g. Dad’s car):') || '').trim();
+      const name = (await askText(face ? 'Name of this person:' : 'Name of the vehicle (e.g. Dad’s car):') || '').trim();
       if (!name) { sel.value = ''; return; }
       try { id = (await api('api/known', {method: 'POST', json: {kind: face ? 'person' : 'vehicle', name, plates: []}})).id; } catch (e) { toast(e.message, true); return; }
     }
@@ -11925,7 +11962,7 @@ async function renderKnown(body) {
       sel.onchange = async () => {
         let to = sel.value; if (!to) return;
         if (to === '+') {
-          const name = (prompt('Name of this person:') || '').trim(); if (!name) { sel.value = ''; return; }
+          const name = (await askText('Name of this person:') || '').trim(); if (!name) { sel.value = ''; return; }
           try { to = (await api('api/known', {method: 'POST', json: {kind: 'person', name}})).id; } catch (e) { toast(e.message, true); sel.value = ''; return; }
         }
         try {
@@ -11941,8 +11978,8 @@ async function renderKnown(body) {
   });
   body.querySelectorAll('.known').forEach(el => {
     const id = el.dataset.id;
-    el.querySelector('.k-del').onclick = async () => { if (confirm('Forget this ' + (el.querySelector('b').textContent.trim()) + '?')) { await api(`api/known/${enc(id)}`, {method: 'DELETE'}).catch(e => toast(e.message, true)); renderKnown(body); } };
-    el.querySelector('.k-ren').onclick = async () => { const n = prompt('New name:'); if (n) { await api(`api/known/${enc(id)}`, {method: 'PUT', json: {name: n}}).catch(e => toast(e.message, true)); renderKnown(body); } };
+    el.querySelector('.k-del').onclick = async () => { if (await askOk('Forget this ' + (el.querySelector('b').textContent.trim()) + '?')) { await api(`api/known/${enc(id)}`, {method: 'DELETE'}).catch(e => toast(e.message, true)); renderKnown(body); } };
+    el.querySelector('.k-ren').onclick = async () => { const n = await askText('New name:'); if (n) { await api(`api/known/${enc(id)}`, {method: 'PUT', json: {name: n}}).catch(e => toast(e.message, true)); renderKnown(body); } };
     const ps = el.querySelector('.k-psave');
     if (ps) ps.onclick = async () => { await api(`api/known/${enc(id)}`, {method: 'PUT', json: {plates: el.querySelector('.k-plates').value.split(',').map(x => x.trim()).filter(Boolean)}}).then(() => toast('Plates saved')).catch(e => toast(e.message, true)); };
     el.querySelector('.k-add input').onchange = async (e) => {
@@ -12230,12 +12267,12 @@ async function renderLongLapse(body) {
       };
       if (!isNew) {
         $('ll-now').onclick = async () => { try { await api(`api/longlapse/${enc(e.id)}/capture`, {method: 'POST', json: {}}); toast('Picture taken'); close(); renderLongLapse(body); } catch (err) { toast(err.message, true); } };
-        $('ll-del').onclick = async () => { if (!confirm('Stop this time-lapse? The pictures already taken stay on disk.')) return; close(); await save(all.filter(r => r.id !== e.id), 'Removed'); };
+        $('ll-del').onclick = async () => { if (!await askOk('Stop this time-lapse? The pictures already taken stay on disk.')) return; close(); await save(all.filter(r => r.id !== e.id), 'Removed'); };
       }
     }
     if (!isNew) {
       $('ll-make').onclick = async () => { try { await api(`api/longlapse/${enc(e.id)}/video`, {method: 'POST', json: {fps: +val('ll-fps'), from: val('ll-from') || null, to: val('ll-to') || null}}); toast('Making the video… it appears here when done'); close(); renderLongLapse(body); } catch (err) { toast(err.message, true); } };
-      dlg.querySelectorAll('[data-delv]').forEach(b => b.onclick = async () => { if (!confirm('Delete this video? The pictures stay.')) return; try { await api(`api/longlapse/${enc(e.id)}/videos/${enc(b.dataset.delv)}`, {method: 'DELETE'}); close(); renderLongLapse(body); } catch (err) { toast(err.message, true); } });
+      dlg.querySelectorAll('[data-delv]').forEach(b => b.onclick = async () => { if (!await askOk('Delete this video? The pictures stay.')) return; try { await api(`api/longlapse/${enc(e.id)}/videos/${enc(b.dataset.delv)}`, {method: 'DELETE'}); close(); renderLongLapse(body); } catch (err) { toast(err.message, true); } });
     }
   };
   const addNew = () => { if (!cams.length) return toast('Add a camera first', true); open(null); };
@@ -12337,7 +12374,7 @@ function renderVoice(body) {
     box.innerHTML = list.map(v => `<div class="dl-voice"><span>${esc(v.name)} <span class="muted small">${esc(v.lang)}</span></span>${v.downloading ? '<span class="muted small"><span class="spinner small"></span> downloading…</span>'
       : v.installed ? `<button type="button" class="small" data-use="${esc(v.id)}">Use</button><button type="button" class="small danger" data-del="${esc(v.id)}">Delete</button>` : `<button type="button" class="small" data-dl="${esc(v.id)}">⇩ Download</button>`}</div>`).join('');
     box.querySelectorAll('[data-dl]').forEach(b => b.onclick = async () => { await api(`api/tts/downloads/${enc(b.dataset.dl)}`, {method: 'POST'}).catch(e => toast(e.message, true)); refreshDl(); });
-    box.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => { if (!confirm('Delete this voice?')) return; await api(`api/tts/downloads/${enc(b.dataset.del)}`, {method: 'DELETE'}).catch(e => toast(e.message, true)); refreshDl(); loadVoices(); });
+    box.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => { if (!await askOk('Delete this voice?')) return; await api(`api/tts/downloads/${enc(b.dataset.del)}`, {method: 'DELETE'}).catch(e => toast(e.message, true)); refreshDl(); loadVoices(); });
     box.querySelectorAll('[data-use]').forEach(b => b.onclick = () => { const sel = $('v-voice'), id = 'piper:' + b.dataset.use; if (![...sel.options].some(o => o.value === id)) sel.insertAdjacentHTML('beforeend', `<option value="${esc(id)}">${esc(id)}</option>`); sel.value = id; toast('Chosen — press Save to keep it'); });
   };
   let wasBusy = false;
@@ -12475,7 +12512,7 @@ function renderSmartHome(body) {
   ovPic();
   $('ov-active').onchange = ovLink;
   $('ov-copy').onclick = () => copyText(val('ov-link'), 'Link copied');
-  $('ov-new').onclick = async () => { if (!confirm('Make a new link? The old one stops working (update it wherever you used it).')) return; const r = await api('api/overview/key', {method: 'POST'}); ovKey = r.key; ovCamKeys = r.cameras || {}; ovLink(); $('ov-cams').innerHTML = ''; $('ov-cams')._seen = null; ovCams(); toast('New links made'); };
+  $('ov-new').onclick = async () => { if (!await askOk('Make a new link? The old one stops working (update it wherever you used it).', 'Make a new link')) return; const r = await api('api/overview/key', {method: 'POST'}); ovKey = r.key; ovCamKeys = r.cameras || {}; ovLink(); $('ov-cams').innerHTML = ''; $('ov-cams')._seen = null; ovCams(); toast('New links made'); };
   // The learned states and their topics.
   api('api/states').then(list => {
     const box = $('q-st-list'); if (!box || !list.length) return;
@@ -12639,15 +12676,15 @@ async function renderUsers(body) {
     tr.querySelector('.u-save').onclick = async () => { try { await api(`api/users/${enc(name)}`, {method: 'PUT', json: rowData(tr)}); toast(`Saved ${name}`); } catch (e) { toast(e.message, true); } };
     const tf = tr.querySelector('.u-2fa');
     if (tf) tf.onclick = async () => {
-      if (!confirm(`Turn off two-step sign-in for ${name}? They'll sign in with just their password until they turn it on again.`)) return;
+      if (!await askOk(`Turn off two-step sign-in for ${name}? They'll sign in with just their password until they turn it on again.`)) return;
       try { await api(`api/users/${enc(name)}/two-step-off`, {method: 'POST'}); toast(`Two-step sign-in off for ${name}`); renderUsers(body); } catch (e) { toast(e.message, true); }
     };
     tr.querySelector('.u-pw').onclick = async () => {
-      const p = prompt(`New password for ${name} (at least 8 characters):`); if (!p) return;
+      const p = await askText(`New password for ${name} (at least 8 characters):`, '', {password: true}); if (!p) return;
       try { await api(`api/users/${enc(name)}`, {method: 'PUT', json: {password: p}}); toast(`Password set for ${name} (signed out everywhere)`); } catch (e) { toast(e.message, true); }
     };
     tr.querySelector('.u-del').onclick = async () => {
-      if (!confirm(`Delete the user ${name}?`)) return;
+      if (!await askOk(`Delete the user ${name}?`)) return;
       try { await api(`api/users/${enc(name)}`, {method: 'DELETE'}); renderUsers(body); } catch (e) { toast(e.message, true); }
     };
   });
@@ -12864,26 +12901,26 @@ async function showEvidence() {
     const ex = main.querySelector('.ev-export'); if (ex) ex.onclick = () => exportCaseDialog(`api/cases/${enc(c.id)}/export`, c.name);
     const dc = main.querySelector('.ev-delcase');
     if (dc) dc.onclick = async () => {
-      if (!confirm(`Delete the case “${c.name}” and the copies kept in it? The original footage isn't touched.`)) return;
+      if (!await askOk(`Delete the case “${c.name}” and the copies kept in it? The original footage isn't touched.`)) return;
       try { await api('api/cases/' + enc(c.id), {method: 'DELETE'}); toast('Case deleted'); showEvidence(); } catch (e) { toast(e.message, true); }
     };
     const pa = main.querySelector('.ev-protall');
     if (pa) pa.onclick = async () => {
       const todo = c.items.filter(i => !i.protected);
-      if (!confirm(`Protect all ${todo.length} unprotected item${todo.length === 1 ? '' : 's'}? The footage they came from can't be deleted anywhere until you unprotect them.`)) return;
+      if (!await askOk(`Protect all ${todo.length} unprotected item${todo.length === 1 ? '' : 's'}? The footage they came from can't be deleted anywhere until you unprotect them.`)) return;
       try { for (const i of todo) await api(`api/cases/${enc(c.id)}/items/${enc(i.id)}`, {method: 'PUT', json: {protected: true}}); toast('Everything is protected'); } catch (e) { toast(e.message, true); }
       showEvidence();
     };
     main.querySelectorAll('.ev-item').forEach(row => {
       const i = c.items.find(x => x.id === row.dataset.item), url = `api/cases/${enc(c.id)}/items/${enc(i.id)}`;
       row.querySelector('.ev-lock').onclick = async () => {
-        if (i.protected && !confirm(`Unprotect “${i.title}”? The footage it came from can then be deleted again (also by the automatic clean-up).`)) return;
+        if (i.protected && !await askOk(`Unprotect “${i.title}”? The footage it came from can then be deleted again (also by the automatic clean-up).`)) return;
         try { await api(url, {method: 'PUT', json: {protected: !i.protected}}); toast(i.protected ? 'Unprotected' : 'Protected'); showEvidence(); } catch (e) { toast(e.message, true); }
       };
       evAutosave(row.querySelector('.ev-item-ta'), async (v) => { await api(url, {method: 'PUT', json: {notes: v}}); i.notes = v; });
       const rm = row.querySelector('.ev-rm');
       if (rm) rm.onclick = async () => {
-        if (!confirm(`Remove “${i.title}” from the case (its copy in the case is deleted)?`)) return;
+        if (!await askOk(`Remove “${i.title}” from the case (its copy in the case is deleted)?`)) return;
         try { await api(url, {method: 'DELETE'}); showEvidence(); } catch (e) { toast(e.message, true); }
       };
     });
@@ -12928,7 +12965,7 @@ $('ev-list').addEventListener('play', (e) => {
 }, true);
 $('ev-export-all').onclick = () => exportCaseDialog('api/cases/export', 'every case');
 $('ev-new').onclick = async () => {
-  const name = prompt('Name of the new case (e.g. “Break-in 12 March”):'); if (!name || !name.trim()) return;
+  const name = await askText('Name of the new case (e.g. “Break-in 12 March”):'); if (!name || !name.trim()) return;
   try { const c = await api('api/cases', {method: 'POST', json: {name, notes: ''}}); evSel = c.id; store.set('ev-sel', evSel); evShow = 'all'; showEvidence(); toast('Case made'); } catch (e) { toast(e.message, true); }
 };
 // Choose a case (or make one) and add footage to it: `items` are request

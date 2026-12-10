@@ -216,6 +216,8 @@ Settings), `app.css` 1,700 lines, `index.html`. 38 timers; one WebSocket for
 live JPEG, one per watched video stream. Theme tokens in `:root` and the
 light override (including the `--tl-*` timeline tokens).
 
+Questions are asked in the page, never with the browser's `confirm` / `prompt` / `alert`: `askOk(text, ok?)` (yes / no; the yes button is named after the action, red for deleting), `askText(text, value, {password, ok})` (typed answer, `null` when cancelled) and `askChoice(title, html, buttons)` (several answers). The exported case viewer (`src/case_viewer.html`) has its own small `ask()`.
+
 Live sound (`warmSound` / `startSound` / `playSound`): opening a camera
 (or hovering its sound button) starts its MP3 stream muted, fed to the
 `<audio>` element through Media Source in small pieces (old sound trimmed);
