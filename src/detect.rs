@@ -178,6 +178,26 @@ pub struct DetectStatus {
     pub gpu_decoding: bool,
 }
 
+/// What the parcel watch is doing (Settings → Parcels, shown like a learned state's status).
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct PackageWatch {
+    /// A visit is going on: the spot is checked once it's over.
+    pub visit: bool,
+    /// The spot looked different after the visit: checked again then, to see the change stays.
+    pub waiting_until: Option<DateTime<Local>>,
+    /// The last decision after a visit that reached the spot.
+    pub last: Option<PackageDecision>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PackageDecision {
+    pub at: DateTime<Local>,
+    /// What GAZE decided, in words ("Parcel left in the package spot", "A person or animal is still there"…).
+    pub text: String,
+    /// A parcel there after it: yes (left), no (taken), or unknown (nothing changed, or it couldn't tell).
+    pub parcel: Option<bool>,
+}
+
 pub struct Detector {
     cam: CameraConfig,
     env: Arc<RuntimeEnv>,
@@ -185,6 +205,7 @@ pub struct Detector {
     store: Arc<EventStore>,
     buffer: Option<Arc<EventBuffer>>,
     status: Mutex<DetectStatus>,
+    package: Mutex<PackageWatch>,
     latest: Mutex<Option<Frame>>,
     /// Analysed frames, also used for the live grid (saves a second decode).
     frames: tokio::sync::watch::Sender<Option<Frame>>,
@@ -436,6 +457,7 @@ impl Detector {
             store: store.clone(),
             buffer,
             status: Mutex::new(DetectStatus::default()),
+            package: Mutex::new(PackageWatch::default()),
             latest: Mutex::new(None),
             frames: tokio::sync::watch::Sender::new(None),
             relay,
@@ -1306,6 +1328,7 @@ impl Detector {
                             let hold = self.item_hold_for(a, &sigs);
                             info!(target: "event", "[{}] watched area looks different: checking again in {} s", self.cam.name, hold.as_secs());
                             a.item_hold = Some((Instant::now(), hold, sigs));
+                            self.package.locked().waiting_until = Some(Local::now() + CDuration::from_std(hold).unwrap_or_default());
                             return;
                         }
                     }
@@ -1334,14 +1357,14 @@ impl Detector {
     /// How the spot looks in each picture taught as "empty" (none taught: none).
     fn empty_spot_signatures(&self, z: &Watched) -> Vec<Vec<f32>> {
         let Some(dir) = self.store.dir().parent().map(|p| p.join(EMPTY_SPOT_DIR)) else { return Vec::new() };
-        let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
-        rd.flatten()
-            .filter(|e| e.file_name().to_string_lossy().ends_with(".jpg"))
-            .take(EMPTY_SPOT_MAX)
-            .filter_map(|e| std::fs::read(e.path()).ok())
-            .filter_map(|b| crate::imgutil::decode_jpeg(&b).ok())
-            .map(|f| z.signature(&f))
-            .collect()
+        empty_signatures_in(&dir, z)
+    }
+
+    /// The parcel watch's state (a visit going on, waiting, the last decision).
+    pub fn package_watch(&self) -> PackageWatch {
+        let mut w = self.package.locked().clone();
+        w.visit = self.status.locked().event_active;
+        w
     }
 
     /// The watched areas the activity reached that look different now: how
@@ -1364,6 +1387,7 @@ impl Detector {
     }
 
     fn finish(&self, mut a: Active) {
+        self.package.locked().waiting_until = None;
         {
             let mut s = self.status.locked();
             s.event_active = false;
@@ -1389,6 +1413,7 @@ impl Detector {
             return;
         }
         a.event.end = a.last_activity.max(a.event.start + CDuration::seconds(1));
+        let decide = |text: String, parcel: Option<bool>| self.package.locked().last = Some(PackageDecision { at: Local::now(), text, parcel });
         // Item left or taken: the area looks different now that it's quiet.
         if !a.zone_before.is_empty()
             && let Some(now) = self.latest.locked().clone()
@@ -1402,6 +1427,7 @@ impl Detector {
                 }
                 if a.living_last.get(zi).copied().unwrap_or(false) {
                     info!(target: "event", "[{}] {}: a person or animal is still there — not an item", self.cam.name, z.name);
+                    decide("A person or animal was still on the spot when the visit ended — not counted as a parcel".into(), None);
                     continue;
                 }
                 let now_sig = z.signature(&now);
@@ -1413,6 +1439,7 @@ impl Detector {
                 let (was_empty, is_empty) = (alike(before), alike(&now_sig));
                 if !empties.is_empty() && was_empty && is_empty {
                     info!(target: "event", "[{}] {}: empty before and after — not an item", self.cam.name, z.name);
+                    decide("Empty before and after the visit — no parcel".into(), Some(false));
                     continue;
                 }
                 // Still different, and the same as a minute ago (it stayed:
@@ -1423,6 +1450,10 @@ impl Detector {
                 };
                 if change > 0.12 && !stayed {
                     info!(target: "event", "[{}] {}: the change didn't stay a minute — not an item", self.cam.name, z.name);
+                    decide("Something changed on the spot but didn't stay — not counted as a parcel".into(), None);
+                }
+                if change <= 0.12 {
+                    decide(format!("Visited, the spot unchanged ({:.0}% different)", change * 100.0), None);
                 }
                 if change > 0.12 && stayed {
                     // Keep both pictures: smart search tells a delivered
@@ -1445,6 +1476,14 @@ impl Detector {
                         format!("Item left or taken in {}", z.name)
                     };
                     info!(target: "event", "[{}] {note} ({:.0}% of the area changed)", self.cam.name, change * 100.0);
+                    let parcel = if note.starts_with("Item taken") {
+                        Some(false)
+                    } else if note.starts_with("Item left in") {
+                        Some(true)
+                    } else {
+                        None
+                    };
+                    decide(note.replacen("Item", "Parcel", 1), parcel);
                     a.event.notes.push(note);
                     if !a.event.labels.iter().any(|l| l.label == "package") {
                         a.event.labels.push(Label { label: "package".into(), score: 1.0, color: None, hd: None, first: None, last: None });
@@ -1458,6 +1497,38 @@ impl Detector {
         }
     }
 }
+
+/// How the spot looks in each picture of it empty kept in this folder.
+fn empty_signatures_in(dir: &std::path::Path, z: &Watched) -> Vec<Vec<f32>> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+    rd.flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".jpg"))
+        .take(EMPTY_SPOT_MAX)
+        .filter_map(|e| std::fs::read(e.path()).ok())
+        .filter_map(|b| crate::imgutil::decode_jpeg(&b).ok())
+        .map(|f| z.signature(&f))
+        .collect()
+}
+
+/// The package spot as it looks now (Settings → Parcels): "empty" (like a picture taught as empty), "something"
+/// (like none of them), or "unknown" (none taught), how far it is from the nearest empty picture (0..1; below
+/// `EMPTY_ALIKE` counts as empty), how many are taught, and the picture of just the spot. None: no spot painted.
+pub fn package_spot_now(d: &crate::config::DetectConfig, camera_dir: &std::path::Path, frame: &Frame) -> Option<(&'static str, Option<f32>, usize, Frame)> {
+    let cells = crate::config::decode_mask(&d.package_mask).filter(|m| m.iter().any(|x| *x))?;
+    let z = Watched { name: "the package spot".into(), cells };
+    let empties = empty_signatures_in(&camera_dir.join(EMPTY_SPOT_DIR), &z);
+    let sig = z.signature(frame);
+    let nearest = empties.iter().map(|e| crate::zones::area_change(e, &sig)).fold(None, |m: Option<f32>, c| Some(m.map_or(c, |m| m.min(c))));
+    let verdict = match nearest {
+        None => "unknown",
+        Some(c) if c < EMPTY_ALIKE => "empty",
+        Some(_) => "something",
+    };
+    Some((verdict, nearest, empties.len(), z.picture(frame)))
+}
+
+/// The threshold `package_spot_now`'s distance is held to.
+pub const EMPTY_SPOT_ALIKE: f32 = EMPTY_ALIKE;
 
 /// The package spot (camera → AI): cells painted on the picture, the same
 /// grid as the ignore areas.
@@ -2048,6 +2119,59 @@ mod tests {
         // The alert's picture: exactly the spot, nothing around it.
         let pic = spot.picture(&frame(false, true));
         assert!((pic.width as f32 / pic.height as f32 - (0.2 * 320.0) / (0.2 * 180.0)).abs() < 0.2);
+    }
+
+    #[test]
+    fn the_package_status_tells_an_empty_spot_from_a_parcel() {
+        use crate::config::{MASK_H, MASK_W};
+        // The spot (x 10–30 %, y 70–90 %) as the settings keep it: run lengths, off first.
+        let mut cells = vec![false; MASK_W * MASK_H];
+        for y in (MASK_H * 7 / 10)..(MASK_H * 9 / 10) {
+            for x in (MASK_W / 10)..(MASK_W * 3 / 10) {
+                cells[y * MASK_W + x] = true;
+            }
+        }
+        let (mut runs, mut cur, mut n) = (Vec::new(), false, 0);
+        for c in &cells {
+            if *c != cur {
+                runs.push(n.to_string());
+                cur = *c;
+                n = 0;
+            }
+            n += 1;
+        }
+        runs.push(n.to_string());
+        let d = crate::config::DetectConfig { packages: true, package_mask: format!("{MASK_W}x{MASK_H}:{}", runs.join(",")), ..Default::default() };
+        let frame = |parcel: bool| {
+            let (w, h) = (320u32, 180u32);
+            let mut rgb = vec![90u8; (w * h * 3) as usize];
+            for y in 0..h {
+                for x in 0..w {
+                    let (fx, fy) = (x as f32 / w as f32, y as f32 / h as f32);
+                    if parcel && (0.13..0.27).contains(&fx) && (0.73..0.87).contains(&fy) {
+                        let i = ((y * w + x) * 3) as usize;
+                        rgb[i..i + 3].copy_from_slice(&[200, 150, 90]);
+                    }
+                }
+            }
+            Frame { width: w, height: h, rgb: std::sync::Arc::new(rgb) }
+        };
+        let dir = std::env::temp_dir().join(format!("gaze-pkgst-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // Nothing taught: it can't tell.
+        let (v, dist, taught, pic) = super::package_spot_now(&d, &dir, &frame(true)).unwrap();
+        assert_eq!((v, dist, taught), ("unknown", None, 0));
+        assert!(pic.width > 0);
+        // A picture of it empty taught.
+        std::fs::create_dir_all(dir.join(super::EMPTY_SPOT_DIR)).unwrap();
+        std::fs::write(dir.join(super::EMPTY_SPOT_DIR).join("empty-1.jpg"), frame(false).jpeg(90).unwrap()).unwrap();
+        assert_eq!(super::package_spot_now(&d, &dir, &frame(false)).unwrap().0, "empty");
+        let (v, dist, taught, _) = super::package_spot_now(&d, &dir, &frame(true)).unwrap();
+        assert_eq!((v, taught), ("something", 1));
+        assert!(dist.unwrap() >= super::EMPTY_SPOT_ALIKE);
+        // No spot painted: no status.
+        assert!(super::package_spot_now(&crate::config::DetectConfig::default(), &dir, &frame(true)).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -145,6 +145,7 @@ pub fn router(mgr: Arc<Manager>) -> Router {
         .route("/api/cameras/{id}", put(update_camera).delete(delete_camera))
         .route("/api/cameras/{id}/pause", post(pause))
         .route("/api/cameras/{id}/ptz/move", post(ptz_move))
+        .route("/api/cameras/{id}/package-status", get(package_status))
         .route("/api/cameras/{id}/package-empty", get(package_empty_list).post(package_empty_add))
         .route("/api/cameras/{id}/package-empty/{file}", get(package_empty_file).delete(package_empty_delete))
         .route("/api/cameras/{id}/device", get(device_get))
@@ -1316,6 +1317,41 @@ async fn package_empty_add(State(m): App, user: Option<axum::Extension<CurrentUs
         Ok(name) => Json(json!({ "ok": true, "file": name })).into_response(),
         Err(e) => bad(e),
     }
+}
+
+/// What the parcel watch sees now (Settings → Parcels, like a learned state's status): the spot as it looks, whether
+/// it looks empty or has something on it (against the pictures of it empty), a visit going on or a change being
+/// waited on, and the last decision with its time.
+async fn package_status(State(m): App, user: Option<axum::Extension<CurrentUser>>, Path(id): Path<String>) -> Response {
+    if let Some(denied) = camera_denied(&user, &id) {
+        return denied;
+    }
+    let Some(rt) = m.camera(&id) else { return err(StatusCode::NOT_FOUND, "camera not found") };
+    let cfg = m.config();
+    let Some(cam) = cfg.cameras.iter().find(|c| c.id == id).cloned() else { return err(StatusCode::NOT_FOUND, "camera not found") };
+    let watch = rt.detector().map(|d| d.package_watch()).unwrap_or_default();
+    let frame = crate::states::current_frame(&m, &rt).await;
+    let dir = cfg.camera_dir(&cam);
+    let d = cam.detect.clone();
+    let look = match frame {
+        Ok(f) => tokio::task::spawn_blocking(move || crate::detect::package_spot_now(&d, &dir, &f)).await.ok().flatten(),
+        Err(_) => None,
+    };
+    let picture = look.as_ref().and_then(|l| l.3.fit(480).jpeg(80).ok()).map(|j| format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(j)));
+    Json(json!({
+        "watching": cam.detect.packages && look.is_some(),
+        "painted": crate::config::decode_mask(&cam.detect.package_mask).is_some_and(|m| m.iter().any(|x| *x)),
+        "picture": picture,
+        "verdict": look.as_ref().map(|l| l.0),
+        "distance": look.as_ref().and_then(|l| l.1),
+        "alike_below": crate::detect::EMPTY_SPOT_ALIKE,
+        "taught": look.as_ref().map(|l| l.2).unwrap_or(0),
+        "visit": watch.visit,
+        "waiting_until": watch.waiting_until,
+        "last": watch.last,
+        "checked": Local::now(),
+    }))
+    .into_response()
 }
 
 fn package_empty_name_ok(f: &str) -> bool {

@@ -11738,6 +11738,7 @@ function packageSection(box) {
     <p class="muted" style="margin-top:0">Get told when a <b>parcel is left or taken</b>. Pick a camera, paint the spot where parcels are left (the doorstep or porch — just that spot) and switch it on.</p>
     <ol class="pkg-how muted small"><li>After each visit, GAZE compares that spot with how it looked before.</li><li>Something new there for ${secsWords(cur.detect.package_left_seconds || 60)}: <b>parcel left</b>. Something gone: <b>parcel taken</b>.</li><li>Taught what the spot looks like <b>empty</b>, GAZE only counts a change from empty to something (or back) — and not a person, cat or bird that stays there.</li><li>The alert has the before and after pictures.</li></ol>
     <div class="pkg-chips">${chips}</div>
+    <div class="pkg-status" id="pk-status"><div class="muted small">Looking at the spot…</div></div>
     <div class="pkg-edit"><label class="check"><input type="checkbox" id="pk-on" ${cur.detect.packages ? 'checked' : ''} ${admin ? '' : 'disabled'}> Notice parcels delivered or picked up on <b>${esc(cur.name)}</b></label>
       <div class="surface" id="d-pkg-area" style="aspect-ratio:16/9;max-width:560px;touch-action:none;cursor:crosshair;margin-top:6px">
         <img alt="" id="d-pkg-img" style="object-fit:fill"><div class="msg">Connecting…</div>
@@ -11786,7 +11787,35 @@ function packageSection(box) {
     if (add) add.onclick = async () => { add.disabled = true; try { await api(`api/cameras/${enc(cur.id)}/package-empty`, {method: 'POST', json: {}}); toast('Saved — make sure nothing is on the spot when you add more'); paintEmpty(); } catch (e) { toast(e.message, true); add.disabled = false; } };
   };
   paintEmpty();
+  pkgStatus(cur.id);
   box.querySelectorAll('.pkg-chip').forEach(b => b.onclick = () => { pkgCam = b.dataset.id; packageSection(box); });
+}
+// What the parcel watch sees now, like a learned state's status: the spot as it looks, empty or not (against
+// the pictures of it empty), a visit going on or a change being waited on, and the last decision. Asked again
+// every 5 s while it's on screen.
+let pkgStatusTimer = 0;
+async function pkgStatus(id, force) {
+  clearTimeout(pkgStatusTimer);
+  const el = $('pk-status'); if (!el || pkgCam !== id) return;
+  let r; try { r = await api(`api/cameras/${enc(id)}/package-status`); } catch (e) { r = {error: e.message}; }
+  if ($('pk-status') !== el || pkgCam !== id) return;
+  const ago = (t) => { const s = Math.max(0, Math.round((Date.now() - new Date(t)) / 1000)); return s < 60 ? s + ' s ago' : cardAgo(t); };
+  let head;
+  if (r.error) head = `<span class="muted">${esc(r.error)}</span>`;
+  else if (!r.painted) head = `<span class="muted">Paint the spot where parcels are left (below), then switch it on and save.</span>`;
+  else if (!r.picture) head = `<span class="muted">No picture from the camera right now.</span>`;
+  else if (r.verdict === 'empty') head = `<b class="ok">Looks empty</b> <span class="muted small">· ${Math.round(r.distance * 100)}% different from the nearest picture of it empty (under ${Math.round(r.alike_below * 100)}% counts as empty)</span>`;
+  else if (r.verdict === 'something') head = `<b class="pkg-some">Something is on the spot</b> <span class="muted small">· ${Math.round(r.distance * 100)}% different from the nearest picture of it empty (under ${Math.round(r.alike_below * 100)}% counts as empty)</span>`;
+  else head = `<b>Can't tell empty from not yet</b> <span class="muted small">· add a picture of the spot empty (below): until then GAZE only compares before and after each visit</span>`;
+  const lines = [];
+  if (r.painted && !r.watching) lines.push('<span class="tag">Off</span> Not watching for parcels on this camera: tick the box below and save.');
+  if (r.visit) lines.push('👣 A visit is going on: the spot is checked once it\u2019s over.');
+  if (r.waiting_until) lines.push(`⏳ The spot changed: checking again at ${fmtTime(r.waiting_until)} to see the change stays.`);
+  if (r.last) lines.push(`${r.last.parcel === true ? '📦' : r.last.parcel === false ? '○' : '·'} Last: ${esc(r.last.text)} <span class="muted">— ${fmtTime(r.last.at)}, ${ago(r.last.at)}</span>`);
+  else if (r.watching && !r.visit) lines.push('<span class="muted">No visit to the spot since GAZE started.</span>');
+  el.innerHTML = `${r.picture ? `<img class="pkg-spot" src="${r.picture}" alt="The package spot now">` : ''}<div class="pkg-st-text"><div>${head}</div>${lines.map(l => `<div class="small">${l}</div>`).join('')}<div class="muted small">${r.checked ? 'Checked ' + ago(r.checked) : ''} <button type="button" class="small" id="pk-check" title="Look at the spot now">↻ Check now</button></div></div>`;
+  $('pk-check').onclick = () => pkgStatus(id, true);
+  pkgStatusTimer = setTimeout(() => pkgStatus(id), document.hidden ? 30000 : 5000);
 }
 
 async function renderKnown(body) {
