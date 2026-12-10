@@ -11490,7 +11490,7 @@ async function boot() {
   document.body.classList.remove('role-admin', 'role-operator', 'role-viewer');
   document.body.classList.add('role-' + me.role);
   $('user-menu').hidden = false;
-  $('um-name').textContent = me.username;
+  $('um-name').textContent = me.username; twoStepLabel();
   $('um-restart').hidden = me.role !== 'admin';  // restarting stops recording: administrators only (the server checks too)
   $('um-role').textContent = {admin: 'Admin — full access', operator: 'Operator — watch, move cameras, manage alerts', viewer: 'Viewer — watch only'}[me.role] + (me.cameras.length ? ` · ${me.cameras.length} camera${me.cameras.length === 1 ? '' : 's'}` : '');
   if (!started) {
@@ -11573,8 +11573,13 @@ $('um-tokens').onclick = async () => {
 };
 
 // Two-step sign-in: a code from an authenticator app after the password.
-$('um-2fa').onclick = async () => {
-  $('um-pop').hidden = true;
+// Turned on and off by each user for themselves (it needs their phone):
+// from the 👤 menu, or their own row in Settings → Users.
+function twoStepLabel() { const b = $('um-2fa'); if (b && me) b.textContent = `🔐 Two-step sign-in: ${me.two_step ? 'on' : 'off'}`; }
+// After turning it on or off: the menu and, when open, Settings → Users say so.
+function twoStepChanged() { twoStepLabel(); const u = document.querySelector('#u-signin'); if (u) renderUsers(u.parentElement); }
+$('um-2fa').onclick = () => { $('um-pop').hidden = true; twoStepDialog(); };
+async function twoStepDialog() {
   const dlg = document.createElement('dialog'); dlg.className = 'wn-dlg';
   const close = () => { dlg.close(); dlg.remove(); };
   const head = `<div class="head"><h2>🔐 Two-step sign-in</h2><span class="spacer"></span><button type="button" class="small" data-x>✕</button></div>`;
@@ -11585,7 +11590,7 @@ $('um-2fa').onclick = async () => {
       <label>Your password, to turn it off<input type="password" id="tf-pw" autocomplete="current-password"></label>
       <div class="actions"><button type="button" data-x>Keep it on</button><button type="button" class="danger" id="tf-off">Turn off</button></div></div>`;
     wire(); dlg.showModal();
-    $('tf-off').onclick = async () => { try { await api('api/auth/two-step/off', {method: 'POST', json: {password: val('tf-pw')}}); me.two_step = false; toast('Two-step sign-in is off'); close(); } catch (e) { toast(e.message, true); } };
+    $('tf-off').onclick = async () => { try { await api('api/auth/two-step/off', {method: 'POST', json: {password: val('tf-pw')}}); me.two_step = false; toast('Two-step sign-in is off'); close(); twoStepChanged(); } catch (e) { toast(e.message, true); } };
     return;
   }
   let r; try { r = await api('api/auth/two-step/start', {method: 'POST'}); } catch (e) { toast(e.message, true); dlg.remove(); return; }
@@ -11601,7 +11606,7 @@ $('um-2fa').onclick = async () => {
   $('tf-ok').onclick = async () => {
     try {
       const x = await api('api/auth/two-step/finish', {method: 'POST', json: {code: val('tf-code')}});
-      me.two_step = true;
+      me.two_step = true; twoStepChanged();
       dlg.innerHTML = head + `<div class="body"><p><b>Two-step sign-in is on.</b> Keep these recovery codes somewhere safe (print them, or save them in your password manager). Each works once, instead of a code, if you lose your phone:</p>
         <pre class="tf-codes">${x.recovery.map(esc).join('\n')}</pre>
         <div class="actions"><button type="button" id="tf-copy">📋 Copy</button><button type="button" class="primary" data-x>I've saved them</button></div></div>`;
@@ -12652,9 +12657,13 @@ async function renderUsers(body) {
   const camPick = (sel) => `<div class="chips u-cams">${cams.map(c => `<label><input type="checkbox" value="${esc(c.id)}" ${sel.includes(c.id) ? 'checked' : ''}>${esc(c.name)}</label>`).join('')}</div>`;
   body.innerHTML = `<div class="card"><h2>Users</h2>
     <p class="muted" style="margin-top:0">Who can open GAZE and what they can do. <b>Admin</b>: everything. <b>Operator</b>: watch, move PTZ cameras, pause recording, manage alerts. <b>Viewer</b>: watch live view, alerts and recordings only. Tick cameras to limit someone to those (none ticked = all cameras).</p>
-    <table class="users"><thead><tr><th>User</th><th>Access</th><th>Cameras</th><th></th></tr></thead><tbody>
+    <table class="users"><thead><tr><th>User</th><th>Access</th><th>Cameras</th><th>Two-step sign-in${tip('After the password, GAZE also asks for a 6-digit code from an authenticator app on the person’s phone, so a stolen password alone isn’t enough. Each person turns it on for themselves (it needs their phone): from the 👤 menu at the top right, or here on their own row. An admin can turn it off for someone who lost their phone and their recovery codes.')}</th><th></th></tr></thead><tbody>
     ${users.map(u => `<tr data-u="${esc(u.username)}"><td><b>${esc(u.username)}</b>${me && u.username === me.username ? ' <span class="muted">(you)</span>' : ''}</td><td>${roleSel(u.role)}</td><td>${camPick(u.cameras)}</td>
-      <td style="text-align:right;white-space:nowrap"><button type="button" class="small u-save">Save</button> <button type="button" class="small u-pw">Set password</button> ${u.two_step ? '<button type="button" class="small u-2fa" title="Two-step sign-in is on. Turn it off for someone who lost their phone and recovery codes.">🔐 Turn off two-step</button> ' : ''}<button type="button" class="small danger u-del" ${me && u.username === me.username ? 'disabled' : ''}>Delete</button></td></tr>`).join('')}
+      <td class="u-tf">${me && u.username === me.username
+        ? `${u.two_step ? '<span class="tf-on">🔐 On</span>' : '<span class="muted">Off</span>'} <button type="button" class="small u-mine">${u.two_step ? 'Turn off…' : 'Turn on…'}</button>`
+        : u.two_step ? '<span class="tf-on">🔐 On</span> <button type="button" class="small u-2fa" title="Turn it off for someone who lost their phone and recovery codes">Turn off</button>'
+        : '<span class="muted" title="They turn it on themselves, from the 👤 menu at the top right, after signing in">Off</span>'}</td>
+      <td style="text-align:right;white-space:nowrap"><button type="button" class="small u-save">Save</button> <button type="button" class="small u-pw">Set password</button> <button type="button" class="small danger u-del" ${me && u.username === me.username ? 'disabled' : ''}>Delete</button></td></tr>`).join('')}
     </tbody></table></div>
     <form class="card" id="u-signin"><h2>Signing in</h2><div class="form">
       <label for="si-days">Stay signed in for${tip('How long GAZE remembers a browser or app after signing in — also while it’s closed — unless it signs out sooner for not being used (below). After that it asks for the password again.')}</label>
@@ -12674,6 +12683,7 @@ async function renderUsers(body) {
   body.querySelectorAll('tr[data-u]').forEach(tr => {
     const name = tr.dataset.u;
     tr.querySelector('.u-save').onclick = async () => { try { await api(`api/users/${enc(name)}`, {method: 'PUT', json: rowData(tr)}); toast(`Saved ${name}`); } catch (e) { toast(e.message, true); } };
+    const mine = tr.querySelector('.u-mine'); if (mine) mine.onclick = () => twoStepDialog();
     const tf = tr.querySelector('.u-2fa');
     if (tf) tf.onclick = async () => {
       if (!await askOk(`Turn off two-step sign-in for ${name}? They'll sign in with just their password until they turn it on again.`)) return;

@@ -722,6 +722,8 @@ body.signed-out > header, body.signed-out > main { visibility: hidden; }
 .rec-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--red); animation: blink 1.6s infinite; display: inline-block; }
 @keyframes blink { 50% { opacity: .25; } }
 table.users .chips { margin: 0; }
+table.users .u-tf { white-space: nowrap; }
+.tf-on { color: var(--green); font-weight: 600; }
 
 /* Phone layout editor */
 .phone-edit { position: relative; display: flex; flex-direction: column; gap: 8px; }

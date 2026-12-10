@@ -1,6 +1,7 @@
 # What's new in GAZE
 
 ## Next version
+- Two-step sign-in (a 6-digit code from an authenticator app after the password) is now in **Settings → Users** too: a column shows who has it on, you can turn it on or off for yourself on your own row, and an admin can turn it off for someone who lost their phone. The 👤 menu at the top right says whether it's on (**🔐 Two-step sign-in: on / off**).
 - No more browser pop-ups: every question GAZE asks (delete this alert?, a name for a person, a new password, restart the camera?, …) now opens in the page, in the theme, with buttons named after what they do — **Delete** in red, **Cancel** beside it. The two questions that used to say "OK = … / Cancel = …" (delete a camera's recordings too; move recordings to a new folder) now have a button for each answer. The same goes for the exported Evidence Locker viewer.
 - Alert cards have one download button, at the top right beside ✕ (the one along the bottom is gone). It downloads the alert's clip, or the recordings of its time when it has none.
 - Alert window, Faces: **✎ Wrong?** is now the same size as **✓ Right**, with its text inside the button.
