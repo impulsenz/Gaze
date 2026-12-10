@@ -103,7 +103,7 @@ struct Session {
     last_seen: DateTime<Utc>,
 }
 
-/// Signing in (Settings → Users): days "Keep me signed in" lasts, and
+/// Signing in (Settings → Users): days a sign-in lasts, and
 /// minutes of no activity before signing out (0 = never).
 static REMEMBER_DAYS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(30);
 static IDLE_MINUTES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);

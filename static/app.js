@@ -11374,7 +11374,6 @@ function showAuth(mode) {
   $('auth-pass2-row').hidden = !setup;
   $('auth-pass2').required = setup;
   $('auth-pass').autocomplete = setup ? 'new-password' : 'current-password';
-  $('auth-remember-row').hidden = setup;
   $('auth-go').textContent = setup ? 'Create admin account' : 'Sign in';
   $('auth-err').hidden = true;
   $('auth-form').onsubmit = async (e) => {
@@ -11384,7 +11383,7 @@ function showAuth(mode) {
     $('auth-go').disabled = true;
     try {
       const r = await fetch(setup ? 'api/auth/setup' : 'api/auth/login', {method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({username: val('auth-user'), password: $('auth-pass').value, remember: chk('auth-remember'), code: val('auth-code') || null})});
+        body: JSON.stringify({username: val('auth-user'), password: $('auth-pass').value, remember: true, code: val('auth-code') || null})});
       if (!r.ok) {
         const j = await r.json().catch(() => ({}));
         // Right password: now the code from the authenticator app.
@@ -12580,8 +12579,8 @@ async function renderUsers(body) {
       <td style="text-align:right;white-space:nowrap"><button type="button" class="small u-save">Save</button> <button type="button" class="small u-pw">Set password</button> ${u.two_step ? '<button type="button" class="small u-2fa" title="Two-step sign-in is on. Turn it off for someone who lost their phone and recovery codes.">🔐 Turn off two-step</button> ' : ''}<button type="button" class="small danger u-del" ${me && u.username === me.username ? 'disabled' : ''}>Delete</button></td></tr>`).join('')}
     </tbody></table></div>
     <form class="card" id="u-signin"><h2>Signing in</h2><div class="form">
-      <label for="si-days">Stay signed in for${tip('With “Keep me signed in” ticked when signing in, how long GAZE remembers this browser or app — also while it’s closed. After that it asks for the password again. Without the tick, GAZE forgets it when the browser is closed.')}</label>
-        <div class="row"><select id="si-days">${[[1, '1 day'], [3, '3 days'], [7, '1 week'], [14, '2 weeks'], [30, '30 days'], [90, '90 days'], [365, '1 year']].map(([d, t]) => `<option value="${d}" ${d === (settings.server.remember_days || 30) ? 'selected' : ''}>${t}</option>`).join('')}</select><span class="muted">with “Keep me signed in”</span></div>
+      <label for="si-days">Stay signed in for${tip('How long GAZE remembers a browser or app after signing in — also while it’s closed — unless it signs out sooner for not being used (below). After that it asks for the password again.')}</label>
+        <div class="row"><select id="si-days">${[[1, '1 day'], [3, '3 days'], [7, '1 week'], [14, '2 weeks'], [30, '30 days'], [90, '90 days'], [365, '1 year']].map(([d, t]) => `<option value="${d}" ${d === (settings.server.remember_days || 30) ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
       <label for="si-idle">Sign out when not used${tip('Signs out after this long with no mouse, keyboard or touch on GAZE’s page, and when GAZE hasn’t been used at all for that long (the app or browser closed). Handy on a shared or wall-mounted screen. Note: just watching the Live page without touching it counts as not used.')}</label>
         <div class="row"><select id="si-idle">${idleOpts(settings.server.idle_minutes || 0)}</select><span class="muted">with no activity</span></div>
       <label for="si-aidle">Administrators${tip('Administrators can change every setting, so their sign-in ends sooner: after this long with no activity (or sooner, if the setting above is shorter).')}</label>

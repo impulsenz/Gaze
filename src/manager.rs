@@ -208,7 +208,7 @@ impl CameraRuntime {
 #[derive(Debug, Deserialize, Default)]
 pub struct SettingsUpdate {
     pub server: Option<ServerUpdate>,
-    /// Signing in: how long "Keep me signed in" lasts, and sign-out after no activity.
+    /// Signing in: how long a sign-in lasts, and sign-out after no activity.
     pub sign_in: Option<SignInUpdate>,
     pub storage: Option<StorageConfig>,
     pub live: Option<LiveConfig>,

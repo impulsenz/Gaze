@@ -358,7 +358,7 @@ pub struct ServerConfig {
     /// (browsers warn about it once).
     pub https_cert: String,
     pub https_key: String,
-    /// "Keep me signed in": for this many days (also with the app closed).
+    /// A sign-in lasts this many days (also with the app closed).
     pub remember_days: u32,
     /// Sign out after this many minutes with no activity (0 = never).
     pub idle_minutes: u32,

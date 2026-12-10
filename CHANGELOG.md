@@ -1,5 +1,8 @@
 # What's new in GAZE
 
+## Next version
+- The sign-in page no longer has **Keep me signed in on this device**: it was always ticked, and with the sign-out after a few idle minutes it promised more than it did. Signing in works as it did with the box ticked: how long a sign-in lasts and when an idle one ends are set in Settings → Users → Signing in.
+
 ## 1.0.13 — December 2026
 - Recordings → the calendar (the date button) is bigger and shows what each day holds: a **green** line for sub-stream recordings and a **purple** line for HD, as on the timeline, and an amber badge with the **number of alerts**. It follows the cameras chosen; hover a day for the details. Deep storage counts too.
 - Settings → Parcels shows **what the parcel watch sees**, like a learned state: the painted spot as it looks right now, whether it **looks empty** or **something is on it** (how different it is from the nearest picture of it empty), a visit going on, the change it's waiting on (and until when), and the **last decision** with its time: parcel left, parcel taken, unchanged, a person or animal still there, or a change that didn't stay. It updates every few seconds; ↻ Check now looks at once. Without a picture of the spot empty, it says it can't tell empty from not yet.
