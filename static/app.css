@@ -467,8 +467,6 @@ button.label { background: none; border: 0; border-radius: 4px; color: inherit; 
 /* compact recording cards: mostly picture */
 .rc .thumb .cap b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Download, bottom right of each alert card (always shown: one click). */
-.rc .thumb .cap .rc-dl { flex: none; align-self: center; min-width: 30px; min-height: 28px; padding: 0 6px; font-size: 15px; line-height: 1; background: rgba(0,0,0,.65); border: 1px solid rgba(255,255,255,.3); color: #fff; border-radius: 6px; }
-.rc .thumb .cap .rc-dl:hover { background: var(--accent); border-color: var(--accent); }
 .rc .thumb .tags { position: absolute; left: 5px; top: 5px; display: flex; flex-wrap: wrap; gap: 3px; max-width: 75%; }
 .rc .thumb .tags .tag { margin: 0; background: rgba(0,0,0,.65); border-color: rgba(255,255,255,.2); }
 .rc .thumb .tools { position: absolute; right: 5px; top: 5px; display: flex; gap: 4px; opacity: 0; transition: opacity .15s; }
@@ -764,7 +762,8 @@ table.users .chips { margin: 0; }
 .ad-side .faces .small { flex-basis: 100%; text-transform: uppercase; font-size: 11px; letter-spacing: .5px; }
 .ad-side .face { display: flex; flex-direction: column; align-items: center; gap: 4px; width: 96px; }
 .ad-side .face img { width: 80px; height: 80px; object-fit: cover; border-radius: 8px; }
-.ad-side .face .face-fix { min-height: 0; padding: 2px 8px; font-size: 12px; background: none; color: var(--muted); }
+.ad-side .face button { width: 100%; min-height: 30px; padding: 4px 6px; font-size: 13px; white-space: nowrap; justify-content: center; text-align: center; }
+.ad-side .face .face-fix { color: var(--muted); }
 .ad-side .face .face-fix:hover { color: var(--text); }
 .ad-side .face select.who { width: 100%; font-size: 12px; }
 .ad-side .face select { max-width: 96px; font-size: 12px; padding: 2px; }

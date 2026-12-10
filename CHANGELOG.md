@@ -1,6 +1,8 @@
 # What's new in GAZE
 
 ## Next version
+- Alert cards have one download button, at the top right beside ✕ (the one along the bottom is gone). It downloads the alert's clip, or the recordings of its time when it has none.
+- Alert window, Faces: **✎ Wrong?** is now the same size as **✓ Right**, with its text inside the button.
 - Recordings: letting go of the timeline slider no longer leaves a camera stuck on its red loading outline when footage comes slowly (a NAS, a busy disk). A camera that showed no picture for 8 s was started again from scratch even while its footage was still arriving, which threw that away; with slow footage it never got there until the slider was moved again. Now it is only started again when nothing at all has come in for 8 s.
 
 ## 1.0.14 — December 2026
