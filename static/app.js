@@ -607,9 +607,7 @@ function paintSnooze(c) {
 // buffer that smooths out Wi-Fi gaps. The picture (JPEG) stream shows first
 // and stays as the fallback; while the video plays it isn't sent at all.
 const MSE = window.ManagedMediaSource || window.MediaSource;
-// The data saver: only the sub-stream plays as video (smooth, and usually
-// less data than a few full pictures a second); HD stays pictures.
-const liveVideoOn = (q) => !!MSE && (!dataSaver || q === 'sub') && store.get('live-video', true) !== false;
+const liveVideoOn = () => !!MSE && !dataSaver && store.get('live-video', true) !== false;
 Live.mse = new Set();
 Live.noMse = new Set();
 // Every live video connection on the page (to pause them with the tab).
@@ -809,7 +807,7 @@ const lvParked = new Map();
 function bindLive(img, id, q) {
   const un = Live.bind(img, id, q), key = Live.key(id, q);
   let lv = null;
-  if (liveVideoOn(q) && !Live.noMse.has(key)) {
+  if (liveVideoOn() && !Live.noMse.has(key)) {
     const parked = lvParked.get(key);
     if (parked && !parked.lv.dead) { clearTimeout(parked.timer); lvParked.delete(key); lv = parked.lv; lv.attach(img); }
     else lv = new LiveVideo(img, id, q);
@@ -836,8 +834,7 @@ let gridStream = store_get('grid-stream', 'sub');
 function feedQ(c, ctx) {
   const p = streamPref[c.id + '|' + ctx];
   if (p === 'main' || p === 'sub') return p;
-  // (The data saver opens a camera on its sub-stream unless HD is chosen.)
-  return ctx === 'focus' ? (dataSaver ? 'sub' : 'main') : gridStream;
+  return ctx === 'focus' ? 'main' : gridStream;
 }
 function setGridStream(q) {
   gridStream = q;
@@ -2529,29 +2526,12 @@ function convertedUrl(url) {
 function convertedAt(url, t) {
   const m = String(url).match(/^media\/([^/]+)\//), cam = m ? decodeURIComponent(m[1]) : '';
   const h264 = cam && ['main', 'sub'].every(q => { const c = streamCodec(cam + '|' + q); return !c || /h264|avc/i.test(c); }) && /h264|avc/i.test(streamCodec(cam + '|main') + streamCodec(cam + '|sub'));
-  const lv = playLevel();
-  return convertedUrl(url) + '?t=' + t.toFixed(2) + (lv ? '&q=' + lv : h264 ? '&copy=true' : '');
+  return convertedUrl(url) + '?t=' + t.toFixed(2) + (dataSaver ? '&lite=true' : h264 ? '&copy=true' : '');
 }
+// (1.0.9–1.0.11 had a playback quality choice that converted every recording
+// as it played: its saved choice is forgotten, so playback is direct again.)
+try { localStorage.removeItem('nvr-play-quality'); localStorage.removeItem('nvr-play-quality-auto'); } catch (_) {}
 
-// ---------- playback quality ----------
-// Recordings and alerts can be sent smaller for slow connections: GAZE
-// converts them as they play (H.264, which every phone plays) to 720p,
-// 480p or 360p. Chosen in the player, per browser. "Auto" is the
-// recording as it is, or 480p with the data saver on. (1.0.9's Auto also
-// guessed from the browser's speed estimate and stepped down after
-// pauses: on computers it often converted everything, which made playback
-// and seeking slow. Undone in 1.0.11; its saved level is forgotten.)
-const PQ_LEVELS = [0, 720, 480, 360]; // 0: the recording as it is
-const pqName = (lv) => lv ? lv + 'p' : 'Original';
-let pqMode = store_get('play-quality', 'auto');
-try { localStorage.removeItem('nvr-play-quality-auto'); } catch (_) {}
-function playLevel() { return pqMode !== 'auto' ? +pqMode || 0 : autoLevel(); }
-// What Auto plays here now.
-function autoLevel() { return dataSaver ? 480 : 0; }
-function setPlayQuality(mode) {
-  pqMode = mode;
-  try { localStorage.setItem('nvr-play-quality', JSON.stringify(mode)); } catch (_) {}
-}
 // ---------- data saver ----------
 // Smaller live pictures, fewer frames per second, and recordings streamed
 // as small low-bitrate video. Settings → Live view & display, per browser:
@@ -2566,7 +2546,6 @@ function applyDataSaver() {
   const was = dataSaver;
   dataSaver = dsMode === 'on' || (dsMode === 'auto' && isPhone());
   if (was !== dataSaver && typeof updateSubscriptions === 'function') updateSubscriptions();
-  if (was !== dataSaver && typeof paintTlPq === 'function') paintTlPq();
 }
 function setDataSaver(mode) {
   dsMode = mode;
@@ -2762,7 +2741,6 @@ class Player {
         <button type="button" class="p-fwd" title="Forward one frame (pauses)">+1 frame</button>
         <select class="p-speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option><option value="8">8×</option><option value="16">16×</option></select>
         <span class="timecode p-time"></span>
-        <select class="p-q" title="Picture quality. Smaller plays smoothly on a slow connection (GAZE makes a lighter copy as it plays). Auto: full quality, or 480p with the data saver on."></select>
         <span class="spacer"></span>
         <button type="button" class="p-in" title="The clip starts here">${CLIP_IN}</button>
         <button type="button" class="p-out" title="The clip ends here">${CLIP_OUT}</button>
@@ -2777,8 +2755,6 @@ class Player {
     q('.p-back').onclick = () => this.stepFrame(-1);
     q('.p-fwd').onclick = () => this.stepFrame(1);
     q('.p-speed').onchange = (e) => this.video.playbackRate = +e.target.value;
-    this.el.q = q('.p-q');
-    this.el.q.onchange = (e) => { setPlayQuality(e.target.value); this.requality(); };
     q('.p-in').onclick = () => { this.inT = this.cur(); if (this.outT != null && this.outT <= this.inT) this.outT = null; this.paint(); };
     q('.p-out').onclick = () => { this.outT = this.cur(); if (this.inT == null || this.inT >= this.outT) this.inT = Math.max(0, this.outT - 30); this.paint(); };
     const vol = q('.p-vol'), mute = q('.p-mute');
@@ -2809,19 +2785,6 @@ class Player {
     if (wasPlaying) this.video.play().catch(() => {});
     this.paint();
   }
-  // The quality choice, with what Auto is playing now.
-  paintQ() {
-    const sel = this.el && this.el.q; if (!sel) return;
-    sel.innerHTML = `<option value="auto">Auto ${pqName(autoLevel())}</option>` + PQ_LEVELS.map(l => `<option value="${l}">${pqName(l)}</option>`).join('');
-    sel.value = pqMode;
-  }
-  // Play the same moment again at the quality now chosen.
-  requality() {
-    if (!this.item) return this.paintQ();
-    const {inT, outT} = this, playing = !this.video.paused;
-    this.load({...this.item, offset: this.cur()}, playing);
-    this.inT = inT; this.outT = outT; this.paint();
-  }
   // Switch to the converted stream, keeping the position.
   useConverted() {
     const t = this.tc ? this.cur() : (this.video.currentTime || this.item.offset || 0);
@@ -2837,9 +2800,8 @@ class Player {
     if (this.msg) this.msg.hidden = true;
     const start = item.offset || 0;
     // Known not to play here: go straight to the converted stream.
-    this.tc = (playLevel() > 0 || noNativePlayback.has(playerKey(item))) && !!convertedUrl(item.url);
+    this.tc = (dataSaver || noNativePlayback.has(playerKey(item))) && !!convertedUrl(item.url);
     this.base = 0;
-    this.paintQ();
     if (this.tc) {
       this.dropHls();
       this.seekTo(start, autoplay);
@@ -6196,7 +6158,7 @@ function buildTimelineVideos() {
     for (const ev of ['seeked', 'loadeddata', 'playing', 'canplay'])
       el._hlsV.addEventListener(ev, () => { if (el._mode === 'hls' && el._hlsV.readyState >= 2 && !el._hlsV.seeking) showHls(el); });
     el._active = 0;
-    el._tc = false;
+    el._tc = dataSaver;
     // Files of a stream this browser can't show (no picture, or an error):
     // that stream is converted from then on (just that one).
     const fallback = (v) => {
@@ -6376,15 +6338,6 @@ function hlsWait(el, text) {
   if (el._h) { el._h.hls.stopLoad(); el._h.started = false; el._h.idle = false; }
   el._mode = 'file';
 }
-// HD footage played smaller for a slow connection (see playLevel): GAZE
-// converts it as it plays. (The sub-stream is light already: it plays as it is.)
-const tlLight = (s) => playLevel() > 0 && streamOf(s) === 'main';
-const tlConv = (el, c, s) => el._tc || tlLight(s) || noNativePlayback.has(c.camera + '|' + streamOf(s));
-function paintTlPq() {
-  const sel = $('tl-pq'); if (!sel) return;
-  sel.innerHTML = `<option value="auto">Auto ${pqName(autoLevel())}</option>` + PQ_LEVELS.map(l => `<option value="${l}">${pqName(l)}</option>`).join('');
-  sel.value = pqMode;
-}
 // Load the file coming up (an alert's HD clip) in the spare player, set
 // to the moment it starts, so switching to it is instant.
 function tlPreload(el, c, from) {
@@ -6392,8 +6345,8 @@ function tlPreload(el, c, from) {
   if (!nx || nx.kind !== 'clip') return;
   const other = el._vids[1 - el._active];
   const at = Math.max(0, (from - new Date(nx.start).getTime()) / 1000);
-  // HD this browser can't show (or too big for this connection): converted, started at that moment.
-  if (tlConv(el, c, nx)) {
+  // HD this browser can't show: converted, started at that moment.
+  if (el._tc || noNativePlayback.has(c.camera + '|' + streamOf(nx))) {
     if (other.dataset.url === nx.url + '#tc') return;
     other.dataset.url = nx.url + '#tc'; other._base = at; other.preload = 'auto'; other.src = convertedAt(nx.url, at);
     return;
@@ -6411,7 +6364,7 @@ function tlHls(el, c, s, force) {
   // The stream player is still loading (a moment, on opening the page; it
   // syncs again once it's there): wait for it rather than read whole files.
   if (!hlsReady() && hlsLib === 0 && s.kind !== 'clip' && !hd && !el._tc) { el._vids.forEach(v => { if (!v.paused) v.pause(); }); return true; }
-  if ((el._noHls && Date.now() - el._noHls < 60000) || s.kind === 'clip' || hd || !hlsReady() || tlLight(s)) { leaveHls(el); return false; }
+  if ((el._noHls && Date.now() - el._noHls < 60000) || s.kind === 'clip' || hd || !hlsReady()) { leaveHls(el); return false; }
   // The stream failed a moment ago: tried again shortly (see hlsFor).
   if (el._hlsRetry && Date.now() < el._hlsRetry) { hlsWait(el, 'Couldn\u2019t load this footage \u2014 trying again\u2026'); return true; }
   el._hlsRetry = 0;
@@ -6609,10 +6562,6 @@ function tlQ(cam) {
   if (!cam) return want;
   const c = tl.data.find(x => x.camera === cam);
   const has = (q) => c && c.segments.some(x => x.kind !== 'clip' && streamOf(x) === q);
-  // A slow connection (480p or less): the sub-stream where it's recorded —
-  // small already, it plays as it is (lighter than converting HD).
-  const lv = playLevel();
-  if (lv && lv <= 480 && has('sub')) return 'sub';
   return has(want) || !has(want === 'main' ? 'sub' : 'main') ? want : (want === 'main' ? 'sub' : 'main');
 }
 // The stream the cameras record all the time: only the sub-stream → the
@@ -6708,7 +6657,7 @@ function tlSync(force) {
     if (tlHls(el, c, s, force)) continue;
     v = activeVideo(el);
     const want = (tl.T - new Date(s.start).getTime()) / 1000;
-    if (tlConv(el, c, s)) {
+    if (el._tc || noNativePlayback.has(c.camera + '|' + streamOf(s))) {
       // Converted stream (converted on the fly by GAZE): started at the
       // wanted time in the spare player and shown once it has a picture,
       // the picture before staying meanwhile; restarted when far off.
@@ -6866,8 +6815,6 @@ $('tl-quality').value = tl.quality;
 // Scrubbing shows the time-lapse pictures (the video itself when time-lapse
 // is switched off).
 $('tl-quality').onchange = (e) => { tl.quality = e.target.value; store.set('tl-quality', tl.quality); drawTimeline(); tlSync(true); };
-paintTlPq();
-$('tl-pq').onchange = (e) => { setPlayQuality(e.target.value); paintTlPq(); drawTimeline(); tlSync(true); };
 // + / − step the zoom (the hidden list holds the choices): in = a shorter stretch of time.
 const tlZoomStep = (d) => { const z = $('tl-zoom'), i = Math.min(z.options.length - 1, Math.max(0, z.selectedIndex + d)); if (i === z.selectedIndex) return; z.selectedIndex = i; z.dispatchEvent(new Event('change')); paintTlZoomBtns(); };
 function paintTlZoomBtns() { const z = $('tl-zoom'); $('tl-zout').disabled = z.selectedIndex <= 0; $('tl-zin').disabled = z.selectedIndex >= z.options.length - 1; }
@@ -8257,7 +8204,7 @@ function previewAll() {
     if (!s) [...el._vids, el._hlsV].forEach(x => x.style.visibility = 'hidden');
     if (!s) { sp.hidden = true; srcMark(el, null); continue; }
     // Scrubbing with the video itself (sub-stream or main stream): seek it.
-    if (tl.scrub !== 'timelapse' && !el._tc && !playLevel()) {
+    if (tl.scrub !== 'timelapse' && !el._tc) {
       const vs = segAt(c, T, tl.scrub) || s;
       sp.hidden = true; srcMark(el, 'rec');
       scrubVideo(el, vs, (T - new Date(vs.start).getTime()) / 1000);
@@ -8853,7 +8800,7 @@ async function loadSettings() { [settings, cameraCfgs] = await Promise.all([api(
 // ---------- searching the settings ----------
 // Every setting's name (from each settings page and the camera window's
 // tabs): [section, name, camera tab].
-const SETTINGS_INDEX = [["longlapse", "Long-term time-lapse"], ["longlapse", "One picture a day"], ["summary", "Daily summary"], ["summary", "Daily summary: what to show and when"], ["cameras", "Cameras"], ["storage", "Default file length"], ["storage", "Keep recordings for"], ["storage", "Deep storage"], ["storage", "Keep on the local disk for"], ["storage", "Keep in deep storage for"], ["storage", "Deep storage size limit"], ["storage", "Each camera"], ["storage", "Keep alerts for"], ["storage", "Maximum storage space"], ["storage", "Keep free on disk"], ["storage", "Time-lapse pictures: how often and picture size"], ["storage", "Recording & storage"], ["storage", "Where each camera saves"], ["storage", "🖼️ New time-lapse settings"], ["storage", "Move existing recordings to the new folder"], ["storage", "Time-lapse previews"], ["display", "Smoothness in the grid"], ["display", "Picture size in the grid"], ["display", "Smoothness when opened"], ["display", "Picture quality"], ["display", "Data saver (this browser)"], ["display", "Playback quality (this browser)"], ["display", "Live pictures (this browser)"], ["display", "Preview"], ["display", "Date & time format"], ["display", "Live view"], ["ai", "Run AI on"], ["ai", "Graphics API"], ["ai", "AI model"], ["ai", "Model file"], ["ai", "Picture size"], ["ai", "Class names"], ["ai", "Double-check alerts"], ["ai", "How GAZE's AI works"], ["ai", "Object recognition (AI)"], ["ai", "Search alerts by description"], ["ai", "Night boost"], ["hardware", "Video decoding"], ["hardware", "Video encoder"], ["hardware", "Graphics card device"], ["hardware", "Your graphics card"], ["hardware", "GPU acceleration"], ["hardware", "Choose automatically (recommended)"], ["hardware", "Share the work between graphics card and processor"], ["cloud", "Folder"], ["cloud", "NAS login"], ["cloud", "NAS address"], ["cloud", "Login"], ["cloud", "Step 1"], ["cloud", "Step 2"], ["cloud", "Step 3"], ["cloud", "Backup — cloud or NAS"], ["cloud", "Copy new recordings there automatically"], ["watchdog", "Watchdog"], ["watchdog", "Restart GAZE if it crashes or stalls"], ["watchdog", "Start with Windows"], ["watchdog", "Checks every"], ["watchdog", "Restart after"], ["watchdog", "Too many restarts"], ["watchdog", "Watchdog updates"], ["backup", "Export setup"], ["backup", "Import setup"], ["backup", "Users, with their camera access and layouts"], ["backup", "Include passwords, keys and tokens"], ["backup", "Keep this NVR's login and web address"], ["users", "Stay signed in for"], ["users", "Sign out when not used"], ["users", "User name"], ["users", "Password"], ["users", "Access"], ["users", "Cameras"], ["users", "Users"], ["users", "Signing in"], ["users", "Add a user"], ["known", "＋ Photo"], ["known", "New faces & number plates"], ["known", "People & vehicles"], ["known", "Known people and vehicles"], ["known", "Look for faces in alerts and name the people below"], ["known", "Read number plates of vehicles in alerts"], ["states", "Learned states"], ["states", "What to watch"], ["states", "Its states"], ["parcels", "Parcels"], ["parcels", "Package delivery"], ["parcels", "Notice parcels delivered or picked up"], ["parcels", "Delivered after"], ["parcels", "Picked up after"], ["parcels", "What it looks like empty"], ["faces", "Check faces"], ["notify", "Topic"], ["notify", "ntfy server"], ["notify", "Access token"], ["notify", "Kinds"], ["notify", "What to be told about"], ["notify", "Known people and vehicles"], ["notify", "Email"], ["notify", "Email the alert's video when it is over"], ["notify", "Cameras"], ["notify", "How often"], ["notify", "At night"], ["notify", "Open GAZE at"], ["notify", "Phone"], ["notify", "Daily digest"], ["notify", "Send a daily digest"], ["notify", "Send at"], ["notify", "Home, Away and Night"], ["notify", "Send notifications to my phone"], ["notify", "Send notifications by email"], ["notify", "Windows"], ["notify", "Show Windows notifications on this computer"], ["notify", "Warn me when something's wrong"], ["notify", "Say who it was when the alert is over"], ["notify", "While at Home, switch to Night by itself during the night hours above"], ["smarthome", "Broker address"], ["smarthome", "Login"], ["smarthome", "Topic prefix"], ["smarthome", "Private link (works without signing in — keep it to yourself)"], ["smarthome", "Home Assistant (MQTT)"], ["smarthome", "Webhooks"], ["smarthome", "Overview of all cameras"], ["smarthome", "Connect to an MQTT broker"], ["smarthome", "Add everything to Home Assistant automatically"], ["smarthome", "Include the alert picture"], ["smarthome", "Only cameras with something going on"], ["voice", "Voice"], ["voice", "Download voices"], ["voice", "Speed"], ["voice", "Loudness"], ["voice", "Ready phrases"], ["voice", "Try it"], ["voice", "Sounds for"], ["voice", "Warnings"], ["voice", "Voice & talking"], ["voice", "Play a short chime first, to get attention"], ["voice", "Speak warnings between the alarms (in the voice above)"], ["tasks", "What the AI is doing"], ["tasks", "What runs where"], ["tasks", "Run again"], ["system", "Name of this system"], ["system", "Web address"], ["system", "Port"], ["system", "Reachable from"], ["system", "Secure port"], ["system", "Certificate"], ["system", "ffmpeg program"], ["system", "Streaming engine"], ["system", "System"], ["system", "trust its own certificate"], ["system", "Other GAZE servers: bring in their cameras"], ["info", "About"], ["info", "Updates"], ["info", "Install updates automatically"], ["camera", "Name", "general"], ["camera", "Camera brand", "general"], ["camera", "IP address", "general"], ["camera", "Camera login", "general"], ["camera", "Main stream (HD)", "general"], ["camera", "Sub-stream (low resolution)", "general"], ["camera", "Rotate picture", "picture"], ["camera", "Privacy areas", "picture"], ["camera", "Fisheye (360°) camera", "picture"], ["camera", "Stream live", "general"], ["camera", "Connection type", "general"], ["camera", "Smoothness in the grid", "picture"], ["camera", "Smoothness when opened", "picture"], ["camera", "Camera enabled", "general"], ["camera", "Show a flat picture instead of the circle", "picture"], ["camera", "Stream this camera live", "general"], ["camera", "Recording mode", "recording"], ["camera", "Schedule", "recording"], ["camera", "Recording frame rate", "recording"], ["camera", "File length", "recording"], ["camera", "Storage folder", "recording"], ["camera", "Keep recordings for", "recording"], ["camera", "Space for this camera", "recording"], ["camera", "Only record on a schedule", "recording"], ["camera", "Also record the sub-stream, for a quick timeline", "recording"], ["camera", "Convert recordings to H.264", "recording"], ["camera", "Move existing recordings to the new folder", "recording"], ["camera", "Sensitivity", "detection"], ["camera", "Smallest movement", "detection"], ["camera", "Must move for", "detection"], ["camera", "Must move at least", "detection"], ["camera", "Ignore areas", "detection"], ["camera", "Where alerts happened", "detection"], ["camera", "Brush", "detection"], ["camera", "Record before alert", "detection"], ["camera", "Record after activity stops", "detection"], ["camera", "Join alerts within", "detection"], ["camera", "Analysis frame rate", "detection"], ["camera", "Motion detection", "detection"], ["camera", "Recording", "audio"], ["camera", "Live sound", "audio"], ["camera", "Two-way audio", "audio"], ["camera", "Sound detection", "audio"], ["camera", "Sensitivity", "audio"], ["camera", "Record audio", "audio"], ["camera", "Speaker button on the live picture", "audio"], ["camera", "Talk through this camera's speaker", "audio"], ["camera", "Listen for sounds and alert on them", "audio"], ["camera", "Alert on", "ai"], ["camera", "How sure the AI must be", "ai"], ["camera", "What makes an alert", "ai"], ["camera", "Double-check in full quality (HD)", "ai"], ["camera", "AI looks every", "ai"], ["camera", "Stationary objects", "ai"], ["camera", "Brush", "ai"], ["camera", "Camera's own detection", "ai"], ["camera", "Object recognition (AI)", "ai"], ["camera", "Stop alerting for objects that stay in one place", "ai"], ["camera", "Use what the camera itself detects", "ai"], ["camera", "Also the camera's plain motion detection", "ai"], ["camera", "Preview", "osd"], ["camera", "Date & time format", "osd"], ["camera", "Use settings just for this camera", "osd"], ["camera", "Camera address", "ptz"], ["camera", "Control port", "ptz"], ["camera", "Control login", "ptz"], ["camera", "Speed", "ptz"], ["camera", "Patrol", "ptz"], ["camera", "This camera can pan, tilt or zoom", "ptz"], ["camera", "Reverse left/right", "ptz"], ["camera", "Reverse up/down", "ptz"], ["camera", "0) ? 'checked' : ''}> Roam between the ticked presets,", "ptz"], ["camera", "Follow people (auto-tracking)", "ptz"], ["camera", "ONVIF camera settings", "device"], ["camera", "Camera IP address and network (ONVIF)", "device"], ["camera", "Camera date & time / time zone", "device"], ["camera", "Camera video streams: resolution, frame rate, bitrate", "device"], ["camera", "Camera picture: brightness, contrast, day / night", "device"], ["camera", "Backlight compensation", "device"], ["camera", "Wide dynamic range (WDR)", "device"], ["camera", "White balance", "device"], ["camera", "Open the camera's web page", "device"]];
+const SETTINGS_INDEX = [["longlapse", "Long-term time-lapse"], ["longlapse", "One picture a day"], ["summary", "Daily summary"], ["summary", "Daily summary: what to show and when"], ["cameras", "Cameras"], ["storage", "Default file length"], ["storage", "Keep recordings for"], ["storage", "Deep storage"], ["storage", "Keep on the local disk for"], ["storage", "Keep in deep storage for"], ["storage", "Deep storage size limit"], ["storage", "Each camera"], ["storage", "Keep alerts for"], ["storage", "Maximum storage space"], ["storage", "Keep free on disk"], ["storage", "Time-lapse pictures: how often and picture size"], ["storage", "Recording & storage"], ["storage", "Where each camera saves"], ["storage", "🖼️ New time-lapse settings"], ["storage", "Move existing recordings to the new folder"], ["storage", "Time-lapse previews"], ["display", "Smoothness in the grid"], ["display", "Picture size in the grid"], ["display", "Smoothness when opened"], ["display", "Picture quality"], ["display", "Data saver (this browser)"], ["display", "Live pictures (this browser)"], ["display", "Preview"], ["display", "Date & time format"], ["display", "Live view"], ["ai", "Run AI on"], ["ai", "Graphics API"], ["ai", "AI model"], ["ai", "Model file"], ["ai", "Picture size"], ["ai", "Class names"], ["ai", "Double-check alerts"], ["ai", "How GAZE's AI works"], ["ai", "Object recognition (AI)"], ["ai", "Search alerts by description"], ["ai", "Night boost"], ["hardware", "Video decoding"], ["hardware", "Video encoder"], ["hardware", "Graphics card device"], ["hardware", "Your graphics card"], ["hardware", "GPU acceleration"], ["hardware", "Choose automatically (recommended)"], ["hardware", "Share the work between graphics card and processor"], ["cloud", "Folder"], ["cloud", "NAS login"], ["cloud", "NAS address"], ["cloud", "Login"], ["cloud", "Step 1"], ["cloud", "Step 2"], ["cloud", "Step 3"], ["cloud", "Backup — cloud or NAS"], ["cloud", "Copy new recordings there automatically"], ["watchdog", "Watchdog"], ["watchdog", "Restart GAZE if it crashes or stalls"], ["watchdog", "Start with Windows"], ["watchdog", "Checks every"], ["watchdog", "Restart after"], ["watchdog", "Too many restarts"], ["watchdog", "Watchdog updates"], ["backup", "Export setup"], ["backup", "Import setup"], ["backup", "Users, with their camera access and layouts"], ["backup", "Include passwords, keys and tokens"], ["backup", "Keep this NVR's login and web address"], ["users", "Stay signed in for"], ["users", "Sign out when not used"], ["users", "User name"], ["users", "Password"], ["users", "Access"], ["users", "Cameras"], ["users", "Users"], ["users", "Signing in"], ["users", "Add a user"], ["known", "＋ Photo"], ["known", "New faces & number plates"], ["known", "People & vehicles"], ["known", "Known people and vehicles"], ["known", "Look for faces in alerts and name the people below"], ["known", "Read number plates of vehicles in alerts"], ["states", "Learned states"], ["states", "What to watch"], ["states", "Its states"], ["parcels", "Parcels"], ["parcels", "Package delivery"], ["parcels", "Notice parcels delivered or picked up"], ["parcels", "Delivered after"], ["parcels", "Picked up after"], ["parcels", "What it looks like empty"], ["faces", "Check faces"], ["notify", "Topic"], ["notify", "ntfy server"], ["notify", "Access token"], ["notify", "Kinds"], ["notify", "What to be told about"], ["notify", "Known people and vehicles"], ["notify", "Email"], ["notify", "Email the alert's video when it is over"], ["notify", "Cameras"], ["notify", "How often"], ["notify", "At night"], ["notify", "Open GAZE at"], ["notify", "Phone"], ["notify", "Daily digest"], ["notify", "Send a daily digest"], ["notify", "Send at"], ["notify", "Home, Away and Night"], ["notify", "Send notifications to my phone"], ["notify", "Send notifications by email"], ["notify", "Windows"], ["notify", "Show Windows notifications on this computer"], ["notify", "Warn me when something's wrong"], ["notify", "Say who it was when the alert is over"], ["notify", "While at Home, switch to Night by itself during the night hours above"], ["smarthome", "Broker address"], ["smarthome", "Login"], ["smarthome", "Topic prefix"], ["smarthome", "Private link (works without signing in — keep it to yourself)"], ["smarthome", "Home Assistant (MQTT)"], ["smarthome", "Webhooks"], ["smarthome", "Overview of all cameras"], ["smarthome", "Connect to an MQTT broker"], ["smarthome", "Add everything to Home Assistant automatically"], ["smarthome", "Include the alert picture"], ["smarthome", "Only cameras with something going on"], ["voice", "Voice"], ["voice", "Download voices"], ["voice", "Speed"], ["voice", "Loudness"], ["voice", "Ready phrases"], ["voice", "Try it"], ["voice", "Sounds for"], ["voice", "Warnings"], ["voice", "Voice & talking"], ["voice", "Play a short chime first, to get attention"], ["voice", "Speak warnings between the alarms (in the voice above)"], ["tasks", "What the AI is doing"], ["tasks", "What runs where"], ["tasks", "Run again"], ["system", "Name of this system"], ["system", "Web address"], ["system", "Port"], ["system", "Reachable from"], ["system", "Secure port"], ["system", "Certificate"], ["system", "ffmpeg program"], ["system", "Streaming engine"], ["system", "System"], ["system", "trust its own certificate"], ["system", "Other GAZE servers: bring in their cameras"], ["info", "About"], ["info", "Updates"], ["info", "Install updates automatically"], ["camera", "Name", "general"], ["camera", "Camera brand", "general"], ["camera", "IP address", "general"], ["camera", "Camera login", "general"], ["camera", "Main stream (HD)", "general"], ["camera", "Sub-stream (low resolution)", "general"], ["camera", "Rotate picture", "picture"], ["camera", "Privacy areas", "picture"], ["camera", "Fisheye (360°) camera", "picture"], ["camera", "Stream live", "general"], ["camera", "Connection type", "general"], ["camera", "Smoothness in the grid", "picture"], ["camera", "Smoothness when opened", "picture"], ["camera", "Camera enabled", "general"], ["camera", "Show a flat picture instead of the circle", "picture"], ["camera", "Stream this camera live", "general"], ["camera", "Recording mode", "recording"], ["camera", "Schedule", "recording"], ["camera", "Recording frame rate", "recording"], ["camera", "File length", "recording"], ["camera", "Storage folder", "recording"], ["camera", "Keep recordings for", "recording"], ["camera", "Space for this camera", "recording"], ["camera", "Only record on a schedule", "recording"], ["camera", "Also record the sub-stream, for a quick timeline", "recording"], ["camera", "Convert recordings to H.264", "recording"], ["camera", "Move existing recordings to the new folder", "recording"], ["camera", "Sensitivity", "detection"], ["camera", "Smallest movement", "detection"], ["camera", "Must move for", "detection"], ["camera", "Must move at least", "detection"], ["camera", "Ignore areas", "detection"], ["camera", "Where alerts happened", "detection"], ["camera", "Brush", "detection"], ["camera", "Record before alert", "detection"], ["camera", "Record after activity stops", "detection"], ["camera", "Join alerts within", "detection"], ["camera", "Analysis frame rate", "detection"], ["camera", "Motion detection", "detection"], ["camera", "Recording", "audio"], ["camera", "Live sound", "audio"], ["camera", "Two-way audio", "audio"], ["camera", "Sound detection", "audio"], ["camera", "Sensitivity", "audio"], ["camera", "Record audio", "audio"], ["camera", "Speaker button on the live picture", "audio"], ["camera", "Talk through this camera's speaker", "audio"], ["camera", "Listen for sounds and alert on them", "audio"], ["camera", "Alert on", "ai"], ["camera", "How sure the AI must be", "ai"], ["camera", "What makes an alert", "ai"], ["camera", "Double-check in full quality (HD)", "ai"], ["camera", "AI looks every", "ai"], ["camera", "Stationary objects", "ai"], ["camera", "Brush", "ai"], ["camera", "Camera's own detection", "ai"], ["camera", "Object recognition (AI)", "ai"], ["camera", "Stop alerting for objects that stay in one place", "ai"], ["camera", "Use what the camera itself detects", "ai"], ["camera", "Also the camera's plain motion detection", "ai"], ["camera", "Preview", "osd"], ["camera", "Date & time format", "osd"], ["camera", "Use settings just for this camera", "osd"], ["camera", "Camera address", "ptz"], ["camera", "Control port", "ptz"], ["camera", "Control login", "ptz"], ["camera", "Speed", "ptz"], ["camera", "Patrol", "ptz"], ["camera", "This camera can pan, tilt or zoom", "ptz"], ["camera", "Reverse left/right", "ptz"], ["camera", "Reverse up/down", "ptz"], ["camera", "0) ? 'checked' : ''}> Roam between the ticked presets,", "ptz"], ["camera", "Follow people (auto-tracking)", "ptz"], ["camera", "ONVIF camera settings", "device"], ["camera", "Camera IP address and network (ONVIF)", "device"], ["camera", "Camera date & time / time zone", "device"], ["camera", "Camera video streams: resolution, frame rate, bitrate", "device"], ["camera", "Camera picture: brightness, contrast, day / night", "device"], ["camera", "Backlight compensation", "device"], ["camera", "Wide dynamic range (WDR)", "device"], ["camera", "White balance", "device"], ["camera", "Open the camera's web page", "device"]];
 const CAM_TABS = {general: 'Connection', picture: 'Picture', recording: 'Recording', detection: 'Motion', ai: 'AI', audio: 'Sound', osd: 'On-screen display', ptz: 'Pan / tilt / zoom', device: 'ONVIF', zones: 'Zones'};
 function sectionName(sec) { const a = document.querySelector(`#side a[data-s="${sec}"]`); return a ? a.textContent.trim() : sec; }
 // Find a setting's row on the page (or in the camera window) and show it.
@@ -10801,13 +10748,11 @@ function renderDisplay(body) {
     <label for="l-width">Picture size in the grid${tip('How wide (in pixels) each camera’s picture in the Live grid is made. Bigger is sharper on a large screen, but uses more of the computer and network. 640 suits most screens.')}</label><div><select id="l-width">${[[480, '480 (low)'], [640, '640'], [960, '960'], [1280, '1280 (HD)'], [1920, '1920'], [0, 'Native']].map(([v, t]) => `<option value="${v}" ${v === l.width ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
     <label for="l-hd">Smoothness when opened${tip('Pictures per second when you open a camera or watch it full screen (full quality). Example: 15 looks smooth; 25–30 is as smooth as the camera.')}</label><div class="row"><input type="number" id="l-hd" min="1" max="30" value="${l.hd_fps}" style="width:110px"><span class="muted">pictures per second</span></div>
     <label for="l-q">Picture quality${tip('How much the live pictures are compressed to send to your browser. Higher looks cleaner but uses more network — choose Low for watching over mobile data. Recordings are not affected.')}</label><div><select id="l-q">${[[3, 'Very high'], [6, 'High'], [10, 'Medium'], [16, 'Low (saves bandwidth)']].map(([v, t]) => `<option value="${v}" ${v === l.quality ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
-    <label for="l-ds">Data saver (this browser)${tip('For phones on mobile data: live video from the sub-stream (HD as a few pictures a second), and recordings at 480p or less. Set separately on each phone or computer.')}</label><div><select id="l-ds">
+    <label for="l-ds">Data saver (this browser)${tip('For phones on mobile data: smaller live pictures, fewer per second, and lighter video when playing recordings. Set separately on each phone or computer.')}</label><div><select id="l-ds">
         <option value="auto" ${dsMode === 'auto' ? 'selected' : ''}>Automatic — on for phones (mobile data), off on computers</option>
         <option value="on" ${dsMode === 'on' ? 'selected' : ''}>Always on</option><option value="off" ${dsMode === 'off' ? 'selected' : ''}>Off</option></select>
-      <div class="hint">Live view on the sub-stream, and light video for recordings. Saved in this browser only; now ${dataSaver ? '<b>on</b>' : 'off'} here.</div></div>
-    <label for="l-pq">Playback quality (this browser)${tip('Recordings and alerts can be sent smaller when the connection is slow: GAZE makes a lighter H.264 copy as they play (720p about 1.5 Mbit/s, 480p about 0.6, 360p about 0.3). Auto is full quality, or 480p when the data saver is on. Also in the player, next to the time.')}</label><div><select id="l-pq">
-        <option value="auto" ${pqMode === 'auto' ? 'selected' : ''}>Auto — full quality, 480p with the data saver (now ${pqName(autoLevel())})</option>${PQ_LEVELS.map(l => `<option value="${l}" ${pqMode === String(l) ? 'selected' : ''}>${l ? l + 'p' : 'Original (full quality)'}</option>`).join('')}</select></div>
-    <label for="l-video">Live pictures (this browser)${tip('Smooth video plays the camera\u2019s own video at its full frame rate, with half a second of buffer to smooth out Wi-Fi hiccups \u2014 and uses much less of this computer. Pictures is the older way: a series of still images, a few per second. With the data saver on, only the sub-stream plays as video.')}</label><div><select id="l-video">
+      <div class="hint">Smaller live pictures, fewer frames per second and light video for recordings. Saved in this browser only; now ${dataSaver ? '<b>on</b>' : 'off'} here.</div></div>
+    <label for="l-video">Live pictures (this browser)${tip('Smooth video plays the camera\u2019s own video at its full frame rate, with half a second of buffer to smooth out Wi-Fi hiccups \u2014 and uses much less of this computer. Pictures is the older way: a series of still images, a few per second. Data saver always uses pictures.')}</label><div><select id="l-video">
         <option value="1" ${store.get('live-video', true) !== false ? 'selected' : ''}>Smooth video (recommended)</option><option value="0" ${store.get('live-video', true) === false ? 'selected' : ''}>Pictures</option></select></div>
     </div><div class="disp-split"><div class="disp-left"><h3>Overlays on live video</h3><div class="form">
     <span></span><div class="hint" style="margin-top:-4px">For every camera without its own on-screen display (camera settings → On-screen display). Drag items on the preview to place them.</div>
@@ -10836,7 +10781,6 @@ function renderDisplay(body) {
   $('f-display').addEventListener('input', redrawG);
   wireOsdDrag(gp, 'go', () => true, redrawG);
   redrawG();
-  $('l-pq').onchange = () => { setPlayQuality(val('l-pq')); paintTlPq(); toast('Playback quality: ' + $('l-pq').selectedOptions[0].textContent.split(' —')[0]); };
   $('l-ds').onchange = () => { setDataSaver(val('l-ds')); toast('Data saver: ' + $('l-ds').selectedOptions[0].textContent.split(' —')[0]); };
   $('f-display').onsubmit = (e) => {
     e.preventDefault();

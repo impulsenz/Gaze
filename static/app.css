@@ -890,8 +890,6 @@ table.where td:first-child { width: 44px; }
 .surface.has-pov .pov button:hover, .surface.has-pov .pov .btn:hover { background: rgba(255,255,255,.22); }
 .surface.has-pov .pov .p-play { background: var(--accent); border-color: var(--accent); }
 .surface.has-pov .pov .p-clip { background: var(--amber); border-color: var(--amber); color: #111; }
-/* The quality choice keeps its width: the time beside it shortens instead. */
-.surface.has-pov .pov .p-q { flex: none; width: auto; }
 .surface.has-pov .pov .timecode { color: #e5e7eb; font-size: 12.5px; text-shadow: 0 1px 2px #000; }
 .surface.pov-idle .pov { opacity: 0; pointer-events: none; }
 .surface.pov-idle { cursor: none; }
@@ -983,7 +981,7 @@ table.where td:first-child { width: 44px; }
   .surface.has-pov:not(:fullscreen) .pov .controls { flex-wrap: nowrap; gap: 4px; }
   .surface.has-pov:not(:fullscreen) .pov .p-speed, .surface.has-pov:not(:fullscreen) .pov .p-in,
   .surface.has-pov:not(:fullscreen) .pov .p-out, .surface.has-pov:not(:fullscreen) .pov .p-vol { display: none; }
-  .surface.has-pov .pov button, .surface.has-pov .pov .btn, .surface.has-pov .pov .p-q { min-height: 40px; min-width: 40px; padding: 4px 10px; font-size: 14px; }
+  .surface.has-pov .pov button, .surface.has-pov .pov .btn { min-height: 40px; min-width: 40px; padding: 4px 10px; font-size: 14px; }
   .surface.has-pov .pov .timecode { font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
   .surface.has-pov .pov .scrub { height: 30px; }
   .surface.has-pov .pov .scrub .handle { width: 18px; margin-left: -9px; }

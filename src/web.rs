@@ -4435,31 +4435,13 @@ async fn serve_event_file(State(m): App, Path((id, name)): Path<(String, String)
 struct PlayQuery {
     #[serde(default)]
     t: f64,
-    /// Data saver: small, low-bitrate stream for slow or metered connections
-    /// (the same as `q=480`; older pages send it).
+    /// Data saver: small, low-bitrate stream for slow or metered connections.
     #[serde(default)]
     lite: bool,
-    /// Playback quality for slow connections: 720, 480 or 360 (lines of
-    /// picture); 0 or absent = full size.
-    #[serde(default)]
-    q: u32,
     /// The picture plays as it is (H.264): only the sound is made AAC —
     /// for recordings whose sound the browser can't play (light work).
     #[serde(default)]
     copy: bool,
-}
-
-impl PlayQuery {
-    /// The smaller stream asked for: (width, fps, video kbit/s, sound kbit/s),
-    /// or None for full size. Widths are for 16:9; the height follows the picture.
-    fn level(&self) -> Option<(u32, u32, u32, u32)> {
-        match if self.lite && self.q == 0 { 480 } else { self.q } {
-            0 => None,
-            q if q >= 720 => Some((1280, 25, 1500, 64)),
-            q if q >= 480 => Some((854, 15, 600, 48)),
-            _ => Some((640, 12, 320, 32)),
-        }
-    }
 }
 
 /// Play a recording converted to H.264 on the fly, for browsers that cannot
@@ -4536,8 +4518,7 @@ fn converter(ffmpeg: &str, hw: &crate::config::HardwareConfig, gpu: bool, src: &
     }
     let mut cmd = crate::load::cmd(ffmpeg);
     cmd.args(["-hide_banner", "-loglevel", "error"]);
-    let level = q.level();
-    if q.copy && level.is_none() {
+    if q.copy && !q.lite {
         // Only the sound changes: picture copied as it is.
         cmd.args(["-ss", &format!("{:.3}", q.t.max(0.0)), "-i"]).arg(src).args(["-map", "0:v:0", "-map", "0:a:0?", "-c:v", "copy", "-c:a", "aac", "-b:a", "64k"]).args([
             "-f",
@@ -4550,31 +4531,14 @@ fn converter(ffmpeg: &str, hw: &crate::config::HardwareConfig, gpu: bool, src: &
         if gpu {
             cmd.args(ffmpeg::decode_args(hw, false));
         }
-        let vf = match level {
-            Some((w, fps, ..)) => format!("fps='min({fps},source_fps)',scale='min({w},iw)':-2"),
-            None => "scale='min(1920,iw)':-2".to_string(),
-        };
-        cmd.args(pre).args(["-ss", &format!("{:.3}", q.t.max(0.0)), "-i"]).arg(src).args(["-map", "0:v:0", "-map", "0:a:0?", "-vf", &vf]).args(out);
-        // A smaller stream for slow connections: a fixed bitrate (later
-        // options win over the encoder's own) and mono sound.
-        match level {
-            Some((_, _, v, a)) => cmd.args([
-                "-b:v".to_string(),
-                format!("{v}k"),
-                "-maxrate".into(),
-                format!("{}k", v * 7 / 6),
-                "-bufsize".into(),
-                format!("{}k", v * 7 / 3),
-                "-c:a".into(),
-                "aac".into(),
-                "-b:a".into(),
-                format!("{a}k"),
-                "-ac".into(),
-                "1".into(),
-            ]),
-            None => cmd.args(["-c:a", "aac", "-b:a", "96k"]),
-        };
-        cmd.args(["-f", "mp4", "-movflags", "frag_keyframe+empty_moov+default_base_moof", "pipe:1"]);
+        cmd.args(pre)
+            .args(["-ss", &format!("{:.3}", q.t.max(0.0)), "-i"])
+            .arg(src)
+            .args(["-map", "0:v:0", "-map", "0:a:0?", "-vf", if q.lite { "fps='min(15,source_fps)',scale='min(854,iw)':-2" } else { "scale='min(1920,iw)':-2" }])
+            .args(out)
+            // Data saver: about 0.7 Mbit/s instead of several (later options win).
+            .args(if q.lite { vec!["-b:v", "600k", "-maxrate", "700k", "-bufsize", "1400k", "-c:a", "aac", "-b:a", "48k", "-ac", "1"] } else { vec!["-c:a", "aac", "-b:a", "96k"] })
+            .args(["-f", "mp4", "-movflags", "frag_keyframe+empty_moov+default_base_moof", "pipe:1"]);
     }
     cmd
 }
@@ -7335,20 +7299,6 @@ mod tests {
         // No sub-stream at all: the main stream.
         let f = timelapse_footage(vec![seg(0, 30, "recording", "main", "m1.mp4")], dir, at(0), at(30));
         assert_eq!(f.len(), 1);
-    }
-
-    #[test]
-    fn playback_quality_levels() {
-        let pq = |q: u32, lite: bool| PlayQuery { t: 0.0, lite, q, copy: false }.level();
-        assert_eq!(pq(0, false), None);
-        // The data saver of older pages is the 480p level.
-        assert_eq!(pq(0, true), pq(480, false));
-        assert_eq!(pq(720, true).unwrap().0, 1280);
-        assert_eq!(pq(480, false).unwrap().0, 854);
-        assert_eq!(pq(360, false).unwrap().0, 640);
-        assert_eq!(pq(100, false).unwrap().0, 640);
-        // Each level down uses less.
-        assert!(pq(720, false).unwrap().2 > pq(480, false).unwrap().2 && pq(480, false).unwrap().2 > pq(360, false).unwrap().2);
     }
 
     fn req(method: &str, origin: Option<&str>, host: &str) -> Request {
