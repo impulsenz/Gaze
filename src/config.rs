@@ -565,6 +565,9 @@ impl HardwareConfig {
 pub struct AiConfig {
     /// Object detection: "none" (off) or "builtin" (on this computer).
     pub provider: String,
+    /// The object recognition model: a built-in YOLOX ("yolox_tiny" …),
+    /// "custom" (the file below), "hf:owner/name" (a model on Hugging
+    /// Face, see `models.rs`) or "url:https://…/model.onnx".
     pub builtin_model: String,
     /// Your own model (builtin_model "custom"): an ONNX file, its picture
     /// size and its class names, one per line (empty = the 80 COCO classes).
@@ -590,6 +593,32 @@ pub struct AiConfig {
     pub plates: bool,
     /// Search alerts by description (CLIP: downloads 420 MB the first time).
     pub search: bool,
+    /// The picture model description search uses: a CLIP model on Hugging
+    /// Face ("owner/name"); "" = the recommended one (`clip::DEFAULT`).
+    pub search_model: String,
+    /// The picture model learned states use (as `search_model`).
+    pub states_model: String,
+    /// Models added by hand, offered in the lists beside the built-in ones
+    /// and those found on Hugging Face.
+    pub added_models: Vec<AddedModel>,
+}
+
+/// A model added by hand (Settings → Object recognition, Learned states).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct AddedModel {
+    /// "detect" (object recognition) or "picture" (learned states,
+    /// description search).
+    pub kind: String,
+    /// What the lists call it.
+    pub name: String,
+    /// A Hugging Face model ("owner/name") or, for object recognition, the
+    /// web address of an .onnx file.
+    pub source: String,
+    /// Object recognition: the picture size and the class names (0 / empty:
+    /// from the model's own settings on Hugging Face, else 640 / COCO).
+    pub size: u32,
+    pub labels: Vec<String>,
 }
 
 impl Default for AiConfig {
@@ -608,6 +637,9 @@ impl Default for AiConfig {
             faces: true,
             plates: true,
             search: false,
+            search_model: String::new(),
+            states_model: String::new(),
+            added_models: Vec::new(),
         }
     }
 }
@@ -1832,8 +1864,32 @@ impl Config {
             if ![320, 416, 480, 512, 608, 640, 736, 800, 960, 1024, 1280].contains(&ai.custom_size) {
                 bail!("your model's picture size must be one of 320, 416, 480, 512, 608, 640, 736, 800, 960, 1024 or 1280");
             }
+        } else if let Some(id) = ai.builtin_model.strip_prefix("hf:") {
+            if !crate::clip::valid_id(id) {
+                bail!("“{id}” isn't a Hugging Face model name (owner/name)");
+            }
+        } else if let Some(u) = ai.builtin_model.strip_prefix("url:") {
+            if !u.starts_with("https://") || u.contains(char::is_whitespace) {
+                bail!("a model's web address must start with https://");
+            }
         } else if !BUILTIN_MODELS.contains(&ai.builtin_model.as_str()) {
             bail!("unknown built-in AI model \"{}\"", ai.builtin_model);
+        }
+        for m in [&ai.search_model, &ai.states_model] {
+            let id = m.trim().trim_start_matches("hf:");
+            if !id.is_empty() && !crate::clip::valid_id(id) {
+                bail!("“{id}” isn't a Hugging Face model name (owner/name)");
+            }
+        }
+        for a in &ai.added_models {
+            if !["detect", "picture"].contains(&a.kind.as_str()) {
+                bail!("an added model must be for object recognition or pictures");
+            }
+            let hf = crate::clip::valid_id(a.source.trim());
+            let url = a.kind == "detect" && a.source.starts_with("https://") && !a.source.contains(char::is_whitespace);
+            if !hf && !url {
+                bail!("“{}”: give a Hugging Face model (owner/name){}", a.source, if a.kind == "detect" { " or the https:// address of an .onnx file" } else { "" });
+            }
         }
         if self.cloud.enabled && self.cloud.remote.trim().is_empty() {
             bail!("enter an rclone destination such as gdrive:NVR");

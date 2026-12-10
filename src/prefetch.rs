@@ -73,7 +73,13 @@ async fn all(mgr: &crate::manager::Manager) -> anyhow::Result<()> {
     job.pause_point().await;
 
     job.step("Description search");
-    note(crate::clip::fetch(&models).await, "description search");
+    // (The picture models chosen for description search and learned states.)
+    let ai = mgr.config().ai.clone();
+    let mut pics = vec![crate::clip::id_of(&ai.search_model), crate::clip::id_of(&ai.states_model)];
+    pics.dedup();
+    for id in pics {
+        note(crate::clip::fetch(&models, &id).await, "description search");
+    }
     job.done_one();
 
     for (id, name) in voices {

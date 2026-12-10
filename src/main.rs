@@ -44,6 +44,7 @@ mod logs;
 mod longlapse;
 mod mail;
 mod manager;
+mod models;
 mod mp4fix;
 mod mqtt;
 mod notify;

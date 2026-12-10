@@ -119,6 +119,10 @@ pub struct Meaning {
     pub words: Vec<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub text: String,
+    /// The picture model that made the numbers ("" = the recommended one,
+    /// `clip::DEFAULT`): numbers from another model are made again.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model: String,
 }
 
 /// A close-up of one thing in an alert picture.

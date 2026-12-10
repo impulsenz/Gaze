@@ -270,6 +270,12 @@ impl Ai {
         self.status.locked().clone()
     }
 
+    /// A model from the web (`hf:owner/name` or `url:https://…`): the
+    /// folder its files are kept in.
+    fn hub_dir(&self) -> Option<PathBuf> {
+        hub_dir(&self.models_dir, &self.cfg.builtin_model)
+    }
+
     fn model_path(&self) -> PathBuf {
         self.models_dir.join(format!("{}.onnx", self.cfg.builtin_model))
     }
@@ -298,6 +304,41 @@ impl Ai {
                     Ok(Err(e)) => {
                         warn!("AI: can't load your model: {e:#}");
                         self.status.locked().error = Some(format!("can't load your model: {e:#}"));
+                    }
+                    Err(e) => warn!("AI: {e}"),
+                }
+            });
+            return;
+        }
+        if let Some(dir) = self.hub_dir() {
+            tokio::spawn(async move {
+                let src = self.cfg.builtin_model.clone();
+                if !dir.join("model.onnx").exists() {
+                    self.status.locked().downloading = true;
+                    let r = fetch_hub(&dir, &src).await;
+                    self.status.locked().downloading = false;
+                    if let Err(e) = r {
+                        warn!("AI: model download failed: {e:#}");
+                        self.status.locked().error = Some(format!("model download failed: {e:#}"));
+                        return;
+                    }
+                }
+                let (size, labels) = hub_shape(&dir, &src, &self.cfg.added_models);
+                let p = dir.join("model.onnx");
+                match tokio::task::spawn_blocking(move || Yolox::load_custom(&p, size, labels)).await {
+                    Ok(Ok(m)) => {
+                        info!("AI: model {src} loaded ({} classes, {}×{} input)", m.labels().len(), m.size, m.size);
+                        *self.model.locked() = Some(Arc::new(m));
+                        {
+                            let mut s = self.status.locked();
+                            s.ready = true;
+                            s.error = None;
+                        }
+                        self.clone().prepare_verifier().await;
+                    }
+                    Ok(Err(e)) => {
+                        warn!("AI: cannot load model {src}: {e:#}");
+                        self.status.locked().error = Some(format!("cannot load the model: {e:#}"));
                     }
                     Err(e) => warn!("AI: {e}"),
                 }
@@ -533,9 +574,11 @@ impl Yolox {
         Ok(Self { net, size, custom: Some(labels) })
     }
 
-    /// The class names this model knows.
+    /// The class names this model knows (the vehicle kinds as one).
     pub fn labels(&self) -> Vec<String> {
-        self.custom.clone().unwrap_or_else(|| COCO.iter().map(|s| s.to_string()).collect())
+        let mut l = self.custom.clone().unwrap_or_else(|| COCO.iter().map(|s| s.to_string()).collect());
+        canon_list(&mut l);
+        l
     }
 
     pub fn detect(&self, frame: &Frame, min_score: f32) -> Result<Vec<Detection>> {
@@ -637,7 +680,8 @@ pub fn decode_custom(data: &[f32], size: usize, labels: &[String], r: f32, fw: f
         let x0 = ((cx - w / 2.0) / fw).clamp(0.0, 1.0);
         let y0 = ((cy - h / 2.0) / fh).clamp(0.0, 1.0);
         dets.push(Detection {
-            label: labels.get(class).cloned().unwrap_or_else(|| format!("class {class}")),
+            // (A COCO model's car and truck: "vehicle", as the built-in models.)
+            label: labels.get(class).map(|l| canon(l).to_string()).unwrap_or_else(|| format!("class {class}")),
             score,
             x: x0,
             y: y0,
@@ -683,10 +727,77 @@ pub fn decode_custom(data: &[f32], size: usize, labels: &[String], r: f32, fw: f
                 }
             }
         }
+    } else if data.len().is_multiple_of(6) && data.len() / 6 <= 1000 {
+        // End-to-end (YOLOv10, no merging needed): one row per box,
+        // x1, y1, x2, y2 in input pixels, score, class.
+        for row in data.chunks_exact(6) {
+            if row[4] >= min_score && row[5] >= 0.0 {
+                let (w, h) = (row[2] - row[0], row[3] - row[1]);
+                push(row[0] + w / 2.0, row[1] + h / 2.0, w, h, row[4], row[5] as usize);
+            }
+        }
     } else {
         bail!("your model's answer doesn't fit a {size}×{size} YOLO model with {nc} classes ({} numbers) — check the picture size and the class names", data.len());
     }
     Ok(nms(dets, 0.45))
+}
+
+/// Where a model from the web (`hf:owner/name`, `url:https://…`) is kept:
+/// `models/hub/<owner>__<name>` or `models/hub/url-<hash>`.
+pub fn hub_dir(models_dir: &Path, setting: &str) -> Option<PathBuf> {
+    let name = if let Some(id) = setting.strip_prefix("hf:") {
+        id.replace('/', "__")
+    } else {
+        let u = setting.strip_prefix("url:")?;
+        use sha2::{Digest, Sha256};
+        format!("url-{}", Sha256::digest(u.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect::<String>())
+    };
+    Some(models_dir.join("hub").join(name))
+}
+
+/// Download a model from the web: the ONNX file and, from Hugging Face, its
+/// settings (class names, picture size).
+pub async fn fetch_hub(dir: &Path, setting: &str) -> Result<()> {
+    if let Some(id) = setting.strip_prefix("hf:") {
+        anyhow::ensure!(crate::clip::valid_id(id), "“{id}” isn't a Hugging Face model name (owner/name)");
+        let base = format!("https://huggingface.co/{id}/resolve/main/");
+        for f in ["config.json", "preprocessor_config.json"] {
+            let _ = crate::clip::download(&format!("{base}{f}"), &dir.join(f), None).await;
+        }
+        crate::clip::download(&format!("{base}onnx/model.onnx"), &dir.join("model.onnx"), None)
+            .await
+            .map_err(|e| e.context(format!("{id} has no onnx/model.onnx: it isn't a detection model GAZE can use")))
+    } else {
+        let u = setting.strip_prefix("url:").ok_or_else(|| anyhow!("not a model from the web"))?;
+        anyhow::ensure!(u.starts_with("https://"), "a model's web address must start with https://");
+        crate::clip::download(u, &dir.join("model.onnx"), None).await
+    }
+}
+
+/// A model from the web: its picture size and class names — as you gave
+/// them when you added it, else from its settings on Hugging Face, else 640
+/// and the 80 COCO classes.
+fn hub_shape(dir: &Path, setting: &str, added: &[crate::config::AddedModel]) -> (usize, Vec<String>) {
+    let src = setting.strip_prefix("hf:").or_else(|| setting.strip_prefix("url:")).unwrap_or(setting);
+    let mine = added.iter().find(|a| a.kind == "detect" && a.source.trim() == src);
+    let read = |f: &str| std::fs::read(dir.join(f)).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+    let size = mine.map(|a| a.size as usize).filter(|&s| s > 0).unwrap_or_else(|| {
+        read("preprocessor_config.json")
+            .and_then(|j| j["size"]["height"].as_u64().or_else(|| j["size"]["shortest_edge"].as_u64()).or_else(|| j["size"].as_u64()))
+            .map(|n| n as usize)
+            .unwrap_or(640)
+    });
+    let mut labels = mine.map(|a| a.labels.clone()).unwrap_or_default();
+    if labels.is_empty()
+        && let Some(map) = read("config.json").and_then(|j| j["id2label"].as_object().cloned())
+    {
+        let mut v: Vec<(usize, String)> = map.iter().filter_map(|(k, l)| Some((k.parse().ok()?, l.as_str()?.to_string()))).collect();
+        v.sort();
+        if v.iter().enumerate().all(|(i, (k, _))| i == *k) {
+            labels = v.into_iter().map(|(_, l)| l).collect();
+        }
+    }
+    (size.clamp(160, 1280) / 32 * 32, labels)
 }
 
 fn iou(a: &Detection, b: &Detection) -> f32 {
@@ -771,6 +882,35 @@ mod tests {
         // A wrong size or wrong number of classes says so.
         let three = vec!["a".to_string(), "b".to_string(), "c".to_string()];
         assert!(decode_custom(&data, 640, &three, 1.0, 640.0, 640.0, 0.5).is_err());
+    }
+
+    #[test]
+    fn reads_an_end_to_end_yolov10_model() {
+        // 300 rows of x1, y1, x2, y2, score, class (COCO; input pixels).
+        let labels: Vec<String> = COCO.iter().map(|s| s.to_string()).collect();
+        let mut data = vec![0f32; 300 * 6];
+        data[..6].copy_from_slice(&[100.0, 50.0, 300.0, 450.0, 0.9, 0.0]); // person
+        data[6..12].copy_from_slice(&[400.0, 300.0, 600.0, 400.0, 0.8, 7.0]); // truck
+        data[12..18].copy_from_slice(&[0.0, 0.0, 10.0, 10.0, 0.1, 16.0]); // too unsure
+        // Picture shrunk by half to fit (r = 0.5): boxes are twice as big in it.
+        let d = decode_custom(&data, 640, &labels, 0.5, 1280.0, 1000.0, 0.5).unwrap();
+        assert_eq!(d.len(), 2);
+        let p = d.iter().find(|d| d.label == "person").unwrap();
+        assert!((p.x - 200.0 / 1280.0).abs() < 1e-3 && (p.h - 800.0 / 1000.0).abs() < 1e-3);
+        assert!(d.iter().any(|d| d.label == "vehicle"), "truck is a vehicle, as with the built-in models");
+    }
+
+    /// A YOLOv10 model from Hugging Face ($HUB_MODEL, onnx-community layout)
+    /// finds the people in $HUB_PIC (not downloaded in tests).
+    #[test]
+    fn a_hugging_face_model_finds_people() {
+        let (Ok(m), Ok(pic)) = (std::env::var("HUB_MODEL"), std::env::var("HUB_PIC")) else { return };
+        let y = Yolox::load_custom(Path::new(&m), 640, vec![]).unwrap();
+        let f = crate::imgutil::decode_jpeg(&std::fs::read(pic).unwrap()).unwrap();
+        let t = Instant::now();
+        let d = y.detect(&f, 0.4).unwrap();
+        println!("{:?} in {:?}", d.iter().map(|d| format!("{} {:.2} {:.2},{:.2}", d.label, d.score, d.x, d.y)).collect::<Vec<_>>(), t.elapsed());
+        assert!(d.iter().filter(|d| d.label == "person").count() >= 1);
     }
 
     #[test]

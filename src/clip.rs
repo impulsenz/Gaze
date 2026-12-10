@@ -3,6 +3,15 @@
 //! and your words into numbers that are close when they mean the same, so
 //! alerts can be found by what's in them without anyone labelling them.
 //! Runs on this computer; the models (420 MB) download the first time.
+//!
+//! Which picture model is used is a setting, separately for description
+//! search (`ai.search_model`) and learned states (`ai.states_model`): any
+//! CLIP model published on Hugging Face in the transformers.js layout
+//! (`onnx/vision_model.onnx`, `onnx/text_model*.onnx`, `tokenizer.json`),
+//! see `models.rs`. The recommended one, `DEFAULT`, keeps its old file
+//! names and pinned version. Numbers made by one model mean nothing to
+//! another: each is kept with the model that made it, and made again when
+//! the setting changes.
 
 use crate::sync::MutexExt;
 use anyhow::{Context, Result, anyhow};
@@ -21,6 +30,34 @@ const FILES: [(&str, &str, &str); 3] = [
     ("tokenizer.json", "clip-tokenizer.json", "f7f3b7af117d467b58374797691a6438d3e6b9e9cef800dfd5dced7f697a90cd"),
 ];
 const SIZE: usize = 224;
+/// The recommended picture model (the one GAZE always used).
+pub const DEFAULT: &str = "Xenova/clip-vit-base-patch32";
+
+/// The model a setting names ("" = the recommended one).
+pub fn id_of(setting: &str) -> String {
+    let s = setting.trim().trim_start_matches("hf:");
+    if s.is_empty() { DEFAULT.to_string() } else { s.to_string() }
+}
+
+/// How a model is recorded next to the numbers it made: "" for the
+/// recommended one (so everything made before there was a choice still counts).
+pub fn tag(id: &str) -> String {
+    if id == DEFAULT { String::new() } else { id.to_string() }
+}
+
+/// A Hugging Face model name ("owner/name"), safe to put in a URL and a folder name.
+pub fn valid_id(id: &str) -> bool {
+    let ok = |p: &str| !p.is_empty() && p.len() <= 96 && !p.starts_with('.') && p.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+    matches!(id.split_once('/'), Some((a, b)) if ok(a) && ok(b))
+}
+
+/// Where a model's files are: (folder, vision, words, tokenizer).
+fn files_of(models_dir: &Path, id: &str) -> (PathBuf, [String; 3]) {
+    if id == DEFAULT {
+        return (models_dir.to_path_buf(), [FILES[0].1.to_string(), FILES[1].1.to_string(), FILES[2].1.to_string()]);
+    }
+    (models_dir.join("hub").join(id.replace('/', "__")), ["vision.onnx".into(), "text.onnx".into(), "tokenizer.json".into()])
+}
 /// Words are cut to this many pieces (CLIP's limit).
 const TOKENS: usize = 77;
 const START: i64 = 49406;
@@ -144,13 +181,15 @@ pub struct Clip {
     vision: crate::infer::Net,
     text: crate::infer::Net,
     bpe: Bpe,
+    /// The picture size the model takes (224 for most).
+    size: usize,
 }
 
-fn load_net(path: &Path, what: &str, int: bool) -> Result<crate::infer::Net> {
+fn load_net(path: &Path, what: &str, int: bool, size: usize) -> Result<crate::infer::Net> {
     crate::infer::load(path, what, || {
         use tract_onnx::prelude::*;
         let m = tract_onnx::onnx().model_for_path(path).map_err(|e| anyhow!("{e}"))?;
-        let m = if int { m.with_input_fact(0, i64::fact([1, TOKENS]).into()) } else { m.with_input_fact(0, f32::fact([1, 3, SIZE, SIZE]).into()) }.map_err(|e| anyhow!("{e}"))?;
+        let m = if int { m.with_input_fact(0, i64::fact([1, TOKENS]).into()) } else { m.with_input_fact(0, f32::fact([1, 3, size, size]).into()) }.map_err(|e| anyhow!("{e}"))?;
         m.into_optimized().map_err(|e| anyhow!("{e}"))?.into_runnable().map_err(|e| anyhow!("{e}"))
     })
 }
@@ -162,33 +201,41 @@ fn unit(mut v: Vec<f32>) -> Vec<f32> {
 }
 
 impl Clip {
+    #[cfg(test)]
     pub fn load(dir: &Path) -> Result<Self> {
+        Self::load_files(dir, &[FILES[0].1, FILES[1].1, FILES[2].1], SIZE)
+    }
+
+    fn load_files(dir: &Path, f: &[&str; 3], size: usize) -> Result<Self> {
         Ok(Self {
-            vision: load_net(&dir.join(FILES[0].1), "description search (pictures)", false)?,
-            text: load_net(&dir.join(FILES[1].1), "description search (words)", true)?,
-            bpe: Bpe::load(&dir.join(FILES[2].1))?,
+            vision: load_net(&dir.join(f[0]), "picture model (pictures)", false, size)?,
+            text: load_net(&dir.join(f[1]), "picture model (words)", true, size)?,
+            bpe: Bpe::load(&dir.join(f[2]))?,
+            size,
         })
     }
 
     /// A picture's meaning (512 numbers, length 1).
     pub fn picture(&self, f: &crate::imgutil::Frame) -> Result<Vec<f32>> {
-        // Shortest side to 224, the middle 224×224, CLIP's colour scaling.
-        let s = SIZE as f32 / f.width.min(f.height).max(1) as f32;
-        let (w, h) = (((f.width as f32 * s).round() as u32).max(SIZE as u32), ((f.height as f32 * s).round() as u32).max(SIZE as u32));
+        // Shortest side to the model's size, the middle square, CLIP's colour scaling.
+        #[allow(non_snake_case)]
+        let S = self.size;
+        let s = S as f32 / f.width.min(f.height).max(1) as f32;
+        let (w, h) = (((f.width as f32 * s).round() as u32).max(S as u32), ((f.height as f32 * s).round() as u32).max(S as u32));
         let r = f.resize(w, h);
-        let (x0, y0) = ((w as usize - SIZE) / 2, (h as usize - SIZE) / 2);
+        let (x0, y0) = ((w as usize - S) / 2, (h as usize - S) / 2);
         const MEAN: [f32; 3] = [0.481_454_66, 0.457_827_5, 0.408_210_73];
         const STD: [f32; 3] = [0.268_629_54, 0.261_302_6, 0.275_777_1];
-        let mut data = vec![0f32; 3 * SIZE * SIZE];
-        for y in 0..SIZE {
-            for x in 0..SIZE {
+        let mut data = vec![0f32; 3 * S * S];
+        for y in 0..S {
+            for x in 0..S {
                 let p = ((y0 + y) * w as usize + x0 + x) * 3;
                 for c in 0..3 {
-                    data[c * SIZE * SIZE + y * SIZE + x] = (r.rgb[p + c] as f32 / 255.0 - MEAN[c]) / STD[c];
+                    data[c * S * S + y * S + x] = (r.rgb[p + c] as f32 / 255.0 - MEAN[c]) / STD[c];
                 }
             }
         }
-        let out = self.vision.run(crate::infer::Input::f32(&[1, 3, SIZE, SIZE], data))?;
+        let out = self.vision.run(crate::infer::Input::f32(&[1, 3, S, S], data))?;
         Ok(unit(out.into_iter().next().context("no output")?))
     }
 
@@ -198,17 +245,19 @@ impl Clip {
     pub fn region(&self, f: &crate::imgutil::Frame) -> Result<Vec<f32>> {
         const MEAN: [f32; 3] = [0.481_454_66, 0.457_827_5, 0.408_210_73];
         const STD: [f32; 3] = [0.268_629_54, 0.261_302_6, 0.275_777_1];
-        let r = f.resize(SIZE as u32, SIZE as u32);
-        let mut data = vec![0f32; 3 * SIZE * SIZE];
-        for y in 0..SIZE {
-            for x in 0..SIZE {
-                let p = (y * SIZE + x) * 3;
+        #[allow(non_snake_case)]
+        let S = self.size;
+        let r = f.resize(S as u32, S as u32);
+        let mut data = vec![0f32; 3 * S * S];
+        for y in 0..S {
+            for x in 0..S {
+                let p = (y * S + x) * 3;
                 for c in 0..3 {
-                    data[c * SIZE * SIZE + y * SIZE + x] = (r.rgb[p + c] as f32 / 255.0 - MEAN[c]) / STD[c];
+                    data[c * S * S + y * S + x] = (r.rgb[p + c] as f32 / 255.0 - MEAN[c]) / STD[c];
                 }
             }
         }
-        let out = self.vision.run(crate::infer::Input::f32(&[1, 3, SIZE, SIZE], data))?;
+        let out = self.vision.run(crate::infer::Input::f32(&[1, 3, S, S], data))?;
         Ok(unit(out.into_iter().next().context("no output")?))
     }
 
@@ -220,62 +269,121 @@ impl Clip {
     }
 }
 
-/// The models, loaded once (downloaded the first time).
-static MODEL: LazyLock<tokio::sync::Mutex<Option<Arc<Clip>>>> = LazyLock::new(Default::default);
+/// The models, each loaded once (downloaded the first time), by name.
+static MODEL: LazyLock<tokio::sync::Mutex<HashMap<String, Arc<Clip>>>> = LazyLock::new(Default::default);
 
-pub async fn model(models_dir: &Path) -> Result<Arc<Clip>> {
+/// Picture model `id` (see `id_of`), loaded.
+pub async fn model(models_dir: &Path, id: &str) -> Result<Arc<Clip>> {
     let mut m = MODEL.lock().await;
-    if let Some(c) = m.as_ref()
+    if let Some(c) = m.get(id)
         && !c.vision.misplaced()
     {
         return Ok(c.clone());
     }
-    missing(models_dir).await?;
-    let d: PathBuf = models_dir.to_path_buf();
-    let c = Arc::new(tokio::task::spawn_blocking(move || Clip::load(&d)).await??);
-    tracing::info!("description search: models loaded");
-    *m = Some(c.clone());
+    missing(models_dir, id).await?;
+    let (dir, f) = files_of(models_dir, id);
+    let size = picture_size(&dir);
+    let c = Arc::new(tokio::task::spawn_blocking(move || Clip::load_files(&dir, &[&f[0], &f[1], &f[2]], size)).await??);
+    tracing::info!("picture model {id} loaded ({size}×{size})");
+    // (A model no setting names any more is let go.)
+    m.insert(id.to_string(), c.clone());
     Ok(c)
 }
 
-async fn missing(models_dir: &Path) -> Result<()> {
-    for (src, name, sum) in FILES {
-        let p = models_dir.join(name);
-        if !p.exists() {
-            download(src, &p, sum).await?;
+/// Let go of loaded picture models other than these.
+pub async fn keep_only(ids: &[String]) {
+    MODEL.lock().await.retain(|k, _| ids.contains(k));
+}
+
+/// The picture size in a downloaded model's preprocessor settings (224 if none).
+fn picture_size(dir: &Path) -> usize {
+    let Ok(b) = std::fs::read(dir.join("preprocessor_config.json")) else { return SIZE };
+    let Ok(j) = serde_json::from_slice::<serde_json::Value>(&b) else { return SIZE };
+    let c = &j["crop_size"];
+    let n = c.as_u64().or_else(|| c["height"].as_u64()).or_else(|| j["size"]["shortest_edge"].as_u64()).unwrap_or(SIZE as u64);
+    (n as usize).clamp(64, 1024)
+}
+
+async fn missing(models_dir: &Path, id: &str) -> Result<()> {
+    if id == DEFAULT {
+        for (src, name, sum) in FILES {
+            let p = models_dir.join(name);
+            if !p.exists() {
+                let url = format!("https://huggingface.co/{DEFAULT}/resolve/{REV}/{src}");
+                download(&url, &p, Some(sum)).await?;
+            }
         }
+        return Ok(());
+    }
+    anyhow::ensure!(valid_id(id), "“{id}” isn't a Hugging Face model name (owner/name)");
+    let (dir, f) = files_of(models_dir, id);
+    if f.iter().all(|n| dir.join(n).exists()) {
+        return Ok(());
+    }
+    // The files a CLIP model in the transformers.js layout has (the 8-bit
+    // words model where there is one; the picture model full size, which
+    // runs on every processor).
+    let base = format!("https://huggingface.co/{id}/resolve/main/");
+    let _ = download(&format!("{base}preprocessor_config.json"), &dir.join("preprocessor_config.json"), None).await;
+    download(&format!("{base}tokenizer.json"), &dir.join(&f[2]), None).await.with_context(|| format!("{id} has no tokenizer.json: it isn't a CLIP model GAZE can use"))?;
+    download(&format!("{base}onnx/vision_model.onnx"), &dir.join(&f[0]), None)
+        .await
+        .with_context(|| format!("{id} has no onnx/vision_model.onnx: it isn't a CLIP model GAZE can use"))?;
+    if download(&format!("{base}onnx/text_model_quantized.onnx"), &dir.join(&f[1]), None).await.is_err() {
+        download(&format!("{base}onnx/text_model.onnx"), &dir.join(&f[1]), None).await.with_context(|| format!("{id} has no onnx/text_model.onnx"))?;
     }
     Ok(())
 }
 
 /// Download the model without loading it (first install, `prefetch`).
-pub async fn fetch(models_dir: &Path) -> Result<()> {
+pub async fn fetch(models_dir: &Path, id: &str) -> Result<()> {
     let _m = MODEL.lock().await;
-    missing(models_dir).await
+    missing(models_dir, id).await
 }
 
-/// Loaded already (searching right away doesn't wait for a download)?
-pub fn ready(models_dir: &Path) -> bool {
-    FILES.iter().all(|f| models_dir.join(f.1).exists())
+/// Downloaded already (searching right away doesn't wait for a download)?
+pub fn ready(models_dir: &Path, id: &str) -> bool {
+    let (dir, f) = files_of(models_dir, id);
+    f.iter().all(|n| dir.join(n).exists())
 }
 
-async fn download(src: &str, path: &Path, sum: &str) -> Result<()> {
-    let url = format!("https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/{REV}/{src}");
-    tracing::info!("description search: downloading {src}");
-    std::fs::create_dir_all(path.parent().context("no folder")?)?;
-    let job = crate::jobs::start("download", "Downloading the description search model");
-    let mut resp = crate::jobs::download_client()?.get(&url).send().await?.error_for_status()?;
-    let total = resp.content_length().unwrap_or(0);
-    let mut bytes = Vec::with_capacity(total as usize);
-    while let Some(c) = resp.chunk().await? {
-        bytes.extend_from_slice(&c);
-        job.bytes(bytes.len() as u64, total);
-    }
+/// Download a model file (written to disk as it comes, so a big model
+/// doesn't fill the memory), checking its SHA-256 when one is known.
+pub(crate) async fn download(url: &str, path: &Path, sum: Option<&str>) -> Result<()> {
     use sha2::{Digest, Sha256};
-    let got: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
-    anyhow::ensure!(got == sum, "the downloaded file isn't the expected one ({src})");
+    use tokio::io::AsyncWriteExt;
+    let name = url.rsplit('/').next().unwrap_or(url);
+    tracing::info!("AI model: downloading {url}");
+    std::fs::create_dir_all(path.parent().context("no folder")?)?;
+    let mut resp = crate::jobs::download_client()?.get(url).send().await?.error_for_status()?;
+    let job = crate::jobs::start("download", format!("Downloading an AI model ({name})"));
+    let total = resp.content_length().unwrap_or(0);
     let tmp = path.with_extension("part");
-    std::fs::write(&tmp, &bytes)?;
+    let mut file = tokio::fs::File::create(&tmp).await?;
+    let (mut got, mut hash) = (0u64, Sha256::new());
+    let r: Result<()> = async {
+        while let Some(c) = resp.chunk().await? {
+            hash.update(&c);
+            file.write_all(&c).await?;
+            got += c.len() as u64;
+            job.bytes(got, total);
+        }
+        file.flush().await?;
+        if total > 0 {
+            anyhow::ensure!(got == total, "the download of {name} stopped part-way");
+        }
+        if let Some(sum) = sum {
+            let h: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+            anyhow::ensure!(h == sum, "the downloaded file isn't the expected one ({name})");
+        }
+        Ok(())
+    }
+    .await;
+    drop(file);
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return r;
+    }
     std::fs::rename(&tmp, path)?;
     Ok(())
 }
@@ -309,8 +417,11 @@ pub async fn run(mgr: Arc<crate::manager::Manager>) {
             tokio::time::sleep(Duration::from_secs(10)).await;
             continue;
         }
-        STATUS.locked().downloading = !ready(&models_dir(&mgr));
-        let c = match model(&models_dir(&mgr)).await {
+        let id = id_of(&mgr.config().ai.search_model);
+        // (A model no setting names any more is let go.)
+        keep_only(&[id.clone(), id_of(&mgr.config().ai.states_model)]).await;
+        STATUS.locked().downloading = !ready(&models_dir(&mgr), &id);
+        let c = match model(&models_dir(&mgr), &id).await {
             Ok(c) => c,
             Err(e) => {
                 tracing::warn!("description search: {e:#}");
@@ -320,11 +431,16 @@ pub async fn run(mgr: Arc<crate::manager::Manager>) {
             }
         };
         let now = chrono::Local::now();
+        let made_by = tag(&id);
         let mut todo = Vec::new();
         for rt in mgr.cameras() {
-            for e in rt.events.between(now - chrono::Duration::days(30), now - chrono::Duration::seconds(60)) {
+            // The last 30 days, and older alerts another picture model looked
+            // at (made again with this one, so a changed model finds them too).
+            for e in rt.events.between(now - chrono::Duration::days(3650), now - chrono::Duration::seconds(60)) {
+                let recent = now - e.start < chrono::Duration::days(30);
                 if let Some(t) = &e.thumb
-                    && !e.meaning.as_ref().is_some_and(|m| &m.thumb == t && m.ver >= crate::events::MEANING_VERSION)
+                    && (recent || e.meaning.as_ref().is_some_and(|m| m.model != made_by))
+                    && !e.meaning.as_ref().is_some_and(|m| &m.thumb == t && m.ver >= crate::events::MEANING_VERSION && m.model == made_by)
                 {
                     todo.push((rt.clone(), e.id.clone(), t.clone(), e.start));
                 }
@@ -340,18 +456,21 @@ pub async fn run(mgr: Arc<crate::manager::Manager>) {
             j.total(todo.len() as u64);
             j
         });
-        for (rt, id, thumb, _) in todo {
-            if !mgr.config().ai.search {
+        for (rt, eid, thumb, _) in todo {
+            if !mgr.config().ai.search || id_of(&mgr.config().ai.search_model) != id {
                 break;
             }
             crate::load::wait_for_cpu(85, Duration::from_secs(60)).await;
             let (c2, path) = (c.clone(), rt.events.dir().join(&thumb));
-            let (ev, cam_name) = (rt.events.get(&id), rt.cfg.name.clone());
-            let t2 = thumb.clone();
-            let v = tokio::task::spawn_blocking(move || -> Result<crate::events::Meaning> { meaning_of(&c2, &path, t2, ev.as_ref(), &cam_name) }).await;
+            let (ev, cam_name) = (rt.events.get(&eid), rt.cfg.name.clone());
+            let (t2, by) = (thumb.clone(), made_by.clone());
+            let v = tokio::task::spawn_blocking(move || -> Result<crate::events::Meaning> {
+                meaning_of(&c2, &path, t2, ev.as_ref(), &cam_name).map(|m| crate::events::Meaning { model: by, ..m })
+            })
+            .await;
             match v {
-                Ok(Ok(m)) => rt.events.set_meaning(&id, m),
-                Ok(Err(e)) => tracing::debug!("description search: {id}: {e:#}"),
+                Ok(Ok(m)) => rt.events.set_meaning(&eid, m),
+                Ok(Err(e)) => tracing::debug!("description search: {eid}: {e:#}"),
                 Err(_) => {}
             }
             if let Some(j) = &job {
@@ -397,7 +516,7 @@ fn meaning_of(c: &Clip, path: &Path, thumb: String, e: Option<&crate::events::Ev
         }
     }
     let d = e.map(|e| crate::describe::describe(e, &frame, camera)).unwrap_or_default();
-    Ok(Meaning { thumb, v: crate::known::pack(&v), ver: MEANING_VERSION, parts, words: d.words, text: d.text })
+    Ok(Meaning { thumb, v: crate::known::pack(&v), ver: MEANING_VERSION, parts, words: d.words, text: d.text, model: String::new() })
 }
 
 /// Plain descriptions any picture fits a little: a picture is a match when
@@ -452,8 +571,10 @@ pub struct Hit {
 pub async fn search(mgr: &crate::manager::Manager, allowed: Option<&[String]>, query: &str, days: i64) -> Result<(Vec<Hit>, usize, bool)> {
     let q = query.trim();
     anyhow::ensure!(!q.is_empty(), "type what you're looking for");
-    anyhow::ensure!(ready(&models_dir(mgr)), "description search is still downloading its model");
-    let c = model(&models_dir(mgr)).await?;
+    let id = id_of(&mgr.config().ai.search_model);
+    anyhow::ensure!(ready(&models_dir(mgr), &id), "description search is still downloading its model");
+    let c = model(&models_dir(mgr), &id).await?;
+    let made_by = tag(&id);
     // CLIP matches "a photo of …" best; two ways of saying it, averaged.
     let (t1, t2) = if q.to_lowercase().starts_with("a photo") { (q.to_string(), q.to_string()) } else { (format!("a photo of {q}"), format!("a security camera photo of {q}")) };
     let c2 = c.clone();
@@ -463,9 +584,18 @@ pub async fn search(mgr: &crate::manager::Manager, allowed: Option<&[String]>, q
     })
     .await??;
     let neutral = {
-        static N: tokio::sync::OnceCell<Vec<Vec<f32>>> = tokio::sync::OnceCell::const_new();
-        let c3 = c.clone();
-        N.get_or_try_init(|| async move { tokio::task::spawn_blocking(move || NEUTRAL.iter().map(|t| c3.words(t)).collect::<Result<Vec<_>>>()).await? }).await?.clone()
+        // (Per picture model: another model's numbers mean something else.)
+        static N: LazyLock<std::sync::Mutex<HashMap<String, Vec<Vec<f32>>>>> = LazyLock::new(Default::default);
+        let have = N.locked().get(&id).cloned();
+        match have {
+            Some(n) => n,
+            None => {
+                let c3 = c.clone();
+                let n = tokio::task::spawn_blocking(move || NEUTRAL.iter().map(|t| c3.words(t)).collect::<Result<Vec<_>>>()).await??;
+                N.locked().insert(id.clone(), n.clone());
+                n
+            }
+        }
     };
     let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f32>();
     // As CLIP decides between descriptions (×100, softmax): the share the
@@ -486,6 +616,10 @@ pub async fn search(mgr: &crate::manager::Manager, allowed: Option<&[String]>, q
         }
         for e in rt.events.between(now - chrono::Duration::days(days.clamp(1, 3650)), now) {
             let Some(m) = &e.meaning else { continue };
+            // (Made by another picture model: being made again with this one.)
+            if m.model != made_by {
+                continue;
+            }
             looked += 1;
             let mut best = judge(&crate::known::unpack(&m.v));
             for p in &m.parts {

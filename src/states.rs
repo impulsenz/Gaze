@@ -44,6 +44,10 @@ pub struct Example {
     pub v: String,
     /// Picture file name in the state's folder.
     pub thumb: String,
+    /// The picture model that made `v` ("" = the recommended one, see
+    /// `clip::tag`): another model's numbers are made again from `thumb`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub m: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -398,7 +402,7 @@ impl StateStore {
     }
 
     /// Add an example to a label (created if new).
-    pub fn add_example(&self, id: &str, label: &str, v: &[f32], jpeg: &[u8]) -> Result<()> {
+    pub fn add_example(&self, id: &str, label: &str, v: &[f32], jpeg: &[u8], model: &str) -> Result<()> {
         let label = clean(label, "state name")?;
         let file = {
             let mut it = self.items.writer();
@@ -423,7 +427,7 @@ impl StateStore {
             }
             let file = format!("{t}.jpg");
             let l = &mut s.labels[pos];
-            l.examples.push(Example { v: pack(v), thumb: file.clone() });
+            l.examples.push(Example { v: pack(v), thumb: file.clone(), m: model.to_string() });
             file
         };
         let d = self.dir.join(id);
@@ -431,6 +435,46 @@ impl StateStore {
         std::fs::write(d.join(&file), jpeg)?;
         self.current.locked().remove(id);
         self.save()
+    }
+
+    /// Examples whose numbers another picture model made (the setting was
+    /// changed): made again with `clip` from their pictures. The state as it
+    /// is now, if anything changed.
+    pub async fn renew_examples(&self, id: &str, model: &str, clip: &Arc<crate::clip::Clip>) -> Result<Option<State>> {
+        let Some(s) = self.get(id) else { return Ok(None) };
+        let old: Vec<String> = s.labels.iter().flat_map(|l| &l.examples).filter(|e| e.m != model).map(|e| e.thumb.clone()).collect();
+        if old.is_empty() {
+            return Ok(None);
+        }
+        let (dir, c) = (self.dir.join(id), clip.clone());
+        let made = tokio::task::spawn_blocking(move || -> Vec<(String, Vec<f32>)> {
+            old.into_iter()
+                .filter_map(|t| {
+                    let f = crate::imgutil::decode_jpeg(&std::fs::read(dir.join(&t)).ok()?).ok()?;
+                    Some((t, c.region(&f).ok()?))
+                })
+                .collect()
+        })
+        .await?;
+        if made.is_empty() {
+            return Ok(None);
+        }
+        {
+            let mut it = self.items.writer();
+            let Some(s) = it.iter_mut().find(|s| s.id == id) else { return Ok(None) };
+            for e in s.labels.iter_mut().flat_map(|l| l.examples.iter_mut()) {
+                if let Some((_, v)) = made.iter().find(|(t, _)| *t == e.thumb) {
+                    e.v = pack(v);
+                    e.m = model.to_string();
+                }
+            }
+            // (A picture that can't be read any more: its example is kept but
+            // doesn't count while this model is chosen — see `run`.)
+        }
+        tracing::info!("learned states: {} example(s) made again with the new picture model", made.len());
+        self.current.locked().remove(id);
+        self.save()?;
+        Ok(self.get(id))
     }
 
     pub fn remove_example(&self, id: &str, thumb: &str) -> Result<()> {
@@ -541,7 +585,8 @@ pub async fn run(mgr: Arc<crate::manager::Manager>) {
             continue;
         }
         let models = mgr.data_dir.join("models");
-        let clip = match crate::clip::model(&models).await {
+        let model_id = crate::clip::id_of(&mgr.config().ai.states_model);
+        let clip = match crate::clip::model(&models, &model_id).await {
             Ok(c) => c,
             Err(e) => {
                 tracing::warn!("learned states: {e:#}");
@@ -591,7 +636,18 @@ pub async fn run(mgr: Arc<crate::manager::Manager>) {
             }
             // (Kept for the notification's picture, if the state changes.)
             let shot = frame.clone();
-            let labels: Vec<(String, Vec<Vec<f32>>)> = s.labels.iter().map(|l| (l.name.clone(), l.examples.iter().map(|e| unpack(&e.v)).collect())).collect();
+            // Examples another picture model made numbers of: made again from their pictures.
+            let s = match mgr.states.renew_examples(&s.id, &crate::clip::tag(&model_id), &clip).await {
+                Ok(Some(n)) => n,
+                Ok(None) => s,
+                Err(e) => {
+                    tracing::warn!("learned states: {}: {e:#}", s.name);
+                    s
+                }
+            };
+            let tag = crate::clip::tag(&model_id);
+            let labels: Vec<(String, Vec<Vec<f32>>)> =
+                s.labels.iter().map(|l| (l.name.clone(), l.examples.iter().filter(|e| e.m == tag).map(|e| unpack(&e.v)).collect())).collect();
             let (c2, s2) = (clip.clone(), s.clone());
             let verdict = tokio::task::spawn_blocking(move || -> Result<Verdict> {
                 let v = c2.region(&piece(&s2, &frame))?;
@@ -770,8 +826,8 @@ mod tests {
         std::fs::create_dir_all(&b).unwrap();
         let from = StateStore::open(&a);
         let id = from.create("garage", "Door", None, 10, false, &["open".into(), "shut".into()]).unwrap();
-        from.add_example(&id, "open", &at(0.0), b"jpeg-1").unwrap();
-        from.add_example(&id, "shut", &at(90.0), b"jpeg-2").unwrap();
+        from.add_example(&id, "open", &at(0.0), b"jpeg-1", "").unwrap();
+        from.add_example(&id, "shut", &at(90.0), b"jpeg-2", "").unwrap();
         let (json, pics) = from.export();
         assert_eq!(pics.len(), 2);
         let to = StateStore::open(&b);
@@ -800,9 +856,9 @@ mod tests {
         assert!(s.create("cam", " ", None, 10, false, &[]).is_err());
         assert!(s.create("cam", "x", None, 10, false, &["a".into(), "A".into()]).is_err());
         assert!(s.create("cam", "x", Some([0.9, 0.9, 0.5, 0.5]), 10, false, &[]).is_err());
-        s.add_example(&id, "open", &at(0.0), b"jpg").unwrap();
+        s.add_example(&id, "open", &at(0.0), b"jpg", "").unwrap();
         assert!(!s.get(&id).unwrap().ready());
-        s.add_example(&id, "closed", &at(30.0), b"jpg").unwrap();
+        s.add_example(&id, "closed", &at(30.0), b"jpg", "").unwrap();
         assert!(s.get(&id).unwrap().ready());
         // Survives a restart.
         let again = StateStore::open(&dir);
@@ -848,6 +904,37 @@ mod tests {
         crate::imgutil::Frame { width: w, height: h, rgb: Arc::new(rgb) }
     }
 
+    /// With the real picture model (NVR_TEST_MODELS, as below): examples
+    /// another model made are made again from their pictures, and one whose
+    /// picture is gone is kept but left out.
+    #[tokio::test]
+    async fn a_new_picture_model_makes_the_examples_again() {
+        let Ok(dir) = std::env::var("NVR_TEST_MODELS") else { return };
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let clip = crate::clip::model(Path::new(&dir), crate::clip::DEFAULT).await.unwrap();
+        let base = std::env::temp_dir().join(format!("nvr-states-renew-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let st = StateStore::open(&base);
+        let id = st.create("garage", "Door", None, 10, false, &["open".into(), "shut".into()]).unwrap();
+        let (open, shut) = (scene(true, 1.0, 1), scene(false, 1.0, 2));
+        // Made by "another model": 3 numbers that don't fit this one.
+        st.add_example(&id, "open", &[1.0, 0.0, 0.0], &open.jpeg(90).unwrap(), "someone/other-clip").unwrap();
+        st.add_example(&id, "shut", &[0.0, 1.0, 0.0], &shut.jpeg(90).unwrap(), "someone/other-clip").unwrap();
+        st.add_example(&id, "shut", &[0.0, 0.0, 1.0], b"not a picture", "someone/other-clip").unwrap();
+        let s = st.renew_examples(&id, "", &clip).await.unwrap().expect("made again");
+        let ex: Vec<&Example> = s.labels.iter().flat_map(|l| &l.examples).collect();
+        assert_eq!(ex.len(), 3, "nothing is dropped");
+        assert_eq!(ex.iter().filter(|e| e.m.is_empty() && unpack(&e.v).len() == 512).count(), 2);
+        // The new numbers tell the two apart.
+        let labels: Vec<(String, Vec<Vec<f32>>)> =
+            s.labels.iter().map(|l| (l.name.clone(), l.examples.iter().filter(|e| e.m.is_empty()).map(|e| unpack(&e.v)).collect())).collect();
+        assert_eq!(classify(&labels, &clip.region(&scene(true, 0.9, 3)).unwrap()).label.as_deref(), Some("open"));
+        // Nothing more to do (the unreadable one isn't tried as new work).
+        assert!(st.renew_examples(&id, "", &clip).await.unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     /// With the real picture model (NVR_TEST_MODELS = a folder that has, or
     /// may download, the description-search models): examples taken in
     /// ordinary light still tell open from shut in dimmer and brighter light.
@@ -855,7 +942,7 @@ mod tests {
     async fn real_model_tells_a_door_open_from_shut() {
         let Ok(dir) = std::env::var("NVR_TEST_MODELS") else { return };
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let clip = crate::clip::model(Path::new(&dir)).await.unwrap();
+        let clip = crate::clip::model(Path::new(&dir), crate::clip::DEFAULT).await.unwrap();
         let embed = |f: &crate::imgutil::Frame| clip.region(f).unwrap();
         let mut labels = vec![("open".to_string(), vec![]), ("closed".to_string(), vec![])];
         for (i, light) in [0.9f32, 1.0, 1.1].into_iter().enumerate() {

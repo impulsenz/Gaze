@@ -229,6 +229,7 @@ pub fn router(mgr: Arc<Manager>) -> Router {
         .route("/api/preview/{token}", get(preview_stream))
         .route("/api/hw-test", post(hw_test))
         .route("/api/ai/test", post(ai_test))
+        .route("/api/ai/models", get(ai_models))
         .route("/api/cameras/{id}/motion", get(camera_motion))
         .route("/api/cameras/{id}/log", get(camera_log))
         .route("/api/cloud/test", post(cloud_test))
@@ -1226,17 +1227,18 @@ async fn states_add_example(State(m): App, user: Option<axum::Extension<CurrentU
         return err(StatusCode::NOT_FOUND, "camera not found");
     };
     let models = m.data_dir.join("models");
-    if !crate::clip::ready(&models) {
-        // The picture model (420 MB) is fetched once, in the background.
-        let dir = models.clone();
+    let model_id = crate::clip::id_of(&m.config().ai.states_model);
+    if !crate::clip::ready(&models, &model_id) {
+        // The picture model (about 420 MB) is fetched once, in the background.
+        let (dir, id2) = (models.clone(), model_id.clone());
         tokio::spawn(async move {
-            if let Err(e) = crate::clip::model(&dir).await {
+            if let Err(e) = crate::clip::model(&dir, &id2).await {
                 tracing::warn!("learned states: {e:#}");
             }
         });
-        return err(StatusCode::SERVICE_UNAVAILABLE, "Downloading the picture model (420 MB) the first time. Try again in a few minutes (Settings → Tasks shows the progress).");
+        return err(StatusCode::SERVICE_UNAVAILABLE, "Downloading the picture model the first time. Try again in a few minutes (Settings → Tasks shows the progress).");
     }
-    let clip = match crate::clip::model(&models).await {
+    let clip = match crate::clip::model(&models, &model_id).await {
         Ok(c) => c,
         Err(e) => return bad(e),
     };
@@ -1251,7 +1253,7 @@ async fn states_add_example(State(m): App, user: Option<axum::Extension<CurrentU
         Ok(Err(e)) => return bad(e),
         Err(e) => return bad(anyhow::anyhow!("{e}")),
     };
-    match m.states.add_example(&id, &r.label, &v, &jpg) {
+    match m.states.add_example(&id, &r.label, &v, &jpg, &crate::clip::tag(&model_id)) {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => bad(e),
     }
@@ -5710,7 +5712,7 @@ async fn put_modes(State(m): App, Json(c): Json<crate::config::ModesConfig>) -> 
 /// "More things to watch for": your own model's classes first, if you use one.
 fn ai_more(m: &Manager) -> Vec<String> {
     let mut v: Vec<String> = crate::ai::more_objects().into_iter().map(String::from).collect();
-    if m.config().ai.builtin_model == "custom" {
+    if !crate::config::BUILTIN_MODELS.contains(&m.config().ai.builtin_model.as_str()) {
         for l in m.ai.get().labels().into_iter().rev() {
             if !v.contains(&l) {
                 v.insert(0, l);
@@ -6071,6 +6073,16 @@ async fn describe_search(State(m): App, user: Option<axum::Extension<CurrentUser
         .into_response(),
         Err(e) => bad(e),
     }
+}
+
+/// The AI models to choose from (`models.rs`): `?kind=detect` (object
+/// recognition) or `?kind=picture` (description search, learned states).
+async fn ai_models(State(m): App, Query(q): Query<HashMap<String, String>>) -> Response {
+    let kind = if q.get("kind").map(String::as_str) == Some("picture") { "picture" } else { "detect" };
+    let cfg = m.config();
+    let list = crate::models::list(&m.data_dir.join("models"), kind, &cfg.ai.added_models).await;
+    let recommended = if kind == "detect" { crate::models::RECOMMENDED_DETECT.to_string() } else { crate::clip::DEFAULT.to_string() };
+    Json(json!({ "recommended": recommended, "models": list })).into_response()
 }
 
 async fn describe_status(State(m): App) -> Response {
