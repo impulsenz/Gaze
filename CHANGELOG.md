@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## Next version
+## 1.0.19 — December 2026
 - **README rewritten** to match what GAZE does today (shorter; Home / Away by who is home, learned states, sounds, Evidence Locker, insights and the rest), and the install steps no longer ask you to install ffmpeg on Windows.
 - **Home and Away switch by who is home.** Settings → Home, Away and Night has a new **Switch by who is home** part: list the household's phones (their address on the home Wi-Fi) and GAZE switches to Away when none has been seen for 15 minutes (you choose) and back to Home when one returns. Home Assistant, or anything else, can do it instead: publish `home` / `not_home` to `gaze/presence/set` over MQTT, or `POST /api/presence` with an API token. Night is left alone except that leaving switches it to Away; the mode button works as before.
 - **Recordings timeline: one camera on its own shows its footage again.** With a single camera, a camera recording only the sub-stream showed an empty timeline (no green bars) while it played fine; with several cameras the bars came back. The bars now follow what each camera actually plays, on both the horizontal and the vertical timeline, and the key no longer says "Recording now" in HD colours for such a camera.
