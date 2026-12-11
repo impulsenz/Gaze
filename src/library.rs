@@ -114,7 +114,8 @@ fn event_matches(e: &Event, types: &HashSet<String>) -> bool {
         return true;
     }
     // Alerts where a face was seen or a number plate read.
-    if (types.contains("face") && !e.faces.is_empty()) || (types.contains("plate") && !e.plates.is_empty()) {
+    // A change on a parcel spot (or a watched area) is "Item left/taken".
+    if (types.contains("face") && !e.faces.is_empty()) || (types.contains("plate") && !e.plates.is_empty()) || (types.contains("package") && !e.items.is_empty()) {
         return true;
     }
     if e.labels.is_empty() {

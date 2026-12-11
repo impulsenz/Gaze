@@ -215,6 +215,33 @@ pub struct ParcelEntry {
     /// The spot after the visit (an alert file), when the spot changed.
     #[serde(default)]
     pub pic: String,
+    /// How it was decided (Settings → Parcels → History → Why), absent before 1.0.21.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<ParcelWhy>,
+}
+
+/// The measurements behind a parcel decision, to tune the spot and its settings by.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ParcelWhy {
+    /// The watched spot (zone) it is about.
+    pub zone: String,
+    /// What the AI saw in the alert ("person", "dog"…).
+    pub seen: Vec<String>,
+    /// How long the visit lasted, in seconds.
+    pub visit_secs: i64,
+    /// A person or animal was still on the spot when it ended.
+    pub living: bool,
+    /// How different the spot looks after the visit than before it, 0–1 (none when not measured).
+    pub change: Option<f32>,
+    /// The difference that counts as something left or taken.
+    pub limit: f32,
+    /// The change was still there a minute later (none when not checked).
+    pub stayed: Option<bool>,
+    /// Pictures of the spot empty that GAZE was shown.
+    pub taught: usize,
+    /// The spot looked like one of those before / after the visit (none when none taught).
+    pub empty_before: Option<bool>,
+    pub empty_after: Option<bool>,
 }
 
 /// The logged decisions, oldest first.
@@ -458,6 +485,8 @@ pub const EMPTY_SPOT_DIR: &str = "package-empty";
 pub const EMPTY_SPOT_MAX: usize = 12;
 /// A spot this alike one of those pictures counts as empty.
 const EMPTY_ALIKE: f32 = 0.12;
+/// How different a watched spot must look after a visit to count as something left or taken.
+pub const ITEM_CHANGE: f32 = 0.12;
 
 /// Is this person, pet or animal: something that comes and goes (or sits
 /// down for a while) and is never a parcel.
@@ -1417,7 +1446,8 @@ impl Detector {
             .enumerate()
             .map(|(zi, (z, before, _))| {
                 let sig = z.signature(&now);
-                (a.touched.get(zi).copied().unwrap_or(false) && !a.living_last.get(zi).copied().unwrap_or(false) && crate::zones::area_change(before, &sig) > 0.12).then_some(sig)
+                (a.touched.get(zi).copied().unwrap_or(false) && !a.living_last.get(zi).copied().unwrap_or(false) && crate::zones::area_change(before, &sig) > ITEM_CHANGE)
+                    .then_some(sig)
             })
             .collect();
         sigs.iter().any(Option::is_some).then_some(sigs)
@@ -1451,16 +1481,19 @@ impl Detector {
         }
         a.event.end = a.last_activity.max(a.event.start + CDuration::seconds(1));
         let event = a.event.id.clone();
-        let decide_with = |text: String, parcel: Option<bool>, pic: String| {
+        let seen: Vec<String> = a.event.labels.iter().map(|l| l.label.clone()).filter(|l| l != "package").collect();
+        let visit_secs = (a.event.end - a.event.start).num_seconds();
+        let why = |zone: &str| ParcelWhy { zone: zone.to_string(), seen: seen.clone(), visit_secs, limit: ITEM_CHANGE, ..Default::default() };
+        let decide_with = |text: String, parcel: Option<bool>, pic: String, why: ParcelWhy| {
             let at = Local::now();
             if let Some(dir) = self.store.dir().parent()
-                && let Err(e) = record_parcel(dir, ParcelEntry { at, text: text.clone(), parcel, event: event.clone(), pic })
+                && let Err(e) = record_parcel(dir, ParcelEntry { at, text: text.clone(), parcel, event: event.clone(), pic, why: Some(why) })
             {
                 warn!("[{}] parcel decision not logged: {e:#}", self.cam.name);
             }
             self.package.locked().last = Some(PackageDecision { at, text, parcel, event: event.clone() });
         };
-        let decide = |text: String, parcel: Option<bool>| decide_with(text, parcel, String::new());
+        let decide = |text: String, parcel: Option<bool>, why: ParcelWhy| decide_with(text, parcel, String::new(), why);
         // Item left or taken: the area looks different now that it's quiet.
         if !a.zone_before.is_empty()
             && let Some(now) = self.latest.locked().clone()
@@ -1474,7 +1507,7 @@ impl Detector {
                 }
                 if a.living_last.get(zi).copied().unwrap_or(false) {
                     info!(target: "event", "[{}] {}: a person or animal is still there — not an item", self.cam.name, z.name);
-                    decide("A person or animal was still on the spot when the visit ended — not counted as a parcel".into(), None);
+                    decide("A person or animal was still on the spot when the visit ended — not counted as a parcel".into(), None, ParcelWhy { living: true, ..why(&z.name) });
                     continue;
                 }
                 let now_sig = z.signature(&now);
@@ -1484,9 +1517,12 @@ impl Detector {
                 let empties = self.empty_spot_signatures(z);
                 let alike = |s: &[f32]| empties.iter().any(|e| crate::zones::area_change(e, s) < EMPTY_ALIKE);
                 let (was_empty, is_empty) = (alike(before), alike(&now_sig));
+                let taught = !empties.is_empty();
+                let measured =
+                    ParcelWhy { change: Some(change), taught: empties.len(), empty_before: taught.then_some(was_empty), empty_after: taught.then_some(is_empty), ..why(&z.name) };
                 if !empties.is_empty() && was_empty && is_empty {
                     info!(target: "event", "[{}] {}: empty before and after — not an item", self.cam.name, z.name);
-                    decide("Empty before and after the visit — no parcel".into(), Some(false));
+                    decide("Empty before and after the visit — no parcel".into(), Some(false), measured);
                     continue;
                 }
                 // Still different, and the same as a minute ago (it stayed:
@@ -1495,14 +1531,15 @@ impl Detector {
                     Some((_, _, sigs)) => sigs.get(zi).and_then(|x| x.as_ref()).is_some_and(|then| crate::zones::area_change(then, &z.signature(&now)) < 0.08),
                     None => true,
                 };
-                if change > 0.12 && !stayed {
+                let measured = ParcelWhy { stayed: (change > ITEM_CHANGE).then_some(stayed), ..measured };
+                if change > ITEM_CHANGE && !stayed {
                     info!(target: "event", "[{}] {}: the change didn't stay a minute — not an item", self.cam.name, z.name);
-                    decide("Something changed on the spot but didn't stay — not counted as a parcel".into(), None);
+                    decide("Something changed on the spot but didn't stay — not counted as a parcel".into(), None, measured.clone());
                 }
-                if change <= 0.12 {
-                    decide(format!("Visited, the spot unchanged ({:.0}% different)", change * 100.0), None);
+                if change <= ITEM_CHANGE {
+                    decide(format!("Visited, the spot unchanged ({:.0}% different)", change * 100.0), None, measured.clone());
                 }
-                if change > 0.12 && stayed {
+                if change > ITEM_CHANGE && stayed {
                     // Keep both pictures: smart search tells a delivered
                     // parcel from one picked up (or a moved bin).
                     let dir = self.store.dir();
@@ -1531,7 +1568,7 @@ impl Detector {
                         None
                     };
                     let pic = a.event.items.last().filter(|i| i.zone == z.name).map(|i| i.after.clone()).unwrap_or_default();
-                    decide_with(note.replacen("Item", "Parcel", 1), parcel, pic);
+                    decide_with(note.replacen("Item", "Parcel", 1), parcel, pic, measured);
                     a.event.notes.push(note);
                     if !a.event.labels.iter().any(|l| l.label == "package") {
                         a.event.labels.push(Label { label: "package".into(), score: 1.0, color: None, hd: None, first: None, last: None });
@@ -2174,7 +2211,8 @@ mod tests {
         let d = std::env::temp_dir().join(format!("gaze-parcels-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        let e = |days: i64, parcel: Option<bool>| ParcelEntry { at: Local::now() - CDuration::days(days), text: "x".into(), parcel, event: "e".into(), pic: String::new() };
+        let e =
+            |days: i64, parcel: Option<bool>| ParcelEntry { at: Local::now() - CDuration::days(days), text: "x".into(), parcel, event: "e".into(), pic: String::new(), why: None };
         record_parcel(&d, e(100, Some(true))).unwrap();
         record_parcel(&d, e(1, Some(true))).unwrap();
         record_parcel(&d, e(0, Some(false))).unwrap();

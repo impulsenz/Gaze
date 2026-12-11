@@ -2003,7 +2003,18 @@ body.has-hw-bar main { padding-bottom: 52px; }
 .st-keyi i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; }
 .st-changes { margin-top: 6px; }
 .st-list { max-height: 320px; overflow-y: auto; }
-.st-chg { display: flex; align-items: center; gap: 10px; padding: 5px 0; border-bottom: 1px solid var(--border); }
+.st-chg { display: flex; align-items: flex-start; gap: 10px; padding: 5px 0; border-bottom: 1px solid var(--border); }
+.st-acts { display: flex; gap: 6px; flex: none; }
+/* Settings → Parcels → History → Why? (pkgWhy) */
+.pw summary { cursor: pointer; color: var(--accent); }
+.pw-dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; margin: 6px 0; font-size: 12px; }
+.pw-dl dt { color: var(--muted); }
+.pw-dl dd { margin: 0; text-align: left; }
+.pw-bar { position: relative; display: block; height: 6px; max-width: 220px; margin-top: 3px; border-radius: 3px; background: var(--panel2); }
+.pw-bar i { position: absolute; inset: 0 auto 0 0; border-radius: 3px; background: var(--accent); }
+.pw-bar b { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--text); }
+.pw-tips { margin: 4px 0 0; padding-left: 18px; color: var(--muted); }
+.ad-side .what .pw .small { text-transform: none; letter-spacing: 0; font-size: 12px; }
 .st-chg img, .st-nopic { width: 72px; height: 48px; object-fit: cover; border-radius: 4px; background: var(--panel2); flex: none; }
 .st-ex { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 6px; }
 .st-thumb { position: relative; display: inline-block; }

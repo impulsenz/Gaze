@@ -305,9 +305,12 @@ pub(crate) fn parcel_wanted(n: &NotifyConfig, d: &crate::detect::PackageDecision
         return None;
     }
     let p = &n.parcels;
+    // `parcel` says whether a parcel is there after the visit, so a visit
+    // with the spot empty before and after is Some(false) too: only a
+    // change seen on the spot ("Parcel left…" / "Parcel taken…") is told.
     match d.parcel {
-        Some(true) if p.left => Some("Parcel left"),
-        Some(false) if p.taken => Some("Parcel taken"),
+        Some(true) if p.left && d.text.starts_with("Parcel left") => Some("Parcel left"),
+        Some(false) if p.taken && d.text.starts_with("Parcel taken") => Some("Parcel taken"),
         None if p.unsure && d.text.starts_with("Parcel left or taken") => Some("Parcel left or taken"),
         _ => None,
     }
@@ -752,6 +755,7 @@ mod tests {
         assert_eq!(parcel_wanted(&n, &d("Parcel taken from Porch", Some(false))), Some("Parcel taken"));
         assert_eq!(parcel_wanted(&n, &d("Parcel left or taken in Porch", None)), Some("Parcel left or taken"));
         assert_eq!(parcel_wanted(&n, &d("A person or animal is still there", None)), None, "not a parcel decision");
+        assert_eq!(parcel_wanted(&n, &d("Empty before and after the visit — no parcel", Some(false))), None, "empty before and after is no parcel taken");
         n.parcels.taken = false;
         assert_eq!(parcel_wanted(&n, &d("Parcel taken from Porch", Some(false))), None);
         n.objects.retain(|o| o != "package");

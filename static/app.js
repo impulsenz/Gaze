@@ -939,6 +939,9 @@ function updateSubscriptions() {
 const LABEL_ICON = {person: '🚶', vehicle: '🚗', car: '🚗', truck: '🚚', bus: '🚌', motorcycle: '🏍️', bicycle: '🚲', dog: '🐕', cat: '🐈', bird: '🐦',
   horse: '🐎', cow: '🐄', sheep: '🐑', bear: '🐻', backpack: '🎒', suitcase: '🧳', handbag: '👜', umbrella: '☂️', package: '📦', motion: '〰️', sound: '🔊', doorbell: '🔔'};
 const labelIcon = (l) => LABEL_ICON[l] || '🔷';
+// An alert's labels, with 📦 "package" when something was left or taken on a watched spot (the
+// before/after pictures) even if the label wasn't saved with it.
+const alertLabels = (e) => (e.items || []).length && !e.labels.some(l => l.label === 'package') ? [...e.labels, {label: 'package', score: 1, hd: null}] : e.labels;
 // The full-quality (HD) check of what the AI found: ✓ confirmed, ? not.
 const hdMark = (l) => l.hd === true ? ' <b class="hdc">HD✓</b>' : l.hd === false ? ' <b class="hdc no">HD?</b>' : '';
 // On an alert, next to the camera's name: the AI's find was checked in HD.
@@ -5399,7 +5402,7 @@ function renderRecordings() {
     const dur = (new Date(it.end) - new Date(it.start)) / 1000;
     const tags = it.kind === 'event' ? labelTags(it.event.labels, it.event.motion) : '<span class="tag">recording</span>';
     // Top left: a symbol for each thing found (how sure, in the tip).
-    const icons = it.kind === 'event' ? (it.event.labels.length ? [...new Map(it.event.labels.map(l => [l.label, l])).values()].map(l => `<span class="sym ${LABEL_GROUP[l.label] || ''} ${hdClass(l)}" title="${esc(l.label)} ${Math.round(l.score * 100)}% — ${hdTip(l)}">${labelIcon(l.label)}</span>`).join('') : `<span class="sym motion" title="Motion">${labelIcon('motion')}</span>`) : '<span class="tag">recording</span>';
+    const icons = it.kind === 'event' ? (alertLabels(it.event).length ? [...new Map(alertLabels(it.event).map(l => [l.label, l])).values()].map(l => `<span class="sym ${LABEL_GROUP[l.label] || ''} ${hdClass(l)}" title="${esc(l.label)} ${Math.round(l.score * 100)}% — ${hdTip(l)}">${labelIcon(l.label)}</span>`).join('') : `<span class="sym motion" title="Motion">${labelIcon('motion')}</span>`) : '<span class="tag">recording</span>';
     card.innerHTML = `<div class="thumb">${it.thumb ? `<div class="zw"><img loading="lazy" src="${esc(it.thumb)}" alt="" data-err="drop">${boxesHtml(it.event, false)}</div>` : ''}
         <div class="tags">${icons}</div>${isNew ? '<span class="newb">NEW</span>' : ''}${whoTag(it.event)}
         <div class="tools"><button type="button" class="small rc-dl" title="${it.download ? 'Download the video' : 'Download the video of this alert from the recordings'}">⇩</button><button type="button" class="small admin-only" data-a="del" title="Delete this alert and its clip">✕</button></div>
@@ -5616,8 +5619,17 @@ async function playItem(it, card) {
     ${e ? `<dt>Detected</dt><dd>${labelTags(e.labels, e.motion) || '–'}</dd><dt>Video</dt><dd>${e.clip ? 'Full-quality clip' : it.pending ? 'Standard quality until its full-quality clip is saved' : 'From continuous recording'}</dd>` : ''}
     ${it.size ? `<dt>Size</dt><dd>${fmtBytes(it.size)}</dd>` : ''}</dl>
     <div class="actions"><a class="btn small" href="#recordings/${enc(it.camera)}/timeline" data-jump="${esc(it.start)}">Open in timeline</a>
-      ${e && (e.labels || []).some(l => l.label === 'person') && settings.ai && (settings.ai.faces || settings.ai.plates) ? `<button type="button" class="small op-only ad-look" title="Look through the full-quality video again for faces (and number plates), also when some were found already">🧑 Look for faces again</button>` : ''}</div>`;
+      ${e && (e.labels || []).some(l => l.label === 'person') && (!settings || (settings.ai && (settings.ai.faces || settings.ai.plates))) ? `<button type="button" class="small op-only ad-look" title="Look through the full-quality video again for faces (and number plates), also when some were found already">🧑 Look for faces again</button>` : ''}</div>`;
   $('rp-info').querySelectorAll('[data-jump]').forEach(a => a.onclick = () => { tl.jump = a.dataset.jump; });
+  // A camera watching a parcel spot: what the parcel watch decided after this visit, and why.
+  const pc = cam(it.camera);
+  if (e && pc && ((pc.alerts_on || []).includes('package') || alertLabels(e).some(l => l.label === 'package'))) api(`api/cameras/${enc(it.camera)}/parcel-history?days=90`).then(h => {
+    const mine = (h.changes || []).filter(c => c.event === e.id);
+    if (!mine.length || !$('alert-dialog').open || rec.items[alertIdx] !== it) return;
+    const div = document.createElement('div'); div.className = 'what';
+    div.innerHTML = `<div class="muted small">📦 Parcel spot</div>${mine.map(c => `<div>${esc(c.text)}</div>${c.why ? pkgWhy(c.why) : ''}`).join('')}<a class="small" href="#settings/parcels">Parcel settings and history</a>`;
+    $('rp-info').querySelector('dl').before(div);
+  }).catch(() => {});
   // Any alert with a person (a face found or not): look through the video
   // again, then show what was found if the alert is still open.
   const look = $('rp-info').querySelector('.ad-look');
@@ -12338,8 +12350,8 @@ function histDraw(box, o) {
     const t = new Date(c.at).getTime(), nextC = list.slice(0, i).reverse().find(x => x.to && x.to !== c.to), next = nextC ? new Date(nextC.at).getTime() : now;
     const head = c.text ? `<span${c.to ? ` style="color:${colour(c.to)}"` : ''}>${esc(c.text)}</span>` : `${c.from ? `${esc(c.from)} → ` : ''}<span style="color:${colour(c.to)}">${esc(c.to)}</span>`;
     return `<div class="st-chg">${c.pic ? `<img src="${c.pic}" alt="" loading="lazy">` : '<span class="st-nopic"></span>'}
-      <div style="flex:1"><b>${head}</b><div class="muted small">${fmtDate(c.at)}${c.to ? ` · ${nextC ? 'lasted' : 'for'} ${fmtDur((next - t) / 1000)}` : ''}</div></div>
-      <a class="btn small" href="#recordings/${enc(o.camera)}/timeline" data-jump="${esc(new Date(t - 10000).toISOString())}" title="The recording from just before">▶ Recording</a></div>`;
+      <div style="flex:1"><b>${head}</b><div class="muted small">${fmtDate(c.at)}${c.to ? ` · ${nextC ? 'lasted' : 'for'} ${fmtDur((next - t) / 1000)}` : ''}</div>${c.extra || ''}</div>
+      <div class="st-acts">${c.alert ? `<a class="btn small" href="${c.alert}" title="The alert of this visit: its video, what the AI saw and where">Alert</a>` : ''}<a class="btn small" href="#recordings/${enc(o.camera)}/timeline" data-jump="${esc(new Date(t - 10000).toISOString())}" title="The recording from just before">▶ Recording</a></div></div>`;
   }).join('');
   box.querySelectorAll('[data-jump]').forEach(a => a.onclick = () => { tl.jump = a.dataset.jump; });
 }
@@ -12580,7 +12592,24 @@ async function pkgHistory(el, id, days) {
   if (+box.dataset.days !== days || !box.isConnected) return;
   const name = (p) => p === true ? PKG_THERE : p === false ? PKG_EMPTY : null;
   histDraw(box, {from: h.from, days, camera: id, names: [PKG_THERE, PKG_EMPTY], noun: 'decision', before: h.before ? name(h.before.parcel) : null,
-    items: h.changes.map(c => ({at: c.at, to: name(c.parcel), text: c.text, pic: c.pic ? `media/${enc(id)}/events/${enc(c.pic)}` : ''}))});
+    items: h.changes.map(c => ({at: c.at, to: name(c.parcel), text: c.text, pic: c.pic ? `media/${enc(id)}/events/${enc(c.pic)}` : '',
+      alert: c.event ? `#alerts?open=${enc(id)}~${enc(c.event)}` : '', extra: c.why ? pkgWhy(c.why) : ''}))});
+}
+// Why a parcel decision came out as it did: what was measured, against what, and what to change if it was wrong.
+function pkgWhy(w) {
+  const pc = (x) => `${Math.round(x * 100)}%`, yn = (b) => b ? 'yes' : 'no';
+  const rows = [['Spot', esc(w.zone)], ['Seen in the alert', w.seen.length ? w.seen.map(l => `${labelIcon(l)} ${esc(l)}`).join(', ') : 'nothing the AI recognised (motion only)'], ['Visit', fmtDur(w.visit_secs)]];
+  if (w.living) rows.push(['On the spot at the end', 'a person or animal: GAZE waits for the next visit']);
+  if (w.change != null) rows.push(['Change on the spot', `<b>${pc(w.change)}</b> <span class="muted">(${pc(w.limit)} or more counts as left or taken)</span><span class="pw-bar"><i style="width:${Math.min(100, w.change * 100).toFixed(1)}%"></i><b style="left:${(w.limit * 100).toFixed(1)}%"></b></span>`]);
+  if (w.stayed != null) rows.push(['Still changed a minute later', yn(w.stayed)]);
+  rows.push(['Empty pictures shown', w.taught ? `${w.taught} — looked empty before: <b>${yn(w.empty_before)}</b>, after: <b>${yn(w.empty_after)}</b>` : 'none: GAZE can only go by the change']);
+  const tips = [];
+  if (w.living) tips.push('Often a parcel set down while the person was still in the spot: paint the spot tighter, just where parcels land.');
+  if (w.change != null && w.change < w.limit && w.change > w.limit * 0.5) tips.push('Close to the limit: if a parcel was left here, paint the spot smaller so the parcel fills more of it.');
+  if (w.stayed === false) tips.push('It changed, then changed back before <b>Delivered after</b> / <b>Picked up after</b> ran out: a passing shadow or something set down for a moment. If real parcels are missed this way, shorten those times.');
+  if (!w.taught) tips.push('Show GAZE what the spot looks like empty (Settings → Parcels), in daylight and at night: it then tells a parcel from shadows and light changing.');
+  else if (w.empty_before === false && w.empty_after === false) tips.push('Neither picture looked empty: if the spot was empty, add an empty picture for this light (time of day).');
+  return `<details class="pw"><summary class="small">Why?</summary><dl class="pw-dl">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>${tips.length ? `<ul class="pw-tips small">${tips.map(t => `<li>${t}</li>`).join('')}</ul>` : ''}</details>`;
 }
 // The Parcels page's live pictures stop once it is no longer on screen.
 function pkgLiveOff(box) {
