@@ -12275,6 +12275,41 @@ async function renderFaces(body) {
   };
 }
 
+// A learned state's history (GET api/states/{id}/history): a bar of what it
+// was over the span, a key with the time in each state, and the changes
+// (picture, from → to, a link to the recording then). Colours by label order.
+const ST_COLOURS = ['--green', '--accent', '--amber', '--purple', '--red', '--muted'];
+async function stHistory(el, st, days) {
+  const box = el.querySelector('.st-hist'); if (!box) return;
+  box.dataset.days = days;
+  let h; try { h = await api(`api/states/${enc(st.id)}/history?days=${days}`); } catch (e) { box.querySelector('.st-tl').innerHTML = `<span class="muted small">${esc(e.message)}</span>`; return; }
+  if (+box.dataset.days !== days) return;
+  const from = new Date(h.from).getTime(), now = Date.now(), span = now - from;
+  const colour = (l) => { const i = st.labels.findIndex(x => x.name === l); return `var(${ST_COLOURS[i < 0 ? ST_COLOURS.length - 1 : i % ST_COLOURS.length]})`; };
+  // Stretches: [label or null (not known), start, end].
+  const parts = []; let cur = h.before ? h.before.to : null, at = from;
+  for (const c of h.changes) { const t = new Date(c.at).getTime(); if (t > at) parts.push([cur, at, t]); cur = c.to; at = Math.max(at, t); }
+  parts.push([cur, at, now]);
+  const pct = (t) => ((t - from) / span * 100).toFixed(3);
+  box.querySelector('.st-tl').innerHTML = parts.filter(([, a, b]) => b > a).map(([l, a, b]) =>
+    `<div class="st-seg${l ? '' : ' st-unknown'}" style="left:${pct(a)}%;width:${pct(from + b - a)}%${l ? `;background:${colour(l)}` : ''}" title="${esc(l || 'Not known yet')} · ${fmtDate(a)} – ${b >= now - 1000 ? 'now' : fmtDate(b)} (${fmtDur((b - a) / 1000)})"></div>`).join('')
+    + h.changes.map(c => `<div class="st-mark" style="left:${pct(new Date(c.at).getTime())}%"></div>`).join('');
+  box.querySelector('.st-axis').innerHTML = [0, 1, 2, 3, 4].map(i => { const t = from + span * i / 4; return `<span>${i === 4 ? 'now' : days === 1 ? fmtTime(t).replace(/:\d\d(\s|$)/, '$1') : fmtDay(t)}</span>`; }).join('');
+  const total = {}; parts.forEach(([l, a, b]) => { if (l) total[l] = (total[l] || 0) + (b - a); });
+  box.querySelector('.st-key').innerHTML = st.labels.map(l => `<span class="st-keyi"><i style="background:${colour(l.name)}"></i>${esc(l.name)} <span class="muted">${fmtDur((total[l.name] || 0) / 1000)} (${Math.round((total[l.name] || 0) / span * 100)}%)</span></span>`).join('')
+    + (parts.some(([l, a, b]) => !l && b > a) ? `<span class="st-keyi"><i class="st-unknown"></i><span class="muted">not known yet</span></span>` : '');
+  const n = h.changes.length;
+  box.querySelector('.st-changes summary').textContent = n ? `${n} change${n === 1 ? '' : 's'} in the last ${days === 1 ? '24 hours' : days + ' days'}` : `No changes in the last ${days === 1 ? '24 hours' : days + ' days'}`;
+  box.querySelector('.st-list').innerHTML = h.changes.slice().reverse().map((c, i, all) => {
+    const t = new Date(c.at).getTime(), next = i ? new Date(all[i - 1].at).getTime() : now;
+    return `<div class="st-chg">${c.pic ? `<img src="api/states/${enc(st.id)}/history/${enc(c.pic)}" alt="" loading="lazy">` : '<span class="st-nopic"></span>'}
+      <div style="flex:1"><b>${c.from ? `${esc(c.from)} → ` : ''}<span style="color:${colour(c.to)}">${esc(c.to)}</span></b><div class="muted small">${fmtDate(c.at)} · ${i ? 'lasted' : 'for'} ${fmtDur((next - t) / 1000)}</div></div>
+      <a class="btn small" href="#recordings/${enc(st.camera)}/timeline" data-jump="${esc(new Date(t - 10000).toISOString())}" title="The recording from just before the change">▶ Recording</a></div>`;
+  }).join('');
+  box.querySelectorAll('[data-jump]').forEach(a => a.onclick = () => { tl.jump = a.dataset.jump; });
+  box.dataset.label = (st.current && st.current.label) || '';
+}
+
 // ---------- Settings → Learned states (admin) ----------
 // Teach GAZE what a camera sees: "Garage door: open / closed". See states.rs.
 async function renderStates(body) {
@@ -12296,6 +12331,10 @@ async function renderStates(body) {
   const card = (st) => {
     return `<div class="card st-card" data-id="${esc(st.id)}"><h2>${esc(st.name)} <span class="muted small">· ${esc(camName(st.camera))}</span></h2>
       <div class="row" style="margin-bottom:8px;align-items:flex-start"><div class="st-now" style="flex:1">${stNow(st)}</div>${st.ready ? `<button type="button" class="small st-check" title="Look at the camera now and show the answer">↻ Check now</button>` : ''}</div>
+      ${st.ready ? `<div class="st-hist"><div class="row"><b class="small">History${tip('Each time the state changed, as GAZE saw it (two looks agreeing). Kept 90 days, with a picture of the area at the change. Hover the bar for how long each lasted; while GAZE was off it shows what was last seen.')}</b>
+        <div class="seg st-span">${[[1, '24 hours'], [7, '7 days'], [30, '30 days']].map(([d, t]) => `<button type="button" class="small${d === 1 ? ' on' : ''}" data-d="${d}">${t}</button>`).join('')}</div></div>
+        <div class="st-tl"></div><div class="st-axis muted small"></div><div class="st-key small"></div>
+        <details class="st-changes"><summary class="small">Changes</summary><div class="st-list"></div></details></div>` : ''}
       ${st.labels.map(l => `<div class="st-label"><b>${esc(l.name)}</b> <span class="muted small">${l.examples.length} example${l.examples.length === 1 ? '' : 's'}</span>
         <div class="st-ex">${l.examples.map(f => `<span class="st-thumb"><img src="api/states/${enc(st.id)}/examples/${enc(f)}" alt="">${admin ? `<button type="button" class="st-x" data-f="${esc(f)}" title="Remove this example">×</button>` : ''}</span>`).join('')}
           ${admin ? `<button type="button" class="small st-add" data-l="${esc(l.name)}">＋ Add example now</button>` : ''}</div></div>`).join('')}
@@ -12327,13 +12366,23 @@ async function renderStates(body) {
     if (!body.isConnected || !body.querySelector('.st-card')) return;
     if (!document.hidden) {
       const now = await api('api/states').catch(() => null);
-      (now || []).forEach(st => { const el = body.querySelector(`.st-card[data-id="${CSS.escape(st.id)}"] .st-now`); if (el && !el.dataset.busy) el.innerHTML = stNow(st); });
+      (now || []).forEach(st => {
+        const card = body.querySelector(`.st-card[data-id="${CSS.escape(st.id)}"]`), el = card && card.querySelector('.st-now'); if (el && !el.dataset.busy) el.innerHTML = stNow(st);
+        // Changed since the history was drawn: draw it again (also moves "now" along).
+        const hb = card && card.querySelector('.st-hist');
+        if (hb && hb.dataset.label !== undefined && (hb.dataset.label !== ((st.current && st.current.label) || '') || Date.now() - (hb._drawn || 0) > 60000)) { hb._drawn = Date.now(); stHistory(card, st, +hb.dataset.days || 1); }
+      });
     }
     setTimeout(live, 5000);
   };
   setTimeout(live, 5000);
   body.querySelectorAll('.st-card').forEach(el => {
     const id = el.dataset.id, st = list.find(x => x.id === id);
+    const span = el.querySelector('.st-span');
+    if (span) {
+      stHistory(el, st, 1);
+      span.querySelectorAll('button').forEach(b => b.onclick = () => { span.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); stHistory(el, st, +b.dataset.d); });
+    }
     const chk1 = el.querySelector('.st-check');
     if (chk1) chk1.onclick = async () => {
       const box = el.querySelector('.st-now'); chk1.disabled = true; box.dataset.busy = '1'; chk1.textContent = 'Checking…';

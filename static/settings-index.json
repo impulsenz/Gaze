@@ -36,7 +36,7 @@
 ["display","Alert type (motion, 🚶 person, 🚗 car …)","",""],
 ["display","Frame rate","",""],
 ["display","Resolution and video format","",""],
-["display","Date & time format","","preview 52codes yyyy mmmm mmm dddd ddd custom"],
+["display","Date & time format","","preview 46codes yyyy mmmm mmm dddd ddd custom"],
 ["ai","How GAZE's AI works","",""],
 ["ai","Object recognition (AI)","",""],
 ["ai","Run AI on","","graphics card gpu much faster leaves processor free video windows works recent nvidia amd intel directx linux cuda openvino add downloads itself first time until takes object recognition faces plates running auto cpu recommended"],

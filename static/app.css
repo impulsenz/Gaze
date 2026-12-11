@@ -1982,6 +1982,21 @@ body.has-hw-bar main { padding-bottom: 52px; }
 
 /* Settings → Learned states */
 .st-label { margin: 8px 0; }
+.st-hist { margin: 6px 0 10px; }
+.st-hist > .row { justify-content: space-between; margin-bottom: 6px; }
+.st-tl { position: relative; height: 22px; border-radius: 6px; overflow: hidden; background: var(--panel2); border: 1px solid var(--border); }
+.st-seg { position: absolute; top: 0; bottom: 0; opacity: .85; }
+.st-seg:hover { opacity: 1; }
+.st-unknown { background: repeating-linear-gradient(45deg, var(--panel2) 0 4px, var(--panel3) 4px 8px); }
+.st-mark { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--text); opacity: .5; pointer-events: none; }
+.st-axis { display: flex; justify-content: space-between; margin-top: 2px; }
+.st-key { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 4px; }
+.st-keyi { display: inline-flex; align-items: center; gap: 5px; }
+.st-keyi i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; }
+.st-changes { margin-top: 6px; }
+.st-list { max-height: 320px; overflow-y: auto; }
+.st-chg { display: flex; align-items: center; gap: 10px; padding: 5px 0; border-bottom: 1px solid var(--border); }
+.st-chg img, .st-nopic { width: 72px; height: 48px; object-fit: cover; border-radius: 4px; background: var(--panel2); flex: none; }
 .st-ex { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 6px; }
 .st-thumb { position: relative; display: inline-block; }
 .st-thumb img { height: 64px; border-radius: 6px; border: 1px solid var(--border); display: block; }

@@ -1,5 +1,8 @@
 # What's new in GAZE
 
+## Next version
+- **Learned states keep a history.** Each state's card (Settings → Learned states) shows a coloured bar of what it was over the last 24 hours, 7 days or 30 days (hover it for when and how long), the time spent in each state ("open 3d 15h, 52%"), and a list of every change with a picture of the area at that moment and a **▶ Recording** link to the video just before it. Changes are kept 90 days. The history starts with this version.
+
 ## 1.0.18 — December 2026
 - **Notifications: one table for who is told what.** Settings → Notifications now starts with a table: a row per camera, a column per kind (People, Vehicles, Bicycles, Dogs, Cats, Doorbell, Sounds, Known people), and in each cell 📱 phone, ✉ email and 🖥 Windows to switch on or off. So the phone can get people at the front door while email gets vehicles on the driveway and Windows only the doorbell. The **All cameras** row sets a whole column. This replaces the shared Kinds and Cameras choices and Windows' separate "choose for each camera" table; your current choices are copied into the table when you update, so nothing changes until you change it. A camera with nothing ticked sends nothing (parcels and the daily report included).
 - **Zones: paint an area with the brush.** Camera → Motion → Zones has a new **🖌 Paint an area** button: paint the area as you paint ignore areas (Draw / Erase, brush size; Shift or the right button erases), press Done, and GAZE turns it into an area with a few corners that you can still drag. **Repaint** on an area paints over the area you already have. Painting keeps one patch and fills holes; *Area by corners* and lines work as before.

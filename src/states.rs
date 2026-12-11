@@ -14,6 +14,10 @@
 //! sensor) and, if asked, notified when it changes. It never touches
 //! recording, detection or alerts. Kept in `nvr-data/states.json`, example
 //! pictures in `nvr-data/states/<id>/`.
+//!
+//! Each confirmed change is logged (`history.jsonl` in the state's folder,
+//! with a small picture of the area, `h-<time>.jpg`; kept `HISTORY_DAYS`), so
+//! the page can draw a timeline of the state (`StateStore::history`).
 
 use crate::sync::{MutexExt, RwLockExt};
 use anyhow::{Result, bail};
@@ -34,6 +38,24 @@ const MIN_MARGIN: f32 = 0.01;
 /// Examples of a label this close to its best match count with it; the
 /// rest (pictures of the same state in other light, say) are left out.
 const NEAR: f32 = 0.03;
+/// Days of changes kept in a state's log.
+pub const HISTORY_DAYS: i64 = 90;
+/// Width of the area picture kept with each change.
+const HISTORY_PIC: u32 = 240;
+
+/// One confirmed change of a state (a line of `history.jsonl`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Change {
+    pub at: DateTime<Local>,
+    /// The state before (None: not known, e.g. the first look ever).
+    #[serde(default)]
+    pub from: Option<String>,
+    pub to: String,
+    /// The area's picture when it changed (file in the state's folder), or "".
+    #[serde(default)]
+    pub pic: String,
+}
+
 /// Readings in a row that must agree before the state changes.
 const CONFIRM: u8 = 2;
 /// The picture model looks at 224 × 224 pixels. An area that would be
@@ -724,6 +746,49 @@ impl StateStore {
         s.labels.iter().any(|l| l.examples.iter().any(|e| e.thumb == thumb)).then(|| self.dir.join(id).join(thumb))
     }
 
+    fn history_file(&self, id: &str) -> PathBuf {
+        self.dir.join(id).join("history.jsonl")
+    }
+
+    /// The logged changes, oldest first (all kept: `HISTORY_DAYS`).
+    pub fn history(&self, id: &str) -> Vec<Change> {
+        let Ok(text) = std::fs::read_to_string(self.history_file(id)) else { return Vec::new() };
+        text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
+    }
+
+    /// Log a change (with the area's picture), dropping what is older than
+    /// `HISTORY_DAYS` and its pictures.
+    pub fn record_change(&self, id: &str, c: Change, pic: Option<&[u8]>) -> Result<()> {
+        if self.get(id).is_none() {
+            bail!("no such state");
+        }
+        let dir = self.dir.join(id);
+        std::fs::create_dir_all(&dir)?;
+        let mut c = c;
+        if let Some(jpg) = pic {
+            let name = format!("h-{}.jpg", c.at.timestamp_millis());
+            std::fs::write(dir.join(&name), jpg)?;
+            c.pic = name;
+        }
+        let cutoff = c.at - chrono::Duration::days(HISTORY_DAYS);
+        let mut all = self.history(id);
+        let (old, mut keep): (Vec<Change>, Vec<Change>) = all.drain(..).partition(|x| x.at < cutoff);
+        for x in old.iter().filter(|x| !x.pic.is_empty()) {
+            let _ = std::fs::remove_file(dir.join(&x.pic));
+        }
+        keep.push(c);
+        let text: String = keep.iter().filter_map(|x| serde_json::to_string(x).ok()).map(|l| l + "\n").collect();
+        let tmp = dir.join("history.jsonl.tmp");
+        std::fs::write(&tmp, text)?;
+        std::fs::rename(tmp, self.history_file(id))?;
+        Ok(())
+    }
+
+    /// A change's picture (only a file named in the log).
+    pub fn history_pic(&self, id: &str, pic: &str) -> Option<PathBuf> {
+        (!pic.is_empty() && self.history(id).iter().any(|c| c.pic == pic)).then(|| self.dir.join(id).join(pic))
+    }
+
     fn set_current(&self, id: &str, c: Current) {
         self.current.locked().insert(id.to_string(), c);
     }
@@ -910,6 +975,21 @@ pub async fn run(mgr: Arc<crate::manager::Manager>) {
             if let Some(new) = switch {
                 cur.label = Some(new.clone());
                 cur.since = Some(now);
+                // The log: GAZE just started and it is as it was last
+                // logged → no change (and "since" is that time); otherwise
+                // a change, with the area's picture.
+                let last = mgr.states.history(&s.id).pop();
+                match last {
+                    Some(l) if prev.label.is_none() && l.to == new => cur.since = Some(l.at),
+                    _ => {
+                        let (s2, shot2) = (s.clone(), shot.clone());
+                        let pic = tokio::task::spawn_blocking(move || piece(&s2, &shot2).fit(HISTORY_PIC).jpeg(80).ok()).await.ok().flatten();
+                        let from = prev.label.clone().or(last.map(|l| l.to));
+                        if let Err(e) = mgr.states.record_change(&s.id, Change { at: now, from, to: new.clone(), pic: String::new() }, pic.as_deref()) {
+                            tracing::warn!("learned states: {}: change not logged: {e:#}", s.name);
+                        }
+                    }
+                }
                 if let Some(old) = prev.label.clone()
                     && s.notify
                 {
@@ -963,6 +1043,28 @@ fn change_picture(s: &State, new: &str, f: &crate::imgutil::Frame) -> Option<Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changes_are_logged_and_old_ones_dropped() {
+        let d = std::env::temp_dir().join(format!("gaze-sthist-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let st = StateStore::open(&d);
+        let id = st.create("front", "Garage door", None, 10, false, &["open".into(), "closed".into()]).unwrap();
+        let now = Local::now();
+        let ch = |days: i64, from: Option<&str>, to: &str| Change { at: now - chrono::Duration::days(days), from: from.map(String::from), to: to.into(), pic: String::new() };
+        st.record_change(&id, ch(100, None, "open"), Some(b"old")).unwrap();
+        let old_pic = st.history(&id)[0].pic.clone();
+        assert!(st.history_pic(&id, &old_pic).is_some());
+        st.record_change(&id, ch(2, Some("open"), "closed"), Some(b"jpg")).unwrap();
+        st.record_change(&id, ch(0, Some("closed"), "open"), None).unwrap();
+        let h = st.history(&id);
+        assert_eq!(h.iter().map(|c| c.to.as_str()).collect::<Vec<_>>(), ["closed", "open"], "older than 90 days dropped");
+        assert!(!d.join("states").join(&id).join(&old_pic).exists(), "with its picture");
+        assert!(st.history_pic(&id, &h[0].pic).is_some() && st.history_pic(&id, "../states.json").is_none() && st.history_pic(&id, "").is_none());
+        assert!(st.record_change("nope", ch(0, None, "open"), None).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn a_change_is_sent_with_the_picture_and_the_area_marked() {

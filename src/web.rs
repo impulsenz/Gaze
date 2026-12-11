@@ -117,6 +117,8 @@ pub fn router(mgr: Arc<Manager>) -> Router {
         .route("/api/states/{id}/examples", post(states_add_example))
         .route("/api/states/{id}/check", post(states_check))
         .route("/api/states/{id}/examples/{thumb}", get(states_example).delete(states_remove_example))
+        .route("/api/states/{id}/history", get(states_history))
+        .route("/api/states/{id}/history/{pic}", get(states_history_pic))
         .route("/api/known-inbox", get(inbox_list))
         .route("/api/known-seen", get(known_seen))
         .route("/api/faces", get(all_faces))
@@ -1418,6 +1420,40 @@ async fn states_example(State(m): App, user: Option<axum::Extension<CurrentUser>
         return e;
     }
     match m.states.example_path(&id, &thumb) {
+        Some(p) => serve_file(p, req, None, false).await,
+        None => err(StatusCode::NOT_FOUND, "not found"),
+    }
+}
+
+#[derive(Deserialize)]
+struct HistoryQuery {
+    /// How many days back (1 to `states::HISTORY_DAYS`).
+    #[serde(default = "history_days")]
+    days: i64,
+}
+
+fn history_days() -> i64 {
+    7
+}
+
+/// A state's changes in the last `days` days, oldest first, and the one
+/// before them (what it was when the span starts), for the page's timeline.
+async fn states_history(State(m): App, user: Option<axum::Extension<CurrentUser>>, Path(id): Path<String>, Query(q): Query<HistoryQuery>) -> Response {
+    if let Err(e) = state_for(&m, &user, &id) {
+        return e;
+    }
+    let from = chrono::Local::now() - chrono::Duration::days(q.days.clamp(1, crate::states::HISTORY_DAYS));
+    let all = m.states.history(&id);
+    let before = all.iter().rev().find(|c| c.at < from).cloned();
+    let changes: Vec<_> = all.into_iter().filter(|c| c.at >= from).collect();
+    Json(json!({ "from": from, "before": before, "changes": changes })).into_response()
+}
+
+async fn states_history_pic(State(m): App, user: Option<axum::Extension<CurrentUser>>, Path((id, pic)): Path<(String, String)>, req: Request) -> Response {
+    if let Err(e) = state_for(&m, &user, &id) {
+        return e;
+    }
+    match m.states.history_pic(&id, &pic) {
         Some(p) => serve_file(p, req, None, false).await,
         None => err(StatusCode::NOT_FOUND, "not found"),
     }
@@ -7237,6 +7273,8 @@ mod tests {
             "/api/states/{id}/examples",              // handler: state_for() = visible() on the camera
             "/api/states/{id}/check",                 // handler: state_for() = visible() on the camera
             "/api/states/{id}/examples/{thumb}",      // handler: state_for() (read); delete: admin only
+            "/api/states/{id}/history",               // handler: state_for() = visible() on the camera
+            "/api/states/{id}/history/{pic}",         // handler: state_for()
             "/api/tts/downloads/{id}",                // admin-only
             "/api/users/{name}",                      // admin-only
             "/api/users/{name}/two-step-off",         // admin-only
