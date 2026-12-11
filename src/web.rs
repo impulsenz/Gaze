@@ -143,6 +143,7 @@ pub fn router(mgr: Arc<Manager>) -> Router {
         .route("/api/config/import", post(import_config).layer(DefaultBodyLimit::disable()))
         .route("/api/cameras", get(list_cameras).post(add_camera))
         .route("/api/cameras/{id}", put(update_camera).delete(delete_camera))
+        .route("/api/cameras/{id}/copy", post(copy_camera))
         .route("/api/cameras/{id}/pause", post(pause))
         .route("/api/cameras/{id}/ptz/move", post(ptz_move))
         .route("/api/cameras/{id}/package-status", get(package_status))
@@ -2171,6 +2172,35 @@ async fn add_camera(State(m): App, Json(cam): Json<CameraConfig>) -> Response {
 struct MoveQuery {
     #[serde(default)]
     move_recordings: bool,
+}
+
+#[derive(Deserialize)]
+struct CopyReq {
+    to: Vec<String>,
+    parts: Vec<String>,
+}
+
+/// "Copy to other cameras": the chosen parts of this camera's saved settings
+/// (`CameraConfig::copy_parts_from`) onto each camera in `to`, each saved as
+/// if its own window had been saved. Administrators only (see `allowed`).
+async fn copy_camera(State(m): App, Path(id): Path<String>, Json(r): Json<CopyReq>) -> Response {
+    let cfg = m.config();
+    let Some(from) = cfg.cameras.iter().find(|c| c.id == id).cloned() else { return bad(anyhow::anyhow!("camera not found")) };
+    let parts: Vec<String> = r.parts.into_iter().filter(|p| crate::config::COPY_PARTS.contains(&p.as_str())).collect();
+    if parts.is_empty() {
+        return bad(anyhow::anyhow!("choose what to copy"));
+    }
+    let mut done = Vec::new();
+    for to in r.to.iter().filter(|t| **t != id) {
+        let Some(mut cam) = m.config().cameras.iter().find(|c| &c.id == to).cloned() else { continue };
+        cam.copy_parts_from(&from, &parts);
+        if let Err(e) = m.update_camera(to, cam.clone(), false).await {
+            return bad(anyhow::anyhow!("{}: {e}", cam.name));
+        }
+        done.push(cam.name);
+    }
+    tracing::info!("settings of camera {} ({}) copied to {}", from.name, parts.join(", "), done.join(", "));
+    Json(json!({ "copied": done })).into_response()
 }
 
 async fn update_camera(State(m): App, Path(id): Path<String>, Query(q): Query<MoveQuery>, Json(cam): Json<CameraConfig>) -> Response {
@@ -7535,6 +7565,8 @@ mod tests {
         assert!(!allowed(Operator, &post, "/api/restart"));
         assert!(!allowed(Viewer, &post, "/api/restart"));
         assert!(!allowed(Operator, &axum::http::Method::GET, "/api/cameras"));
+        assert!(!allowed(Operator, &axum::http::Method::POST, "/api/cameras/a/copy"));
+        assert!(!allowed(Viewer, &axum::http::Method::POST, "/api/cameras/a/copy"));
         // Only administrators delete footage.
         let del = axum::http::Method::DELETE;
         assert!(!allowed(Operator, &del, "/api/cameras/front/events/ev-1"));

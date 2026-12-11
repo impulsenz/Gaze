@@ -1495,7 +1495,77 @@ impl Default for CameraConfig {
     }
 }
 
+/// The parts of a camera's settings that "Copy to other cameras" can copy.
+/// Nothing tied to the camera itself or its picture is among them: its
+/// address, login, folder, ignore areas, zones, privacy areas, parcel spot.
+pub const COPY_PARTS: [&str; 6] = ["motion", "ai", "recording", "sound", "osd", "view"];
+
 impl CameraConfig {
+    /// Copy the chosen parts of `from`'s settings onto this camera (see
+    /// [`COPY_PARTS`]; unknown names are ignored).
+    pub fn copy_parts_from(&mut self, from: &CameraConfig, parts: &[String]) {
+        for p in parts {
+            match p.as_str() {
+                "motion" => {
+                    let (d, s) = (&mut self.detect, &from.detect);
+                    d.motion = s.motion;
+                    d.min_contrast = s.min_contrast;
+                    d.min_object_px = s.min_object_px;
+                    d.make_time_ms = s.make_time_ms;
+                    d.min_travel_px = s.min_travel_px;
+                    d.pre_seconds = s.pre_seconds;
+                    d.post_seconds = s.post_seconds;
+                    d.join_seconds = s.join_seconds;
+                    d.fps = s.fps;
+                }
+                "ai" => {
+                    let (d, s) = (&mut self.detect, &from.detect);
+                    d.ai = s.ai;
+                    d.objects = s.objects.clone();
+                    d.min_confidence = s.min_confidence;
+                    d.trigger = s.trigger.clone();
+                    d.ai_interval = s.ai_interval;
+                    d.ignore_parked = s.ignore_parked;
+                    d.ignore_animals = s.ignore_animals;
+                    d.ignore_pets = s.ignore_pets;
+                    d.ai_ignores_mask = s.ai_ignores_mask;
+                    d.hd_check = s.hd_check.clone();
+                    d.hd_frames = s.hd_frames;
+                    d.parked_seconds = s.parked_seconds;
+                    d.parked_objects = s.parked_objects.clone();
+                    self.onvif_events = from.onvif_events;
+                    self.onvif_motion = from.onvif_motion;
+                }
+                // Not where it records (a folder change moves footage).
+                "recording" => {
+                    self.record_mode = from.record_mode;
+                    self.schedule_enabled = from.schedule_enabled;
+                    self.schedule = from.schedule.clone();
+                    self.record_fps = from.record_fps;
+                    self.segment_seconds = from.segment_seconds;
+                    self.retention_days = from.retention_days;
+                    self.max_storage_gb = from.max_storage_gb;
+                    self.timeline_copy = from.timeline_copy;
+                    self.transcode = from.transcode;
+                    self.record_audio = from.record_audio;
+                    self.archive_mode = from.archive_mode.clone();
+                    self.archive_after_hours = from.archive_after_hours;
+                    self.archive_retention_days = from.archive_retention_days;
+                }
+                "sound" => {
+                    self.sound = from.sound.clone();
+                    self.live_sound = from.live_sound;
+                }
+                "osd" => self.osd = from.osd.clone(),
+                "view" => {
+                    self.view.grid_fps = from.view.grid_fps;
+                    self.view.hd_fps = from.view.hd_fps;
+                }
+                _ => {}
+            }
+        }
+    }
+
     pub fn validate(&self) -> Result<()> {
         if ![0, 90, 180, 270].contains(&self.rotate) {
             bail!("rotation must be 0, 90, 180 or 270 degrees");
@@ -1633,7 +1703,7 @@ impl CameraConfig {
         }
         match heights {
             (Some(m), Some(s)) if s >= m && s > 576 => Some(format!(
-                "The camera sends its sub-stream at {s}p, as large as the main stream ({m}p), so the 24/7 recording is full size. Lower the sub-stream's resolution in the camera (its web page, or the ONVIF tab)."
+                "The camera sends its sub-stream at {s}p, as large as the main stream ({m}p), so the 24/7 recording is full size. Lower the sub-stream's resolution in the camera (its web page, or Camera control in its GAZE window)."
             )),
             _ => None,
         }
@@ -2190,6 +2260,26 @@ mod tests {
     fn at(day: u32, h: u32, m: u32) -> NaiveDateTime {
         // 2026-11-02 is a Monday.
         NaiveDate::from_ymd_opt(2026, 11, day).unwrap().and_hms_opt(h, m, 0).unwrap()
+    }
+
+    #[test]
+    fn copying_parts_leaves_the_camera_itself_alone() {
+        let mut from = CameraConfig { id: "a".into(), url: "rtsp://a/".into(), record_mode: RecordMode::Continuous, retention_days: 9, ..Default::default() };
+        from.detect.min_contrast = 33;
+        from.detect.mask = "painted".into();
+        from.detect.objects = vec!["cat".into()];
+        from.storage_dir = "D:/a".into();
+        let mut to = CameraConfig { id: "b".into(), url: "rtsp://b/".into(), ..Default::default() };
+        to.detect.mask = "mine".into();
+        let before = to.clone();
+        to.copy_parts_from(&from, &["motion".into(), "recording".into(), "nonsense".into()]);
+        assert_eq!(to.detect.min_contrast, 33);
+        assert_eq!(to.retention_days, 9);
+        assert_eq!(to.record_mode, RecordMode::Continuous);
+        // Not asked for, or never copied:
+        assert_eq!(to.detect.objects, before.detect.objects);
+        assert_eq!(to.detect.mask, "mine");
+        assert_eq!((to.id.as_str(), to.url.as_str(), to.storage_dir.as_str()), ("b", "rtsp://b/", ""));
     }
 
     #[test]

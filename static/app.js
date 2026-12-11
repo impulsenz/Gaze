@@ -9033,7 +9033,15 @@ async function sbLeave() {
 // Every setting's name (from each settings page and the camera window's
 // tabs): [section, name, camera tab].
 const SETTINGS_INDEX = [["overview", "Overview"], ["longlapse", "Long-term time-lapse"], ["longlapse", "One picture a day"], ["summary", "Daily summary"], ["summary", "Daily summary: what to show and when"], ["cameras", "Cameras"], ["storage", "Default file length"], ["storage", "Keep recordings for"], ["storage", "Deep storage"], ["storage", "Keep on the local disk for"], ["storage", "Keep in deep storage for"], ["storage", "Deep storage size limit"], ["storage", "Each camera"], ["storage", "Keep alerts for"], ["storage", "Maximum storage space"], ["storage", "Keep free on disk"], ["storage", "Time-lapse pictures: how often and picture size"], ["storage", "Recording & storage"], ["storage", "Where each camera saves"], ["storage", "🖼️ New time-lapse settings"], ["storage", "Move existing recordings to the new folder"], ["storage", "Time-lapse previews"], ["display", "Smoothness in the grid"], ["display", "Picture size in the grid"], ["display", "Smoothness when opened"], ["display", "Picture quality"], ["display", "Data saver (this browser)"], ["display", "Live pictures (this browser)"], ["display", "Preview"], ["display", "Date & time format"], ["display", "Live view"], ["ai", "Run AI on"], ["ai", "Graphics API"], ["ai", "AI model"], ["ai", "Model file"], ["ai", "Picture size"], ["ai", "Class names"], ["ai", "Double-check alerts"], ["ai", "How GAZE's AI works"], ["ai", "Object recognition (AI)"], ["ai", "Search alerts by description"], ["ai", "Description model"], ["ai", "＋ Add a model…"], ["ai", "Night boost"], ["hardware", "Video decoding"], ["hardware", "Video encoder"], ["hardware", "Graphics card device"], ["hardware", "Your graphics card"], ["hardware", "GPU acceleration"], ["hardware", "Choose automatically (recommended)"], ["hardware", "Share the work between graphics card and processor"], ["cloud", "Folder"], ["cloud", "NAS login"], ["cloud", "NAS address"], ["cloud", "Login"], ["cloud", "Step 1"], ["cloud", "Step 2"], ["cloud", "Step 3"], ["cloud", "Backup — cloud or NAS"], ["cloud", "Copy new recordings there automatically"], ["watchdog", "Watchdog"], ["watchdog", "Restart GAZE if it crashes or stalls"], ["watchdog", "Start with Windows"], ["watchdog", "Checks every"], ["watchdog", "Restart after"], ["watchdog", "Too many restarts"], ["watchdog", "Watchdog updates"], ["backup", "Export setup"], ["backup", "Import setup"], ["backup", "Users, with their camera access and layouts"], ["backup", "Include passwords, keys and tokens"], ["backup", "Keep this NVR's login and web address"], ["users", "Stay signed in for"], ["users", "Sign out when not used"], ["users", "User name"], ["users", "Password"], ["users", "Access"], ["users", "Cameras"], ["users", "Users"], ["users", "Signing in"], ["users", "Add a user"], ["known", "＋ Photo"], ["known", "New faces & number plates"], ["known", "People & vehicles"], ["known", "Known people and vehicles"], ["known", "Look for faces in alerts and name the people below"], ["known", "Read number plates of vehicles in alerts"], ["states", "Learned states"], ["ai", "Learned states model"], ["states", "What to watch"], ["states", "Its states"], ["parcels", "Parcels"], ["parcels", "Package delivery"], ["parcels", "Notice parcels delivered or picked up"], ["parcels", "Delivered after"], ["parcels", "Picked up after"], ["parcels", "What it looks like empty"], ["parcels", "Parcel notifications"], ["parcels", "Tell me about parcels"], ["faces", "Check faces"], ["notify", "Topic"], ["notify", "ntfy server"], ["notify", "Access token"], ["notify", "Kinds"], ["notify", "What to be told about"], ["notify", "Known people and vehicles"], ["notify", "Email"], ["notify", "Email the alert's video when it is over"], ["notify", "Cameras"], ["notify", "How often"], ["notify", "At night"], ["notify", "Open GAZE at"], ["notify", "Phone"], ["notify", "Daily report"], ["notify", "Send a daily report"], ["notify", "Send at"], ["modes", "Home, Away and Night"], ["notify", "Send notifications to my phone"], ["notify", "Send notifications by email"], ["notify", "Windows"], ["notify", "Show Windows notifications on this computer"], ["notify", "Which alerts"], ["notify", "Warn me when something's wrong"], ["notify", "Say who it was when the alert is over"], ["modes", "While at Home, switch to Night by itself during the night hours"], ["smarthome", "Broker address"], ["smarthome", "Login"], ["smarthome", "Topic prefix"], ["smarthome", "Private link (works without signing in — keep it to yourself)"], ["smarthome", "Home Assistant (MQTT)"], ["smarthome", "Webhooks"], ["smarthome", "Overview of all cameras"], ["smarthome", "Connect to an MQTT broker"], ["smarthome", "Add everything to Home Assistant automatically"], ["smarthome", "Include the alert picture"], ["smarthome", "Only cameras with something going on"], ["voice", "Voice"], ["voice", "Download voices"], ["voice", "Speed"], ["voice", "Loudness"], ["voice", "Ready phrases"], ["voice", "Try it"], ["voice", "Sounds for"], ["voice", "Warnings"], ["voice", "Voice & talking"], ["voice", "Play a short chime first, to get attention"], ["voice", "Speak warnings between the alarms (in the voice above)"], ["tasks", "What the AI is doing"], ["tasks", "What runs where"], ["tasks", "Run again"], ["system", "Name of this system"], ["system", "Web address"], ["system", "Port"], ["system", "Reachable from"], ["system", "Secure port"], ["system", "Certificate"], ["system", "ffmpeg program"], ["system", "Streaming engine"], ["system", "System"], ["system", "trust its own certificate"], ["servers", "Other GAZE servers"], ["info", "About"], ["info", "Updates"], ["info", "Install updates automatically"], ["camera", "Name", "general"], ["camera", "Camera brand", "general"], ["camera", "IP address", "general"], ["camera", "Camera login", "general"], ["camera", "Main stream (HD)", "general"], ["camera", "Sub-stream (low resolution)", "general"], ["camera", "Rotate picture", "picture"], ["camera", "Privacy areas", "picture"], ["camera", "Fisheye (360°) camera", "picture"], ["camera", "Stream live", "general"], ["camera", "Connection type", "general"], ["camera", "Smoothness in the grid", "picture"], ["camera", "Smoothness when opened", "picture"], ["camera", "Camera enabled", "general"], ["camera", "Show a flat picture instead of the circle", "picture"], ["camera", "Stream this camera live", "general"], ["camera", "Recording mode", "recording"], ["camera", "Schedule", "recording"], ["camera", "Recording frame rate", "recording"], ["camera", "File length", "recording"], ["camera", "Storage folder", "recording"], ["camera", "Keep recordings for", "recording"], ["camera", "Space for this camera", "recording"], ["camera", "Only record on a schedule", "recording"], ["camera", "Also record the sub-stream, for a quick timeline", "recording"], ["camera", "Convert recordings to H.264", "recording"], ["camera", "Move existing recordings to the new folder", "recording"], ["camera", "Sensitivity", "detection"], ["camera", "Smallest movement", "detection"], ["camera", "Must move for", "detection"], ["camera", "Must move at least", "detection"], ["camera", "Ignore areas", "detection"], ["camera", "Where alerts happened", "detection"], ["camera", "Brush", "detection"], ["camera", "Record before alert", "detection"], ["camera", "Record after activity stops", "detection"], ["camera", "Join alerts within", "detection"], ["camera", "Analysis frame rate", "detection"], ["camera", "Motion detection", "detection"], ["camera", "Recording", "audio"], ["camera", "Live sound", "audio"], ["camera", "Two-way audio", "audio"], ["camera", "Sound detection", "audio"], ["camera", "Sensitivity", "audio"], ["camera", "Record audio", "audio"], ["camera", "Speaker button on the live picture", "audio"], ["camera", "Talk through this camera's speaker", "audio"], ["camera", "Listen for sounds and alert on them", "audio"], ["camera", "Alert on", "ai"], ["camera", "How sure the AI must be", "ai"], ["camera", "What makes an alert", "ai"], ["camera", "Double-check in full quality (HD)", "ai"], ["camera", "AI looks every", "ai"], ["camera", "Stationary objects", "ai"], ["camera", "Brush", "ai"], ["camera", "Camera's own detection", "ai"], ["camera", "Object recognition (AI)", "ai"], ["camera", "Stop alerting for objects that stay in one place", "ai"], ["camera", "Use what the camera itself detects", "ai"], ["camera", "Also the camera's plain motion detection", "ai"], ["camera", "Preview", "osd"], ["camera", "Date & time format", "osd"], ["camera", "Use settings just for this camera", "osd"], ["camera", "Camera address", "ptz"], ["camera", "Control port", "ptz"], ["camera", "Control login", "ptz"], ["camera", "Speed", "ptz"], ["camera", "Patrol", "ptz"], ["camera", "This camera can pan, tilt or zoom", "ptz"], ["camera", "Reverse left/right", "ptz"], ["camera", "Reverse up/down", "ptz"], ["camera", "0) ? 'checked' : ''}> Roam between the ticked presets,", "ptz"], ["camera", "Follow people (auto-tracking)", "ptz"], ["camera", "ONVIF camera settings", "device"], ["camera", "Camera IP address and network (ONVIF)", "device"], ["camera", "Camera date & time / time zone", "device"], ["camera", "Camera video streams: resolution, frame rate, bitrate", "device"], ["camera", "Camera picture: brightness, contrast, day / night", "device"], ["camera", "Backlight compensation", "device"], ["camera", "Wide dynamic range (WDR)", "device"], ["camera", "White balance", "device"], ["camera", "Open the camera's web page", "device"]];
-const CAM_TABS = {general: 'Connection', picture: 'Picture', recording: 'Recording', detection: 'Motion', ai: 'AI', audio: 'Sound', osd: 'On-screen display', ptz: 'Pan / tilt / zoom', device: 'ONVIF', zones: 'Zones'};
+// The camera window's tabs, each showing one or more of its parts
+// (`data-tab`): [tab, its name, its parts, hover text].
+const CAM_GROUPS = [['general', 'Connection', ['general']], ['picture', 'Picture', ['picture', 'osd'], 'Picture, privacy areas and on-screen display'],
+  ['recording', 'Recording', ['recording', 'audio'], 'Recording, and sound'], ['detection', 'Motion', ['detection', 'zones'], 'Motion detection, ignore areas, zones and lines'],
+  ['ai', 'AI', ['ai']], ['camera', 'Camera control', ['ptz', 'device'], 'Pan / tilt / zoom, and the camera\u2019s own settings (ONVIF)'],
+  ['log', 'Log', ['log'], 'This camera\u2019s own log: what the camera itself detects, its alerts, its connection']];
+const camPanes = (t) => (CAM_GROUPS.find(g => g[0] === t) || [, , [t]])[2];
+const camTabOf = (pane) => (CAM_GROUPS.find(g => g[2].includes(pane)) || [pane])[0];
+const camTabName = (pane) => (CAM_GROUPS.find(g => g[0] === camTabOf(pane)) || [, pane])[1];
 function sectionName(sec) {
   const a = document.querySelector(`#side a[data-s="${sideOf(sec)}"]`), t = SECTION_TABS.flat().find(x => x[0] === sec);
   return a ? a.textContent.trim() + (t && sideOf(sec) !== sec ? ' › ' + t[1] : '') : sec;
@@ -9055,9 +9063,9 @@ async function goToSetting([sec, name, tab]) {
     location.hash = '#settings/cameras';
     if (!cameraCfgs.length) { toast('Add a camera first — this is in each camera’s window', true); return; }
     await openCameraDialog(cameraCfgs[0].id);
-    const b = document.querySelector(`#c-tabs [data-t="${tab}"]`); if (b) b.click();
+    const b = document.querySelector(`#c-tabs [data-t="${camTabOf(tab)}"]`); if (b) b.click();
     setTimeout(() => flashSetting($('cam-dialog'), name), 150);
-    toast(`${CAM_TABS[tab] || tab} tab — every camera has this in its own window`);
+    toast(`${camTabName(tab)} tab — every camera has this in its own window`);
     return;
   }
   if (location.hash !== '#settings/' + sec) location.hash = '#settings/' + sec;
@@ -9073,7 +9081,7 @@ async function goToSetting([sec, name, tab]) {
   const paint = () => {
     const words = q.value.toLowerCase().split(/\s+/).filter(Boolean);
     if (!words.length) { res.hidden = true; return; }
-    const where = (x) => x[0] === 'camera' ? `Camera window › ${CAM_TABS[x[2]] || x[2]}` : sectionName(x[0]);
+    const where = (x) => x[0] === 'camera' ? `Camera window › ${camTabName(x[2])}` : sectionName(x[0]);
     hits = SETTINGS_INDEX.filter(x => { const t = (x[1] + ' ' + where(x)).toLowerCase(); return words.every(w => t.includes(w)); }).slice(0, 12);
     at = hits.length ? 0 : -1;
     res.innerHTML = hits.length ? hits.map((x, i) => `<button type="button" data-i="${i}" class="${i === at ? 'on' : ''}"><b>${esc(x[1])}</b><small>${esc(where(x))}</small></button>`).join('')
@@ -9419,7 +9427,7 @@ async function openCameraDialog(id, clone) {
       ${id && !clone && cameraCfgs.length > 1 ? (() => { const i = cameraCfgs.findIndex(x => x.id === id); return `<span class="cam-nav"><button type="button" class="small" data-nav="-1" title="Previous camera">◀</button><span class="muted small">${i + 1} of ${cameraCfgs.length}</span><button type="button" class="small" data-nav="1" title="Next camera">▶</button></span>`; })() : ''}
       <button type="button" class="small" data-close>✕</button></div>
     <div class="body">
-      <div class="tabs" id="c-tabs"><button type="button" data-t="general" class="active">Connection</button><button type="button" data-t="picture">Picture</button><button type="button" data-t="recording">Recording</button><button type="button" data-t="detection">Motion</button><button type="button" data-t="ai">AI</button><button type="button" data-t="zones">Zones</button><button type="button" data-t="audio">Sound</button><button type="button" data-t="osd">On-screen display</button><button type="button" data-t="ptz">Pan / tilt / zoom</button><button type="button" data-t="device">ONVIF</button>${id && !clone ? '<button type="button" data-t="log" title="This camera\u2019s own log: what the camera itself detects, its alerts, its connection">Log</button>' : ''}</div>
+      <div class="tabs" id="c-tabs">${CAM_GROUPS.filter(([k]) => k !== 'log' || (id && !clone)).map(([k, t, , title], i) => `<button type="button" data-t="${k}" class="${i ? '' : 'active'}"${title ? ` title="${title}"` : ''}>${t}</button>`).join('')}</div>
       <div data-tab="general" class="form">
         <label for="c-name">Name</label><div><input type="text" id="c-name" required value="${esc(c.name)}" placeholder="Front door"></div>
         <span></span><label class="check"><input type="checkbox" id="c-enabled" ${c.enabled ? 'checked' : ''}> Camera enabled</label>
@@ -9550,6 +9558,7 @@ async function openCameraDialog(id, clone) {
         <label for="d-fps">Analysis frame rate</label>
         <div class="row"><input type="number" id="d-fps" min="1" max="15" value="${c.detect.fps}" style="width:110px"><span class="muted">pictures per second checked for motion</span></div>
       </div>
+      <h3 class="ct-sub" data-tab="audio" hidden>Sound</h3>
       <div data-tab="audio" class="form" hidden>
         <label>Recording</label>
         <div><label class="check"><input type="checkbox" id="c-audio" ${c.record_audio ? 'checked' : ''}> Record audio</label>
@@ -9607,10 +9616,11 @@ async function openCameraDialog(id, clone) {
               <details class="more-objs"><summary>More things to watch for…</summary><div class="chips" id="d-parked-more">${rest.map(chip).join('')}</div></details>`; })()}
 </div>
         <label>Camera's own detection</label>
-        <div><label class="check"><input type="checkbox" id="c-onvif-ev" ${c.onvif_events ? 'checked' : ''}> Use what the camera itself detects${tip('Many cameras detect people, vehicles, line crossings or a doorbell press themselves (Tapo, Hikvision, Dahua, Reolink, Amcrest\u2026). With this on, those become alerts in GAZE too \u2014 a doorbell press always notifies. Uses ONVIF events, with the Control address, port and login on the Pan / tilt / zoom tab (the same as the video, unless you changed them).')}</label>
+        <div><label class="check"><input type="checkbox" id="c-onvif-ev" ${c.onvif_events ? 'checked' : ''}> Use what the camera itself detects${tip('Many cameras detect people, vehicles, line crossings or a doorbell press themselves (Tapo, Hikvision, Dahua, Reolink, Amcrest\u2026). With this on, those become alerts in GAZE too \u2014 a doorbell press always notifies. Uses ONVIF events, with the Control address, port and login under Camera control › Pan / tilt / zoom (the same as the video, unless you changed them).')}</label>
           <label class="check" style="margin-top:6px;display:flex"><input type="checkbox" id="c-onvif-mo" ${c.onvif_motion ? 'checked' : ''}> Also the camera's plain motion detection${tip('Usually not needed: GAZE does its own motion detection. Turn on for a camera whose own motion detection works better (e.g. a battery or PIR camera).')}</label>
           <div class="hint" id="c-onvif-st">${(() => { const st = id && cam(id) && cam(id).camera_events; return !st ? 'Person, vehicle, line crossing, doorbell press and tampering become alerts.' : st.connected ? `<span class="okc">● Listening</span>${st.last ? ` — last: ${esc(st.last.split('/').pop())}, ${fmtAgo(st.last_at)}` : ''}` : `<span class="errc">● ${esc(st.error || 'Not connected')}</span>`; })()}</div></div>
       </div>
+      <h3 class="ct-sub" data-tab="osd" hidden>On-screen display</h3>
       <div data-tab="osd" class="form" hidden>
         <span></span><div><label class="check"><input type="checkbox" id="o-custom" ${c.osd.custom ? 'checked' : ''}> Use settings just for this camera</label>
           <div class="hint">Off: this camera uses Settings → Live view &amp; display.</div></div>
@@ -9622,6 +9632,7 @@ async function openCameraDialog(id, clone) {
           <input type="text" id="o-fmt2-c" value="${esc(c.osd.clock_format)}" hidden style="margin-top:6px" placeholder="e.g. DD/MM/YYYY HH:mm:ss"></div>
       </div>
 
+      <h3 class="ct-sub" data-tab="ptz" hidden>Pan / tilt / zoom</h3>
       <div data-tab="ptz" class="form" hidden>
         <span></span><div><label class="check"><input type="checkbox" id="p-on" ${c.ptz.enabled ? 'checked' : ''}> This camera can pan, tilt or zoom</label>
           <div class="hint">Turns on the joystick on the camera's picture.</div>${tip('Moves the camera using ONVIF, a standard most moving cameras support. You may need to turn ONVIF on in the camera’s own app or web page; some brands (e.g. Tapo, Reolink) need a separate ONVIF user made there.')}</div>
@@ -9639,6 +9650,7 @@ async function openCameraDialog(id, clone) {
           <div class="chips" id="p-follow-objs" style="margin-top:4px">${['person', 'vehicle', 'dog', 'cat'].map(o => `<label><input type="checkbox" value="${o}" ${canonKinds(c.ptz.follow_objects && c.ptz.follow_objects.length ? c.ptz.follow_objects : ['person']).includes(o) ? 'checked' : ''}>${labelIcon(o)} ${o}</label>`).join('')}</div></div>
         <span></span><div><button type="button" id="p-test">Test PTZ connection</button><div id="p-result" class="hint" style="margin-top:6px"></div></div>
       </div>
+      <h3 class="ct-sub" data-tab="device" hidden>Camera settings (ONVIF)</h3>
       <div data-tab="device" hidden><div id="dv-body"></div></div>
       ${id && !clone ? `<div data-tab="log" hidden>
         <div class="row" style="margin-bottom:8px"><div class="seg" id="cl-kind">${[['', 'All'], ['camera', 'What the camera detects'], ['alert', 'Alerts'], ['connection', 'Connection & recording']].map(([k, t], i) => `<button type="button" class="small ${i ? '' : 'on'}" data-k="${k}">${t}</button>`).join('')}</div>
@@ -9646,6 +9658,7 @@ async function openCameraDialog(id, clone) {
           <label class="check small"><input type="checkbox" id="cl-auto" checked> Update by itself</label><button type="button" class="small" id="cl-refresh">↻</button></div>
         <div class="hint" id="cl-hint" style="margin:0 0 8px"></div>
         <div class="cl-list" id="cl-list"><span class="muted">Loading…</span></div></div>` : ''}
+      <h3 class="ct-sub" data-tab="zones" hidden>Zones: areas and lines</h3>
       <div data-tab="zones" hidden>
         <div class="row" style="margin-bottom:8px"><button type="button" id="z-add-area">＋ Area</button><button type="button" id="z-add-line">＋ Line</button>
           <span class="muted" id="z-msg">Click on the picture to place the corners; click the first corner (or Done) to finish.</span>${tip('Areas: alert only for things inside them, or when something stays too long (loitering). Lines: alert when something crosses, in one or both directions — e.g. a line across your gate. Each can be limited to some kinds of objects.')}<button type="button" id="z-done" hidden class="primary">Done</button></div>
@@ -9653,7 +9666,7 @@ async function openCameraDialog(id, clone) {
         <div id="z-list"></div>
       </div>
     </div>
-    <div class="foot"><div class="err c-err" id="c-err" hidden></div><button type="button" data-close>Cancel</button><button id="c-save-stay" title="Save and keep this window open">Save</button><button class="primary" id="c-save">Save and close</button></div>`;
+    <div class="foot">${id && !clone && cameraCfgs.length > 1 ? '<button type="button" id="c-copy" class="c-copy" title="Use this camera\u2019s motion, AI, recording … settings on other cameras too">Copy to other cameras…</button>' : ''}<div class="err c-err" id="c-err" hidden></div><button type="button" data-close>Cancel</button><button id="c-save-stay" title="Save and keep this window open">Save</button><button class="primary" id="c-save">Save and close</button></div>`;
   $('c-transport').value = c.rtsp_transport;
   $('d-trig').value = c.detect.trigger;
   const f = $('f-cam');
@@ -9662,15 +9675,18 @@ async function openCameraDialog(id, clone) {
   // it was kept) the one whose usual stream address this camera's matches.
   $('q-brand').value = BRANDS.some(b => b[0] === c.brand) ? c.brand : brandOfUrl(c.url);
   f.querySelectorAll('[data-close]').forEach(b => b.onclick = tryCloseCamera);
+  if ($('c-copy')) $('c-copy').onclick = () => copyCameraDialog(id);
   // The title is the camera's name, as it's typed.
   if (id && !clone) $('c-name').addEventListener('input', () => { $('c-title').textContent = val('c-name').trim() || c.name; });
   wireSoundDetect(c.id);
   f.querySelectorAll('#c-tabs button').forEach(b => b.onclick = () => {
     f.querySelectorAll('#c-tabs button').forEach(x => x.classList.toggle('active', x === b));
-    f.querySelectorAll('[data-tab]').forEach(t => t.hidden = t.dataset.tab !== b.dataset.t);
-    if (b.dataset.t === 'device' && !deviceLoaded) loadDeviceTab();
-    if (b.dataset.t === 'zones') drawZones();
-    if (b.dataset.t === 'log') startCamLog(id); else stopCamLog();
+    const panes = camPanes(b.dataset.t);
+    f.querySelectorAll('[data-tab]').forEach(t => t.hidden = !panes.includes(t.dataset.tab));
+    f.querySelectorAll('h3.ct-sub').forEach(h => h.classList.toggle('first', h.dataset.tab === panes[0]));
+    if (panes.includes('device') && !deviceLoaded) loadDeviceTab();
+    if (panes.includes('zones')) drawZones();
+    if (panes.includes('log')) startCamLog(id); else stopCamLog();
   });
   deviceLoaded = false; deviceDirty = new Set(); saveDevice = null;
   setupRestartButton(id && !clone ? id : null);
@@ -9746,7 +9762,7 @@ async function openCameraDialog(id, clone) {
   // A field the browser rejects may be on a hidden tab: show that tab and say why.
   f.addEventListener('invalid', (e) => {
     const tab = e.target.closest('[data-tab]');
-    if (tab && tab.hidden) f.querySelector(`#c-tabs button[data-t="${tab.dataset.tab}"]`).click();
+    if (tab && tab.hidden) f.querySelector(`#c-tabs button[data-t="${camTabOf(tab.dataset.tab)}"]`).click();
     $('c-err').hidden = false;
     $('c-err').textContent = `${(f.querySelector(`label[for="${e.target.id}"]`) || {}).textContent || 'A field'}: ${e.target.validationMessage}`;
   }, true);
@@ -9856,6 +9872,42 @@ $('cam-dialog').addEventListener('cancel', (e) => { if (camDirty) { e.preventDef
 // A small question in the middle of the screen, over everything: resolves
 // with the key of the button chosen ([key, label, primary]), or null when
 // dismissed. `html` is trusted markup (escape what goes into it).
+// "Copy to other cameras" (camera window): parts of this camera's saved
+// settings onto the cameras ticked, on the server (api/cameras/{id}/copy:
+// never its address, login, folder or anything drawn on its picture).
+const COPY_PARTS = [['motion', 'Motion detection', 'sensitivity, smallest movement, timings (not the ignore areas)'], ['ai', 'AI', 'what to alert on, how sure, double-check, the camera\u2019s own detection'],
+  ['recording', 'Recording', 'mode, schedule, frame rate, how long to keep (not the folder)'], ['sound', 'Sound', 'sound detection and live sound'],
+  ['osd', 'On-screen display', 'date and time on the picture'], ['view', 'Live view smoothness', 'in the grid and when opened']];
+async function copyCameraDialog(id) {
+  if (camDirty) {
+    const k = await askChoice('Save this camera first?', 'What is copied is this camera\u2019s <b>saved</b> settings, and some were changed here.', [['cancel', 'Cancel'], ['save', 'Save, then copy', true]]);
+    if (k !== 'save' || !(await saveCamera({preventDefault() {}, submitter: $('c-save-stay'), background: true}))) return;
+  }
+  const src = cameraCfgs.find(c => c.id === id), others = cameraCfgs.filter(c => c.id !== id && !c.remote);
+  const dlg = document.createElement('dialog'); dlg.className = 'wn-dlg copy-dlg';
+  dlg.innerHTML = `<form method="dialog"><div class="head"><h2>Copy ${esc(src ? src.name : '')}\u2019s settings</h2></div><div class="body">
+    <h3 style="margin-top:0">What to copy</h3><div class="checks cp-parts">${COPY_PARTS.map(([k, t, d]) => `<label class="check"><input type="checkbox" value="${k}"> <span><b>${t}</b> <span class="muted small">— ${d}</span></span></label>`).join('')}</div>
+    <h3>To these cameras</h3><div class="checks cp-cams">${others.map(c => `<label class="check"><input type="checkbox" value="${esc(c.id)}"> ${esc(c.name)}</label>`).join('')}</div>
+    <div class="row" style="margin-top:6px"><button type="button" class="small" id="cp-all">All cameras</button></div>
+    <div class="hint">Each camera ticked is saved as if its own window had been saved; recording restarts on those whose recording settings change.</div>
+    <div class="actions"><button type="button" data-k="cancel">Cancel</button><button type="button" class="primary" data-k="go" disabled>Copy</button></div></div></form>`;
+  document.body.appendChild(dlg); dlg.showModal();
+  const ticked = (sel) => [...dlg.querySelectorAll(sel + ' input:checked')].map(i => i.value);
+  const sync = () => { dlg.querySelector('[data-k=go]').disabled = !ticked('.cp-parts').length || !ticked('.cp-cams').length; };
+  dlg.addEventListener('change', sync);
+  dlg.querySelector('#cp-all').onclick = () => { dlg.querySelectorAll('.cp-cams input').forEach(i => { i.checked = true; }); sync(); };
+  const close = () => { dlg.close(); dlg.remove(); };
+  dlg.addEventListener('cancel', close);
+  dlg.querySelector('[data-k=cancel]').onclick = close;
+  dlg.querySelector('[data-k=go]').onclick = async (e) => {
+    const b = e.currentTarget; b.disabled = true; b.textContent = 'Copying…';
+    try {
+      const r = await api(`api/cameras/${enc(id)}/copy`, {method: 'POST', json: {to: ticked('.cp-cams'), parts: ticked('.cp-parts')}});
+      close(); toast(`Copied to ${r.copied.join(', ')}`);
+      await loadSettings().catch(() => {});
+    } catch (err) { toast(err.message, true); b.disabled = false; b.textContent = 'Copy'; }
+  };
+}
 function askChoice(title, html, buttons) {
   return new Promise((resolve) => {
     const dlg = document.createElement('dialog'); dlg.className = 'wn-dlg ask-dlg';
@@ -10356,7 +10408,7 @@ async function loadDeviceTab() {
     <button type="button" class="small" id="dv-reload" style="margin-left:6px">↻ Reload</button></div>`;
   if (er.connection) {
     box.innerHTML = intro + `<div class="err">Could not reach the camera: ${esc(er.connection)}</div>
-      <div class="hint">Check that ONVIF is turned on in the camera (some brands need a separate ONVIF user) and the port on the Pan / tilt / zoom tab (80 for most, 2020 for Tapo, 8000 for Reolink).</div>`;
+      <div class="hint">Check that ONVIF is turned on in the camera (some brands need a separate ONVIF user) and the port under Camera control › Pan / tilt / zoom (80 for most, 2020 for Tapo, 8000 for Reolink).</div>`;
     $('dv-reload').onclick = loadDeviceTab; deviceLoaded = false; return;
   }
   const i = r.info || {}, n = r.network, t = r.time, im = r.imaging;
