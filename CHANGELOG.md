@@ -1,6 +1,8 @@
 # What's new in GAZE
 
 ## Next version
+- **Settings groups are easier to tell apart**: each group's name is bigger and bold, with an icon and a line above it, and its pages are indented under it.
+- **Settings search finds every setting**, wherever it is — 320 instead of 240, including every part of the camera window and the 👤 menu's choices for this device. It also looks in each setting's help, hints and choices, so **YouTube** finds *Stream live*, **dog** finds *Ignore pets*, **go2rtc** finds *Streaming engine*, and common other words work too (retention, fps, 2FA, theme, NAS, MQTT …). Picking a result opens the right page or camera tab (or the 👤 menu), unfolds the part it's in and highlights it.
 - Email: the mail library (lettre) is updated to 0.11.26, which fixes five security advisories published this week (RUSTSEC-2026-0665 to 0669).
 
 ## 1.0.16 — December 2026

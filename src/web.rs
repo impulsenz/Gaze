@@ -40,6 +40,7 @@ pub fn router(mgr: Arc<Manager>) -> Router {
         // hls.js 1.5.20 (Apache-2.0, see static/vendor/hls.js-LICENSE.txt):
         // plays the recordings as one continuous stream.
         .route("/hls.min.js", get(|h: axum::http::HeaderMap| async move { static_text(&h, &HLS_JS, "text/javascript; charset=utf-8", "public, max-age=86400") }))
+        .route("/settings-index.json", get(|h: axum::http::HeaderMap| async move { static_text(&h, &SETTINGS_INDEX, "application/json", "no-cache") }))
         .route("/app.css", get(|h: axum::http::HeaderMap| async move { static_text(&h, &APP_CSS, "text/css; charset=utf-8", "no-cache") }))
         .route("/logo.png", get(|| async { ([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "max-age=86400")], include_bytes!("../static/logo.png").as_slice()) }))
         .route("/icon.png", get(|| async { ([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "max-age=86400")], include_bytes!("../static/icon.png").as_slice()) }))
@@ -313,6 +314,8 @@ fn pack(text: &str) -> Packed {
 
 static APP_JS: std::sync::LazyLock<Packed> = std::sync::LazyLock::new(|| pack(include_str!("../static/app.js")));
 static APP_CSS: std::sync::LazyLock<Packed> = std::sync::LazyLock::new(|| pack(include_str!("../static/app.css")));
+/// Settings search: every setting with the words that find it (made by tools/e2e/settings-index.js).
+static SETTINGS_INDEX: std::sync::LazyLock<Packed> = std::sync::LazyLock::new(|| pack(include_str!("../static/settings-index.json")));
 static HLS_JS: std::sync::LazyLock<Packed> = std::sync::LazyLock::new(|| pack(include_str!("../static/vendor/hls.min.js")));
 
 /// Send a packed text: 304 when the browser already has this version, gzip

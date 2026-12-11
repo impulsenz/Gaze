@@ -4,6 +4,8 @@
 #   on Linux;
 # - the page smoke test: every page and settings section in both themes, no
 #   script errors (tools/e2e/smoke.js, with Playwright's Chromium);
+# - the Settings search list has every setting on the pages
+#   (tools/e2e/settings-index.js --check);
 # - a Windows compile check: the service, tray, watchdog and updater code only
 #   compiles on Windows, and until now was first built by the release.
 # (Dependency advisories: security.yml.)
@@ -43,6 +45,8 @@ jobs:
           npm install --no-save --no-package-lock playwright@1
           npx playwright install --with-deps chromium
           node tools/e2e/smoke.js
+      - name: Settings search covers every setting
+        run: node tools/e2e/settings-index.js --check
 
   windows:
     runs-on: windows-latest

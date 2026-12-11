@@ -234,6 +234,8 @@ The camera window's tabs are `CAM_GROUPS` (each shows one or more `data-tab` par
 
 The top bar's **Insights ▾** (`#ins-btn`, `#ins-pop`) holds Summaries, Heat map and Plan; its menu sits outside the scrolling `nav`. A button that opens its own popover and stops the click calls `closeOtherPops`. Choices kept in the browser (data saver, live video or pictures, colours) are in the 👤 menu only.
 
+Settings search reads `static/settings-index.json` (served at `/settings-index.json`, loaded on first use): every setting's name, page, camera-window part and the words of its help, hint and choices. `tools/e2e/settings-index.js` builds it by opening every page and camera tab (settings the test install can't show are in its `EXTRA` list), and CI fails when a setting on the pages is missing. Section `menu` is the 👤 menu; `SEARCH_ALSO` holds other words for the same thing.
+
 Settings pages save through one bar (`SaveBar`, `wireSaveBar` in `app.js`): each card's Save button (a `.primary` or submit button labelled Save) is hidden and covers its card plus the cards just before it without a Save of their own (`data-own` keeps a card out, `data-nosave` a control: this browser's own choices). A part counts as changed once something in it was changed by hand and its fields differ from when it was drawn (or a canvas was painted, or an on-screen item dragged). The bar's Save runs each changed part's own handler in turn and stops at the first error message; `route` asks before leaving a page with changes, and the background refresh of the settings doesn't redraw it meanwhile.
 
 Live sound (`warmSound` / `startSound` / `playSound`): opening a camera
