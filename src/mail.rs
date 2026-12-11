@@ -34,6 +34,11 @@ fn mailbox(s: &str) -> Result<Mailbox> {
 
 /// Build the email (separate from sending so it can be tested).
 pub fn build(cfg: &EmailConfig, m: &Message<'_>) -> Result<lettre::Message> {
+    build_to(cfg, m, &cfg.recipients())
+}
+
+/// The same email to other addresses (Share → Email: who the user typed).
+pub fn build_to(cfg: &EmailConfig, m: &Message<'_>, to: &[String]) -> Result<lettre::Message> {
     let from = if cfg.from.trim().is_empty() { &cfg.username } else { &cfg.from };
     if from.trim().is_empty() {
         bail!("enter a From address");
@@ -44,8 +49,11 @@ pub fn build(cfg: &EmailConfig, m: &Message<'_>) -> Result<lettre::Message> {
         from.name = Some("GAZE".into());
     }
     let mut b = lettre::Message::builder().from(from).subject(subject(m));
-    for r in cfg.recipients() {
-        b = b.to(mailbox(&r)?);
+    if to.is_empty() {
+        bail!("enter who to send it to");
+    }
+    for r in to {
+        b = b.to(mailbox(r)?);
     }
     if m.priority >= 4 {
         b = b.header(XPriority);
@@ -79,7 +87,15 @@ fn subject(m: &Message<'_>) -> String {
 }
 
 pub async fn send(cfg: &EmailConfig, m: &Message<'_>) -> Result<()> {
-    let email = build(cfg, m)?;
+    send_email(cfg, build(cfg, m)?).await
+}
+
+/// Send to the addresses given instead of the notification recipients.
+pub async fn send_to(cfg: &EmailConfig, m: &Message<'_>, to: &[String]) -> Result<()> {
+    send_email(cfg, build_to(cfg, m, to)?).await
+}
+
+async fn send_email(cfg: &EmailConfig, email: lettre::Message) -> Result<()> {
     let host = cfg.host.trim();
     let mut t = match cfg.security.as_str() {
         "tls" => AsyncSmtpTransport::<Tokio1Executor>::relay(host),
@@ -115,6 +131,15 @@ mod tests {
 
     fn cfg() -> EmailConfig {
         EmailConfig { enabled: true, host: "smtp.example.com".into(), username: "me@example.com".into(), to: "a@example.com, b@example.com;".into(), ..Default::default() }
+    }
+
+    #[test]
+    fn shared_email_goes_to_who_was_typed_with_its_video() {
+        let m = Message { clip: Some(vec![0, 0, 0, 0x20]), ..msg(3, true) };
+        let raw = String::from_utf8_lossy(&build_to(&cfg(), &m, &["friend@example.com".into()]).unwrap().formatted()).to_string();
+        assert!(raw.contains("To: friend@example.com") && !raw.contains("a@example.com"), "{raw}");
+        assert!(raw.contains("alert.jpg") && raw.contains("alert.mp4"));
+        assert!(build_to(&cfg(), &m, &[]).is_err(), "nobody to send to");
     }
 
     #[test]

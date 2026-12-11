@@ -128,6 +128,8 @@ pub fn router(mgr: Arc<Manager>) -> Router {
         .route("/api/watchdog/settings", put(watchdog_settings))
         .route("/api/watchdog/install", post(watchdog_install))
         .route("/api/watchdog/uninstall", post(watchdog_uninstall))
+        .route("/api/share/email", post(share_email).layer(DefaultBodyLimit::max(SHARE_EMAIL_MAX)))
+        .route("/api/share/cloud", post(share_cloud).layer(DefaultBodyLimit::max(1024 * 1024 * 1024)))
         .route("/api/watchdog/start", post(watchdog_start))
         .route("/api/watchdog/dont-ask", post(watchdog_dont_ask))
         .route("/api/watchdog/command", post(watchdog_command))
@@ -3700,6 +3702,76 @@ async fn watchdog_install(State(m): App, Json(r): Json<WatchdogInstall>) -> Resp
     }
 }
 
+/// Share → Email: the biggest request (the picture and the video, base64).
+const SHARE_EMAIL_MAX: usize = 36 * 1024 * 1024;
+/// The biggest video attached to a shared email (mail servers refuse about 25 MB with the encoding).
+pub const SHARE_VIDEO_MAX: usize = 18 * 1024 * 1024;
+
+#[derive(Deserialize)]
+struct ShareEmail {
+    camera: String,
+    to: String,
+    subject: String,
+    text: String,
+    #[serde(default)]
+    picture: Option<String>,
+    #[serde(default)]
+    video: Option<String>,
+}
+
+/// Share → Email: GAZE sends the alert itself, through the email account of
+/// Settings → Notifications → Email, with the picture and video attached
+/// (a mail program opened from a web page can't be given attachments).
+async fn share_email(State(m): App, user: Option<axum::Extension<CurrentUser>>, Json(r): Json<ShareEmail>) -> Response {
+    if let Some(denied) = camera_denied(&user, &r.camera) {
+        return denied;
+    }
+    let cfg = m.config();
+    if cfg.notify.email.host.trim().is_empty() {
+        return err(StatusCode::CONFLICT, "GAZE has no email account yet: set one up in Settings → Notifications → Email");
+    }
+    let to: Vec<String> = r.to.split([',', ';']).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+    if to.is_empty() || to.len() > 10 {
+        return err(StatusCode::BAD_REQUEST, "enter one to ten email addresses");
+    }
+    let b64 = |x: &Option<String>| x.as_deref().map(|d| base64::engine::general_purpose::STANDARD.decode(d.rsplit(',').next().unwrap_or(d))).transpose();
+    let (picture, clip) = match (b64(&r.picture), b64(&r.video)) {
+        (Ok(p), Ok(v)) => (p, v),
+        _ => return err(StatusCode::BAD_REQUEST, "the picture or video didn't arrive whole"),
+    };
+    if clip.as_ref().is_some_and(|c| c.len() > SHARE_VIDEO_MAX) {
+        return err(StatusCode::PAYLOAD_TOO_LARGE, "the video is too big for email");
+    }
+    let msg = crate::notify::Message { title: r.subject, body: r.text, tags: "", priority: 3, click: None, picture, actions: None, clip };
+    match crate::mail::send_to(&cfg.notify.email, &msg, &to).await {
+        Ok(()) => {
+            let who = user.as_ref().map(|u| u.0.0.username.clone()).unwrap_or_default();
+            tracing::info!(target: "event", "{who} shared an alert of {} by email to {}", r.camera, to.join(", "));
+            Json(json!({"message": format!("Sent to {}", to.join(", "))})).into_response()
+        }
+        Err(e) => err(StatusCode::BAD_GATEWAY, format!("{e:#}")),
+    }
+}
+
+#[derive(Deserialize)]
+struct ShareCloudQuery {
+    camera: String,
+    name: String,
+}
+
+/// Share → a video too big for email: into the backup destination's "GAZE
+/// shared" folder, with a link where rclone can make one.
+async fn share_cloud(State(m): App, user: Option<axum::Extension<CurrentUser>>, Query(q): Query<ShareCloudQuery>, body: axum::body::Bytes) -> Response {
+    if let Some(denied) = camera_denied(&user, &q.camera) {
+        return denied;
+    }
+    let cfg = m.config();
+    match crate::cloud::share_file(&cfg.cloud, &q.name, &body).await {
+        Ok((place, link)) => Json(json!({"place": place, "link": link})).into_response(),
+        Err(e) => err(StatusCode::BAD_GATEWAY, format!("{e:#}")),
+    }
+}
+
 async fn watchdog_uninstall(State(m): App) -> Response {
     match crate::watchdog_ctl::uninstall(&m).await {
         Ok(()) => Json(json!({"ok": true})).into_response(),
@@ -6685,6 +6757,10 @@ fn allowed(role: crate::users::Role, method: &axum::http::Method, path: &str) ->
     // A browser telling how playing recordings went (logged): anyone.
     if path == "/api/playback-report" {
         return true;
+    }
+    // Sharing an alert (email through GAZE's account, the cloud folder): not for viewers.
+    if path.starts_with("/api/share/") {
+        return role != Viewer;
     }
     // Looking at an alert again for faces and plates: not for viewers.
     if path.starts_with("/api/cameras/") && path.ends_with("/look-again") {

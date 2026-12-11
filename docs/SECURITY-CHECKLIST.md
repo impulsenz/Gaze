@@ -82,6 +82,11 @@ See the S-entries in `TECH-DEBT.md`.
 - [ ] Output is `nvr-data/synopsis/<camera id>/<id>.{mp4,json,jpg}`: the camera id is checked by `valid_folder` and the id only by `parse_id` (a day or `date_HHMM_Nh`), so no user text reaches a path.
 - [ ] Operators may make and delete summaries (CPU cost; derived data only); viewers only watch. Nothing is deleted except summary files (past `keep_days`, or by the user). Footage is only read.
 
+## Sharing an alert
+
+- [ ] `/api/share/email` and `/api/share/cloud` are refused for viewers (`allowed`) and check the camera with `camera_denied`. They only send what the page uploads (the alert picture it drew, the video it downloaded through the camera-checked media routes); they read no footage themselves.
+- [ ] Email goes through the administrator's notification account to at most ten typed addresses (logged with the account name). The cloud file name is cleaned of path characters and must end `.mp4`; it lands only in `<backup destination>/GAZE shared/`. An rclone link can be opened by anyone who has it — the page says so.
+
 ## Floor plan and following people
 
 - [ ] GAZE's server fetches no map imagery: the *browser* loads tiles from the chosen provider (the address you type in the search box goes to Nominatim; custom tile URLs must be http(s) and are used only by the page).

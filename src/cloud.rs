@@ -146,6 +146,46 @@ pub async fn test(cfg: &CloudConfig) -> Result<String> {
     Ok(format!("{} — {remote} is reachable", version.lines().next().unwrap_or("rclone").trim()))
 }
 
+/// The folder in the backup destination that shared files go into.
+pub const SHARED_FOLDER: &str = "GAZE shared";
+
+/// Share → a video too big for email: put it in the backup destination's
+/// `SHARED_FOLDER`. Returns where it went and, with rclone (Google Drive,
+/// OneDrive, Dropbox…), a link anyone who has it can open (`rclone link`).
+/// Recording never depends on this.
+pub async fn share_file(cfg: &CloudConfig, name: &str, bytes: &[u8]) -> Result<(String, Option<String>)> {
+    let name: String = name.chars().map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() { ' ' } else { c }).collect();
+    let name = name.trim().trim_start_matches('.').to_string();
+    if name.is_empty() || !name.ends_with(".mp4") {
+        bail!("not a video file name");
+    }
+    let remote = cfg.remote.trim();
+    if remote.is_empty() {
+        bail!("no backup destination: set one up in Settings → Backup (cloud / NAS)");
+    }
+    if crate::ftp::is_ftp(remote) {
+        bail!("an FTP NAS can't give a link to share: use Google Drive, OneDrive or Dropbox (through rclone or their sync app) in Settings → Backup");
+    }
+    if is_local(remote) {
+        connect_share(cfg).await;
+        let dir = PathBuf::from(remote).join(SHARED_FOLDER);
+        std::fs::create_dir_all(&dir).with_context(|| format!("can't use {}", dir.display()))?;
+        let path = dir.join(&name);
+        std::fs::write(&path, bytes).with_context(|| format!("can't write {}", path.display()))?;
+        return Ok((path.display().to_string(), None));
+    }
+    let tmp = std::env::temp_dir().join(format!("gaze-share-{}.mp4", std::process::id()));
+    std::fs::write(&tmp, bytes).context("can't write a temporary copy")?;
+    let dest = if remote.ends_with(':') || remote.ends_with('/') { format!("{remote}{SHARED_FOLDER}/{name}") } else { format!("{remote}/{SHARED_FOLDER}/{name}") };
+    let tmp_s = tmp.to_string_lossy().to_string();
+    let copied = rclone(cfg, &["copyto", &tmp_s, &dest], 1800).await;
+    let _ = std::fs::remove_file(&tmp);
+    copied?;
+    let link = rclone(cfg, &["link", &dest], 60).await.ok().map(|l| l.trim().to_string()).filter(|l| l.starts_with("http"));
+    info!("shared {name} to {dest}");
+    Ok((dest, link))
+}
+
 fn uploaded_list(dir: &Path) -> HashSet<String> {
     std::fs::read_to_string(dir.join(".cloud-uploaded")).map(|t| t.lines().map(String::from).collect()).unwrap_or_default()
 }

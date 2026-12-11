@@ -2006,6 +2006,11 @@ body.has-hw-bar main { padding-bottom: 52px; }
 .st-chg { display: flex; align-items: flex-start; gap: 10px; padding: 5px 0; border-bottom: 1px solid var(--border); }
 .st-acts { display: flex; gap: 6px; flex: none; }
 /* Settings → Parcels → History → Why? (pkgWhy) */
+/* Share → Email (shareMailForm) */
+.sh-mail { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
+.sh-mail-grid { display: grid; grid-template-columns: max-content 1fr; gap: 6px 10px; align-items: center; }
+.sh-mail-grid label { margin: 0; }
+.sh-mail-grid textarea { resize: vertical; }
 .pw summary { cursor: pointer; color: var(--accent); }
 .pw-dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; margin: 6px 0; font-size: 12px; }
 .pw-dl dt { color: var(--muted); }

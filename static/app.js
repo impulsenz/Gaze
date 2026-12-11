@@ -6073,13 +6073,14 @@ function openShare(it) {
   box.innerHTML = `<div class="row" style="align-items:flex-start"><div style="flex:1"><b>Share this alert</b><div class="share-msg">${esc(text).replace(/\n/g, '<br>')}</div></div><button type="button" class="small" id="sh-x" title="Close">✕</button></div>
     ${sheet ? `<div class="row share-main"><button type="button" class="primary" id="sh-pic">📤 Share picture…</button>${sheetVid ? '<button type="button" class="primary" id="sh-vid">🎬 Share video…</button>' : ''}<span class="muted small">Opens this ${mobileOS() ? 'phone' : 'computer'}'s share menu: Messenger, WhatsApp, Facebook, email and any other app you have.</span></div>` : ''}
     <div class="share-apps">
-      ${app('email', '✉️', 'Email', 'Saves the picture, then opens a new email with the details filled in: attach the picture from your Downloads')}
+      ${app('email', '✉️', 'Email', 'GAZE emails the picture and the video, through its email account (Settings → Notifications → Email)')}
       ${app('whatsapp', '🟢', 'WhatsApp', 'Saves the picture, then opens WhatsApp with the message filled in')}
       ${app('messenger', '💬', 'Messenger', 'Saves the picture, then opens Messenger (the message is copied: paste it)')}
       ${app('facebook', '📘', 'Facebook', 'Saves the picture, then opens Facebook to post it (the message is copied: paste it)')}
       ${app('telegram', '✈️', 'Telegram', 'Saves the picture, then opens Telegram with the message filled in')}
       ${app('sms', '📱', 'Text message', 'Opens a text message with the details filled in (on a phone)')}
     </div>
+    <div id="sh-mail" class="sh-mail" hidden></div>
     <div class="row share-more">
       ${copyPic ? '<button type="button" class="small" id="sh-copypic" title="Then paste it into any chat or email">📋 Copy picture</button>' : ''}
       <button type="button" class="small" id="sh-copytext">📋 Copy message</button>
@@ -6088,7 +6089,7 @@ function openShare(it) {
       <button type="button" class="small" id="sh-savepic">⇩ Save picture</button>
       ${it.play ? '<button type="button" class="small" id="sh-savevid">⇩ Save video</button>' : ''}
     </div>
-    ${sheet ? '' : `<div class="hint" style="margin:6px 0 0">${window.isSecureContext ? 'This browser can\u2019t hand pictures straight to other apps, so the buttons above save the picture first: attach it from your Downloads.' : 'Sending the picture straight into an app (the share menu) only works when GAZE is opened through a secure https address \u2014 the buttons above save it first instead: attach it from your Downloads.'}</div>`}`;
+    ${sheet ? '' : `<div class="hint" style="margin:6px 0 0">${window.isSecureContext ? 'Email sends the picture and video itself. This browser can\u2019t hand pictures straight to the other apps, so their buttons save the picture first: attach it from your Downloads.' : 'Email sends the picture and video itself. Sending the picture straight into the other apps (the share menu) only works when GAZE is opened through a secure https address \u2014 their buttons save it first instead: attach it from your Downloads.'}</div>`}`;
   box.hidden = false;
   const busy = async (btn, label, fn) => {
     const was = btn.innerHTML; btn.disabled = true; btn.textContent = label;
@@ -6114,15 +6115,67 @@ function openShare(it) {
   box.querySelectorAll('.share-app').forEach(b => b.onclick = () => busy(b, 'Opening…', async () => {
     const k = b.dataset.app, subject = `${shareWhat(it).what} at ${it.camera_name} — ${fmtDate(it.start)}`, t = encodeURIComponent(text);
     // The picture goes along wherever the app can't take it from a web page.
+    if (k === 'email') return shareMailForm(it, subject, text);
     if (k !== 'sms') saveFile(await sharePicture(it));
     const open = (url) => { const w = window.open(url, '_blank', 'noopener'); if (!w && !url.startsWith('http')) location.href = url; };
-    if (k === 'email') { location.href = `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(text + '\n\n(The picture is attached.)')}`; toast('Picture saved — attach it from your Downloads'); }
-    else if (k === 'whatsapp') { open(`https://wa.me/?text=${t}`); toast('Picture saved — attach it in WhatsApp with 📎'); }
+    if (k === 'whatsapp') { open(`https://wa.me/?text=${t}`); toast('Picture saved — attach it in WhatsApp with 📎'); }
     else if (k === 'telegram') { open(`https://t.me/share/url?url=${encodeURIComponent(' ')}&text=${t}`); toast('Picture saved — attach it in Telegram with 📎'); }
     else if (k === 'messenger') { await copyText(text, 'Message copied'); open(mobileOS() ? 'fb-messenger://' : 'https://www.messenger.com/'); toast('Picture saved and message copied — choose a chat, paste, and attach the picture'); }
     else if (k === 'facebook') { await copyText(text, 'Message copied'); open('https://www.facebook.com/'); toast('Picture saved and message copied — start a post, paste, and add the picture'); }
     else if (k === 'sms') { location.href = `sms:?&body=${t}`; }
   }));
+}
+// Share → Email: GAZE sends it itself (a mail program opened from a page can't be given attachments), with the
+// picture and the video. A video too big for email goes to the backup's "GAZE shared" folder and the email
+// carries its link (rclone: Google Drive, OneDrive, Dropbox…).
+const SHARE_VIDEO_MAX = 18 * 1024 * 1024;
+const toDataUrl = (blob) => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => no(new Error('could not read the file')); r.readAsDataURL(blob); });
+function shareMailForm(it, subject, text) {
+  const box = $('sh-mail');
+  if (!box.hidden) { box.hidden = true; return; }
+  box.innerHTML = `<div class="sh-mail-grid"><label for="sm-to">To</label><input id="sm-to" type="email" multiple placeholder="name@example.com, another@example.com" value="${esc(store.get('share-to', ''))}" autocomplete="email">
+    <label for="sm-subj">Subject</label><input id="sm-subj" value="${esc(subject)}">
+    <label for="sm-text">Message</label><textarea id="sm-text" rows="4">${esc(text)}</textarea>
+    <span></span><div class="row" style="gap:14px;flex-wrap:wrap"><label class="check"><input type="checkbox" id="sm-pic" checked> Attach the picture</label>${it.play ? `<label class="check"><input type="checkbox" id="sm-vid" checked> Attach the video</label>` : ''}</div></div>
+    <p class="hint" id="sm-note">Sent by GAZE through its email account. A video over ${SHARE_VIDEO_MAX / 1048576} MB (too big for most email) goes to your backup's <b>GAZE shared</b> folder instead — with Google Drive, OneDrive or Dropbox through rclone the email gets a link to it that anyone with it can open.</p>
+    <div class="row"><button type="button" class="primary" id="sm-send">✉ Send</button><button type="button" class="small" id="sm-app" title="Your own mail program: it can't be given the picture, so it is saved for you to attach">Use my mail program instead</button></div>`;
+  box.hidden = false; $('sm-to').focus();
+  const note = (t) => { $('sm-note').innerHTML = t; };
+  $('sm-app').onclick = async () => {
+    saveFile(await sharePicture(it));
+    location.href = `mailto:${encodeURIComponent($('sm-to').value.trim()).replace(/%2C/g, ',').replace(/%40/g, '@')}?subject=${encodeURIComponent($('sm-subj').value)}&body=${encodeURIComponent($('sm-text').value + '\n\n(The picture is attached.)')}`;
+    toast('Picture saved — attach it from your Downloads');
+  };
+  $('sm-send').onclick = async (ev) => {
+    const btn = ev.currentTarget, to = $('sm-to').value.trim();
+    if (!to) { $('sm-to').focus(); return toast('Enter who to send it to', true); }
+    btn.disabled = true;
+    try {
+      let body = $('sm-text').value, video = null, picture = null;
+      if (chk('sm-pic')) { btn.textContent = 'Preparing the picture…'; picture = await toDataUrl(await sharePicture(it)); }
+      if ($('sm-vid') && chk('sm-vid')) {
+        btn.textContent = 'Loading the video…';
+        const f = await shareVideo(it);
+        if (f.size <= SHARE_VIDEO_MAX) video = await toDataUrl(f);
+        else {
+          btn.textContent = `Uploading the video (${fmtBytes(f.size)})…`;
+          try {
+            const r = await api(`api/share/cloud?camera=${enc(it.camera)}&name=${enc(f.name)}`, {method: 'POST', body: f, headers: {'Content-Type': 'video/mp4'}});
+            body += r.link ? `\n\nVideo (${fmtBytes(f.size)}): ${r.link}` : `\n\nThe video (${fmtBytes(f.size)}) is in the “GAZE shared” folder of the backup: ${r.place}`;
+            if (!r.link) toast('The video is in your backup’s “GAZE shared” folder: share it from there (no link could be made here)');
+          } catch (err) {
+            if (!await askOk(`The video is ${fmtBytes(f.size)}, too big for email, and it couldn't go to your cloud backup: ${err.message}\n\nSend the email without the video?`, 'Send without it')) return;
+          }
+        }
+      }
+      btn.textContent = 'Sending…';
+      const r = await api('api/share/email', {method: 'POST', json: {camera: it.camera, to, subject: $('sm-subj').value, text: body, picture, video}});
+      store.set('share-to', to);
+      toast(r.message); box.hidden = true;
+    } catch (err) {
+      note(`<span class="errc">${esc(err.message)}</span>${/no email account/.test(err.message) ? ' — or use your own mail program (the picture is saved for you to attach).' : ''}`);
+    } finally { btn.disabled = false; btn.textContent = '✉ Send'; }
+  };
 }
 $('ad-share').onclick = () => { const b = $('ad-sharebox'); if (!b.hidden && shareIt === rec.items[alertIdx]) { b.hidden = true; return; } const it = rec.items[alertIdx]; if (it) openShare(it); };
 
