@@ -9794,9 +9794,13 @@ async function openCameraDialog(id, clone) {
         <div class="cl-list" id="cl-list"><span class="muted">Loading…</span></div></div>` : ''}
       <h3 class="ct-sub" data-tab="zones" hidden>Zones: areas and lines</h3>
       <div data-tab="zones" hidden>
-        <div class="row" style="margin-bottom:8px"><button type="button" id="z-add-area">＋ Area</button><button type="button" id="z-add-line">＋ Line</button>
-          <span class="muted" id="z-msg">Click on the picture to place the corners; click the first corner (or Done) to finish.</span>${tip('Areas: alert only for things inside them, or when something stays too long (loitering). Lines: alert when something crosses, in one or both directions — e.g. a line across your gate. Each can be limited to some kinds of objects.')}<button type="button" id="z-done" hidden class="primary">Done</button></div>
-        <div class="surface zone-ed" id="z-prev"><img alt=""><svg id="z-svg" viewBox="0 0 1 1" preserveAspectRatio="none"></svg></div>
+        <div class="row" style="margin-bottom:8px"><button type="button" id="z-paint-area" title="Paint the area with a brush, as the ignore areas">🖌 Paint an area</button><button type="button" id="z-add-area" title="Click its corners on the picture">＋ Area by corners</button><button type="button" id="z-add-line">＋ Line</button>
+          <span class="muted" id="z-msg">Paint an area with the brush, or click its corners; drag a corner to adjust it.</span>${tip('Areas: alert only for things inside them, or when something stays too long (loitering). Lines: alert when something crosses, in one or both directions — e.g. a line across your gate. Each can be limited to some kinds of objects.')}<button type="button" id="z-done" hidden class="primary">Done</button></div>
+        <div class="row mask-tools" id="z-paint-tools" style="margin-bottom:6px" hidden>
+          <div class="seg" id="z-tool"><button type="button" class="small on" data-v="paint">🖌 Draw</button><button type="button" class="small" data-v="erase">⌫ Erase</button></div>
+          <label class="muted small" style="margin:0">Brush <select id="z-brush" class="small"><option value="1">Fine</option><option value="3">Small</option><option value="7" selected>Medium</option><option value="15">Large</option><option value="30">Extra large</option></select></label>
+          <button type="button" class="small primary" id="z-paint-done">Done</button><button type="button" class="small" id="z-paint-cancel">Cancel</button></div>
+        <div class="surface zone-ed" id="z-prev"><img alt=""><svg id="z-svg" viewBox="0 0 1 1" preserveAspectRatio="none"></svg><canvas id="z-grid" width="160" height="90" hidden></canvas></div>
         <div id="z-list"></div>
       </div>
     </div>
@@ -10685,13 +10689,14 @@ const ZONE_COLORS = ['#22c55e', '#4f8cff', '#f59e0b', '#ec4899', '#a78bfa', '#14
 const ZONE_OBJECTS = ['person', 'vehicle', 'bicycle', 'dog', 'cat', 'bird'];
 function setupZones(c, camId) {
   dlgZones = JSON.parse(JSON.stringify(c.zones || []));
-  zoneDraft = null;
+  zoneDraft = null; zonePaint = null;
   if (zoneUnbind) zoneUnbind();
   zoneUnbind = camId ? Live.bind($('z-prev').querySelector('img'), camId, 'sub') : null;
   const svg = $('z-svg');
   const at = (e) => { const r = svg.getBoundingClientRect(); return [Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), Math.min(1, Math.max(0, (e.clientY - r.top) / r.height))]; };
   const startDraft = (kind) => { zoneDraft = {kind, points: []}; $('z-done').hidden = kind === 'line'; $('z-msg').textContent = kind === 'line' ? 'Click the two ends of the line.' : 'Click the corners; click the first corner or Done to finish.'; drawZones(); };
   $('z-add-area').onclick = () => startDraft('area');
+  $('z-paint-area').onclick = () => paintZone(null);
   $('z-add-line').onclick = () => startDraft('line');
   $('z-done').onclick = () => finishDraft();
   // Drag corners to adjust; click to place new corners.
@@ -10709,6 +10714,110 @@ function setupZones(c, camId) {
   svg.onpointermove = (e) => { if (!drag) return; dlgZones[drag.zi].points[drag.pi] = at(e); drawZones(); };
   svg.onpointerup = svg.onpointercancel = () => { drag = null; };
   drawZones(); renderZoneList();
+}
+// Painting a zone area (a new one, or index `zi` again): the brush of the
+// ignore areas on a 160×90 grid; on Done the painted shape is traced into the
+// corners an area is kept as (zones are polygons, see zones.rs).
+let zonePaint = null;
+function paintZone(zi) {
+  if (zoneDraft) { zoneDraft = null; $('z-done').hidden = true; }
+  const cells = new Array(MASK_W * MASK_H).fill(false);
+  const z = zi == null ? null : dlgZones[zi];
+  if (z) for (let y = 0; y < MASK_H; y++) for (let x = 0; x < MASK_W; x++) cells[y * MASK_W + x] = pointInPoly(z.points, [(x + 0.5) / MASK_W, (y + 0.5) / MASK_H]);
+  zonePaint = {zi, cells};
+  const cv = $('z-grid'); cv.hidden = false; $('z-paint-tools').hidden = false;
+  ['z-paint-area', 'z-add-area', 'z-add-line'].forEach(i => $(i).disabled = true);
+  $('z-msg').textContent = z ? `Paint over ${z.name} to change it, then Done.` : 'Paint the area over the picture, then Done (one patch: holes are filled in). Right-click (or hold Shift) erases.';
+  const rgb = (ZONE_COLORS[(zi == null ? dlgZones.length : zi) % ZONE_COLORS.length].match(/\w\w/g) || ['22', 'c5', '5e']).map(h => parseInt(h, 16));
+  wirePainter({cv, cells: () => zonePaint.cells, rgba: [...rgb, 130], tools: $('z-tool'), brush: $('z-brush'), brushKey: 'zoneBrush', brushDefault: '7'});
+  const end = () => { zonePaint = null; cv.hidden = true; $('z-paint-tools').hidden = true; ['z-paint-area', 'z-add-area', 'z-add-line'].forEach(i => $(i).disabled = false); $('z-msg').textContent = 'Drag a corner to adjust; Repaint changes an area with the brush.'; drawZones(); renderZoneList(); };
+  $('z-paint-cancel').onclick = end;
+  $('z-paint-done').onclick = () => {
+    const pts = traceCells(zonePaint.cells, MASK_W, MASK_H);
+    if (!pts) { toast('Paint the area first', true); return; }
+    if (zi == null) {
+      const n = dlgZones.filter(x => x.kind === 'area').length + 1;
+      dlgZones.push({name: `Area ${n}`, kind: 'area', points: pts, objects: [], required: false, loiter_seconds: 0, direction: 'any'});
+    } else dlgZones[zi].points = pts;
+    end();
+  };
+}
+// Point in polygon (the same test as zones.rs `inside`); points are 0..1.
+function pointInPoly(poly, p) {
+  let c = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const a = poly[i], b = poly[j];
+    if ((a[1] > p[1]) !== (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0]) c = !c;
+  }
+  return poly.length >= 3 && c;
+}
+// The outline of the biggest painted patch, as corners 0..1 (null: nothing
+// painted). Holes are filled in; a few more patches are left out (an area is
+// one outline). The outline follows the cells' edges, then is simplified to
+// the corners that matter (within about a cell).
+function traceCells(cells, W, H) {
+  const on = (x, y) => x >= 0 && y >= 0 && x < W && y < H && cells[y * W + x];
+  // The biggest patch (cells touching side by side).
+  const seen = new Uint8Array(W * H); let best = null;
+  for (let i = 0; i < W * H; i++) {
+    if (!cells[i] || seen[i]) continue;
+    const patch = [], stack = [i]; seen[i] = 1;
+    while (stack.length) {
+      const k = stack.pop(), x = k % W, y = (k / W) | 0; patch.push(k);
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const nx = x + dx, ny = y + dy, nk = ny * W + nx;
+        if (on(nx, ny) && !seen[nk]) { seen[nk] = 1; stack.push(nk); }
+      }
+    }
+    if (!best || patch.length > best.length) best = patch;
+  }
+  if (!best || best.length < 2) return null;
+  const mine = new Uint8Array(W * H); best.forEach(k => mine[k] = 1);
+  const in1 = (x, y) => x >= 0 && y >= 0 && x < W && y < H && mine[y * W + x];
+  // Edges around it, clockwise (on screen), from corner to corner of the grid.
+  const out = new Map(), key = (x, y) => x + ',' + y;
+  const add = (a, b) => { const k = key(a[0], a[1]); if (!out.has(k)) out.set(k, []); out.get(k).push(b); };
+  for (const k of best) {
+    const x = k % W, y = (k / W) | 0;
+    if (!in1(x, y - 1)) add([x, y], [x + 1, y]);
+    if (!in1(x + 1, y)) add([x + 1, y], [x + 1, y + 1]);
+    if (!in1(x, y + 1)) add([x + 1, y + 1], [x, y + 1]);
+    if (!in1(x - 1, y)) add([x, y + 1], [x, y]);
+  }
+  // Loops of edges; the longest is the outline (the others are holes).
+  let loop = null;
+  while (out.size) {
+    const [k0, l0] = out.entries().next().value;
+    const start = k0.split(',').map(Number), pts = [start];
+    let cur = l0.shift(); if (!l0.length) out.delete(k0);
+    let guard = 0;
+    while (key(cur[0], cur[1]) !== k0 && guard++ < W * H * 4) {
+      pts.push(cur);
+      const l = out.get(key(cur[0], cur[1])); if (!l) break;
+      const nx = l.shift(); if (!l.length) out.delete(key(cur[0], cur[1]));
+      cur = nx;
+    }
+    if (!loop || pts.length > loop.length) loop = pts;
+  }
+  // Only the corners where it turns, then fewer (Douglas–Peucker, about a cell).
+  let pts = loop.filter((p, i) => { const a = loop[(i + loop.length - 1) % loop.length], b = loop[(i + 1) % loop.length]; return (p[0] - a[0]) * (b[1] - p[1]) !== (p[1] - a[1]) * (b[0] - p[0]); });
+  const simplify = (ps, eps) => {
+    if (ps.length < 3) return ps;
+    const [a, b] = [ps[0], ps[ps.length - 1]], L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+    let far = 0, at = 0;
+    for (let i = 1; i < ps.length - 1; i++) { const d = Math.abs((b[0] - a[0]) * (a[1] - ps[i][1]) - (a[0] - ps[i][0]) * (b[1] - a[1])) / L; if (d > far) { far = d; at = i; } }
+    return far <= eps ? [a, b] : simplify(ps.slice(0, at + 1), eps).slice(0, -1).concat(simplify(ps.slice(at), eps));
+  };
+  // (Split at the point farthest from the first, so the closed outline simplifies as two halves.)
+  let f = 0; pts.forEach((p, i) => { if (Math.hypot(p[0] - pts[0][0], p[1] - pts[0][1]) > Math.hypot(pts[f][0] - pts[0][0], pts[f][1] - pts[0][1])) f = i; });
+  // (From 1.5 cells: a brush's round edges leave one-cell steps that aren't corners.)
+  for (let eps = 1.5; ; eps *= 1.4) {
+    const s1 = simplify(pts.slice(0, f + 1), eps), s2 = simplify(pts.slice(f).concat([pts[0]]), eps);
+    const r = s1.slice(0, -1).concat(s2.slice(0, -1));
+    if (r.length <= 30 || eps > 20) { pts = r; break; }
+  }
+  if (pts.length < 3) return null;
+  return pts.map(([x, y]) => [+(x / W).toFixed(4), +(y / H).toFixed(4)]);
 }
 function finishDraft() {
   const d = zoneDraft; zoneDraft = null;
@@ -10753,7 +10862,7 @@ function renderZoneList() {
     const c = ZONE_COLORS[zi % ZONE_COLORS.length], el = document.createElement('div');
     el.className = 'zone-item';
     el.style.borderLeftColor = c;
-    el.innerHTML = `<div class="row"><input type="text" class="z-name" value="${esc(z.name)}" style="width:180px"><span class="muted">${z.kind === 'line' ? 'Line' : 'Area'}</span><span class="spacer"></span><button type="button" class="small danger z-del">Delete</button></div>
+    el.innerHTML = `<div class="row"><input type="text" class="z-name" value="${esc(z.name)}" style="width:180px"><span class="muted">${z.kind === 'line' ? 'Line' : 'Area'}</span><span class="spacer"></span>${z.kind === 'line' ? '' : '<button type="button" class="small z-repaint" title="Change this area with the brush">🖌 Repaint</button>'}<button type="button" class="small danger z-del">Delete</button></div>
       <div class="chips z-objs"><span class="muted small">Objects:</span>${ZONE_OBJECTS.map(o => `<label><input type="checkbox" value="${o}" ${z.objects.includes(o) ? 'checked' : ''}>${labelIcon(o)} ${o}</label>`).join('')}<span class="muted small">(none ticked = any)</span></div>
       ${z.kind === 'line' ? `<div class="row"><span class="muted">Report crossings</span><select class="z-dir"><option value="any">both ways</option><option value="ab">only A → B</option><option value="ba">only B → A</option></select></div>`
         : `<div class="row" style="flex-wrap:wrap;gap:14px">
@@ -10769,7 +10878,8 @@ function renderZoneList() {
     };
     if (z.kind === 'line') el.querySelector('.z-dir').value = z.direction || 'any';
     el.addEventListener('input', upd); el.addEventListener('change', upd);
-    el.querySelector('.z-del').onclick = () => { dlgZones.splice(zi, 1); drawZones(); renderZoneList(); };
+    el.querySelector('.z-del').onclick = () => { if (zonePaint) return; dlgZones.splice(zi, 1); drawZones(); renderZoneList(); };
+    const rp = el.querySelector('.z-repaint'); if (rp) rp.onclick = () => { if (!zonePaint) paintZone(zi); };
     box.appendChild(el);
   });
 }

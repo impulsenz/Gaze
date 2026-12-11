@@ -778,6 +778,7 @@ table.users .u-tf { white-space: nowrap; }
 .zone-ed { aspect-ratio: 16/9; max-width: 720px; position: relative; touch-action: none; }
 .zone-ed img { object-fit: fill !important; }
 .zone-ed svg { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; z-index: 2; }
+.zone-ed canvas { position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: pixelated; cursor: crosshair; z-index: 4; }
 .zh { position: absolute; width: 16px; height: 16px; margin: -8px 0 0 -8px; border-radius: 50%; border: 2px solid #fff; z-index: 3; cursor: grab;
   font-size: 9px; font-weight: 700; color: #000; display: flex; align-items: center; justify-content: center; touch-action: none; }
 .zh.draft { background: #fff; width: 10px; height: 10px; margin: -5px 0 0 -5px; pointer-events: none; }
