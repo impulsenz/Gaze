@@ -1,6 +1,7 @@
 # What's new in GAZE
 
 ## Next version
+- **New GAZE icon**: a black camera eye with a lens, everywhere: the program and its shortcuts, the taskbar and tray, the browser tab, the installed app and the sign-in page.
 - **Shadows are no longer parcels.** A change on the parcel spot used to be enough: sun and shadows moving over a deck could make "Parcel left or taken". Now, when the spot changes, the picture AI (the one learned states use, on this computer) looks at the spot before and after. If it sees no parcel in either, the change was light or shadows and no parcel alert is made. When it sees one only after, it says **Parcel left**; only before, **Parcel taken** (no more "left or taken"). **Why?** shows how sure the AI was each time. Until that model has downloaded, GAZE decides by the change alone, as before.
 
 ## 1.0.21 — December 2026

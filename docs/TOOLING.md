@@ -16,7 +16,7 @@ camera addresses or recordings to an outside service without the owner's say.
 | `curl`, `ps` | — | system | Running-server baseline (page weight, memory) | local |
 | `tools/audit/config_usage.py` | — | this repository | Dead-setting scan | local |
 | `tools/audit/css_duplicates.py` | — | this repository | CSS drift scan | local |
-| `tools/icons/make_icons.py` | — | this repository | Draws the GAZE eye (symmetrical, from code) and writes `assets/gaze.ico` and the `static/` icons and logo (Pillow, numpy) | local |
+| `tools/icons/make_icons.py` | — | this repository | Makes the GAZE icons from the eye picture `assets/gaze-eye.png` (or, with `--drawn`, the eye drawn from code) and writes `assets/gaze.ico` and the `static/` icons and logo (Pillow, numpy) | local |
 | `tools/bench/` | — | this repository (1.0 audit) | Simulated cameras, CPU/memory/process counts (needs MediaMTX, Node, Playwright) | local |
 
 ## Page smoke test (`tools/e2e/smoke.js`)

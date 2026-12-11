@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""GAZE's icons, drawn from code so the eye is exactly symmetrical.
+"""GAZE's icons, from the eye picture assets/gaze-eye.png (transparent
+background; replace it to change the icon), or, with --drawn or without that
+file, the eye drawn from code.
 
-    python3 tools/icons/make_icons.py
+    python3 tools/icons/make_icons.py [--drawn]
 
 Writes assets/gaze.ico (every exe: shortcut, taskbar, updater, watchdog) and
 static/{icon-512,icon-192,icon,favicon,tray,icon-maskable,logo}.png (browser
@@ -10,6 +12,7 @@ The eye: an almond body with a bevelled rim, a recess, a ring and a glass lens,
 all centred; only the lens's glints sit off-centre, as light does.
 """
 import os
+import sys
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
@@ -147,13 +150,28 @@ def logo(im):
     t = np.linspace(0, 1, th)[:, None]
     col = np.array([236, 239, 243]) * (1 - t[..., None]) + np.array([150, 155, 163]) * t[..., None]  # silver
     rgba = np.dstack([np.broadcast_to(col, (th, tw2, 3)), np.asarray(mask)]).astype(np.uint8)
+    # A thin slate edge, so the silver letters read on a white page (day theme) too.
+    edge = mask.filter(ImageFilter.MaxFilter(3)).filter(ImageFilter.GaussianBlur(0.6))
+    edge_rgba = np.dstack([np.broadcast_to(np.array([104, 110, 122]), (th, tw2, 3)), np.asarray(edge)]).astype(np.uint8)
+    out.alpha_composite(Image.fromarray(edge_rgba, "RGBA"), ((W - tw2) // 2, H - th - 14))
     out.alpha_composite(Image.fromarray(rgba, "RGBA"), ((W - tw2) // 2, H - th - 14))
     return out
 
 
+def picture():
+    """The eye picture, if there is one (and --drawn wasn't asked for)."""
+    path = os.path.join(ROOT, "assets", "gaze-eye.png")
+    if "--drawn" in sys.argv or not os.path.exists(path):
+        return None
+    im = Image.open(path).convert("RGBA")
+    return im.crop(im.getbbox())
+
+
 def main():
-    big = eye()
-    flat = eye(shadow=False, small=True)  # small sizes: no shadow (it only blurs), a light edge
+    pic = picture()
+    big = pic if pic else eye()
+    # Small sizes: the drawn eye without its shadow (it only blurs); the picture slightly sharpened.
+    flat = pic.filter(ImageFilter.UnsharpMask(radius=1.2, percent=60, threshold=2)) if pic else eye(shadow=False, small=True)
     st = lambda n: os.path.join(ROOT, "static", n)
     fit(big, 512, 0.96).save(st("icon-512.png"))
     fit(big, 192, 0.96).save(st("icon-192.png"))
