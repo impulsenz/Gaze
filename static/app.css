@@ -763,7 +763,10 @@ body.signed-out > header, body.signed-out > main { visibility: hidden; }
 @keyframes scan { 0% { top: -120px; } 100% { top: 100%; } }
 .auth-card { position: relative; width: min(380px, 92vw); background: color-mix(in srgb, var(--panel) 86%, transparent); backdrop-filter: blur(10px); border: 1px solid var(--border);
   border-radius: 18px; padding: 28px 26px 18px; display: flex; flex-direction: column; gap: 12px; box-shadow: 0 30px 80px var(--tl-shadow); }
-.auth-logo { width: 190px; align-self: center; margin-bottom: 2px; filter: drop-shadow(0 8px 24px rgba(0,0,0,.6)); }
+.auth-logo { display: flex; flex-direction: column; align-items: center; align-self: center; gap: 2px; margin-bottom: 2px; }
+.auth-logo img { width: 170px; height: 112px; object-fit: cover; filter: drop-shadow(0 8px 24px rgba(0,0,0,.6)); }
+/* The same lettering as the header's brand (the page's text colour), only bigger. */
+.auth-logo span { font-size: 30px; font-weight: 700; letter-spacing: 9px; padding-left: 9px; line-height: 1.1; }
 .auth-sub { text-align: center; color: var(--muted); margin-bottom: 4px; }
 .auth-card label { display: flex; flex-direction: column; gap: 5px; font-size: 13px; color: var(--muted); }
 .auth-card label.check { flex-direction: row; align-items: center; }

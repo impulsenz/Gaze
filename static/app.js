@@ -5632,6 +5632,8 @@ async function playItem(it, card) {
     const div = document.createElement('div'); div.className = 'what';
     div.innerHTML = `<div class="muted small">📦 Parcel spot</div>${mine.map(c => `<div>${esc(c.text)}</div>${c.why ? pkgWhy(c.why, c.text) : ''}`).join('')}<a class="small" href="#settings/parcels">Parcel settings and history</a>`;
     $('rp-info').querySelector('dl').before(div);
+    // The settings open on the page behind: the alert closes first.
+    div.querySelector('a[href="#settings/parcels"]').addEventListener('click', closeAlert);
   }).catch(() => {});
   // Any alert with a person (a face found or not): look through the video
   // again, then show what was found if the alert is still open.
