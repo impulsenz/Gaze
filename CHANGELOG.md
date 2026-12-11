@@ -1,5 +1,10 @@
 # What's new in GAZE
 
+## Next version
+- **Parcels have a history**, like learned states: a bar of when a parcel was on the spot and when it was empty over 24 hours, 7 days or 30 days, the time in each, and every decision after a visit (left, taken, or nothing it could tell) with the spot's picture and a link to the recording. Kept 90 days; it starts with this version.
+- **Learned states: no gap after a restart at night.** After GAZE restarted (an update, say) a state stayed unknown until a look was sure, which at night, with a dark picture, could be morning, so the history showed nothing overnight. The last logged state now stands until a look says otherwise.
+- **Recordings: Stream, Layout and the timeline buttons are back on the toolbar** instead of in a ⋯ menu.
+- **About: the "Up to date" note sits to the right of Check for updates**, so the button no longer moves when the note changes.
 ## 1.0.19 — December 2026
 - **README rewritten** to match what GAZE does today (shorter; Home / Away by who is home, learned states, sounds, Evidence Locker, insights and the rest), and the install steps no longer ask you to install ffmpeg on Windows.
 - **Home and Away switch by who is home.** Settings → Home, Away and Night has a new **Switch by who is home** part: list the household's phones (their address on the home Wi-Fi) and GAZE switches to Away when none has been seen for 15 minutes (you choose) and back to Home when one returns. Home Assistant, or anything else, can do it instead: publish `home` / `not_home` to `gaze/presence/set` over MQTT, or `POST /api/presence` with an API token. Night is left alone except that leaving switches it to Away; the mode button works as before.

@@ -150,6 +150,7 @@ pub fn router(mgr: Arc<Manager>) -> Router {
         .route("/api/cameras/{id}/pause", post(pause))
         .route("/api/cameras/{id}/ptz/move", post(ptz_move))
         .route("/api/cameras/{id}/package-status", get(package_status))
+        .route("/api/cameras/{id}/parcel-history", get(parcel_history))
         .route("/api/cameras/{id}/package-empty", get(package_empty_list).post(package_empty_add))
         .route("/api/cameras/{id}/package-empty/{file}", get(package_empty_file).delete(package_empty_delete))
         .route("/api/cameras/{id}/device", get(device_get))
@@ -1380,6 +1381,21 @@ async fn package_status(State(m): App, user: Option<axum::Extension<CurrentUser>
         "checked": Local::now(),
     }))
     .into_response()
+}
+
+/// The parcel log over the last `days` (Settings → Parcels → History): the decisions in the window, and the last
+/// one before it that knew whether a parcel was there (what the spot was at the window's start).
+async fn parcel_history(State(m): App, user: Option<axum::Extension<CurrentUser>>, Path(id): Path<String>, Query(q): Query<HistoryQuery>) -> Response {
+    if let Some(denied) = camera_denied(&user, &id) {
+        return denied;
+    }
+    let cfg = m.config();
+    let Some(cam) = cfg.cameras.iter().find(|c| c.id == id) else { return err(StatusCode::NOT_FOUND, "camera not found") };
+    let from = chrono::Local::now() - chrono::Duration::days(q.days.clamp(1, crate::detect::PARCEL_HISTORY_DAYS));
+    let all = crate::detect::parcel_history(&cfg.camera_dir(cam));
+    let before = all.iter().rev().find(|c| c.at < from && c.parcel.is_some()).cloned();
+    let changes: Vec<_> = all.into_iter().filter(|c| c.at >= from).collect();
+    Json(json!({ "from": from, "before": before, "changes": changes })).into_response()
 }
 
 fn package_empty_name_ok(f: &str) -> bool {

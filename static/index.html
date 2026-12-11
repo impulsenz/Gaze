@@ -273,20 +273,11 @@
         <span class="timecode" id="tl-time"></span>
         <button type="button" id="tl-case-clip" class="op-only" hidden title="Keep this clip (each camera shown) in an Evidence Locker case, protected from deletion">🗄️ Clip to case</button>
         <span id="tl-export" class="row"></span>
-        <!-- Used now and then: in the ⋯ menu, so the controls take one row. -->
-        <div class="dropdown tl-more-dd">
-          <button type="button" id="tl-more" title="More: which stream, how the pictures and the timeline are laid out, picture to case" aria-haspopup="true">⋯</button>
-          <div class="popover tl-more-pop" id="tl-more-pop" hidden>
-            <label class="small muted" for="tl-quality">Stream</label>
-            <select id="tl-quality" title="Which stream to watch: the timeline shows only the footage recorded in it. Automatic: HD when one camera is on screen (or enlarged), the lighter sub-stream when several are. Main stream (HD) is full quality; alerts you click always play in HD."><option value="auto">Automatic</option><option value="sub">Sub-stream</option><option value="main">Main stream</option></select>
-            <label class="small muted" for="tl-layout" title="How the camera pictures are arranged: Auto picks the layout that makes them as big as the screen allows">Layout</label>
-            <select id="tl-layout" title="How the camera pictures are arranged: Auto picks the layout that makes them as big as the screen allows"><option value="auto">Auto (best fit)</option><option value="1">1 across</option><option value="2">2 across</option><option value="3">3 across</option><option value="4">4 across</option><option value="5">5 across</option><option value="6">6 across</option></select>
-            <span class="small muted">Timeline</span>
-            <button id="tl-orient" title="Switch the timeline between along the bottom and down the side (the side one leaves more room for the pictures when there are many cameras)">⇅ Vertical</button>
-            <button id="tl-vmerge" title="Show all the cameras as one line (the default), or each as its own line">▮ Merge cameras</button>
-            <button type="button" id="tl-case-pic" class="op-only" title="Keep the picture at the playhead (each camera shown) in an Evidence Locker case">🗄️ Picture to case</button>
-          </div>
-        </div>
+        <label class="tl-pick small muted">Stream <select id="tl-quality" title="Which stream to watch: the timeline shows only the footage recorded in it. Automatic: HD when one camera is on screen (or enlarged), the lighter sub-stream when several are. Main stream (HD) is full quality; alerts you click always play in HD."><option value="auto">Automatic</option><option value="sub">Sub-stream</option><option value="main">Main stream</option></select></label>
+        <label class="tl-pick small muted">Layout <select id="tl-layout" title="How the camera pictures are arranged: Auto picks the layout that makes them as big as the screen allows"><option value="auto">Auto (best fit)</option><option value="1">1 across</option><option value="2">2 across</option><option value="3">3 across</option><option value="4">4 across</option><option value="5">5 across</option><option value="6">6 across</option></select></label>
+        <button id="tl-orient" title="Switch the timeline between along the bottom and down the side (the side one leaves more room for the pictures when there are many cameras)">⇅ Vertical</button>
+        <button id="tl-vmerge" title="Show all the cameras as one line (the default), or each as its own line">▮ Merge cameras</button>
+        <button type="button" id="tl-case-pic" class="op-only" title="Keep the picture at the playhead (each camera shown) in an Evidence Locker case">🗄️ Picture to case</button>
       </div>
       <div class="tl" id="tl"></div>
       <div class="legend" data-legend="tl"></div>

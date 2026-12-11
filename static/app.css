@@ -330,12 +330,9 @@ body.has-hw-bar .side { max-height: calc(100vh - 120px); }
 /* Alerts → View ▾: columns and grouping. */
 .f-view-pop { display: grid; gap: 4px; min-width: 180px; right: 0; left: auto; }
 .f-view-pop label { margin: 4px 0 0; }
-/* Recordings ⋯ menu: placed by the page (position: fixed, opening upwards from its button), so the
-   controls row scrolling sideways on a phone doesn't cut it off. */
-.tl-more-pop { position: fixed; display: grid; gap: 6px; min-width: 220px; }
-.tl-more-pop label, .tl-more-pop > span { margin: 4px 0 0; }
-.tl-more-pop button { justify-content: flex-start; text-align: left; }
-#tl-more { font-weight: 700; min-width: 40px; }
+/* Recordings controls: a small name before the Stream and Layout choices. */
+.tl-pick { display: inline-flex; align-items: center; gap: 5px; margin: 0; }
+.tl-pick select { width: auto; }
 /* "Advanced" settings folded away under the usual ones. */
 details.adv { margin-top: 14px; border-top: 1px solid var(--border); padding-top: 10px; }
 details.adv > summary { cursor: pointer; color: var(--muted); font-weight: 600; margin-bottom: 10px; }

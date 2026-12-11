@@ -7937,17 +7937,8 @@ function applyTlOrient() {
   layoutSoon();
   if (v && tl.winStart != null) drawVTimeline();
 }
-// The ⋯ menu of the Recordings controls (opens upwards, over the pictures).
-$('tl-more').onclick = (e) => {
-  e.stopPropagation();
-  const pop = $('tl-more-pop'); closeOtherPops(pop); pop.hidden = !pop.hidden;
-  if (pop.hidden) return;
-  const r = $('tl-more').getBoundingClientRect(), w = pop.offsetWidth, h = pop.offsetHeight;
-  pop.style.left = Math.max(8, Math.min(innerWidth - w - 8, r.right - w)) + 'px';
-  pop.style.top = (r.top - h - 6 >= 8 ? r.top - h - 6 : r.bottom + 6) + 'px';
-};
 $('tl-vmerge').onclick = () => { store.set('tl-merge', !tlMerged()); applyTlOrient(); if (tl.winStart != null) drawTimeline(); };
-$('tl-orient').onclick = () => { $('tl-more-pop').hidden = true; store.set('tl-vertical2', store.get('tl-vertical2', false) !== true); applyTlOrient(); };
+$('tl-orient').onclick = () => { store.set('tl-vertical2', store.get('tl-vertical2', false) !== true); applyTlOrient(); };
 window.addEventListener('resize', () => { applyTlOrient(); });
 // Bars down a lane: footage runs of one kind joined when close; what is
 // being recorded now is drawn on its own.
@@ -11979,8 +11970,8 @@ async function renderInfo(body) {
       ${u.state === 'restarting' ? '<div class="okc">Installed — GAZE is restarting; this page reloads in a moment…</div>'
         : busy ? `<div>${u.state === 'downloading' ? 'Downloading' : 'Installing'} GAZE ${esc(u.latest || '')}… ${pct != null ? pct + '%' : ''}</div>${pct != null ? `<div class="bar"><div style="width:${pct}%"></div></div>` : ''}`
         : u.available ? `<div class="row" style="gap:8px"><b class="okc">GAZE ${esc(u.latest)} is available</b><button type="button" class="primary" id="upd-go">Update now</button></div>${u.notes ? `<details style="margin-top:6px"><summary>What's new in ${esc(u.latest)}</summary><div class="muted">${mdLite(u.notes)}</div></details>` : ''}`
-        : `<div class="row" style="gap:8px">${!u.latest ? (checkedNow ? '<span class="muted">No releases found yet.</span>' : '')
-            : `<span class="upd-ok${checkedNow ? ' fresh' : ''}">✓ Up to date${checkedNow ? ' — checked just now' : ''}</span>`}<button type="button" id="upd-check">Check for updates</button></div>`}`;
+        : `<div class="row" style="gap:8px"><button type="button" id="upd-check">Check for updates</button>${!u.latest ? (checkedNow ? '<span class="muted">No releases found yet.</span>' : '')
+            : `<span class="upd-ok${checkedNow ? ' fresh' : ''}">✓ Up to date${checkedNow ? ' — checked just now' : ''}</span>`}</div>`}`;
     if ($('upd-check')) $('upd-check').onclick = async () => {
       const b = $('upd-check'); b.disabled = true; b.textContent = 'Checking…';
       try { const n = await api('api/update/check', {method: 'POST'}); checkedNow = true; show(n); if (!n.available && n.latest) toast(`GAZE is up to date (${n.current}).`); }
@@ -12296,31 +12287,46 @@ async function stHistory(el, st, days) {
   box.dataset.days = days;
   let h; try { h = await api(`api/states/${enc(st.id)}/history?days=${days}`); } catch (e) { box.querySelector('.st-tl').innerHTML = `<span class="muted small">${esc(e.message)}</span>`; return; }
   if (+box.dataset.days !== days) return;
-  const from = new Date(h.from).getTime(), now = Date.now(), span = now - from;
-  const colour = (l) => { const i = st.labels.findIndex(x => x.name === l); return `var(${ST_COLOURS[i < 0 ? ST_COLOURS.length - 1 : i % ST_COLOURS.length]})`; };
-  // Stretches: [label or null (not known), start, end].
-  const parts = []; let cur = h.before ? h.before.to : null, at = from;
-  for (const c of h.changes) { const t = new Date(c.at).getTime(); if (t > at) parts.push([cur, at, t]); cur = c.to; at = Math.max(at, t); }
+  histDraw(box, {from: h.from, days, camera: st.camera, names: st.labels.map(l => l.name), before: h.before ? h.before.to : null,
+    items: h.changes.map(c => ({at: c.at, to: c.to, from: c.from, pic: c.pic ? `api/states/${enc(st.id)}/history/${enc(c.pic)}` : ''}))});
+  box.dataset.label = (st.current && st.current.label) || '';
+}
+// A history bar (learned states, parcels): coloured stretches of what it was, a mark at each item, an axis,
+// the time spent in each, and a list. items: {at, to (a name, or null: a visit that changed nothing known),
+// from?, text?, pic?}. Grey where nothing is known yet.
+function histDraw(box, o) {
+  const from = new Date(o.from).getTime(), now = Date.now(), span = now - from, days = o.days;
+  const colour = (l) => { const i = o.names.indexOf(l); return `var(${ST_COLOURS[i < 0 ? ST_COLOURS.length - 1 : i % ST_COLOURS.length]})`; };
+  // Stretches: [name or null (not known), start, end].
+  const parts = []; let cur = o.before || null, at = from;
+  for (const c of o.items) { if (!c.to || c.to === cur) continue; const t = new Date(c.at).getTime(); if (t > at) parts.push([cur, at, t]); cur = c.to; at = Math.max(at, t); }
   parts.push([cur, at, now]);
   const pct = (t) => ((t - from) / span * 100).toFixed(3);
   box.querySelector('.st-tl').innerHTML = parts.filter(([, a, b]) => b > a).map(([l, a, b]) =>
     `<div class="st-seg${l ? '' : ' st-unknown'}" style="left:${pct(a)}%;width:${pct(from + b - a)}%${l ? `;background:${colour(l)}` : ''}" title="${esc(l || 'Not known yet')} · ${fmtDate(a)} – ${b >= now - 1000 ? 'now' : fmtDate(b)} (${fmtDur((b - a) / 1000)})"></div>`).join('')
-    + h.changes.map(c => `<div class="st-mark" style="left:${pct(new Date(c.at).getTime())}%"></div>`).join('');
+    + o.items.map(c => `<div class="st-mark" style="left:${pct(new Date(c.at).getTime())}%" title="${esc(c.text || c.to || '')} · ${fmtDate(c.at)}"></div>`).join('');
   box.querySelector('.st-axis').innerHTML = [0, 1, 2, 3, 4].map(i => { const t = from + span * i / 4; return `<span>${i === 4 ? 'now' : days === 1 ? fmtTime(t).replace(/:\d\d(\s|$)/, '$1') : fmtDay(t)}</span>`; }).join('');
   const total = {}; parts.forEach(([l, a, b]) => { if (l) total[l] = (total[l] || 0) + (b - a); });
-  box.querySelector('.st-key').innerHTML = st.labels.map(l => `<span class="st-keyi"><i style="background:${colour(l.name)}"></i>${esc(l.name)} <span class="muted">${fmtDur((total[l.name] || 0) / 1000)} (${Math.round((total[l.name] || 0) / span * 100)}%)</span></span>`).join('')
+  box.querySelector('.st-key').innerHTML = o.names.map(l => `<span class="st-keyi"><i style="background:${colour(l)}"></i>${esc(l)} <span class="muted">${fmtDur((total[l] || 0) / 1000)} (${Math.round((total[l] || 0) / span * 100)}%)</span></span>`).join('')
     + (parts.some(([l, a, b]) => !l && b > a) ? `<span class="st-keyi"><i class="st-unknown"></i><span class="muted">not known yet</span></span>` : '');
-  const n = h.changes.length;
-  box.querySelector('.st-changes summary').textContent = n ? `${n} change${n === 1 ? '' : 's'} in the last ${days === 1 ? '24 hours' : days + ' days'}` : `No changes in the last ${days === 1 ? '24 hours' : days + ' days'}`;
-  box.querySelector('.st-list').innerHTML = h.changes.slice().reverse().map((c, i, all) => {
-    const t = new Date(c.at).getTime(), next = i ? new Date(all[i - 1].at).getTime() : now;
-    return `<div class="st-chg">${c.pic ? `<img src="api/states/${enc(st.id)}/history/${enc(c.pic)}" alt="" loading="lazy">` : '<span class="st-nopic"></span>'}
-      <div style="flex:1"><b>${c.from ? `${esc(c.from)} → ` : ''}<span style="color:${colour(c.to)}">${esc(c.to)}</span></b><div class="muted small">${fmtDate(c.at)} · ${i ? 'lasted' : 'for'} ${fmtDur((next - t) / 1000)}</div></div>
-      <a class="btn small" href="#recordings/${enc(st.camera)}/timeline" data-jump="${esc(new Date(t - 10000).toISOString())}" title="The recording from just before the change">▶ Recording</a></div>`;
+  const n = o.items.length, noun = o.noun || 'change', when = days === 1 ? '24 hours' : days + ' days';
+  box.querySelector('.st-changes summary').textContent = n ? `${n} ${noun}${n === 1 ? '' : 's'} in the last ${when}` : `No ${noun}s in the last ${when}`;
+  // How long each lasted: until the next item that changed it.
+  const list = o.items.slice().reverse();
+  box.querySelector('.st-list').innerHTML = list.map((c, i) => {
+    const t = new Date(c.at).getTime(), nextC = list.slice(0, i).reverse().find(x => x.to && x.to !== c.to), next = nextC ? new Date(nextC.at).getTime() : now;
+    const head = c.text ? `<span${c.to ? ` style="color:${colour(c.to)}"` : ''}>${esc(c.text)}</span>` : `${c.from ? `${esc(c.from)} → ` : ''}<span style="color:${colour(c.to)}">${esc(c.to)}</span>`;
+    return `<div class="st-chg">${c.pic ? `<img src="${c.pic}" alt="" loading="lazy">` : '<span class="st-nopic"></span>'}
+      <div style="flex:1"><b>${head}</b><div class="muted small">${fmtDate(c.at)}${c.to ? ` · ${nextC ? 'lasted' : 'for'} ${fmtDur((next - t) / 1000)}` : ''}</div></div>
+      <a class="btn small" href="#recordings/${enc(o.camera)}/timeline" data-jump="${esc(new Date(t - 10000).toISOString())}" title="The recording from just before">▶ Recording</a></div>`;
   }).join('');
   box.querySelectorAll('[data-jump]').forEach(a => a.onclick = () => { tl.jump = a.dataset.jump; });
-  box.dataset.label = (st.current && st.current.label) || '';
 }
+// The same box's markup (learned states, parcels).
+const histBox = (help) => `<div class="st-hist"><div class="row"><b class="small">History${tip(help)}</b>
+  <div class="seg st-span">${[[1, '24 hours'], [7, '7 days'], [30, '30 days']].map(([d, t]) => `<button type="button" class="small${d === 1 ? ' on' : ''}" data-d="${d}">${t}</button>`).join('')}</div></div>
+  <div class="st-tl"></div><div class="st-axis muted small"></div><div class="st-key small"></div>
+  <details class="st-changes"><summary class="small">Changes</summary><div class="st-list"></div></details></div>`;
 
 // ---------- Settings → Learned states (admin) ----------
 // Teach GAZE what a camera sees: "Garage door: open / closed". See states.rs.
@@ -12343,10 +12349,7 @@ async function renderStates(body) {
   const card = (st) => {
     return `<div class="card st-card" data-id="${esc(st.id)}"><h2>${esc(st.name)} <span class="muted small">· ${esc(camName(st.camera))}</span></h2>
       <div class="row" style="margin-bottom:8px;align-items:flex-start"><div class="st-now" style="flex:1">${stNow(st)}</div>${st.ready ? `<button type="button" class="small st-check" title="Look at the camera now and show the answer">↻ Check now</button>` : ''}</div>
-      ${st.ready ? `<div class="st-hist"><div class="row"><b class="small">History${tip('Each time the state changed, as GAZE saw it (two looks agreeing). Kept 90 days, with a picture of the area at the change. Hover the bar for how long each lasted; while GAZE was off it shows what was last seen.')}</b>
-        <div class="seg st-span">${[[1, '24 hours'], [7, '7 days'], [30, '30 days']].map(([d, t]) => `<button type="button" class="small${d === 1 ? ' on' : ''}" data-d="${d}">${t}</button>`).join('')}</div></div>
-        <div class="st-tl"></div><div class="st-axis muted small"></div><div class="st-key small"></div>
-        <details class="st-changes"><summary class="small">Changes</summary><div class="st-list"></div></details></div>` : ''}
+      ${st.ready ? histBox('Each time the state changed, as GAZE saw it (two looks agreeing). Kept 90 days, with a picture of the area at the change. Hover the bar for how long each lasted; while GAZE was off it shows what was last seen.') : ''}
       ${st.labels.map(l => `<div class="st-label"><b>${esc(l.name)}</b> <span class="muted small">${l.examples.length} example${l.examples.length === 1 ? '' : 's'}</span>
         <div class="st-ex">${l.examples.map(f => `<span class="st-thumb"><img src="api/states/${enc(st.id)}/examples/${enc(f)}" alt="">${admin ? `<button type="button" class="st-x" data-f="${esc(f)}" title="Remove this example">×</button>` : ''}</span>`).join('')}
           ${admin ? `<button type="button" class="small st-add" data-l="${esc(l.name)}">＋ Add example now</button>` : ''}</div></div>`).join('')}
@@ -12483,6 +12486,7 @@ function packageSection(box) {
     <ol class="pkg-how muted small"><li>After each visit, GAZE compares that spot with how it looked before.</li><li>Something new there for ${secsWords(cur.detect.package_left_seconds || 60)}: <b>parcel left</b>. Something gone: <b>parcel taken</b>.</li><li>Taught what the spot looks like <b>empty</b>, GAZE only counts a change from empty to something (or back) — and not a person, cat or bird that stays there.</li><li>The alert has the before and after pictures.</li></ol>
     <div class="pkg-chips">${chips}</div>
     <div class="pkg-status" id="pk-status"><div class="muted small">Looking at the spot…</div></div>
+    ${decodeMask(cur.detect.package_mask).some(x => x) ? `<div id="pk-hist">${histBox('What GAZE decided after each visit that reached the spot: a parcel left (there), taken (empty), or a visit that changed nothing it could tell. Kept 90 days. The history starts with this version.')}</div>` : ''}
     <div class="pkg-edit"><label class="check"><input type="checkbox" id="pk-on" ${cur.detect.packages ? 'checked' : ''} ${admin ? '' : 'disabled'}> Notice parcels delivered or picked up on <b>${esc(cur.name)}</b></label>
       <div class="surface" id="d-pkg-area" style="aspect-ratio:16/9;max-width:560px;touch-action:none;cursor:crosshair;margin-top:6px">
         <img alt="" id="d-pkg-img" style="object-fit:fill"><div class="msg">Connecting…</div>
@@ -12539,7 +12543,23 @@ function packageSection(box) {
   };
   paintEmpty();
   pkgStatus(cur.id);
+  const ph = $('pk-hist');
+  if (ph) {
+    pkgHistory(ph, cur.id, 1);
+    ph.querySelectorAll('.st-span button').forEach(b => b.onclick = () => { ph.querySelectorAll('.st-span button').forEach(x => x.classList.toggle('on', x === b)); pkgHistory(ph, cur.id, +b.dataset.d); });
+  }
   box.querySelectorAll('.pkg-chip').forEach(b => b.onclick = () => { pkgCam = b.dataset.id; packageSection(box); });
+}
+// The parcel history (see histDraw): "Parcel there" / "Empty" from the decisions that knew, the others as visits.
+const PKG_THERE = 'Parcel there', PKG_EMPTY = 'Empty';
+async function pkgHistory(el, id, days) {
+  const box = el.querySelector('.st-hist'); if (!box) return;
+  box.dataset.days = days;
+  let h; try { h = await api(`api/cameras/${enc(id)}/parcel-history?days=${days}`); } catch (e) { box.querySelector('.st-tl').innerHTML = `<span class="muted small">${esc(e.message)}</span>`; return; }
+  if (+box.dataset.days !== days || !box.isConnected) return;
+  const name = (p) => p === true ? PKG_THERE : p === false ? PKG_EMPTY : null;
+  histDraw(box, {from: h.from, days, camera: id, names: [PKG_THERE, PKG_EMPTY], noun: 'decision', before: h.before ? name(h.before.parcel) : null,
+    items: h.changes.map(c => ({at: c.at, to: name(c.parcel), text: c.text, pic: c.pic ? `media/${enc(id)}/events/${enc(c.pic)}` : ''}))});
 }
 // The Parcels page's live pictures stop once it is no longer on screen.
 function pkgLiveOff(box) {

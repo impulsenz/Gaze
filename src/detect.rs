@@ -16,7 +16,7 @@ use crate::manager::RuntimeEnv;
 use crate::sync::MutexExt;
 use anyhow::{Context, Result};
 use chrono::{DateTime, Duration as CDuration, Local};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -198,6 +198,41 @@ pub struct PackageDecision {
     pub parcel: Option<bool>,
     /// The alert of the visit (its "after" picture goes with the notification).
     pub event: String,
+}
+
+/// The parcel log (Settings → Parcels → History): every decision after a visit, kept
+/// `PARCEL_HISTORY_DAYS` in the camera's folder.
+pub const PARCEL_LOG: &str = "parcel-history.jsonl";
+pub const PARCEL_HISTORY_DAYS: i64 = 90;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ParcelEntry {
+    pub at: DateTime<Local>,
+    pub text: String,
+    /// A parcel on the spot after it: yes, no, or unknown (a visit that changed nothing known).
+    pub parcel: Option<bool>,
+    pub event: String,
+    /// The spot after the visit (an alert file), when the spot changed.
+    #[serde(default)]
+    pub pic: String,
+}
+
+/// The logged decisions, oldest first.
+pub fn parcel_history(camera_dir: &std::path::Path) -> Vec<ParcelEntry> {
+    let Ok(text) = std::fs::read_to_string(camera_dir.join(PARCEL_LOG)) else { return Vec::new() };
+    text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
+}
+
+/// Log a decision, dropping what is older than `PARCEL_HISTORY_DAYS`.
+pub fn record_parcel(camera_dir: &std::path::Path, e: ParcelEntry) -> Result<()> {
+    let cutoff = e.at - CDuration::days(PARCEL_HISTORY_DAYS);
+    let mut all: Vec<ParcelEntry> = parcel_history(camera_dir).into_iter().filter(|x| x.at >= cutoff).collect();
+    all.push(e);
+    let text: String = all.iter().filter_map(|x| serde_json::to_string(x).ok()).map(|l| l + "\n").collect();
+    let tmp = camera_dir.join(format!("{PARCEL_LOG}.tmp"));
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(tmp, camera_dir.join(PARCEL_LOG))?;
+    Ok(())
 }
 
 pub struct Detector {
@@ -1416,7 +1451,16 @@ impl Detector {
         }
         a.event.end = a.last_activity.max(a.event.start + CDuration::seconds(1));
         let event = a.event.id.clone();
-        let decide = |text: String, parcel: Option<bool>| self.package.locked().last = Some(PackageDecision { at: Local::now(), text, parcel, event: event.clone() });
+        let decide_with = |text: String, parcel: Option<bool>, pic: String| {
+            let at = Local::now();
+            if let Some(dir) = self.store.dir().parent()
+                && let Err(e) = record_parcel(dir, ParcelEntry { at, text: text.clone(), parcel, event: event.clone(), pic })
+            {
+                warn!("[{}] parcel decision not logged: {e:#}", self.cam.name);
+            }
+            self.package.locked().last = Some(PackageDecision { at, text, parcel, event: event.clone() });
+        };
+        let decide = |text: String, parcel: Option<bool>| decide_with(text, parcel, String::new());
         // Item left or taken: the area looks different now that it's quiet.
         if !a.zone_before.is_empty()
             && let Some(now) = self.latest.locked().clone()
@@ -1486,7 +1530,8 @@ impl Detector {
                     } else {
                         None
                     };
-                    decide(note.replacen("Item", "Parcel", 1), parcel);
+                    let pic = a.event.items.last().filter(|i| i.zone == z.name).map(|i| i.after.clone()).unwrap_or_default();
+                    decide_with(note.replacen("Item", "Parcel", 1), parcel, pic);
                     a.event.notes.push(note);
                     if !a.event.labels.iter().any(|l| l.label == "package") {
                         a.event.labels.push(Label { label: "package".into(), score: 1.0, color: None, hd: None, first: None, last: None });
@@ -2122,6 +2167,20 @@ mod tests {
         // The alert's picture: exactly the spot, nothing around it.
         let pic = spot.picture(&frame(false, true));
         assert!((pic.width as f32 / pic.height as f32 - (0.2 * 320.0) / (0.2 * 180.0)).abs() < 0.2);
+    }
+
+    #[test]
+    fn parcel_decisions_are_logged_and_old_ones_dropped() {
+        let d = std::env::temp_dir().join(format!("gaze-parcels-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let e = |days: i64, parcel: Option<bool>| ParcelEntry { at: Local::now() - CDuration::days(days), text: "x".into(), parcel, event: "e".into(), pic: String::new() };
+        record_parcel(&d, e(100, Some(true))).unwrap();
+        record_parcel(&d, e(1, Some(true))).unwrap();
+        record_parcel(&d, e(0, Some(false))).unwrap();
+        let h = parcel_history(&d);
+        assert_eq!(h.iter().map(|x| x.parcel).collect::<Vec<_>>(), [Some(true), Some(false)], "older than 90 days dropped");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

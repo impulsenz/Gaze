@@ -789,6 +789,24 @@ impl StateStore {
         (!pic.is_empty() && self.history(id).iter().any(|c| c.pic == pic)).then(|| self.dir.join(id).join(pic))
     }
 
+    /// After a start (or a new state's first change), what was last logged
+    /// stands until a look says otherwise: a restart at night, when the
+    /// pictures are too dark to be sure, no longer leaves the state (and its
+    /// history) unknown until morning.
+    pub fn carry_on_from_history(&self) {
+        for st in self.all() {
+            if self.current(&st.id).label.is_some() {
+                continue;
+            }
+            if let Some(l) = self.history(&st.id).pop() {
+                let mut cur = self.current(&st.id);
+                cur.label = Some(l.to);
+                cur.since = Some(l.at);
+                self.set_current(&st.id, cur);
+            }
+        }
+    }
+
     fn set_current(&self, id: &str, c: Current) {
         self.current.locked().insert(id.to_string(), c);
     }
@@ -870,6 +888,7 @@ pub async fn run(mgr: Arc<crate::manager::Manager>) {
     let mut last: HashMap<String, Instant> = HashMap::new();
     let mut debounce: HashMap<String, Debounce> = HashMap::new();
     loop {
+        mgr.states.carry_on_from_history();
         let asked = mgr.states.take_asked();
         let todo: Vec<State> = mgr.states.all().into_iter().filter(|s| s.ready()).collect();
         if todo.is_empty() {
@@ -1063,6 +1082,11 @@ mod tests {
         assert!(!d.join("states").join(&id).join(&old_pic).exists(), "with its picture");
         assert!(st.history_pic(&id, &h[0].pic).is_some() && st.history_pic(&id, "../states.json").is_none() && st.history_pic(&id, "").is_none());
         assert!(st.record_change("nope", ch(0, None, "open"), None).is_err());
+        // Restarted (nothing known yet): the last logged state stands, from when it was logged.
+        assert!(st.current(&id).label.is_none());
+        st.carry_on_from_history();
+        let c = st.current(&id);
+        assert_eq!((c.label.as_deref(), c.since), (Some("open"), Some(h[1].at)));
         let _ = std::fs::remove_dir_all(&d);
     }
 
