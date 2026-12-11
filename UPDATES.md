@@ -17,14 +17,13 @@ This guide covers:
 ## 1. For users: download and update
 
 1. Open the latest release: <https://github.com/impulsenz/Gaze/releases/latest>
-2. Download `GAZE.exe`.
-3. Put it in a folder of its own, e.g. `C:\GAZE`. Settings, logs and AI
-   models are kept next to it; recordings go in a `recordings` folder there
-   unless you choose another.
-4. Install ffmpeg if you don't have it. On Windows, open Command Prompt and
-   run `winget install ffmpeg`.
-5. Start the program and open <http://localhost:8080>. The first visit asks
-   you to create the admin account.
+2. Download `GAZE.exe` and run it. It moves itself into its own program
+   folder and adds Start menu and desktop shortcuts. Settings, logs and AI
+   models are kept there; recordings go in a `recordings` folder there
+   unless you choose another. ffmpeg and the AI models download by
+   themselves the first time.
+3. The shortcut opens <http://localhost:8080>. The first visit asks you to
+   create the admin account.
 
 **Updating:** GAZE checks for a new version **once a day**. When there
 is one, a bar slides down under the header for admins, showing the change

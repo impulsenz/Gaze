@@ -1,162 +1,126 @@
 # GAZE
 
-GAZE is a network video recorder for home IP cameras. It records your cameras around the clock or on
-alerts, uses on-device object detection to tell people, vehicles and animals apart from swaying trees
-and passing headlights, and gives you one web interface for live viewing, reviewing footage and
-managing the system.
+GAZE is a video recorder for home IP cameras. It records around the clock or on alerts, uses AI on
+your own computer to tell people, vehicles and animals from trees and headlights, and puts live view,
+footage, alerts and settings in one web page. No account and no cloud: pictures leave the computer only
+if you turn on notifications, cloud backup or live streaming.
 
-It is a single program written in Rust. It runs on Windows (where it sits in the system tray and can run
-as a service), and also builds on Linux and macOS. Everything runs locally: no account, no cloud service,
-and no pictures leave the machine unless you turn on phone notifications or cloud backup.
+One program, written in Rust. On Windows it installs itself, sits in the tray, can run as a service and
+updates itself; it also runs on Linux (and Docker).
 
-## Highlights
+## Features
 
-**Live view.** A resizable grid of cameras with groups and a full-screen video wall. The grid uses each
-camera's sub-stream, so it stays light; opening a camera switches to the full-quality stream. Each camera
-can show a configurable on-screen display, pan/tilt/zoom controls and presets (ONVIF), and a push-to-talk
-button for cameras with a speaker.
+**Live view** — a camera grid with groups and a full-screen wall, using sub-streams so it stays light.
+Pan / tilt / zoom with presets, roaming and follow; push-to-talk, a spoken warning and a siren on cameras
+with a speaker; sound on and off per camera.
 
-**Recording.** Per camera: main stream 24/7, sub-stream 24/7, sub-stream 24/7 with full-quality alert clips,
-alert clips only, or off. Alert clips include a pre-event buffer so you see what happened before the
-trigger. Recordings are written as fragmented MP4, so a power cut costs at most the last second or two.
-Each camera can have its own storage folder (another drive, a NAS share, a synced cloud folder),
-retention period and size limit.
+**Recording** — per camera: HD 24/7, sub-stream 24/7, either one plus HD alert clips, alerts only, or off.
+Alert clips start a few seconds before the alert. A power cut loses a second or two at most. Each camera
+can have its own folder (another drive, a NAS), keep-for time and size limit; older footage can move to
+deep storage, and copies can go to cloud or FTP backup.
 
-**Detection.** Motion detection with minimum size, contrast, travel and painted ignore areas, followed by
-object detection (YOLOX, run on the graphics card through DirectML or on the CPU). New finds can be
-checked against a full-quality picture before they count. Other options:
+**Alerts** — motion (with painted ignore areas), then object recognition (people, vehicles, bicycles,
+dogs, cats; on the graphics card or processor), checked again on the HD picture before it counts. Also:
+- zones, line crossing and loitering; parked vehicles stay quiet until they move;
+- faces and number plates, so an alert says who it was or whose car; new faces to name;
+- sounds: glass breaking, smoke alarms, screams, barking and more;
+- parcels left at or taken from a spot you paint;
+- learned states: teach GAZE what "garage open" or "gate shut" looks like, with a history of each change;
+- search alerts in words ("red car at night").
 
-- zones, line crossing and loitering;
-- parked vehicles that stay quiet until they move;
-- a painted package spot that reports parcels left or taken (the change has to stay for a minute);
-- faces and number plates read from the HD footage, so alerts can say who or whose car it was.
+**Recordings** — a timeline per camera or merged, with alerts and a time-lapse strip to scrub through;
+playback starts fast and runs across files. Mark a clip and download it, or export several cameras.
 
-**Reviewing footage.** A multi-camera timeline shows recordings, alerts (as thumbnails) and a time-lapse
-strip:
-- Drag across it to scrub every camera at once using the time-lapse pictures.
-- Let go to play from that moment.
-- Playback is streamed in small indexed pieces (HLS), so it starts quickly and plays across file
-  boundaries without reloading.
+**Home, Away and Night** — choose which cameras notify, and whether speakers warn or sound the siren, in
+each mode. Switch with a button, at night by itself, or by who is home: phones on the Wi-Fi, Home
+Assistant, or the API.
 
-An alert list with filters, a calendar and per-alert detail sits alongside. Clips can be marked and
-downloaded from any player, including in full screen.
+**Notifications** — phone (ntfy), email and Windows notifications, set in one table of cameras × kinds
+(people, vehicles, known and unknown people, sounds …), with a picture and the HD clip. A daily report
+each morning.
 
-**Notifications.** Optional push notifications through the free ntfy app, with the alert picture
-straight away and a summary when the alert ends. Suspicious activity (line crossings, lingering, items
-taken, people at night) is sent with high priority.
+**Insights** — daily summaries (one short video of the day's people, vehicles, dogs and cats), a heat map
+of where things happen, a floor plan that follows people from camera to camera, and long-term time-lapses
+(one picture a day for months or years).
 
-**System.** CPU, GPU and memory history, disk usage broken down by kind of footage, an estimate of how many
-days of recording fit, a log viewer, background task status, and self-updating from GitHub releases.
+**Evidence Locker** — cases that keep copies of important clips and pictures safe from clean-up, with notes,
+and an export that opens in any browser.
+
+**Smart home** — Home Assistant over MQTT (sensors, alert pictures, mode switch, learned states) and
+webhooks.
+
+**System** — processor, graphics card, memory and disk history, drive health, how many days fit, logs,
+background tasks, users with per-camera access and two-step sign-in, API tokens, other GAZE servers on
+one Live page, settings backup, and a watchdog that restarts GAZE if it stops.
 
 ## Requirements
 
-- [ffmpeg](https://ffmpeg.org) with ffprobe on the PATH (on Windows: `winget install Gyan.FFmpeg`).
-- IP cameras with RTSP. A sub-stream is strongly recommended: it is used for the grid, motion detection
-  and the AI, and keeps CPU use low.
-- For GPU object detection on Windows, any reasonably recent NVIDIA, AMD or Intel graphics. The ONNX
-  Runtime (about 25 MB) is downloaded the first time it's needed.
+- IP cameras with RTSP. A sub-stream is strongly recommended (grid, motion and AI use it).
+- Windows: nothing else — ffmpeg and the AI parts download themselves on first run.
+- Linux: ffmpeg with ffprobe on the PATH.
 
 ## Installing
 
-### Windows
+**Windows:** download `GAZE.exe` from the [latest release](https://github.com/impulsenz/Gaze/releases/latest)
+and run it. It installs itself and adds Start menu and desktop shortcuts that open GAZE in your browser.
+`GAZE-Watchdog.exe` (optional, same page) keeps it running.
 
-Download `GAZE.exe` from the [latest release](https://github.com/impulsenz/Gaze/releases/latest) and
-run it. It installs itself in its own program folder and adds GAZE to the Start menu and the desktop.
-The shortcut opens GAZE in your browser, starting it first if it isn't running; GAZE also sits in the
-system tray. After that it updates itself (Settings → About).
+**Linux and Docker:** see [docs/LINUX.md](docs/LINUX.md).
 
-### Linux and Docker
-
-See [docs/LINUX.md](docs/LINUX.md): systemd unit, Dockerfile and AI acceleration (OpenVINO, CUDA).
-
-### Building from source
-
-You need [Rust](https://rustup.rs) and ffmpeg.
+**From source:** install [Rust](https://rustup.rs) and ffmpeg, then:
 
 ```bash
 git clone https://github.com/impulsenz/Gaze.git
 ```
 ```bash
-cd NVR
+cd Gaze
 ```
 ```bash
 cargo build --release
 ```
 
-The program is `target/release/nvr` (`nvr.exe` on Windows). Run it from the folder where you want its
-settings and recordings to live.
+The program is `target/release/nvr` (`nvr.exe` on Windows). Run it from the folder that should hold its
+settings and recordings.
 
 ## First run
 
-Open <http://localhost:8080> (or `http://<computer-ip>:8080` from another device) and create the admin
-account. Then go to **Settings → Cameras → Add camera**: pick the brand, enter the IP address and login,
-and the stream addresses are filled in. **Test connection** shows both streams with their codec and
-resolution.
+Open <http://localhost:8080> (or `http://<computer-ip>:8080`) and create the admin account. Then
+**Settings → Cameras → Add camera** (or *Scan network*): pick the brand, enter the address
+and login, and **Test connection**.
 
-A setup that works well for most homes:
-
-1. Give every camera both its main stream and its sub-stream.
-2. Use **Sub-stream 24/7 plus HD AI alerts** as the recording mode. It keeps continuous footage small and
-   alert footage sharp.
-3. Turn on object detection (**Settings → Object recognition**), then tick the objects you care about on
-   each camera's AI tab.
-4. Paint ignore areas over trees, roads and anything else that moves but doesn't matter.
-5. After a day, check **System** to see how much space each camera uses and how many days fit.
+A good start for most homes:
+1. Give each camera its main stream and sub-stream.
+2. Record **Sub-stream 24/7 plus HD alerts**: small continuous footage, sharp alerts.
+3. Turn on **Settings → AI & models** and pick what each camera alerts on.
+4. Paint ignore areas over trees and roads.
+5. After a day, check **System** for space used and days that fit.
 
 ## Files
 
-GAZE keeps everything next to the program:
+Everything is kept next to the program:
 
 | Path | Contents |
 |---|---|
-| `nvr.toml` | Settings. Normally edited from the web interface; can be exported and imported. |
-| `nvr-data/` | Accounts, logs, system history, downloaded AI models. |
-| `recordings/<camera>/` | Recordings, with alert clips and pictures in `events/` and timeline copies in `timeline/`. |
+| `nvr.toml` | Settings (edited from the page; can be exported and imported). |
+| `nvr-data/` | Accounts, logs, history, AI models, faces, learned states, cases. |
+| `recordings/<camera>/` | Recordings; alert clips and pictures in `events/`. |
 
 ## Notes
 
-- **Camera connections.** GAZE opens one connection per camera stream and shares it between recording,
-  detection and live view. Many cameras only accept two or three connections at a time. If one reports
-  "Not Enough Bandwidth", close other apps that are viewing it.
-- **H.265.** Not every browser can play H.265. Where a browser can't, GAZE converts on the fly for
-  playback. Recording and detection are unaffected.
-- **Security.** Use the login, and put GAZE behind HTTPS (a reverse proxy, or a VPN such as Tailscale)
-  before exposing it outside your network. The microphone for push-to-talk only works over HTTPS or on
-  localhost.
-- **Updates** are described in [UPDATES.md](UPDATES.md), including how to build and publish your own
-  releases.
+- **Camera connections.** GAZE opens one connection per stream and shares it. Many cameras allow only two
+  or three: close other apps viewing a camera that reports "Not Enough Bandwidth".
+- **H.265** plays where the browser can; elsewhere GAZE converts it for viewing. Recording is unaffected.
+- **Security.** Keep the login on, and use HTTPS (built in, or a reverse proxy) or a VPN before opening
+  GAZE to the internet. Push-to-talk needs HTTPS or localhost.
+- **Updates**: see [UPDATES.md](UPDATES.md). How it's built: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Testing without a camera
 
-A video file works as a camera address and plays in a loop:
+A video file works as a camera address and loops:
 
 ```bash
 ffmpeg -f lavfi -i testsrc2=size=1280x720:rate=15 -t 30 -c:v libx264 -pix_fmt yuv420p test.mp4
 ```
 
-## How it's put together
-
-```
-camera ─ main stream ─► relay ─┬► recorder (24/7 files)
-                               ├► rolling buffer ─► alert clips
-                               └► live view / HD checks
-       └ sub-stream ──► relay ─┬► decoder (a few fps) ─► motion ─► object detection ─► alerts
-                               └► live grid
-```
-
-| Source | Role |
-|---|---|
-| `src/manager.rs` | Starts and supervises everything per camera; applies setting changes. |
-| `src/relay.rs` | One connection per camera stream, shared by every consumer. |
-| `src/recorder.rs`, `src/buffer.rs` | Continuous recording, the pre-event buffer and alert clips. |
-| `src/detect.rs`, `src/ai.rs`, `src/infer.rs` | Motion detection, object detection, the alert lifecycle. |
-| `src/identify.rs`, `src/recog.rs`, `src/known.rs` | Faces and number plates, and the people and vehicles you've named. |
-| `src/zones.rs`, `src/stationary.rs` | Zones, line crossing, loitering, items left or taken, parked vehicles. |
-| `src/events.rs`, `src/notify.rs` | Alert storage and phone notifications. |
-| `src/library.rs`, `src/hls.rs` | Timelines, and playback of recordings as indexed HLS streams. |
-| `src/storage.rs`, `src/finalize.rs`, `src/cloud.rs` | Files, retention, repair and cloud backup. |
-| `src/web.rs`, `static/` | The HTTP API and the web interface (built into the program). |
-| `src/sysmon.rs`, `src/logs.rs`, `src/update.rs` | System monitoring, logging and self-updates. |
-
-`static/vendor/hls.min.js` is [hls.js](https://github.com/video-dev/hls.js) 1.5.20, used under the Apache
+`static/vendor/hls.min.js` is [hls.js](https://github.com/video-dev/hls.js) 1.5.20, under the Apache
 License 2.0 (see `static/vendor/hls.js-LICENSE.txt`).

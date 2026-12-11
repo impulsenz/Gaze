@@ -45,7 +45,7 @@ Cameras must be reachable from the container (host networking,
 
 ## AI acceleration
 
-Settings → Object recognition → *Graphics API*. *Automatic* uses
+Settings → AI & models → *Graphics API*. *Automatic* uses
 **OpenVINO**, which runs on Intel graphics (iGPU, Arc), an Intel NPU, or
 simply the processor, faster than the built-in engine. It downloads once
 (about 85 MB) and is checked against a pinned checksum.
