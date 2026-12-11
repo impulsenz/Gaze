@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## Next version
+## 1.0.15 — December 2026
 - **Learned states: paint the area** with a brush, as for motion areas: **Paint** / **Erase**, a brush size and **Clear: the whole picture**, on the camera's live picture. Only what is painted is looked at (the rest of the box around it is greyed out before the picture model sees it), so an odd shape — a doorway, a strip of driveway — no longer drags in what is beside it. An area drawn as a box before is shown painted and keeps working.
 - **Learned states: every example picture counts.** A state is now matched by its closest example and the ones that look about as alike, rather than the average of its three closest. Before, a state taught mostly by day with one night picture could lose at night to another state that had more night pictures, because its night picture was averaged with two day pictures that looked nothing like the night. Add pictures of each state in every light it's seen in (day, night, infrared, rain…): no setting needed. As each picture now counts more on its own, remove any that were saved under the wrong state.
 - **Learned states: changing the area keeps your example pictures.** Each example is now cut again to the new area instead of all of them being deleted. Examples added from now on keep the camera's whole picture, so they can be cut to any new area. Older examples only have the old area's picture, so they can be cut to an area inside the old one; if the new area reaches outside it, GAZE says how many of them can't be kept before you save.
