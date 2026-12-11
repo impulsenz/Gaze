@@ -1,5 +1,12 @@
 # What's new in GAZE
 
+## Next version
+- **One Save for each settings page.** The Save buttons in each card are replaced by one bar at the bottom of the page that only shows when you've changed something: **Save** (everything changed on the page) or **Discard**. Ctrl+S (⌘S) saves too. Leaving the page, or closing the browser tab, with changes asks first. Notifications, Parcels and Smart home no longer have two or three Save buttons each.
+- Settings: the menu on the left scrolls on its own, so Logs and About are no longer hidden behind the status bar at the bottom of the screen.
+- Notifications → Kinds no longer has **Packages**: parcels are switched on the Parcels tab (the two did the same thing); a line there says whether they're on.
+- "Daily digest" is now called **Daily report** (Settings → Notifications), so it isn't mixed up with the Daily summary video.
+- Camera window: on the AI tab, "Ignore pets" and "Double-check in full quality" are on rows of their own, as are the camera's own detection choices; on the Recording tab, "Only record on a schedule" is back in line with the other settings. Texts that still spoke of a "Motion & AI" tab or a "Timeline tab" now name the right places.
+
 ## 1.0.15 — December 2026
 - **Learned states: paint the area** with a brush, as for motion areas: **Paint** / **Erase**, a brush size and **Clear: the whole picture**, on the camera's live picture. Only what is painted is looked at (the rest of the box around it is greyed out before the picture model sees it), so an odd shape — a doorway, a strip of driveway — no longer drags in what is beside it. An area drawn as a box before is shown painted and keeps working.
 - **Learned states: every example picture counts.** A state is now matched by its closest example and the ones that look about as alike, rather than the average of its three closest. Before, a state taught mostly by day with one night picture could lose at night to another state that had more night pictures, because its night picture was averaged with two day pictures that looked nothing like the night. Add pictures of each state in every light it's seen in (day, night, infrared, rain…): no setting needed. As each picture now counts more on its own, remove any that were saved under the wrong state.

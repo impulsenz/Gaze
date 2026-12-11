@@ -1,4 +1,4 @@
-//! The daily digest (Settings → Notifications → Daily digest): one message
+//! The daily digest (Settings → Notifications → Daily report): one message
 //! each morning with what happened in the last 24 hours and what needs
 //! attention, through the same channels as alerts (phone and/or email).
 //!

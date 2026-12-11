@@ -230,7 +230,9 @@ function saveDone(b, ok) {
   b.classList.add(ok ? 'save-ok' : 'save-bad');
   setTimeout(() => b.classList.remove('save-ok', 'save-bad'), ok ? 1400 : 700);
 }
+let toastCount = 0, toastErrors = 0;
 function toast(msg, isError) {
+  toastCount++; if (isError) toastErrors++;
   const recent = lastButton && Date.now() - lastButton.at < 15000 ? lastButton : null;
   if (recent && recent.save && isError) { saveDone(recent.el.isConnected ? recent.el : null, false); lastButton = null; }
   const t = $('toast'), ok = !isError && (/^saved|\bsaved\b/i.test(msg) || !!(recent && recent.save));
@@ -1980,6 +1982,13 @@ const PAGES = ['live', 'recordings', 'summaries', 'heat', 'plan', 'evidence', 's
 // A notification link: #alerts?open=<camera>~<alert id> opens that alert.
 let openAlertId = null, lastNavPage = null, keepAlertFilters = false;
 function route() {
+  // Leaving a settings page with unsaved changes: ask first.
+  if (page === 'settings' && SaveBar.dirty() && location.hash !== '#settings/' + section) {
+    const target = location.hash || '#live';
+    history.replaceState(null, '', '#settings/' + section);
+    sbLeave().then(ok => { if (ok) location.hash = target; });
+    return;
+  }
   const [h, q] = (location.hash.slice(1) || 'live').split('?');
   const want = q && new URLSearchParams(q).get('open');
   if (want) { openAlertId = want.split('~').pop(); history.replaceState(null, '', '#' + h); }
@@ -5343,8 +5352,8 @@ function renderRecordings() {
   $('rec-collapse').hidden = false;
   const ev = items.filter(i => i.kind === 'event').length;
   $('rec-count').textContent = (items.length ? `${ev} alert${ev === 1 ? '' : 's'}` : '')
-    + (items.length ? ' · recordings are on the Timeline tab' : '');
-  if (!items.length) { box.innerHTML = `<div class="empty" style="grid-column:1/-1">No alerts for these filters. Continuous recordings are on the Timeline tab.</div>`; return; }
+    + (items.length ? ' · recordings are on the Recordings page' : '');
+  if (!items.length) { box.innerHTML = `<div class="empty" style="grid-column:1/-1">No alerts for these filters. Continuous recordings are on the Recordings page.</div>`; return; }
   box.innerHTML = '';
   // Groups (by day, part of the day or hour), each folded away with − and
   // opened again with +.
@@ -8898,10 +8907,120 @@ const camPreviewUnbind = [];
 
 async function loadSettings() { [settings, cameraCfgs] = await Promise.all([api('api/settings'), api('api/cameras')]); }
 
+// ---------- one Save for the page ----------
+// Each settings page's Save buttons are hidden and worked from one bar at
+// the bottom, shown only while something on the page differs from what
+// was saved: Save (every changed part, in order) or Discard. Leaving the
+// page, or the browser tab, with changes asks first. A part is a Save
+// button's card, with the cards just before it that have no Save of their
+// own (`data-own` on a card keeps it out: controls that act at once).
+// Controls marked `data-nosave` (this browser's own choices) don't count.
+const SaveBar = {scopes: [], busy: false, dirty() { return this.scopes.some(s => s.dirty); }};
+const SB_SAVE = /^save\b/i;
+function sbButtons(body) {
+  return [...body.querySelectorAll('.card button.primary, .card button[type=submit]')].filter(b => SB_SAVE.test(b.textContent.trim()) && !b.closest('dialog'));
+}
+function sbScope(btn) {
+  const card = btn.closest('.card'), cards = [card];
+  for (let c = card.previousElementSibling; c && c.classList.contains('card') && !c.hasAttribute('data-own')
+    && ![...c.querySelectorAll('button')].some(b => SB_SAVE.test(b.textContent.trim())); c = c.previousElementSibling) cards.unshift(c);
+  return cards;
+}
+function sbValue(cards) {
+  return cards.map(c => [...c.querySelectorAll('input, select, textarea')]
+    .filter(e => !e.closest('.actions, [data-own], [data-nosave]') && !e.hasAttribute('data-nosave') && e.type !== 'file' && e.type !== 'search' && e.type !== 'button')
+    .map(e => e.type === 'checkbox' || e.type === 'radio' ? (e.checked ? '1' : '0') : e.value).join('\u0001')).join('\u0002');
+}
+function wireSaveBar() {
+  const body = $('settings-body'); if (!body) return;
+  const old = new Map(SaveBar.scopes.map(x => [x.btn, x]));
+  SaveBar.scopes = page === 'settings' ? sbButtons(body).map(btn => old.get(btn) || {btn, cards: sbScope(btn), base: null, used: false, touched: false, dirty: false}) : [];
+  for (const x of SaveBar.scopes) {
+    // Until something is changed by hand, what the page shows is what's
+    // saved (some fields are filled in after the page is drawn).
+    if (!x.used) x.base = sbValue(x.cards);
+    x.btn.hidden = true;
+    const row = x.btn.closest('.actions');
+    if (row) row.classList.toggle('sb-gone', ![...row.children].some(e => !e.hidden && e.textContent.trim()));
+  }
+  sbCheck();
+}
+function sbCheck() {
+  for (const x of SaveBar.scopes) x.dirty = x.btn.isConnected && x.used && (x.touched || sbValue(x.cards) !== x.base);
+  const bar = $('save-bar'); if (!bar) return;
+  const n = SaveBar.scopes.filter(x => x.dirty).length;
+  bar.hidden = !n && !SaveBar.busy;
+}
+async function sbSave() {
+  if (SaveBar.busy) return !SaveBar.dirty();
+  SaveBar.busy = true; $('sb-save').disabled = $('sb-discard').disabled = true; $('sb-text').textContent = 'Saving…';
+  try {
+    for (const x of SaveBar.scopes.filter(y => y.dirty)) {
+      if (!x.btn.isConnected) continue;
+      const errs = toastErrors, count = toastCount;
+      if (x.btn.onclick) await x.btn.onclick.call(x.btn, new MouseEvent('click'));
+      else {
+        // A form's submit: its handler doesn't say when it's done, its message does.
+        const f = x.btn.form || x.btn.closest('form');
+        if (f) f.requestSubmit(x.btn); else x.btn.click();
+        for (let i = 0; i < 150 && toastCount === count; i++) await new Promise(r => setTimeout(r, 100));
+      }
+      if (toastErrors !== errs) break;
+      x.touched = x.used = false; x.base = x.btn.isConnected ? sbValue(x.cards) : null;
+    }
+  } catch (e) { toast(e.message, true); }
+  SaveBar.busy = false; $('sb-save').disabled = $('sb-discard').disabled = false; $('sb-text').textContent = 'Unsaved changes on this page';
+  wireSaveBar();
+  return !SaveBar.dirty();
+}
+function sbDiscard() { SaveBar.scopes = []; drawSettings(); }
+// Before leaving a page with changes: Save, Discard or Stay (false = stay).
+async function sbLeave() {
+  if (!SaveBar.dirty()) return true;
+  const k = await askChoice('Unsaved changes', 'Some settings on this page were changed but not saved.', [['stay', 'Stay here'], ['discard', 'Discard'], ['save', 'Save', true]]);
+  if (k === 'save') return sbSave();
+  if (k === 'discard') { SaveBar.scopes = []; sbCheck(); return true; }
+  return false;
+}
+(function wireSaveBarOnce() {
+  const body = $('settings-body'); if (!body) return;
+  const bar = document.createElement('div'); bar.id = 'save-bar'; bar.hidden = true;
+  bar.innerHTML = '<span id="sb-text">Unsaved changes on this page</span><button type="button" id="sb-discard">Discard</button><button type="button" class="primary" id="sb-save">Save</button>';
+  body.after(bar);
+  $('sb-save').onclick = () => sbSave();
+  $('sb-discard').onclick = () => sbDiscard();
+  let queued = false;
+  new MutationObserver(() => { if (queued) return; queued = true; requestAnimationFrame(() => { queued = false; wireSaveBar(); }); })
+    .observe(body, {childList: true, subtree: true});
+  // A change by hand (not this browser's own choices) starts counting.
+  const used = (e) => {
+    const t = e.target;
+    if (e.isTrusted && t && !t.closest('[data-nosave], [data-own], .actions')) for (const x of SaveBar.scopes) if (x.cards.some(c => c.contains(t))) x.used = true;
+    sbCheck();
+  };
+  body.addEventListener('input', used, true);
+  body.addEventListener('change', used, true);
+  // A painted area (a canvas) or a dragged item changes no form field.
+  let downOn = null;
+  body.addEventListener('pointerdown', (e) => { downOn = e.target; }, true);
+  document.addEventListener('pointerup', () => {
+    const t = downOn; downOn = null; if (!t) return;
+    for (const x of SaveBar.scopes) if (x.cards.some(c => c.contains(t))) {
+      if (t.tagName === 'CANVAS') x.touched = x.used = true;
+      else if (t.closest('[data-osd]')) x.used = true;  // an on-screen item dragged
+    }
+    setTimeout(sbCheck, 30);
+  }, true);
+  document.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's' && page === 'settings' && SaveBar.dirty() && !document.querySelector('dialog[open]')) { e.preventDefault(); sbSave(); }
+  });
+  addEventListener('beforeunload', (e) => { if (SaveBar.dirty()) { e.preventDefault(); e.returnValue = ''; } });
+})();
+
 // ---------- searching the settings ----------
 // Every setting's name (from each settings page and the camera window's
 // tabs): [section, name, camera tab].
-const SETTINGS_INDEX = [["longlapse", "Long-term time-lapse"], ["longlapse", "One picture a day"], ["summary", "Daily summary"], ["summary", "Daily summary: what to show and when"], ["cameras", "Cameras"], ["storage", "Default file length"], ["storage", "Keep recordings for"], ["storage", "Deep storage"], ["storage", "Keep on the local disk for"], ["storage", "Keep in deep storage for"], ["storage", "Deep storage size limit"], ["storage", "Each camera"], ["storage", "Keep alerts for"], ["storage", "Maximum storage space"], ["storage", "Keep free on disk"], ["storage", "Time-lapse pictures: how often and picture size"], ["storage", "Recording & storage"], ["storage", "Where each camera saves"], ["storage", "🖼️ New time-lapse settings"], ["storage", "Move existing recordings to the new folder"], ["storage", "Time-lapse previews"], ["display", "Smoothness in the grid"], ["display", "Picture size in the grid"], ["display", "Smoothness when opened"], ["display", "Picture quality"], ["display", "Data saver (this browser)"], ["display", "Live pictures (this browser)"], ["display", "Preview"], ["display", "Date & time format"], ["display", "Live view"], ["ai", "Run AI on"], ["ai", "Graphics API"], ["ai", "AI model"], ["ai", "Model file"], ["ai", "Picture size"], ["ai", "Class names"], ["ai", "Double-check alerts"], ["ai", "How GAZE's AI works"], ["ai", "Object recognition (AI)"], ["ai", "Search alerts by description"], ["ai", "Description model"], ["ai", "＋ Add a model…"], ["ai", "Night boost"], ["hardware", "Video decoding"], ["hardware", "Video encoder"], ["hardware", "Graphics card device"], ["hardware", "Your graphics card"], ["hardware", "GPU acceleration"], ["hardware", "Choose automatically (recommended)"], ["hardware", "Share the work between graphics card and processor"], ["cloud", "Folder"], ["cloud", "NAS login"], ["cloud", "NAS address"], ["cloud", "Login"], ["cloud", "Step 1"], ["cloud", "Step 2"], ["cloud", "Step 3"], ["cloud", "Backup — cloud or NAS"], ["cloud", "Copy new recordings there automatically"], ["watchdog", "Watchdog"], ["watchdog", "Restart GAZE if it crashes or stalls"], ["watchdog", "Start with Windows"], ["watchdog", "Checks every"], ["watchdog", "Restart after"], ["watchdog", "Too many restarts"], ["watchdog", "Watchdog updates"], ["backup", "Export setup"], ["backup", "Import setup"], ["backup", "Users, with their camera access and layouts"], ["backup", "Include passwords, keys and tokens"], ["backup", "Keep this NVR's login and web address"], ["users", "Stay signed in for"], ["users", "Sign out when not used"], ["users", "User name"], ["users", "Password"], ["users", "Access"], ["users", "Cameras"], ["users", "Users"], ["users", "Signing in"], ["users", "Add a user"], ["known", "＋ Photo"], ["known", "New faces & number plates"], ["known", "People & vehicles"], ["known", "Known people and vehicles"], ["known", "Look for faces in alerts and name the people below"], ["known", "Read number plates of vehicles in alerts"], ["states", "Learned states"], ["states", "Picture model"], ["states", "What to watch"], ["states", "Its states"], ["parcels", "Parcels"], ["parcels", "Package delivery"], ["parcels", "Notice parcels delivered or picked up"], ["parcels", "Delivered after"], ["parcels", "Picked up after"], ["parcels", "What it looks like empty"], ["parcels", "Parcel notifications"], ["parcels", "Tell me about parcels"], ["faces", "Check faces"], ["notify", "Topic"], ["notify", "ntfy server"], ["notify", "Access token"], ["notify", "Kinds"], ["notify", "What to be told about"], ["notify", "Known people and vehicles"], ["notify", "Email"], ["notify", "Email the alert's video when it is over"], ["notify", "Cameras"], ["notify", "How often"], ["notify", "At night"], ["notify", "Open GAZE at"], ["notify", "Phone"], ["notify", "Daily digest"], ["notify", "Send a daily digest"], ["notify", "Send at"], ["notify", "Home, Away and Night"], ["notify", "Send notifications to my phone"], ["notify", "Send notifications by email"], ["notify", "Windows"], ["notify", "Show Windows notifications on this computer"], ["notify", "Which alerts"], ["notify", "Warn me when something's wrong"], ["notify", "Say who it was when the alert is over"], ["notify", "While at Home, switch to Night by itself during the night hours above"], ["smarthome", "Broker address"], ["smarthome", "Login"], ["smarthome", "Topic prefix"], ["smarthome", "Private link (works without signing in — keep it to yourself)"], ["smarthome", "Home Assistant (MQTT)"], ["smarthome", "Webhooks"], ["smarthome", "Overview of all cameras"], ["smarthome", "Connect to an MQTT broker"], ["smarthome", "Add everything to Home Assistant automatically"], ["smarthome", "Include the alert picture"], ["smarthome", "Only cameras with something going on"], ["voice", "Voice"], ["voice", "Download voices"], ["voice", "Speed"], ["voice", "Loudness"], ["voice", "Ready phrases"], ["voice", "Try it"], ["voice", "Sounds for"], ["voice", "Warnings"], ["voice", "Voice & talking"], ["voice", "Play a short chime first, to get attention"], ["voice", "Speak warnings between the alarms (in the voice above)"], ["tasks", "What the AI is doing"], ["tasks", "What runs where"], ["tasks", "Run again"], ["system", "Name of this system"], ["system", "Web address"], ["system", "Port"], ["system", "Reachable from"], ["system", "Secure port"], ["system", "Certificate"], ["system", "ffmpeg program"], ["system", "Streaming engine"], ["system", "System"], ["system", "trust its own certificate"], ["system", "Other GAZE servers: bring in their cameras"], ["info", "About"], ["info", "Updates"], ["info", "Install updates automatically"], ["camera", "Name", "general"], ["camera", "Camera brand", "general"], ["camera", "IP address", "general"], ["camera", "Camera login", "general"], ["camera", "Main stream (HD)", "general"], ["camera", "Sub-stream (low resolution)", "general"], ["camera", "Rotate picture", "picture"], ["camera", "Privacy areas", "picture"], ["camera", "Fisheye (360°) camera", "picture"], ["camera", "Stream live", "general"], ["camera", "Connection type", "general"], ["camera", "Smoothness in the grid", "picture"], ["camera", "Smoothness when opened", "picture"], ["camera", "Camera enabled", "general"], ["camera", "Show a flat picture instead of the circle", "picture"], ["camera", "Stream this camera live", "general"], ["camera", "Recording mode", "recording"], ["camera", "Schedule", "recording"], ["camera", "Recording frame rate", "recording"], ["camera", "File length", "recording"], ["camera", "Storage folder", "recording"], ["camera", "Keep recordings for", "recording"], ["camera", "Space for this camera", "recording"], ["camera", "Only record on a schedule", "recording"], ["camera", "Also record the sub-stream, for a quick timeline", "recording"], ["camera", "Convert recordings to H.264", "recording"], ["camera", "Move existing recordings to the new folder", "recording"], ["camera", "Sensitivity", "detection"], ["camera", "Smallest movement", "detection"], ["camera", "Must move for", "detection"], ["camera", "Must move at least", "detection"], ["camera", "Ignore areas", "detection"], ["camera", "Where alerts happened", "detection"], ["camera", "Brush", "detection"], ["camera", "Record before alert", "detection"], ["camera", "Record after activity stops", "detection"], ["camera", "Join alerts within", "detection"], ["camera", "Analysis frame rate", "detection"], ["camera", "Motion detection", "detection"], ["camera", "Recording", "audio"], ["camera", "Live sound", "audio"], ["camera", "Two-way audio", "audio"], ["camera", "Sound detection", "audio"], ["camera", "Sensitivity", "audio"], ["camera", "Record audio", "audio"], ["camera", "Speaker button on the live picture", "audio"], ["camera", "Talk through this camera's speaker", "audio"], ["camera", "Listen for sounds and alert on them", "audio"], ["camera", "Alert on", "ai"], ["camera", "How sure the AI must be", "ai"], ["camera", "What makes an alert", "ai"], ["camera", "Double-check in full quality (HD)", "ai"], ["camera", "AI looks every", "ai"], ["camera", "Stationary objects", "ai"], ["camera", "Brush", "ai"], ["camera", "Camera's own detection", "ai"], ["camera", "Object recognition (AI)", "ai"], ["camera", "Stop alerting for objects that stay in one place", "ai"], ["camera", "Use what the camera itself detects", "ai"], ["camera", "Also the camera's plain motion detection", "ai"], ["camera", "Preview", "osd"], ["camera", "Date & time format", "osd"], ["camera", "Use settings just for this camera", "osd"], ["camera", "Camera address", "ptz"], ["camera", "Control port", "ptz"], ["camera", "Control login", "ptz"], ["camera", "Speed", "ptz"], ["camera", "Patrol", "ptz"], ["camera", "This camera can pan, tilt or zoom", "ptz"], ["camera", "Reverse left/right", "ptz"], ["camera", "Reverse up/down", "ptz"], ["camera", "0) ? 'checked' : ''}> Roam between the ticked presets,", "ptz"], ["camera", "Follow people (auto-tracking)", "ptz"], ["camera", "ONVIF camera settings", "device"], ["camera", "Camera IP address and network (ONVIF)", "device"], ["camera", "Camera date & time / time zone", "device"], ["camera", "Camera video streams: resolution, frame rate, bitrate", "device"], ["camera", "Camera picture: brightness, contrast, day / night", "device"], ["camera", "Backlight compensation", "device"], ["camera", "Wide dynamic range (WDR)", "device"], ["camera", "White balance", "device"], ["camera", "Open the camera's web page", "device"]];
+const SETTINGS_INDEX = [["longlapse", "Long-term time-lapse"], ["longlapse", "One picture a day"], ["summary", "Daily summary"], ["summary", "Daily summary: what to show and when"], ["cameras", "Cameras"], ["storage", "Default file length"], ["storage", "Keep recordings for"], ["storage", "Deep storage"], ["storage", "Keep on the local disk for"], ["storage", "Keep in deep storage for"], ["storage", "Deep storage size limit"], ["storage", "Each camera"], ["storage", "Keep alerts for"], ["storage", "Maximum storage space"], ["storage", "Keep free on disk"], ["storage", "Time-lapse pictures: how often and picture size"], ["storage", "Recording & storage"], ["storage", "Where each camera saves"], ["storage", "🖼️ New time-lapse settings"], ["storage", "Move existing recordings to the new folder"], ["storage", "Time-lapse previews"], ["display", "Smoothness in the grid"], ["display", "Picture size in the grid"], ["display", "Smoothness when opened"], ["display", "Picture quality"], ["display", "Data saver (this browser)"], ["display", "Live pictures (this browser)"], ["display", "Preview"], ["display", "Date & time format"], ["display", "Live view"], ["ai", "Run AI on"], ["ai", "Graphics API"], ["ai", "AI model"], ["ai", "Model file"], ["ai", "Picture size"], ["ai", "Class names"], ["ai", "Double-check alerts"], ["ai", "How GAZE's AI works"], ["ai", "Object recognition (AI)"], ["ai", "Search alerts by description"], ["ai", "Description model"], ["ai", "＋ Add a model…"], ["ai", "Night boost"], ["hardware", "Video decoding"], ["hardware", "Video encoder"], ["hardware", "Graphics card device"], ["hardware", "Your graphics card"], ["hardware", "GPU acceleration"], ["hardware", "Choose automatically (recommended)"], ["hardware", "Share the work between graphics card and processor"], ["cloud", "Folder"], ["cloud", "NAS login"], ["cloud", "NAS address"], ["cloud", "Login"], ["cloud", "Step 1"], ["cloud", "Step 2"], ["cloud", "Step 3"], ["cloud", "Backup — cloud or NAS"], ["cloud", "Copy new recordings there automatically"], ["watchdog", "Watchdog"], ["watchdog", "Restart GAZE if it crashes or stalls"], ["watchdog", "Start with Windows"], ["watchdog", "Checks every"], ["watchdog", "Restart after"], ["watchdog", "Too many restarts"], ["watchdog", "Watchdog updates"], ["backup", "Export setup"], ["backup", "Import setup"], ["backup", "Users, with their camera access and layouts"], ["backup", "Include passwords, keys and tokens"], ["backup", "Keep this NVR's login and web address"], ["users", "Stay signed in for"], ["users", "Sign out when not used"], ["users", "User name"], ["users", "Password"], ["users", "Access"], ["users", "Cameras"], ["users", "Users"], ["users", "Signing in"], ["users", "Add a user"], ["known", "＋ Photo"], ["known", "New faces & number plates"], ["known", "People & vehicles"], ["known", "Known people and vehicles"], ["known", "Look for faces in alerts and name the people below"], ["known", "Read number plates of vehicles in alerts"], ["states", "Learned states"], ["states", "Picture model"], ["states", "What to watch"], ["states", "Its states"], ["parcels", "Parcels"], ["parcels", "Package delivery"], ["parcels", "Notice parcels delivered or picked up"], ["parcels", "Delivered after"], ["parcels", "Picked up after"], ["parcels", "What it looks like empty"], ["parcels", "Parcel notifications"], ["parcels", "Tell me about parcels"], ["faces", "Check faces"], ["notify", "Topic"], ["notify", "ntfy server"], ["notify", "Access token"], ["notify", "Kinds"], ["notify", "What to be told about"], ["notify", "Known people and vehicles"], ["notify", "Email"], ["notify", "Email the alert's video when it is over"], ["notify", "Cameras"], ["notify", "How often"], ["notify", "At night"], ["notify", "Open GAZE at"], ["notify", "Phone"], ["notify", "Daily report"], ["notify", "Send a daily report"], ["notify", "Send at"], ["notify", "Home, Away and Night"], ["notify", "Send notifications to my phone"], ["notify", "Send notifications by email"], ["notify", "Windows"], ["notify", "Show Windows notifications on this computer"], ["notify", "Which alerts"], ["notify", "Warn me when something's wrong"], ["notify", "Say who it was when the alert is over"], ["notify", "While at Home, switch to Night by itself during the night hours above"], ["smarthome", "Broker address"], ["smarthome", "Login"], ["smarthome", "Topic prefix"], ["smarthome", "Private link (works without signing in — keep it to yourself)"], ["smarthome", "Home Assistant (MQTT)"], ["smarthome", "Webhooks"], ["smarthome", "Overview of all cameras"], ["smarthome", "Connect to an MQTT broker"], ["smarthome", "Add everything to Home Assistant automatically"], ["smarthome", "Include the alert picture"], ["smarthome", "Only cameras with something going on"], ["voice", "Voice"], ["voice", "Download voices"], ["voice", "Speed"], ["voice", "Loudness"], ["voice", "Ready phrases"], ["voice", "Try it"], ["voice", "Sounds for"], ["voice", "Warnings"], ["voice", "Voice & talking"], ["voice", "Play a short chime first, to get attention"], ["voice", "Speak warnings between the alarms (in the voice above)"], ["tasks", "What the AI is doing"], ["tasks", "What runs where"], ["tasks", "Run again"], ["system", "Name of this system"], ["system", "Web address"], ["system", "Port"], ["system", "Reachable from"], ["system", "Secure port"], ["system", "Certificate"], ["system", "ffmpeg program"], ["system", "Streaming engine"], ["system", "System"], ["system", "trust its own certificate"], ["system", "Other GAZE servers: bring in their cameras"], ["info", "About"], ["info", "Updates"], ["info", "Install updates automatically"], ["camera", "Name", "general"], ["camera", "Camera brand", "general"], ["camera", "IP address", "general"], ["camera", "Camera login", "general"], ["camera", "Main stream (HD)", "general"], ["camera", "Sub-stream (low resolution)", "general"], ["camera", "Rotate picture", "picture"], ["camera", "Privacy areas", "picture"], ["camera", "Fisheye (360°) camera", "picture"], ["camera", "Stream live", "general"], ["camera", "Connection type", "general"], ["camera", "Smoothness in the grid", "picture"], ["camera", "Smoothness when opened", "picture"], ["camera", "Camera enabled", "general"], ["camera", "Show a flat picture instead of the circle", "picture"], ["camera", "Stream this camera live", "general"], ["camera", "Recording mode", "recording"], ["camera", "Schedule", "recording"], ["camera", "Recording frame rate", "recording"], ["camera", "File length", "recording"], ["camera", "Storage folder", "recording"], ["camera", "Keep recordings for", "recording"], ["camera", "Space for this camera", "recording"], ["camera", "Only record on a schedule", "recording"], ["camera", "Also record the sub-stream, for a quick timeline", "recording"], ["camera", "Convert recordings to H.264", "recording"], ["camera", "Move existing recordings to the new folder", "recording"], ["camera", "Sensitivity", "detection"], ["camera", "Smallest movement", "detection"], ["camera", "Must move for", "detection"], ["camera", "Must move at least", "detection"], ["camera", "Ignore areas", "detection"], ["camera", "Where alerts happened", "detection"], ["camera", "Brush", "detection"], ["camera", "Record before alert", "detection"], ["camera", "Record after activity stops", "detection"], ["camera", "Join alerts within", "detection"], ["camera", "Analysis frame rate", "detection"], ["camera", "Motion detection", "detection"], ["camera", "Recording", "audio"], ["camera", "Live sound", "audio"], ["camera", "Two-way audio", "audio"], ["camera", "Sound detection", "audio"], ["camera", "Sensitivity", "audio"], ["camera", "Record audio", "audio"], ["camera", "Speaker button on the live picture", "audio"], ["camera", "Talk through this camera's speaker", "audio"], ["camera", "Listen for sounds and alert on them", "audio"], ["camera", "Alert on", "ai"], ["camera", "How sure the AI must be", "ai"], ["camera", "What makes an alert", "ai"], ["camera", "Double-check in full quality (HD)", "ai"], ["camera", "AI looks every", "ai"], ["camera", "Stationary objects", "ai"], ["camera", "Brush", "ai"], ["camera", "Camera's own detection", "ai"], ["camera", "Object recognition (AI)", "ai"], ["camera", "Stop alerting for objects that stay in one place", "ai"], ["camera", "Use what the camera itself detects", "ai"], ["camera", "Also the camera's plain motion detection", "ai"], ["camera", "Preview", "osd"], ["camera", "Date & time format", "osd"], ["camera", "Use settings just for this camera", "osd"], ["camera", "Camera address", "ptz"], ["camera", "Control port", "ptz"], ["camera", "Control login", "ptz"], ["camera", "Speed", "ptz"], ["camera", "Patrol", "ptz"], ["camera", "This camera can pan, tilt or zoom", "ptz"], ["camera", "Reverse left/right", "ptz"], ["camera", "Reverse up/down", "ptz"], ["camera", "0) ? 'checked' : ''}> Roam between the ticked presets,", "ptz"], ["camera", "Follow people (auto-tracking)", "ptz"], ["camera", "ONVIF camera settings", "device"], ["camera", "Camera IP address and network (ONVIF)", "device"], ["camera", "Camera date & time / time zone", "device"], ["camera", "Camera video streams: resolution, frame rate, bitrate", "device"], ["camera", "Camera picture: brightness, contrast, day / night", "device"], ["camera", "Backlight compensation", "device"], ["camera", "Wide dynamic range (WDR)", "device"], ["camera", "White balance", "device"], ["camera", "Open the camera's web page", "device"]];
 const CAM_TABS = {general: 'Connection', picture: 'Picture', recording: 'Recording', detection: 'Motion', ai: 'AI', audio: 'Sound', osd: 'On-screen display', ptz: 'Pan / tilt / zoom', device: 'ONVIF', zones: 'Zones'};
 function sectionName(sec) { const a = document.querySelector(`#side a[data-s="${sec}"]`); return a ? a.textContent.trim() : sec; }
 // Find a setting's row on the page (or in the camera window) and show it.
@@ -8967,7 +9086,7 @@ async function showSettings(sec) {
     const before = JSON.stringify([settings, cameraCfgs]), want = section;
     loadSettings().then(() => {
       if (page === 'settings' && section === want && JSON.stringify([settings, cameraCfgs]) !== before
-        && !$('settings-body').contains(document.activeElement)) drawSettings();
+        && !$('settings-body').contains(document.activeElement) && !SaveBar.dirty()) drawSettings();
     }).catch(() => {});
   } else {
     try { await loadSettings(); } catch (e) { toast(e.message, true); return; }
@@ -9348,8 +9467,8 @@ async function openCameraDialog(id, clone) {
              ['off', 'Off', 'Live view (and alerts) only, nothing recorded.']]
             .map(([v, t, d]) => `<label><input type="radio" name="c-mode" value="${v}" ${c.record_mode === v ? 'checked' : ''}><b>${t}</b><small>${d}</small></label>`).join('')}
         </div>
-        <span></span><div class="hint warnc" id="c-mode-warn" hidden></div>
-        <span></span><div class="hint" id="c-mode-hint">Alert modes keep a rolling buffer of full-quality video, so each clip includes the seconds <i>before</i> the alert (set under Motion &amp; AI).</div>
+        <span></span><div><div class="hint warnc" id="c-mode-warn" hidden></div>
+          <div class="hint" id="c-mode-hint">Alert modes keep a rolling buffer of full-quality video, so each clip includes the seconds <i>before</i> the alert (set on the Motion tab).</div></div>
         <span></span><label class="check"><input type="checkbox" id="c-sched-on" ${c.schedule_enabled ? 'checked' : ''}> Only record on a schedule</label>
         <label class="sched">Schedule</label>
         <div class="sched"><div class="chips" id="c-days">${DAYS.map((d, i) => `<label><input type="checkbox" value="${i}" ${c.schedule.days.includes(i) ? 'checked' : ''}>${d}</label>`).join('')}</div>
@@ -9445,10 +9564,10 @@ async function openCameraDialog(id, clone) {
         <div class="row"><input type="range" id="d-conf" min="5" max="95" value="${Math.round(c.detect.min_confidence * 100)}" style="flex:1"><span id="d-conf-v" class="muted" style="width:40px">${Math.round(c.detect.min_confidence * 100)}%</span></div>
         <label for="d-trig">What makes an alert</label>
         <div><select id="d-trig"><option value="motion">Any motion</option><option value="objects">Only recognized objects (ignores trees, shadows, rain)</option></select>${tip('Any motion: every movement can become an alert, and the AI adds what it saw. Only recognized objects: an alert only when the AI finds something ticked above — far fewer alerts from wind, rain and headlights.')}
-          <label class="check" style="margin-top:6px"><input type="checkbox" id="d-animals" ${c.detect.ignore_animals !== false ? 'checked' : ''}> Check motion with AI first — no alert when it's a cat (or another animal you don't watch for)${tip('With “Any motion”, the AI looks at each movement before it becomes an alert. If it’s an animal that isn’t ticked above (and nothing you do watch for), it isn’t kept. Tick “cat” above to get alerts for cats.')}</label>
-          <label class="check" style="margin-top:6px"><input type="checkbox" id="d-pets" ${c.detect.ignore_pets ? 'checked' : ''}> 🐾 Ignore pets (dogs &amp; cats)${tip('Motion set off only by a dog or a cat never makes an alert — for pets indoors or in the back yard. If a person (or anything else you alert on) is seen with the pet, the alert is kept. Can’t be on together with alerting on, or following, dogs and cats.')}</label>
-          <label for="d-hdcheck" style="margin-top:10px">Double-check in full quality (HD)${tip('The AI normally watches the light sub-stream. With this on, when it finds something, GAZE takes one full-quality picture and the AI looks again at that spot: confirmed (HD AI ✓), corrected (a cat, not a dog), or not confirmed (HD AI ?). “Leave out” drops unconfirmed finds and sends no notification for them. Needs a sub-stream.')}</label>
-          <select id="d-hdcheck">
+          <label class="check" style="margin-top:6px;display:flex"><input type="checkbox" id="d-animals" ${c.detect.ignore_animals !== false ? 'checked' : ''}> Check motion with AI first — no alert when it's a cat (or another animal you don't watch for)${tip('With “Any motion”, the AI looks at each movement before it becomes an alert. If it’s an animal that isn’t ticked above (and nothing you do watch for), it isn’t kept. Tick “cat” above to get alerts for cats.')}</label>
+          <label class="check" style="margin-top:6px;display:flex"><input type="checkbox" id="d-pets" ${c.detect.ignore_pets ? 'checked' : ''}> 🐾 Ignore pets (dogs &amp; cats)${tip('Motion set off only by a dog or a cat never makes an alert — for pets indoors or in the back yard. If a person (or anything else you alert on) is seen with the pet, the alert is kept. Can’t be on together with alerting on, or following, dogs and cats.')}</label></div>
+        <label for="d-hdcheck">Double-check in full quality (HD)${tip('The AI normally watches the light sub-stream. With this on, when it finds something, GAZE takes one full-quality picture and the AI looks again at that spot: confirmed (HD AI ✓), corrected (a cat, not a dog), or not confirmed (HD AI ?). “Leave out” drops unconfirmed finds and sends no notification for them. Needs a sub-stream.')}</label>
+        <div><select id="d-hdcheck">
             <option value="mark" ${(c.detect.hd_check || 'mark') === 'mark' ? 'selected' : ''}>On — mark what HD doesn't confirm</option>
             <option value="drop" ${c.detect.hd_check === 'drop' ? 'selected' : ''}>On — leave out what HD doesn't confirm</option>
             <option value="off" ${c.detect.hd_check === 'off' ? 'selected' : ''}>Off</option>
@@ -9468,7 +9587,7 @@ async function openCameraDialog(id, clone) {
 </div>
         <label>Camera's own detection</label>
         <div><label class="check"><input type="checkbox" id="c-onvif-ev" ${c.onvif_events ? 'checked' : ''}> Use what the camera itself detects${tip('Many cameras detect people, vehicles, line crossings or a doorbell press themselves (Tapo, Hikvision, Dahua, Reolink, Amcrest\u2026). With this on, those become alerts in GAZE too \u2014 a doorbell press always notifies. Uses ONVIF events, with the Control address, port and login on the Pan / tilt / zoom tab (the same as the video, unless you changed them).')}</label>
-          <label class="check" style="margin-top:4px"><input type="checkbox" id="c-onvif-mo" ${c.onvif_motion ? 'checked' : ''}> Also the camera's plain motion detection${tip('Usually not needed: GAZE does its own motion detection. Turn on for a camera whose own motion detection works better (e.g. a battery or PIR camera).')}</label>
+          <label class="check" style="margin-top:6px;display:flex"><input type="checkbox" id="c-onvif-mo" ${c.onvif_motion ? 'checked' : ''}> Also the camera's plain motion detection${tip('Usually not needed: GAZE does its own motion detection. Turn on for a camera whose own motion detection works better (e.g. a battery or PIR camera).')}</label>
           <div class="hint" id="c-onvif-st">${(() => { const st = id && cam(id) && cam(id).camera_events; return !st ? 'Person, vehicle, line crossing, doorbell press and tampering become alerts.' : st.connected ? `<span class="okc">● Listening</span>${st.last ? ` — last: ${esc(st.last.split('/').pop())}, ${fmtAgo(st.last_at)}` : ''}` : `<span class="errc">● ${esc(st.error || 'Not connected')}</span>`; })()}</div></div>
       </div>
       <div data-tab="osd" class="form" hidden>
@@ -10886,11 +11005,11 @@ function renderDisplay(body) {
     <label for="l-width">Picture size in the grid${tip('How wide (in pixels) each camera’s picture in the Live grid is made. Bigger is sharper on a large screen, but uses more of the computer and network. 640 suits most screens.')}</label><div><select id="l-width">${[[480, '480 (low)'], [640, '640'], [960, '960'], [1280, '1280 (HD)'], [1920, '1920'], [0, 'Native']].map(([v, t]) => `<option value="${v}" ${v === l.width ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
     <label for="l-hd">Smoothness when opened${tip('Pictures per second when you open a camera or watch it full screen (full quality). Example: 15 looks smooth; 25–30 is as smooth as the camera.')}</label><div class="row"><input type="number" id="l-hd" min="1" max="30" value="${l.hd_fps}" style="width:110px"><span class="muted">pictures per second</span></div>
     <label for="l-q">Picture quality${tip('How much the live pictures are compressed to send to your browser. Higher looks cleaner but uses more network — choose Low for watching over mobile data. Recordings are not affected.')}</label><div><select id="l-q">${[[3, 'Very high'], [6, 'High'], [10, 'Medium'], [16, 'Low (saves bandwidth)']].map(([v, t]) => `<option value="${v}" ${v === l.quality ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
-    <label for="l-ds">Data saver (this browser)${tip('For phones on mobile data: smaller live pictures, fewer per second, and lighter video when playing recordings. Set separately on each phone or computer.')}</label><div><select id="l-ds">
+    <label for="l-ds">Data saver (this browser)${tip('For phones on mobile data: smaller live pictures, fewer per second, and lighter video when playing recordings. Set separately on each phone or computer.')}</label><div><select id="l-ds" data-nosave>
         <option value="auto" ${dsMode === 'auto' ? 'selected' : ''}>Automatic — on for phones (mobile data), off on computers</option>
         <option value="on" ${dsMode === 'on' ? 'selected' : ''}>Always on</option><option value="off" ${dsMode === 'off' ? 'selected' : ''}>Off</option></select>
       <div class="hint">Smaller live pictures, fewer frames per second and light video for recordings. Saved in this browser only; now ${dataSaver ? '<b>on</b>' : 'off'} here.</div></div>
-    <label for="l-video">Live pictures (this browser)${tip('Smooth video plays the camera\u2019s own video at its full frame rate, with half a second of buffer to smooth out Wi-Fi hiccups \u2014 and uses much less of this computer. Pictures is the older way: a series of still images, a few per second. Data saver always uses pictures.')}</label><div><select id="l-video">
+    <label for="l-video">Live pictures (this browser)${tip('Smooth video plays the camera\u2019s own video at its full frame rate, with half a second of buffer to smooth out Wi-Fi hiccups \u2014 and uses much less of this computer. Pictures is the older way: a series of still images, a few per second. Data saver always uses pictures.')}</label><div><select id="l-video" data-nosave>
         <option value="1" ${store.get('live-video', true) !== false ? 'selected' : ''}>Smooth video (recommended)</option><option value="0" ${store.get('live-video', true) === false ? 'selected' : ''}>Pictures</option></select></div>
     </div><div class="disp-split"><div class="disp-left"><h3>Overlays on live video</h3><div class="form">
     <span></span><div class="hint" style="margin-top:-4px">For every camera without its own on-screen display (camera settings → On-screen display). Drag items on the preview to place them.</div>
@@ -11023,7 +11142,7 @@ function renderAi(body) {
       <li><b>Night boost</b>: dark and infrared pictures are brightened before recognition.</li>
     </ol>
     <form class="card" id="f-ai"><h2>Object recognition (AI)</h2>
-    <p class="muted" style="margin-top:0">When a camera sees motion, a picture is checked for people, vehicles and animals. Turn it on per camera under <i>Motion &amp; AI</i>.</p>
+    <p class="muted" style="margin-top:0">When a camera sees motion, a picture is checked for people, vehicles and animals. Turn it on per camera, on the <i>AI</i> tab of its window.</p>
     <div class="radio-cards">${PROVIDERS.map(([k, t, dsc]) => `<label><input type="radio" name="ai-p" value="${k}" ${a.provider === k ? 'checked' : ''}><b>${t}</b><small>${dsc}</small></label>`).join('')}</div>
     <div class="form" style="margin-top:14px">
       <label for="ai-device">Run AI on${tip('The graphics card (GPU) is much faster and leaves the processor free for video. On Windows it works with any recent NVIDIA, AMD or Intel graphics (DirectX 12); on Linux with NVIDIA (CUDA) or Intel (OpenVINO). The add-on downloads by itself the first time; until then, or if the graphics card can’t be used, the processor takes over.')}</label><div><select id="ai-device">
@@ -12657,7 +12776,7 @@ function renderSmartHome(body) {
     });
   };
   // The overview: every camera in one picture, with a private link.
-  body.insertAdjacentHTML('beforeend', `<div class="card" id="sh-links"><h2>Camera links: overview of all cameras${tip('Every camera in one moving picture, made from what GAZE already decodes \u2014 almost no extra work. Handy for a wall tablet, a slow phone connection, or a Home Assistant dashboard (add it as an MJPEG camera with the link below). \u201cOnly cameras with something going on\u201d shows just the busy ones (full size when it\u2019s only one), and every camera when all is quiet.')}</h2>
+  body.insertAdjacentHTML('beforeend', `<div class="card" id="sh-links" data-own><h2>Camera links: overview of all cameras${tip('Every camera in one moving picture, made from what GAZE already decodes \u2014 almost no extra work. Handy for a wall tablet, a slow phone connection, or a Home Assistant dashboard (add it as an MJPEG camera with the link below). \u201cOnly cameras with something going on\u201d shows just the busy ones (full size when it\u2019s only one), and every camera when all is quiet.')}</h2>
     <div class="sh-ov"><div class="surface" style="aspect-ratio:16/9"><img id="ov-img" alt="" style="object-fit:contain"></div>
     <div><label class="check" style="margin-top:0"><input type="checkbox" id="ov-active"> Only cameras with something going on</label>
     <label style="margin-top:10px;display:block">Private link (works without signing in — keep it to yourself)</label>
@@ -12749,7 +12868,8 @@ async function renderNotify(body) {
   body.innerHTML = `<div class="card"><h2>What to be told about</h2>
     <p class="muted" style="margin-top:0">Every channel you switch on below (phone, email) gets the same notifications: the alert picture as soon as GAZE sees one of these, then who it was once faces and number plates have been checked.</p>
     <div class="form">
-      <label>Kinds</label><div class="checks">${NOTIFY_OBJECTS.map(([k, t]) => `<label class="check"><input type="checkbox" class="n-obj" value="${k}" ${n.objects.includes(k) ? 'checked' : ''}> ${t}</label>`).join('')}</div>
+      <label>Kinds</label><div><div class="checks">${NOTIFY_OBJECTS.filter(([k]) => k !== 'package').map(([k, t]) => `<label class="check"><input type="checkbox" class="n-obj" value="${k}" ${n.objects.includes(k) ? 'checked' : ''}> ${t}</label>`).join('')}</div>
+        <div class="hint">Parcels left or taken: <a href="#settings/parcels">on the Parcels tab</a> (${n.objects.includes('package') ? 'on' : 'off'}).</div></div>
       <label>Known people and vehicles${tip('Also tell me when one of these is recognised (by face, or a vehicle by its number plate), even when its kind is not ticked above. Example: untick People, tick Mum: only Mum\u2019s visits are sent. Add people and vehicles on the People & vehicles page.')}</label><div>${known.length ? `<div class="checks">${known.map(k => `<label class="check"><input type="checkbox" class="n-known" value="${esc(k.id)}" ${kn.includes(k.id) ? 'checked' : ''}> ${k.kind === 'vehicle' ? '🚗' : '👤'} ${esc(k.name)}</label>`).join('')}</div>` : '<span class="muted small">None yet: name someone on an alert, or add them on the People & vehicles page.</span>'}</div>
       <label>Cameras</label><div class="checks">${status.cameras.map(c => `<label class="check"><input type="checkbox" class="n-cam" value="${esc(c.id)}" ${!n.cameras.length || n.cameras.includes(c.id) ? 'checked' : ''}> ${esc(c.name)}</label>`).join('')}</div>
       <label for="n-gap">How often${tip('So you are not told constantly: after a notification, the same camera waits this long before sending another. 0 = every alert. Example: 5 minutes.')}</label><div class="row"><span class="muted">at most one every</span><input type="number" id="n-gap" min="0" max="240" value="${n.gap_minutes}" style="width:80px"><span class="muted">minutes per camera</span></div>
@@ -12798,15 +12918,15 @@ async function renderNotify(body) {
         <label for="m-to">Send to${tip('One or more addresses, separated by commas.')}</label><div><input type="text" id="m-to" value="${esc(em.to)}" placeholder="me@example.com, partner@example.com"></div>
         <span></span><div><label class="check"><input type="checkbox" id="m-clip" ${em.hd_clip !== false ? 'checked' : ''}> Email the alert's video when it is over${tip('Once the alert is over and its full-quality checks are done, a second email brings the video of the alert (HD if it was recorded, up to a minute long). Videos too large to email (over about 17 MB) are left out: open the alert in GAZE instead.')}</label></div>
       </div></div>
-    <div class="card"><h2>Daily digest${tip('One message each morning that sums up the last 24 hours: how many alerts, of people, vehicles and animals, who and which plates were recognised, anything after dark, and what needs attention (a camera offline, a drive nearly full or failing). It is built by counting what GAZE stored, with no AI, and goes through the phone and email settings above.')}</h2>
+    <div class="card"><h2>Daily report${tip('One message each morning that sums up the last 24 hours: how many alerts, of people, vehicles and animals, who and which plates were recognised, anything after dark, and what needs attention (a camera offline, a drive nearly full or failing). It is built by counting what GAZE stored, with no AI, and goes through the phone and email settings above.')}</h2>
       <p class="muted" style="margin-top:0">Instead of going through every alert, get one short summary each morning. It also lists problems that exist right now, so a quiet message means all is well.</p>
       <div class="form">
-        <span></span><div><label class="check"><input type="checkbox" id="dg-on" ${dg.enabled ? 'checked' : ''}> Send a daily digest</label></div>
+        <span></span><div><label class="check"><input type="checkbox" id="dg-on" ${dg.enabled ? 'checked' : ''}> Send a daily report</label></div>
         <label for="dg-time">Send at</label><div class="row"><input type="time" id="dg-time" value="${esc(dg.time)}" style="width:130px"><span class="muted small">every day (if GAZE was off then, it is sent when it starts, up to 6 hours late)</span></div>
         <span></span><div><label class="check"><input type="checkbox" id="dg-quiet" ${dg.when_quiet ? 'checked' : ''}> Also on a day with no alerts${tip('So that no message means something is wrong, not that nothing happened. Problems (an offline camera, a full drive) are sent either way.')}</label></div>
         <span></span><div><label class="check"><input type="checkbox" id="dg-pic" ${dg.picture ? 'checked' : ''}> Include the most important alert picture</label></div>
       </div>
-      <div class="actions"><button type="button" id="dg-test">Send a test digest now</button><span class="muted small" style="margin-left:auto">Uses the saved settings: press Save first.</span></div></div>
+      <div class="actions"><button type="button" id="dg-test">Send a test report now</button><span class="muted small" style="margin-left:auto">Uses the saved settings: press Save first.</span></div></div>
     <div class="card"><div class="actions" style="margin:0"><button type="button" class="primary" id="n-save">Save</button><button type="button" id="n-test">Send a test</button>
       <span class="muted" style="margin-left:auto">${st.sent ? `${st.sent} sent since GAZE started${st.last_sent ? ', last ' + fmtDate(st.last_sent) : ''}` : ''}${st.last_error ? ` <span class="errc">· ${esc(st.last_error)}</span>` : ''}</span></div></div>`;
   // Home / Away / Night: which cameras notify in each.
@@ -12841,7 +12961,8 @@ async function renderNotify(body) {
   const form = () => {
     const cams = [...body.querySelectorAll('.n-cam')], picked = cams.filter(c => c.checked).map(c => c.value);
     return {enabled: chk('n-on'), server: val('n-server').trim() || 'https://ntfy.sh', topic: val('n-topic').trim(), token: val('n-token'),
-      objects: [...body.querySelectorAll('.n-obj:checked')].map(c => c.value), known: [...body.querySelectorAll('.n-known:checked')].map(c => c.value), cameras: picked.length === cams.length ? [] : picked,
+      // (Parcels are switched on the Parcels tab: kept as they are.)
+      objects: [...body.querySelectorAll('.n-obj:checked')].map(c => c.value).concat(n.objects.includes('package') ? ['package'] : []), known: [...body.querySelectorAll('.n-known:checked')].map(c => c.value), cameras: picked.length === cams.length ? [] : picked,
       gap_minutes: Math.max(0, num('n-gap') | 0), night_from: val('n-nfrom') || '22:00', night_to: val('n-nto') || '06:00',
       night_gap_minutes: Math.max(0, num('n-ngap') | 0), summary: chk('n-sum'), health: chk('n-health'), link: val('n-link').trim(), desktop: chk('n-desk'),
       parcels: n.parcels, // (Settings → Parcels)
