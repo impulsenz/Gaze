@@ -5,6 +5,7 @@
 - **Learned states: no gap after a restart at night.** After GAZE restarted (an update, say) a state stayed unknown until a look was sure, which at night, with a dark picture, could be morning, so the history showed nothing overnight. The last logged state now stands until a look says otherwise.
 - **Recordings: Stream, Layout and the timeline buttons are back on the toolbar** instead of in a ⋯ menu.
 - **Live: no flicker when the video starts.** Opening GAZE or coming back to the Live page, each picture went dark for a moment as the live video took over (the still picture was hidden at once while the video was still fading in). The still now stays under the video until it has faded in.
+- **A new GAZE icon**: the same dark camera eye, redrawn so it is exactly symmetrical, with a light edge at small sizes so it shows on a dark taskbar. Used for the program and shortcut, updates, the watchdog, the browser tab, the installed app and the sign-in page.
 - **About: the "Up to date" note sits to the right of Check for updates**, so the button no longer moves when the note changes.
 ## 1.0.19 — December 2026
 - **README rewritten** to match what GAZE does today (shorter; Home / Away by who is home, learned states, sounds, Evidence Locker, insights and the rest), and the install steps no longer ask you to install ffmpeg on Windows.
