@@ -1,5 +1,8 @@
 # What's new in GAZE
 
+## Next version
+- Email: the mail library (lettre) is updated to 0.11.26, which fixes five security advisories published this week (RUSTSEC-2026-0665 to 0669).
+
 ## 1.0.16 — December 2026
 - **Settings in groups.** The list on the left is now in six groups — Cameras, Detection & AI, Alerts & notifications, Viewing, Connections, System — under a new **Overview** page, which shows at a glance what is set up and what isn't (cameras connected, recording, AI, phone and email notifications, the mode, backup, the secure address, two-step sign-in, updates, errors), each line linking to its page. Settings opens on the Overview.
 - **Home / Away / Night** has its own page (it was at the bottom of Notifications), and so has **Other GAZE servers** (it was in Network & system). **Check faces** is now a tab of **People & vehicles**, and **Background tasks** a tab of **Performance & tasks** (GPU acceleration), instead of separate entries.
