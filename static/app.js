@@ -5630,7 +5630,7 @@ async function playItem(it, card) {
     const mine = (h.changes || []).filter(c => c.event === e.id);
     if (!mine.length || !$('alert-dialog').open || rec.items[alertIdx] !== it) return;
     const div = document.createElement('div'); div.className = 'what';
-    div.innerHTML = `<div class="muted small">📦 Parcel spot</div>${mine.map(c => `<div>${esc(c.text)}</div>${c.why ? pkgWhy(c.why) : ''}`).join('')}<a class="small" href="#settings/parcels">Parcel settings and history</a>`;
+    div.innerHTML = `<div class="muted small">📦 Parcel spot</div>${mine.map(c => `<div>${esc(c.text)}</div>${c.why ? pkgWhy(c.why, c.text) : ''}`).join('')}<a class="small" href="#settings/parcels">Parcel settings and history</a>`;
     $('rp-info').querySelector('dl').before(div);
   }).catch(() => {});
   // Any alert with a person (a face found or not): look through the video
@@ -12690,20 +12690,23 @@ async function pkgHistory(el, id, days) {
   const name = (p) => p === true ? PKG_THERE : p === false ? PKG_EMPTY : null;
   histDraw(box, {from: h.from, days, camera: id, names: [PKG_THERE, PKG_EMPTY], noun: 'decision', before: h.before ? name(h.before.parcel) : null,
     items: h.changes.map(c => ({at: c.at, to: name(c.parcel), text: c.text, pic: c.pic ? `media/${enc(id)}/events/${enc(c.pic)}` : '',
-      alert: c.event ? `#alerts?open=${enc(id)}~${enc(c.event)}` : '', extra: c.why ? pkgWhy(c.why) : ''}))});
+      alert: c.event ? `#alerts?open=${enc(id)}~${enc(c.event)}` : '', extra: c.why ? pkgWhy(c.why, c.text) : ''}))});
 }
 // Why a parcel decision came out as it did: what was measured, against what, and what to change if it was wrong.
-function pkgWhy(w) {
+function pkgWhy(w, text) {
   const pc = (x) => `${Math.round(x * 100)}%`, yn = (b) => b ? 'yes' : 'no';
   const rows = [['Spot', esc(w.zone)], ['Seen in the alert', w.seen.length ? w.seen.map(l => `${labelIcon(l)} ${esc(l)}`).join(', ') : 'nothing the AI recognised (motion only)'], ['Visit', fmtDur(w.visit_secs)]];
   if (w.living) rows.push(['On the spot at the end', 'a person or animal: GAZE waits for the next visit']);
   if (w.change != null) rows.push(['Change on the spot', `<b>${pc(w.change)}</b> <span class="muted">(${pc(w.limit)} or more counts as left or taken)</span><span class="pw-bar"><i style="width:${Math.min(100, w.change * 100).toFixed(1)}%"></i><b style="left:${(w.limit * 100).toFixed(1)}%"></b></span>`]);
   if (w.stayed != null) rows.push(['Still changed a minute later', yn(w.stayed)]);
+  if (w.ai_after != null) rows.push(['AI: a parcel on the spot?', `before: <b>${pc(w.ai_before)}</b>, after: <b>${pc(w.ai_after)}</b> <span class="muted">(50% or more, or a clear jump between the two, counts as a parcel; low in both: light or shadows)</span>`]);
+  else if (w.change != null && w.change > w.limit && w.stayed) rows.push(['AI: a parcel on the spot?', '<span class="muted">not checked: the picture model (Settings → AI → learned states) isn\u2019t downloaded</span>']);
   rows.push(['Empty pictures shown', w.taught ? `${w.taught} — looked empty before: <b>${yn(w.empty_before)}</b>, after: <b>${yn(w.empty_after)}</b>` : 'none: GAZE can only go by the change']);
   const tips = [];
   if (w.living) tips.push('Often a parcel set down while the person was still in the spot: paint the spot tighter, just where parcels land.');
   if (w.change != null && w.change < w.limit && w.change > w.limit * 0.5) tips.push('Close to the limit: if a parcel was left here, paint the spot smaller so the parcel fills more of it.');
   if (w.stayed === false) tips.push('It changed, then changed back before <b>Delivered after</b> / <b>Picked up after</b> ran out: a passing shadow or something set down for a moment. If real parcels are missed this way, shorten those times.');
+  if (w.ai_after != null && /light or shadows/.test(text || '')) tips.push('The AI saw no parcel before or after, so this change wasn\u2019t counted. If a parcel really was there, paint the spot tighter around where parcels land: the AI then sees the parcel bigger.');
   if (!w.taught) tips.push('Show GAZE what the spot looks like empty (Settings → Parcels), in daylight and at night: it then tells a parcel from shadows and light changing.');
   else if (w.empty_before === false && w.empty_after === false) tips.push('Neither picture looked empty: if the spot was empty, add an empty picture for this light (time of day).');
   return `<details class="pw"><summary class="small">Why?</summary><dl class="pw-dl">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>${tips.length ? `<ul class="pw-tips small">${tips.map(t => `<li>${t}</li>`).join('')}</ul>` : ''}</details>`;

@@ -183,7 +183,18 @@ pub struct Clip {
     bpe: Bpe,
     /// The picture size the model takes (224 for most).
     size: usize,
+    /// The meaning of the parcel words (`PARCEL_WORDS`, `EMPTY_WORDS`), made once.
+    parcel_words: std::sync::OnceLock<ParcelWords>,
 }
+
+/// The meaning of each parcel word, then of each empty-spot word.
+type ParcelWords = (Vec<Vec<f32>>, Vec<Vec<f32>>);
+
+/// What a parcel on the spot looks like, and what an empty spot with light
+/// and shadows on it looks like, in words the picture model compares a
+/// picture of the package spot with (`parcel_chance`).
+const PARCEL_WORDS: [&str; 4] = ["a cardboard box", "a parcel on the ground", "a delivered package", "a bag on the ground"];
+const EMPTY_WORDS: [&str; 7] = ["an empty floor", "shadows on the ground", "an empty wooden deck", "an empty porch", "bare concrete", "a doormat", "a black background"];
 
 fn load_net(path: &Path, what: &str, int: bool, size: usize) -> Result<crate::infer::Net> {
     crate::infer::load(path, what, || {
@@ -212,6 +223,7 @@ impl Clip {
             text: load_net(&dir.join(f[1]), "picture model (words)", true, size)?,
             bpe: Bpe::load(&dir.join(f[2]))?,
             size,
+            parcel_words: Default::default(),
         })
     }
 
@@ -261,12 +273,44 @@ impl Clip {
         Ok(unit(out.into_iter().next().context("no output")?))
     }
 
+    /// How likely it is that a picture of the package spot shows a parcel
+    /// (0..1), rather than an empty spot with light and shadows on it.
+    pub fn parcel_chance(&self, spot: &crate::imgutil::Frame) -> Result<f32> {
+        let words = match self.parcel_words.get() {
+            Some(w) => w,
+            None => {
+                let say = |l: &[&str]| l.iter().map(|t| self.words(&format!("a photo of {t}"))).collect::<Result<Vec<_>>>();
+                let w = (say(&PARCEL_WORDS)?, say(&EMPTY_WORDS)?);
+                self.parcel_words.get_or_init(|| w)
+            }
+        };
+        Ok(parcel_odds(&self.region(spot)?, &words.0, &words.1))
+    }
+
     /// Words' meaning (512 numbers, length 1).
     pub fn words(&self, text: &str) -> Result<Vec<f32>> {
         let ids = self.bpe.encode(text);
         let out = self.text.run(crate::infer::Input::i64(&[1, TOKENS], ids))?;
         Ok(unit(out.into_iter().next().context("no output")?))
     }
+}
+
+/// The chance (0..1) that picture `v` is nearer the parcel words than the
+/// empty ones: the closest of each, scaled as CLIP scales its scores (×100).
+fn parcel_odds(v: &[f32], parcel: &[Vec<f32>], empty: &[Vec<f32>]) -> f32 {
+    let best = |l: &[Vec<f32>]| l.iter().map(|w| w.iter().zip(v).map(|(a, b)| a * b).sum::<f32>()).fold(-1f32, f32::max);
+    1.0 / (1.0 + (100.0 * (best(empty) - best(parcel))).exp())
+}
+
+/// Picture model `id`, if it's downloaded, from code that can't wait
+/// (the detector's decisions): None while it's still downloading, or where
+/// waiting isn't possible (a single-threaded runtime, as in tests).
+pub fn model_now(models_dir: &Path, id: &str) -> Option<Arc<Clip>> {
+    let rt = tokio::runtime::Handle::try_current().ok()?;
+    if rt.runtime_flavor() != tokio::runtime::RuntimeFlavor::MultiThread || !ready(models_dir, id) {
+        return None;
+    }
+    tokio::task::block_in_place(|| rt.block_on(model(models_dir, id))).map_err(|e| tracing::warn!("picture model: {e:#}")).ok()
 }
 
 /// The models, each loaded once (downloaded the first time), by name.

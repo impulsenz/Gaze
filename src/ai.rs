@@ -238,6 +238,11 @@ pub struct Ai {
 }
 
 impl Ai {
+    /// Where the AI models are kept.
+    pub fn models_dir(&self) -> &Path {
+        &self.models_dir
+    }
+
     fn new(cfg: AiConfig, data_dir: &Path) -> Arc<Self> {
         let status = AiStatus { provider: cfg.provider.clone(), ready: cfg.provider != "builtin", ..Default::default() };
         let ai = Arc::new(Self {

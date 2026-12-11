@@ -245,6 +245,11 @@ pub struct ParcelWhy {
     /// The spot looked like one of those before / after the visit (none when none taught).
     pub empty_before: Option<bool>,
     pub empty_after: Option<bool>,
+    /// How sure the picture model was that the spot showed a parcel before /
+    /// after the visit, 0–1 (none when it didn't look: no change, or the model
+    /// not downloaded). Neither sure: light or shadows, no parcel.
+    pub ai_before: Option<f32>,
+    pub ai_after: Option<f32>,
 }
 
 /// The logged decisions, oldest first.
@@ -492,6 +497,18 @@ const EMPTY_ALIKE: f32 = 0.12;
 const ON_SCREEN_SECS: u64 = 4;
 /// How different a watched spot must look after a visit to count as something left or taken.
 pub const ITEM_CHANGE: f32 = 0.12;
+/// The picture model's chance at or above which it sees a parcel on the spot.
+pub const PARCEL_SEEN: f32 = 0.5;
+
+/// Was there a parcel on the spot (before, after), going by the picture
+/// model's chances: sure enough on its own (`PARCEL_SEEN`), or a clear jump
+/// from one picture to the other (at least twice as likely, and 8 points),
+/// since a small or plain box scores low but still far above the bare spot.
+/// Light and shadows leave both low and close: (false, false).
+pub fn parcel_seen(before: f32, after: f32) -> (bool, bool) {
+    let jump = |a: f32, b: f32| a >= b * 2.0 && a - b >= 0.08;
+    (before >= PARCEL_SEEN || jump(before, after), after >= PARCEL_SEEN || jump(after, before))
+}
 
 /// Is this person, pet or animal: something that comes and goes (or sits
 /// down for a while) and is never a parcel.
@@ -1433,6 +1450,16 @@ impl Detector {
         if taken { secs(d.package_taken_seconds) } else { secs(d.package_left_seconds) }
     }
 
+    /// How sure the picture model is that the spot shows a parcel in each of
+    /// these pictures of it (before, after); None when it can't look (not
+    /// downloaded yet). Takes a moment: only when the spot changed.
+    fn parcel_chances(&self, before: &Frame, after: &Frame) -> Option<(f32, f32)> {
+        let ai = self.ai.get();
+        let clip = crate::clip::model_now(ai.models_dir(), &crate::clip::id_of(&ai.cfg.states_model))?;
+        let look = |f: &Frame| clip.parcel_chance(f).map_err(|e| warn!("[{}] parcel check: {e:#}", self.cam.name)).ok();
+        Some((look(before)?, look(after)?))
+    }
+
     /// How the spot looks in each picture taught as "empty" (none taught: none).
     fn empty_spot_signatures(&self, z: &Watched) -> Vec<Vec<f32>> {
         let Some(dir) = self.store.dir().parent().map(|p| p.join(EMPTY_SPOT_DIR)) else { return Vec::new() };
@@ -1553,19 +1580,38 @@ impl Detector {
                     decide(format!("Visited, the spot unchanged ({:.0}% different)", change * 100.0), None, measured.clone());
                 }
                 if change > ITEM_CHANGE && stayed {
+                    // The spot looks different: the picture model looks for a
+                    // parcel in it before and after. Seen in neither, it was
+                    // light or shadows moving over the spot.
+                    let after_pic = z.picture(&now);
+                    let ai = self.parcel_chances(before_pic, &after_pic);
+                    let measured = ParcelWhy { ai_before: ai.map(|x| x.0), ai_after: ai.map(|x| x.1), ..measured };
+                    let (ai_was, ai_is) = match ai.map(|(b, af)| parcel_seen(b, af)) {
+                        Some((b, af)) => (Some(b), Some(af)),
+                        None => (None, None),
+                    };
+                    if ai_was == Some(false) && ai_is == Some(false) {
+                        info!(target: "event", "[{}] {}: the spot changed but the AI sees no parcel before or after (light or shadows)", self.cam.name, z.name);
+                        decide("The spot changed, but the AI saw no parcel before or after — light or shadows, not counted".into(), None, measured);
+                        continue;
+                    }
                     // Keep both pictures: smart search tells a delivered
                     // parcel from one picked up (or a moved bin).
                     let dir = self.store.dir();
                     let (bn, an) = (format!("{}-z{zi}-before.jpg", a.event.id), format!("{}-z{zi}-after.jpg", a.event.id));
-                    if let (Ok(b), Ok(af)) = (before_pic.jpeg(85), z.picture(&now).jpeg(85))
+                    if let (Ok(b), Ok(af)) = (before_pic.jpeg(85), after_pic.jpeg(85))
                         && std::fs::write(dir.join(&bn), b).is_ok()
                         && std::fs::write(dir.join(&an), af).is_ok()
                     {
                         a.event.items.push(crate::events::ItemChange { zone: z.name.clone(), before: bn, after: an, checked: false });
                     }
-                    let note = if !empties.is_empty() && is_empty {
+                    // Empty before / after: by the taught pictures of the spot
+                    // empty, otherwise by what the picture model saw.
+                    let (was_empty, is_empty) = if taught { (was_empty, is_empty) } else { (ai_was == Some(false), ai_is == Some(false)) };
+                    let known = taught || ai.is_some();
+                    let note = if known && is_empty {
                         format!("Item taken from {}", z.name)
-                    } else if !empties.is_empty() && was_empty {
+                    } else if known && was_empty {
                         format!("Item left in {}{}", z.name, if person { " (possible delivery)" } else { "" })
                     } else if person {
                         format!("Item left or taken in {} (possible delivery)", z.name)
@@ -2083,6 +2129,17 @@ mod tests {
             }
         }
         assert!(interrupted > 20, "the test must interrupt reads ({interrupted})");
+    }
+
+    #[test]
+    fn shadows_are_no_parcel() {
+        // Measured on a real false alert (sun and shadows on a deck), and a
+        // plain box drawn on the same spot.
+        assert_eq!(super::parcel_seen(0.06, 0.06), (false, false));
+        assert_eq!(super::parcel_seen(0.06, 0.18), (false, true));
+        assert_eq!(super::parcel_seen(0.18, 0.06), (true, false));
+        assert_eq!(super::parcel_seen(0.30, 0.36), (false, false));
+        assert_eq!(super::parcel_seen(0.7, 0.8), (true, true));
     }
 
     #[test]

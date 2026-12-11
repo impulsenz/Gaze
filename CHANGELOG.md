@@ -1,5 +1,8 @@
 # What's new in GAZE
 
+## Next version
+- **Shadows are no longer parcels.** A change on the parcel spot used to be enough: sun and shadows moving over a deck could make "Parcel left or taken". Now, when the spot changes, the picture AI (the one learned states use, on this computer) looks at the spot before and after. If it sees no parcel in either, the change was light or shadows and no parcel alert is made. When it sees one only after, it says **Parcel left**; only before, **Parcel taken** (no more "left or taken"). **Why?** shows how sure the AI was each time. Until that model has downloaded, GAZE decides by the change alone, as before.
+
 ## 1.0.21 — December 2026
 - **Checking faces is on the People & vehicles page.** The separate Check faces tab is gone: one **Review faces & plates** card near the top has **New** (faces GAZE couldn't name and unknown plates, to name or hide), **To check** (faces GAZE named, to confirm or correct, with a count), **Confirmed** and **All faces**. Each person's card has a **Check <name>'s faces** button that shows just theirs, in place of the list that repeated it.
 - **Learned states are notifications.** Settings → Notifications has a **Learned states** card: each state with 📱 phone, ✉ email and 🖥 Windows to tick, so "Garage door is now open" goes only where you want, Windows included. A state keeps what it had before (its "Notify me when it changes" box, phone and email) until you change it; the Learned states page now points there.
