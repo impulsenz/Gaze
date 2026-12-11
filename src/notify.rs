@@ -268,8 +268,24 @@ pub(crate) fn headline(names: &[String], e: &Event) -> String {
 }
 
 /// Chosen kinds in the alert (not turned down by the full-quality check).
+/// (A parcel is told by `parcel_round`, once the parcel watch has decided,
+/// so not here.)
 pub(crate) fn kind_wanted(n: &NotifyConfig, e: &Event) -> bool {
-    e.labels.iter().any(|l| (n.objects.contains(&l.label) || l.label == "doorbell" || l.label == "sound") && l.hd != Some(false))
+    e.labels.iter().any(|l| l.label != "package" && (n.objects.contains(&l.label) || l.label == "doorbell" || l.label == "sound") && l.hd != Some(false))
+}
+
+/// A parcel decision to tell (Settings → Parcels): the heading, or None.
+pub(crate) fn parcel_wanted(n: &NotifyConfig, d: &crate::detect::PackageDecision) -> Option<&'static str> {
+    if !n.objects.iter().any(|o| o == "package") {
+        return None;
+    }
+    let p = &n.parcels;
+    match d.parcel {
+        Some(true) if p.left => Some("Parcel left"),
+        Some(false) if p.taken => Some("Parcel taken"),
+        None if p.unsure && d.text.starts_with("Parcel left or taken") => Some("Parcel left or taken"),
+        _ => None,
+    }
 }
 
 /// Could still turn out to be a chosen known person or vehicle.
@@ -398,6 +414,9 @@ fn alert_picture(rt: &CameraRuntime, e: &Event) -> Option<Vec<u8>> {
 struct Notifier {
     /// When each camera last notified.
     last: HashMap<String, DateTime<Local>>,
+    /// Per camera, the parcel decision already looked at (`parcel_round`);
+    /// None until the first round (what's there then isn't news).
+    parcels: Option<HashMap<String, DateTime<Local>>>,
     last_error: String,
     /// Descriptions made for alerts whose picture isn't sent yet (so a
     /// failed send doesn't ask the AI again).
@@ -430,6 +449,46 @@ impl Notifier {
                 }
                 STATUS.locked().last_error = Some(msg);
                 false
+            }
+        }
+    }
+
+    /// Parcels: each new decision of a camera's parcel watch that Settings →
+    /// Parcels asks to be told, to the channels chosen there, with the
+    /// picture of the spot after. Home / Away / Night, the cameras chosen
+    /// and snoozing apply; the "how often" gap doesn't (parcels are few).
+    async fn parcel_round(&mut self, mgr: &Manager) {
+        let cfg = mgr.config();
+        let n = &cfg.notify;
+        let mode = cfg.modes.effective(is_night(n, Local::now())).to_string();
+        let first = self.parcels.is_none();
+        let mut todo = Vec::new();
+        {
+            let seen = self.parcels.get_or_insert_with(HashMap::new);
+            for rt in mgr.cameras() {
+                let Some(d) = rt.detector().and_then(|d| d.package_watch().last) else { continue };
+                if seen.insert(rt.cfg.id.clone(), d.at) == Some(d.at) || first {
+                    continue;
+                }
+                todo.push((rt, d));
+            }
+        }
+        for (rt, d) in todo {
+            let Some(head) = parcel_wanted(n, &d) else { continue };
+            if (!n.cameras.is_empty() && !n.cameras.contains(&rt.cfg.id)) || !cfg.modes.notifies(&mode, &rt.cfg.id) || snoozed_until(&rt.cfg.id).is_some() {
+                continue;
+            }
+            let e = rt.events.get(&d.event);
+            let after = e.as_ref().and_then(|e| e.items.last()).and_then(|i| std::fs::read(rt.events.dir().join(&i.after)).ok());
+            let title = format!("{}: {head}", rt.cfg.name);
+            let body = format!("{} at {}", d.text, d.at.format("%H:%M"));
+            if n.parcels.windows && n.desktop {
+                let open = e.as_ref().map(|e| format!("#alerts?open={}~{}", e.camera, e.id)).unwrap_or_else(|| "#settings/parcels".into());
+                crate::desktop::tell(&mgr.data_dir, &rt.cfg.name, head, &open, after.as_deref());
+            }
+            if (n.parcels.phone && n.phone()) || (n.parcels.email && n.email.ready()) {
+                let msg = Message { title, body, tags: "package", priority: 3, click: e.as_ref().and_then(|e| link(n, &cfg.server, e)), picture: after, actions: None, clip: None };
+                self.report(send_to(n, msg, n.parcels.phone, n.parcels.email, e.map(|e| format!("{}~{}", rt.cfg.id, e.id))).await);
             }
         }
     }
@@ -619,13 +678,14 @@ pub struct Status {
 pub static STATUS: std::sync::Mutex<Status> = std::sync::Mutex::new(Status { sent: 0, last_sent: None, last_error: None });
 
 pub async fn run(mgr: Arc<Manager>) {
-    let mut n = Notifier { last: HashMap::new(), last_error: String::new(), retry_after: None };
+    let mut n = Notifier { last: HashMap::new(), parcels: None, last_error: String::new(), retry_after: None };
     loop {
         tokio::time::sleep(Duration::from_secs(3)).await;
         let cfg = mgr.config();
         if n.retry_after.is_some_and(|t| t > std::time::Instant::now()) {
             continue;
         }
+        n.parcel_round(&mgr).await;
         if cfg.notify.delivers() {
             n.round(&mgr).await;
         }
@@ -635,6 +695,27 @@ pub async fn run(mgr: Arc<Manager>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parcels_are_told_as_settings_parcels_says() {
+        let d = |text: &str, parcel: Option<bool>| crate::detect::PackageDecision { at: Local::now(), text: text.into(), parcel, event: "e".into() };
+        let mut n = NotifyConfig::default();
+        assert!(n.objects.iter().any(|o| o == "package"), "on by default");
+        assert_eq!(parcel_wanted(&n, &d("Parcel left in Porch", Some(true))), Some("Parcel left"));
+        assert_eq!(parcel_wanted(&n, &d("Parcel taken from Porch", Some(false))), Some("Parcel taken"));
+        assert_eq!(parcel_wanted(&n, &d("Parcel left or taken in Porch", None)), Some("Parcel left or taken"));
+        assert_eq!(parcel_wanted(&n, &d("A person or animal is still there", None)), None, "not a parcel decision");
+        n.parcels.taken = false;
+        assert_eq!(parcel_wanted(&n, &d("Parcel taken from Porch", Some(false))), None);
+        n.objects.retain(|o| o != "package");
+        assert_eq!(parcel_wanted(&n, &d("Parcel left in Porch", Some(true))), None, "Packages unticked: none");
+        // The alert path leaves parcels to the parcel watch (no double message).
+        let e: Event = serde_json::from_value(
+            serde_json::json!({"id": "x", "camera": "c", "start": "2026-01-01T00:00:00+00:00", "end": "2026-01-01T00:01:00+00:00", "labels": [{"label": "package", "score": 1.0}]}),
+        )
+        .unwrap();
+        assert!(!kind_wanted(&NotifyConfig::default(), &e));
+    }
 
     #[test]
     fn phone_notifications_say_they_are_from_gaze() {

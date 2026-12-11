@@ -31,6 +31,9 @@ const MIN_SCORE: f32 = 0.5;
 /// How much closer the best label must be than the runner-up. CLIP pictures
 /// of the same scene are all very similar, so this is small.
 const MIN_MARGIN: f32 = 0.01;
+/// Examples of a label this close to its best match count with it; the
+/// rest (pictures of the same state in other light, say) are left out.
+const NEAR: f32 = 0.03;
 /// Readings in a row that must agree before the state changes.
 const CONFIRM: u8 = 2;
 /// The picture model looks at 224 × 224 pixels. An area that would be
@@ -48,6 +51,40 @@ pub struct Example {
     /// `clip::tag`): another model's numbers are made again from `thumb`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub m: String,
+    /// The whole camera picture the example was taken from (full quality,
+    /// `<t>.full.jpg`), so a new area can be cut from it; "" for examples
+    /// taken before GAZE kept it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub full: String,
+}
+
+/// `Example.m` of an example cut to a new area: its numbers are made again
+/// (`renew_examples`) before it counts.
+const RECUT: &str = "!area";
+
+/// The smallest picture (shorter side, pixels) an old example may be cut
+/// down to when there is no whole picture to cut it from.
+const MIN_CUT_PX: u32 = 48;
+
+/// Where `new` lies in a picture of `old` (both fractions of the camera's
+/// picture; None = all of it), or None if it doesn't lie inside it.
+fn inside(old: Option<[f32; 4]>, new: Option<[f32; 4]>) -> Option<[f32; 4]> {
+    let [nx, ny, nw, nh] = new.unwrap_or([0.0, 0.0, 1.0, 1.0]);
+    let [ox, oy, ow, oh] = old.unwrap_or([0.0, 0.0, 1.0, 1.0]);
+    let e = 0.002;
+    if nx + e < ox || ny + e < oy || nx + nw > ox + ow + e || ny + nh > oy + oh + e {
+        return None;
+    }
+    Some([((nx - ox) / ow).max(0.0), ((ny - oy) / oh).max(0.0), (nw / ow).min(1.0), (nh / oh).min(1.0)])
+}
+
+/// What changing the area does to the examples: how many are cut to the new
+/// area, and how many can't be (taken before GAZE kept whole pictures, and
+/// the new area isn't inside the old one, or too small in its picture).
+#[derive(Debug, Clone, Copy, Default, Serialize, PartialEq)]
+pub struct Recut {
+    pub kept: usize,
+    pub lost: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -63,8 +100,14 @@ pub struct State {
     pub camera: String,
     pub name: String,
     /// The piece of the picture that matters: x, y, width, height as 0..1.
+    /// When painted (`mask`), the painted shape's bounding box.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub region: Option<[f32; 4]>,
+    /// The painted area (a motion-mask style grid, `config::decode_mask`):
+    /// inside `region`, what isn't painted is greyed out before the picture
+    /// model looks. "" = all of `region` (and states made before painting).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mask: String,
     /// Seconds between looks.
     #[serde(default = "default_interval")]
     pub interval_secs: u32,
@@ -157,7 +200,11 @@ pub fn classify(labels: &[(String, Vec<Vec<f32>>)], v: &[f32]) -> Verdict {
         .map(|(name, ex)| {
             let mut s: Vec<f32> = ex.iter().map(|e| cosine(e, v)).collect();
             s.sort_by(|a, b| b.total_cmp(a));
-            let top = &s[..s.len().min(3)];
+            // The closest example, averaged only with the others that look
+            // about as alike (up to 3): a state taught by day and at night
+            // is scored by the pictures of the light it's in now, not
+            // pulled down by the rest.
+            let top: Vec<f32> = s.iter().take(3).copied().take_while(|x| s[0] - x <= NEAR).collect();
             (name.as_str(), top.iter().sum::<f32>() / top.len() as f32)
         })
         .collect();
@@ -222,6 +269,7 @@ pub struct StateInfo {
     pub camera: String,
     pub name: String,
     pub region: Option<[f32; 4]>,
+    pub mask: String,
     pub interval_secs: u32,
     pub notify: bool,
     pub ready: bool,
@@ -242,6 +290,54 @@ fn clean(s: &str, what: &str) -> Result<String> {
         bail!("{what}: 1 to 40 characters");
     }
     Ok(s.to_string())
+}
+
+/// A painted area: its cells and its bounding box (None when nothing is
+/// painted).
+fn painted(mask: &str) -> Result<Option<(Vec<bool>, [f32; 4])>> {
+    use crate::config::{MASK_H, MASK_W};
+    if mask.trim().is_empty() {
+        return Ok(None);
+    }
+    let cells = crate::config::decode_mask(mask).ok_or_else(|| anyhow::anyhow!("the painted area can't be read"))?;
+    let on: Vec<(usize, usize)> = (0..cells.len()).filter(|&i| cells[i]).map(|i| (i % MASK_W, i / MASK_W)).collect();
+    if on.is_empty() {
+        return Ok(None);
+    }
+    let (x0, x1) = (on.iter().map(|p| p.0).min().unwrap_or(0), on.iter().map(|p| p.0).max().unwrap_or(0));
+    let (y0, y1) = (on.iter().map(|p| p.1).min().unwrap_or(0), on.iter().map(|p| p.1).max().unwrap_or(0));
+    // (At least a little: the area must be something the model can see.)
+    let (w, h) = (((x1 - x0 + 1).max(4)) as f32 / MASK_W as f32, ((y1 - y0 + 1).max(3)) as f32 / MASK_H as f32);
+    let (x, y) = ((x0 as f32 / MASK_W as f32).min(1.0 - w), (y0 as f32 / MASK_H as f32).min(1.0 - h));
+    Ok(Some((cells, [x, y, w, h])))
+}
+
+/// `f`, a picture of `region` of the camera's picture: what isn't painted
+/// in `cells` greyed out (so only the painted shape counts).
+fn grey_outside(f: &crate::imgutil::Frame, region: [f32; 4], cells: &[bool]) -> crate::imgutil::Frame {
+    use crate::config::{MASK_H, MASK_W};
+    let [rx, ry, rw, rh] = region;
+    let mut rgb = f.rgb.as_ref().clone();
+    for py in 0..f.height as usize {
+        let cy = (((ry + (py as f32 + 0.5) / f.height as f32 * rh) * MASK_H as f32) as usize).min(MASK_H - 1);
+        for px in 0..f.width as usize {
+            let cx = (((rx + (px as f32 + 0.5) / f.width as f32 * rw) * MASK_W as f32) as usize).min(MASK_W - 1);
+            if !cells[cy * MASK_W + cx] {
+                let i = (py * f.width as usize + px) * 3;
+                rgb[i..i + 3].copy_from_slice(&[128, 128, 128]);
+            }
+        }
+    }
+    crate::imgutil::Frame { width: f.width, height: f.height, rgb: Arc::new(rgb) }
+}
+
+/// The state's area as given: a painted mask (its box becomes the region)
+/// or a region (box) alone.
+fn area_ok(region: Option<[f32; 4]>, mask: &str) -> Result<(Option<[f32; 4]>, String)> {
+    match painted(mask)? {
+        Some((_, b)) => Ok((Some(b), mask.trim().to_string())),
+        None => Ok((region_ok(region)?, String::new())),
+    }
 }
 
 fn region_ok(r: Option<[f32; 4]>) -> Result<Option<[f32; 4]>> {
@@ -281,8 +377,10 @@ impl StateStore {
         let mut pictures = Vec::new();
         for s in &items {
             for e in s.labels.iter().flat_map(|l| &l.examples) {
-                if let Ok(b) = std::fs::read(self.dir.join(&s.id).join(&e.thumb)) {
-                    pictures.push((format!("states/{}/{}", s.id, e.thumb), b));
+                for f in [&e.thumb, &e.full].into_iter().filter(|f| !f.is_empty()) {
+                    if let Ok(b) = std::fs::read(self.dir.join(&s.id).join(f)) {
+                        pictures.push((format!("states/{}/{}", s.id, f), b));
+                    }
                 }
             }
         }
@@ -301,14 +399,16 @@ impl StateStore {
         {
             let mut items = self.items.writer();
             for s in incoming {
-                if !ok(&s.id) || !s.labels.iter().flat_map(|l| &l.examples).all(|e| ok(&e.thumb)) {
+                if !ok(&s.id) || !s.labels.iter().flat_map(|l| &l.examples).all(|e| ok(&e.thumb) && (e.full.is_empty() || ok(&e.full))) {
                     continue;
                 }
                 let dir = self.dir.join(&s.id);
                 std::fs::create_dir_all(&dir)?;
                 for e in s.labels.iter().flat_map(|l| &l.examples) {
-                    if let Some(b) = picture(&s.id, &e.thumb) {
-                        std::fs::write(dir.join(&e.thumb), b)?;
+                    for f in [&e.thumb, &e.full].into_iter().filter(|f| !f.is_empty()) {
+                        if let Some(b) = picture(&s.id, f) {
+                            std::fs::write(dir.join(f), b)?;
+                        }
                     }
                 }
                 self.current.locked().remove(&s.id);
@@ -335,6 +435,7 @@ impl StateStore {
             camera: s.camera.clone(),
             name: s.name.clone(),
             region: s.region,
+            mask: s.mask.clone(),
             interval_secs: s.interval_secs,
             notify: s.notify,
             ready: s.ready(),
@@ -364,34 +465,139 @@ impl StateStore {
         let mut b = [0u8; 6];
         rand_core::OsRng.fill_bytes(&mut b);
         let id: String = b.iter().map(|x| format!("{x:02x}")).collect();
-        let s = State { id: id.clone(), camera: camera.to_string(), name, region: region_ok(region)?, interval_secs: interval_secs.clamp(2, 3600), notify, labels: ls };
+        let s = State {
+            id: id.clone(),
+            camera: camera.to_string(),
+            name,
+            region: region_ok(region)?,
+            mask: String::new(),
+            interval_secs: interval_secs.clamp(2, 3600),
+            notify,
+            labels: ls,
+        };
         self.items.writer().push(s);
         self.save()?;
         Ok(id)
     }
 
-    /// Change a state's settings; a changed area makes the examples stale
-    /// (they were of another piece of the picture), so they're dropped.
-    pub fn update(&self, id: &str, name: &str, region: Option<[f32; 4]>, interval_secs: u32, notify: bool) -> Result<()> {
+    /// An example's picture of `new` (None = the whole camera picture): cut
+    /// from the whole picture kept with it, else from its own picture of
+    /// `old` when `new` lies inside that and stays big enough.
+    /// `old_mask` / `new_mask`: the painted areas ("" = all of the region).
+    fn cut(&self, id: &str, e: &Example, (old, old_mask): (Option<[f32; 4]>, &str), (new, new_mask): (Option<[f32; 4]>, &str)) -> Option<crate::imgutil::Frame> {
+        let dir = self.dir.join(id);
+        let read = |f: &str| crate::imgutil::decode_jpeg(&std::fs::read(dir.join(f)).ok()?).ok();
+        let shape = |f: crate::imgutil::Frame| match (painted(new_mask).ok().flatten(), new) {
+            (Some((cells, _)), Some(r)) => grey_outside(&f, r, &cells),
+            _ => f,
+        };
+        if !e.full.is_empty()
+            && let Some(f) = read(&e.full)
+        {
+            return Some(shape(match new {
+                Some([x, y, w, h]) => f.crop(x, y, w, h),
+                None => f,
+            }));
+        }
+        // From the example's own picture: only what it showed (inside the
+        // old box, and painted then if it was painted).
+        let [x, y, w, h] = inside(old, new)?;
+        if let (Some((was, _)), Some((now, _))) = (painted(old_mask).ok().flatten(), painted(new_mask).ok().flatten())
+            && now.iter().zip(&was).any(|(n, w)| *n && !*w)
+        {
+            return None;
+        }
+        let c = read(&e.thumb)?.crop(x, y, w, h);
+        (c.width.min(c.height) >= MIN_CUT_PX).then(|| shape(c))
+    }
+
+    /// Changing the area to `new`: what would happen to the examples
+    /// (nothing is changed).
+    pub fn recut_preview(&self, id: &str, new: Option<[f32; 4]>, mask: &str) -> Result<Recut> {
+        let s = self.get(id).ok_or_else(|| anyhow::anyhow!("no such state"))?;
+        let (new, mask) = area_ok(new, mask)?;
+        if s.region == new && s.mask == mask {
+            return Ok(Recut::default());
+        }
+        let mut r = Recut::default();
+        for e in s.labels.iter().flat_map(|l| &l.examples) {
+            if self.cut(id, e, (s.region, &s.mask), (new, &mask)).is_some() {
+                r.kept += 1;
+            } else {
+                r.lost += 1;
+            }
+        }
+        Ok(r)
+    }
+
+    /// Change a state's settings. A changed area cuts each example's
+    /// picture to the new area (`cut`) and has its numbers made again;
+    /// an example that can't be cut is removed (the page asks first, from
+    /// `recut_preview`).
+    pub fn update(&self, id: &str, name: &str, region: Option<[f32; 4]>, mask: &str, interval_secs: u32, notify: bool) -> Result<Recut> {
         let name = clean(name, "name")?;
-        let region = region_ok(region)?;
+        let (region, mask) = area_ok(region, mask)?;
+        let before = self.get(id).ok_or_else(|| anyhow::anyhow!("no such state"))?;
+        let mut done = Recut::default();
+        // New pictures first (written under new names), then the change.
+        let mut cuts: HashMap<String, String> = HashMap::new();
+        let moved = before.region != region || before.mask != mask;
+        if moved {
+            let d = self.dir.join(id);
+            let mut n = Local::now().timestamp_millis();
+            for e in before.labels.iter().flat_map(|l| &l.examples) {
+                let Some(f) = self.cut(id, e, (before.region, &before.mask), (region, &mask)) else { continue };
+                let file = loop {
+                    n += 1;
+                    let f = format!("{n}.jpg");
+                    if !d.join(&f).exists() {
+                        break f;
+                    }
+                };
+                std::fs::write(d.join(&file), f.fit(240).jpeg(80)?)?;
+                cuts.insert(e.thumb.clone(), file);
+            }
+        }
+        let mut gone: Vec<String> = Vec::new();
         {
             let mut it = self.items.writer();
             let s = it.iter_mut().find(|s| s.id == id).ok_or_else(|| anyhow::anyhow!("no such state"))?;
-            let moved = s.region != region;
             s.name = name;
             s.interval_secs = interval_secs.clamp(2, 3600);
             s.notify = notify;
             if moved {
                 s.region = region;
+                s.mask = mask;
                 for l in &mut s.labels {
-                    l.examples.clear();
+                    l.examples.retain_mut(|e| match cuts.get(&e.thumb) {
+                        Some(new) => {
+                            gone.push(std::mem::replace(&mut e.thumb, new.clone()));
+                            e.m = RECUT.to_string();
+                            done.kept += 1;
+                            true
+                        }
+                        None => {
+                            gone.push(e.thumb.clone());
+                            gone.extend((!e.full.is_empty()).then(|| e.full.clone()));
+                            done.lost += 1;
+                            false
+                        }
+                    });
                 }
-                let _ = std::fs::remove_dir_all(self.dir.join(id));
             }
         }
         self.current.locked().remove(id);
-        self.save()
+        self.save()?;
+        // (Only once the new list is saved: the old pictures of the area.)
+        for f in gone {
+            if !f.contains(['/', '\\']) && !f.contains("..") {
+                let _ = std::fs::remove_file(self.dir.join(id).join(f));
+            }
+        }
+        if done != Recut::default() {
+            tracing::info!("learned states: {}: area changed, {} example(s) cut to it, {} removed", before.name, done.kept, done.lost);
+        }
+        Ok(done)
     }
 
     pub fn delete(&self, id: &str) -> Result<()> {
@@ -402,7 +608,9 @@ impl StateStore {
     }
 
     /// Add an example to a label (created if new).
-    pub fn add_example(&self, id: &str, label: &str, v: &[f32], jpeg: &[u8], model: &str) -> Result<()> {
+    /// `whole`: the whole camera picture it was taken from (kept so the
+    /// area can be changed later without losing the example).
+    pub fn add_example(&self, id: &str, label: &str, v: &[f32], jpeg: &[u8], whole: Option<&[u8]>, model: &str) -> Result<()> {
         let label = clean(label, "state name")?;
         let file = {
             let mut it = self.items.writer();
@@ -426,13 +634,18 @@ impl StateStore {
                 t += 1;
             }
             let file = format!("{t}.jpg");
+            let full = if whole.is_some() { format!("{t}.full.jpg") } else { String::new() };
             let l = &mut s.labels[pos];
-            l.examples.push(Example { v: pack(v), thumb: file.clone(), m: model.to_string() });
-            file
+            l.examples.push(Example { v: pack(v), thumb: file.clone(), m: model.to_string(), full: full.clone() });
+            (file, full)
         };
+        let (file, full) = file;
         let d = self.dir.join(id);
         std::fs::create_dir_all(&d)?;
         std::fs::write(d.join(&file), jpeg)?;
+        if let Some(w) = whole {
+            std::fs::write(d.join(&full), w)?;
+        }
         self.current.locked().remove(id);
         self.save()
     }
@@ -442,16 +655,19 @@ impl StateStore {
     /// is now, if anything changed.
     pub async fn renew_examples(&self, id: &str, model: &str, clip: &Arc<crate::clip::Clip>) -> Result<Option<State>> {
         let Some(s) = self.get(id) else { return Ok(None) };
-        let old: Vec<String> = s.labels.iter().flat_map(|l| &l.examples).filter(|e| e.m != model).map(|e| e.thumb.clone()).collect();
+        let old: Vec<Example> = s.labels.iter().flat_map(|l| &l.examples).filter(|e| e.m != model).cloned().collect();
         if old.is_empty() {
             return Ok(None);
         }
-        let (dir, c) = (self.dir.join(id), clip.clone());
+        let (dir, c, st) = (self.dir.join(id), clip.clone(), s.clone());
         let made = tokio::task::spawn_blocking(move || -> Vec<(String, Vec<f32>)> {
+            let read = |f: &str| crate::imgutil::decode_jpeg(&std::fs::read(dir.join(f)).ok()?).ok();
             old.into_iter()
-                .filter_map(|t| {
-                    let f = crate::imgutil::decode_jpeg(&std::fs::read(dir.join(&t)).ok()?).ok()?;
-                    Some((t, c.region(&f).ok()?))
+                .filter_map(|e| {
+                    // The area cut from the whole picture (as a new example
+                    // would be), else the example's own picture.
+                    let f = (!e.full.is_empty()).then(|| read(&e.full)).flatten().map(|w| piece(&st, &w)).or_else(|| read(&e.thumb))?;
+                    Some((e.thumb, c.region(&f).ok()?))
                 })
                 .collect()
         })
@@ -478,17 +694,25 @@ impl StateStore {
     }
 
     pub fn remove_example(&self, id: &str, thumb: &str) -> Result<()> {
+        let mut files = vec![thumb.to_string()];
         {
             let mut it = self.items.writer();
             let s = it.iter_mut().find(|s| s.id == id).ok_or_else(|| anyhow::anyhow!("no such state"))?;
             for l in &mut s.labels {
-                l.examples.retain(|e| e.thumb != thumb);
+                l.examples.retain(|e| {
+                    if e.thumb == thumb && !e.full.is_empty() {
+                        files.push(e.full.clone());
+                    }
+                    e.thumb != thumb
+                });
             }
             s.labels.retain(|l| !l.examples.is_empty());
         }
-        // (The name is a file name we made: never a path.)
-        if !thumb.contains(['/', '\\']) && !thumb.contains("..") {
-            let _ = std::fs::remove_file(self.dir.join(id).join(thumb));
+        // (The names are file names we made: never a path.)
+        for f in files {
+            if !f.contains(['/', '\\']) && !f.contains("..") {
+                let _ = std::fs::remove_file(self.dir.join(id).join(f));
+            }
         }
         self.current.locked().remove(id);
         self.save()
@@ -521,7 +745,13 @@ impl StateStore {
 /// The piece of a frame a state looks at.
 pub fn piece(s: &State, f: &crate::imgutil::Frame) -> crate::imgutil::Frame {
     match s.region {
-        Some([x, y, w, h]) => f.crop(x, y, w, h),
+        Some(r @ [x, y, w, h]) => {
+            let c = f.crop(x, y, w, h);
+            match painted(&s.mask).ok().flatten() {
+                Some((cells, _)) => grey_outside(&c, r, &cells),
+                None => c,
+            }
+        }
         None => f.clone(),
     }
 }
@@ -737,7 +967,16 @@ mod tests {
     #[test]
     fn a_change_is_sent_with_the_picture_and_the_area_marked() {
         let f = crate::imgutil::Frame { width: 1920, height: 1080, rgb: Arc::new(vec![90; 1920 * 1080 * 3]) };
-        let s = State { id: "a".into(), camera: "c".into(), name: "Garage door".into(), region: Some([0.2, 0.2, 0.3, 0.3]), interval_secs: 10, notify: true, labels: vec![] };
+        let s = State {
+            id: "a".into(),
+            camera: "c".into(),
+            name: "Garage door".into(),
+            region: Some([0.2, 0.2, 0.3, 0.3]),
+            mask: String::new(),
+            interval_secs: 10,
+            notify: true,
+            labels: vec![],
+        };
         let jpg = change_picture(&s, "open", &f).unwrap();
         let back = crate::imgutil::decode_jpeg(&jpg).unwrap();
         // The whole picture (made smaller to send), with the box drawn on it.
@@ -772,12 +1011,29 @@ mod tests {
         assert!(classify(&labels(), &far).label.is_none());
     }
 
+    /// A state taught with day pictures and one night picture, the other
+    /// state mostly at night: the one night picture counts fully at night,
+    /// instead of being averaged with day pictures that don't look alike.
+    #[test]
+    fn every_kind_of_picture_of_a_state_counts() {
+        let l = vec![("open".to_string(), vec![at(0.0), at(2.0), at(4.0), at(60.0)]), ("closed".to_string(), vec![at(30.0), at(80.0), at(82.0), at(84.0)])];
+        assert_eq!(classify(&l, &at(61.0)).label.as_deref(), Some("open"), "open, at night");
+        assert_eq!(classify(&l, &at(81.0)).label.as_deref(), Some("closed"), "closed, at night");
+        assert_eq!(classify(&l, &at(1.0)).label.as_deref(), Some("open"), "open, by day");
+        assert_eq!(classify(&l, &at(29.0)).label.as_deref(), Some("closed"), "closed, by day");
+    }
+
     #[test]
     fn one_odd_example_cannot_decide_alone() {
         let mut l = labels();
         // A wrong "closed" example that looks like "open".
         l[1].1.push(at(1.0));
-        assert_eq!(classify(&l, &at(1.0)).label.as_deref(), Some("open"));
+        // Too close to call: undecided, which changes nothing.
+        for deg in [-3.0, 0.0, 1.0, 2.0, 4.0] {
+            assert_ne!(classify(&l, &at(deg)).label.as_deref(), Some("closed"), "{deg}");
+        }
+        // Clearly closed is still closed.
+        assert_eq!(classify(&l, &at(32.0)).label.as_deref(), Some("closed"));
     }
 
     #[test]
@@ -801,7 +1057,7 @@ mod tests {
 
     #[test]
     fn a_small_area_is_cut_from_the_full_quality_picture() {
-        let mut s = State { id: "a".into(), camera: "c".into(), name: "Bin".into(), region: None, interval_secs: 10, notify: false, labels: vec![] };
+        let mut s = State { id: "a".into(), camera: "c".into(), name: "Bin".into(), region: None, mask: String::new(), interval_secs: 10, notify: false, labels: vec![] };
         assert!(!wants_hd(&s, 640, 360), "the whole picture is plenty");
         s.region = Some([0.1, 0.1, 0.5, 0.7]);
         assert!(!wants_hd(&s, 640, 360), "320 × 252 px");
@@ -826,8 +1082,8 @@ mod tests {
         std::fs::create_dir_all(&b).unwrap();
         let from = StateStore::open(&a);
         let id = from.create("garage", "Door", None, 10, false, &["open".into(), "shut".into()]).unwrap();
-        from.add_example(&id, "open", &at(0.0), b"jpeg-1", "").unwrap();
-        from.add_example(&id, "shut", &at(90.0), b"jpeg-2", "").unwrap();
+        from.add_example(&id, "open", &at(0.0), b"jpeg-1", None, "").unwrap();
+        from.add_example(&id, "shut", &at(90.0), b"jpeg-2", None, "").unwrap();
         let (json, pics) = from.export();
         assert_eq!(pics.len(), 2);
         let to = StateStore::open(&b);
@@ -846,6 +1102,94 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// A painted area: its box is the region, and what isn't painted is
+    /// greyed out in what the model sees (pictures checked and examples).
+    #[test]
+    fn a_painted_area_counts_only_what_is_painted() {
+        use crate::config::{MASK_H, MASK_W};
+        let dir = std::env::temp_dir().join(format!("nvr-states-paint-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let st = StateStore::open(&dir);
+        let id = st.create("cam", "Bin", None, 10, false, &["out".into(), "in".into()]).unwrap();
+        // An L shape: columns 40..80 of rows 20..30, and rows 30..60 of columns 40..50.
+        let mut cells = vec![false; MASK_W * MASK_H];
+        for y in 20..60 {
+            for x in 40..80 {
+                cells[y * MASK_W + x] = y < 30 || x < 50;
+            }
+        }
+        let runs = {
+            let (mut out, mut cur, mut n) = (Vec::new(), false, 0);
+            for &v in &cells {
+                if v == cur {
+                    n += 1;
+                } else {
+                    out.push(n.to_string());
+                    cur = v;
+                    n = 1;
+                }
+            }
+            out.push(n.to_string());
+            format!("{MASK_W}x{MASK_H}:{}", out.join(","))
+        };
+        st.update(&id, "Bin", None, &runs, 10, false).unwrap();
+        let s = st.get(&id).unwrap();
+        let [x, y, w, h] = s.region.unwrap();
+        assert!((x - 0.25).abs() < 1e-3 && (y - 20.0 / 90.0).abs() < 1e-3 && (w - 0.25).abs() < 1e-3 && (h - 40.0 / 90.0).abs() < 1e-3, "{:?}", s.region);
+        // A white camera picture: inside the L stays white, the rest of the box goes grey.
+        let f = crate::imgutil::Frame { width: 640, height: 360, rgb: Arc::new(vec![255; 640 * 360 * 3]) };
+        let p = piece(&s, &f);
+        let px = |fx: f32, fy: f32| p.rgb[((fy * p.height as f32) as usize * p.width as usize + (fx * p.width as f32) as usize) * 3];
+        assert_eq!(px(0.1, 0.1), 255, "painted");
+        assert_eq!(px(0.9, 0.9), 128, "not painted: greyed out");
+        // Nothing painted: no area (the whole picture).
+        st.update(&id, "Bin", None, "", 10, false).unwrap();
+        assert_eq!(st.get(&id).unwrap().region, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A new area: examples are cut to it from the whole picture kept with
+    /// them, or from their own picture when the new area lies inside the
+    /// old one; their numbers are made again; only the rest go.
+    #[test]
+    fn a_new_area_cuts_the_examples_instead_of_dropping_them() {
+        let dir = std::env::temp_dir().join(format!("nvr-states-cut-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = StateStore::open(&dir);
+        let id = s.create("cam", "Door", Some([0.0, 0.0, 0.5, 0.5]), 10, false, &["open".into(), "shut".into()]).unwrap();
+        let whole = scene(true, 1.0, 1);
+        let jpg = |f: &crate::imgutil::Frame| f.jpeg(90).unwrap();
+        let piece = whole.crop(0.0, 0.0, 0.5, 0.5);
+        // With the whole picture; an old one without (its picture 320×180);
+        // an old one whose picture is small.
+        s.add_example(&id, "open", &at(0.0), &jpg(&piece.fit(240)), Some(&jpg(&whole)), "").unwrap();
+        s.add_example(&id, "shut", &at(90.0), &jpg(&piece.resize(320, 180)), None, "").unwrap();
+        s.add_example(&id, "shut", &at(45.0), &jpg(&piece.resize(80, 45)), None, "").unwrap();
+        let old: Vec<String> = s.get(&id).unwrap().labels.iter().flat_map(|l| &l.examples).map(|e| e.thumb.clone()).collect();
+        // Outside the old area: only the one with the whole picture can be cut.
+        assert_eq!(s.recut_preview(&id, Some([0.5, 0.5, 0.5, 0.5]), "").unwrap(), Recut { kept: 1, lost: 2 });
+        // Inside it (a quarter of the old area): the 320×180 one too (160×90),
+        // not the 80×45 one (40×22, too small to see anything in).
+        let r = s.update(&id, "Door", Some([0.0, 0.0, 0.25, 0.25]), "", 10, false).unwrap();
+        assert_eq!(r, Recut { kept: 2, lost: 1 });
+        let st = s.get(&id).unwrap();
+        assert_eq!(st.region, Some([0.0, 0.0, 0.25, 0.25]));
+        let ex: Vec<&Example> = st.labels.iter().flat_map(|l| &l.examples).collect();
+        assert_eq!(ex.len(), 2);
+        assert!(ex.iter().all(|e| e.m == RECUT && !old.contains(&e.thumb)), "new pictures, numbers to be made again");
+        let cut = crate::imgutil::decode_jpeg(&std::fs::read(s.example_path(&id, &ex[0].thumb).unwrap()).unwrap()).unwrap();
+        assert!(cut.width > 100, "cut from the whole picture, not the small one: {}", cut.width);
+        // The old pictures are gone; the whole picture is kept.
+        assert!(old.iter().all(|t| !dir.join("states").join(&id).join(t).exists()));
+        assert!(dir.join("states").join(&id).join(&ex[0].full).exists());
+        // Removing the example removes its whole picture too.
+        s.remove_example(&id, &ex[0].thumb.clone()).unwrap();
+        assert!(!dir.join("states").join(&id).join(&ex[0].full).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn store_keeps_examples_and_forgets_them_when_the_area_moves() {
         let dir = std::env::temp_dir().join(format!("nvr-states-{}", std::process::id()));
@@ -856,9 +1200,9 @@ mod tests {
         assert!(s.create("cam", " ", None, 10, false, &[]).is_err());
         assert!(s.create("cam", "x", None, 10, false, &["a".into(), "A".into()]).is_err());
         assert!(s.create("cam", "x", Some([0.9, 0.9, 0.5, 0.5]), 10, false, &[]).is_err());
-        s.add_example(&id, "open", &at(0.0), b"jpg", "").unwrap();
+        s.add_example(&id, "open", &at(0.0), b"jpg", None, "").unwrap();
         assert!(!s.get(&id).unwrap().ready());
-        s.add_example(&id, "closed", &at(30.0), b"jpg", "").unwrap();
+        s.add_example(&id, "closed", &at(30.0), b"jpg", None, "").unwrap();
         assert!(s.get(&id).unwrap().ready());
         // Survives a restart.
         let again = StateStore::open(&dir);
@@ -866,8 +1210,10 @@ mod tests {
         let thumb = again.get(&id).unwrap().labels[0].examples[0].thumb.clone();
         assert!(again.example_path(&id, &thumb).unwrap().exists());
         assert!(again.example_path(&id, "../../etc/passwd").is_none());
-        // Moving the area drops the examples (they were of another piece).
-        again.update(&id, "Garage door", Some([0.1, 0.1, 0.5, 0.5]), 10, false).unwrap();
+        // Moving the area: these "pictures" can't be read, so nothing can be
+        // cut from them and they go (the page asks first).
+        assert_eq!(again.recut_preview(&id, Some([0.1, 0.1, 0.5, 0.5]), "").unwrap(), Recut { kept: 0, lost: 2 });
+        assert_eq!(again.update(&id, "Garage door", Some([0.1, 0.1, 0.5, 0.5]), "", 10, false).unwrap(), Recut { kept: 0, lost: 2 });
         assert!(again.get(&id).unwrap().labels.iter().all(|l| l.examples.is_empty()));
         again.delete(&id).unwrap();
         assert!(again.all().is_empty());
@@ -919,9 +1265,9 @@ mod tests {
         let id = st.create("garage", "Door", None, 10, false, &["open".into(), "shut".into()]).unwrap();
         let (open, shut) = (scene(true, 1.0, 1), scene(false, 1.0, 2));
         // Made by "another model": 3 numbers that don't fit this one.
-        st.add_example(&id, "open", &[1.0, 0.0, 0.0], &open.jpeg(90).unwrap(), "someone/other-clip").unwrap();
-        st.add_example(&id, "shut", &[0.0, 1.0, 0.0], &shut.jpeg(90).unwrap(), "someone/other-clip").unwrap();
-        st.add_example(&id, "shut", &[0.0, 0.0, 1.0], b"not a picture", "someone/other-clip").unwrap();
+        st.add_example(&id, "open", &[1.0, 0.0, 0.0], &open.jpeg(90).unwrap(), None, "someone/other-clip").unwrap();
+        st.add_example(&id, "shut", &[0.0, 1.0, 0.0], &shut.jpeg(90).unwrap(), None, "someone/other-clip").unwrap();
+        st.add_example(&id, "shut", &[0.0, 0.0, 1.0], b"not a picture", None, "someone/other-clip").unwrap();
         let s = st.renew_examples(&id, "", &clip).await.unwrap().expect("made again");
         let ex: Vec<&Example> = s.labels.iter().flat_map(|l| &l.examples).collect();
         assert_eq!(ex.len(), 3, "nothing is dropped");
@@ -962,6 +1308,37 @@ mod tests {
             }
         }
         eprintln!("worst margin {worst_margin:.3}");
+        assert_eq!(wrong, 0, "wrong or unsure answers");
+    }
+
+    /// With the real picture model: a state taught mostly by day with one
+    /// night picture (and the other the other way round) is still told
+    /// right at night and by day: every example counts, not only the
+    /// majority's light.
+    #[tokio::test]
+    async fn real_model_uses_the_one_night_picture_too() {
+        let Ok(dir) = std::env::var("NVR_TEST_MODELS") else { return };
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let clip = crate::clip::model(Path::new(&dir), crate::clip::DEFAULT).await.unwrap();
+        let embed = |f: &crate::imgutil::Frame| clip.region(f).unwrap();
+        let mut labels = vec![("open".to_string(), vec![]), ("closed".to_string(), vec![])];
+        for (i, light) in [1.0f32, 1.05, 1.1, 0.3].into_iter().enumerate() {
+            labels[0].1.push(embed(&scene(true, light, i as u32)));
+        }
+        for (i, light) in [0.3f32, 0.32, 0.35, 1.0].into_iter().enumerate() {
+            labels[1].1.push(embed(&scene(false, light, 10 + i as u32)));
+        }
+        let mut wrong = 0;
+        for (i, light) in [0.27f32, 0.31, 0.34, 0.97, 1.03, 1.08].into_iter().enumerate() {
+            for open in [true, false] {
+                let v = classify(&labels, &embed(&scene(open, light, 200 + i as u32)));
+                let want = if open { "open" } else { "closed" };
+                eprintln!("light {light}: {want} -> {:?} (score {:.3}, margin {:.3})", v.label, v.score, v.margin);
+                if v.label.as_deref() != Some(want) {
+                    wrong += 1;
+                }
+            }
+        }
         assert_eq!(wrong, 0, "wrong or unsure answers");
     }
 }

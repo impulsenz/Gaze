@@ -83,6 +83,20 @@ fn add(data_dir: &Path, mut item: Item, picture: Option<Vec<u8>>) -> anyhow::Res
     Ok(())
 }
 
+/// A Windows notification from elsewhere (parcels): `picture` is resized to
+/// the small square the notification shows.
+pub fn tell(data_dir: &Path, camera: &str, text: &str, open: &str, picture: Option<&[u8]>) {
+    let pic = picture.and_then(|b| crate::imgutil::decode_jpeg(b).ok()).and_then(|f| {
+        let s = f.width.min(f.height);
+        let (fw, fh) = (f.width as f32, f.height as f32);
+        f.crop((f.width - s) as f32 / 2.0 / fw, (f.height - s) as f32 / 2.0 / fh, s as f32 / fw, s as f32 / fh).resize(PIC, PIC).jpeg(85).ok()
+    });
+    let item = Item { seq: 0, title: camera.to_string(), text: text.to_string(), open: open.to_string(), picture: String::new() };
+    if let Err(e) = add(data_dir, item, pic) {
+        tracing::debug!("desktop notification: {e:#}");
+    }
+}
+
 /// A small square picture of what was seen (the alert's focus, else the middle).
 fn square(rt: &crate::manager::CameraRuntime, e: &crate::events::Event) -> Option<Vec<u8>> {
     let f = crate::imgutil::decode_jpeg(&std::fs::read(rt.events.dir().join(e.thumb.as_ref()?)).ok()?).ok()?;
@@ -93,6 +107,18 @@ fn square(rt: &crate::manager::CameraRuntime, e: &crate::events::Event) -> Optio
     let cx = ((x + w / 2.0) * fw - side / 2.0).clamp(0.0, fw - side);
     let cy = ((y + h / 2.0) * fh - side / 2.0).clamp(0.0, fh - side);
     f.crop(cx / fw, cy / fh, side / fw, side / fh).resize(PIC, PIC).jpeg(85).ok()
+}
+
+/// A Windows notification for this alert? The kinds and cameras chosen for
+/// Windows (Settings → Notifications → Windows), else those of the other
+/// notifications. A kind the full-quality check turned down doesn't count.
+fn wanted(n: &crate::config::NotifyConfig, camera: &str, e: &crate::events::Event) -> bool {
+    if !n.desktop_own {
+        return crate::notify::kind_wanted(n, e) && (n.cameras.is_empty() || n.cameras.iter().any(|c| c == camera));
+    }
+    let Some(kinds) = n.desktop_kinds.get(camera) else { return false };
+    // (Parcels: told by `notify::parcel_round`, as Settings → Parcels says.)
+    e.labels.iter().any(|l| l.hd != Some(false) && l.label != "package" && kinds.iter().any(|k| k == crate::ai::canon(&l.label)))
 }
 
 /// Runs for as long as GAZE does.
@@ -129,7 +155,7 @@ pub async fn run(mgr: Arc<Manager>) {
                     continue;
                 }
                 told.insert(key);
-                if !crate::notify::kind_wanted(n, &e) || (!n.cameras.is_empty() && !n.cameras.contains(&rt.cfg.id)) {
+                if !wanted(n, &rt.cfg.id, &e) {
                     continue;
                 }
                 if !cfg.modes.notifies(&mode, &rt.cfg.id) || crate::notify::snoozed_until(&rt.cfg.id).is_some() {
@@ -159,6 +185,28 @@ pub async fn run(mgr: Arc<Manager>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_can_choose_its_own_cameras_and_kinds() {
+        let ev = |labels: serde_json::Value| -> crate::events::Event {
+            serde_json::from_value(serde_json::json!({"id": "x", "camera": "c", "start": "2026-01-01T00:00:00+00:00", "end": "2026-01-01T00:01:00+00:00", "labels": labels}))
+                .unwrap()
+        };
+        let person = ev(serde_json::json!([{"label": "person", "score": 0.9}]));
+        let truck = ev(serde_json::json!([{"label": "truck", "score": 0.9}]));
+        let turned_down = ev(serde_json::json!([{"label": "person", "score": 0.9, "hd": false}]));
+        let mut n = crate::config::NotifyConfig { objects: vec!["person".into()], cameras: vec!["front".into()], ..Default::default() };
+        // Not chosen separately: as the other notifications.
+        assert!(wanted(&n, "front", &person) && !wanted(&n, "back", &person) && !wanted(&n, "front", &truck));
+        // Its own choice per camera: vehicles at the back, people at the front.
+        n.desktop_own = true;
+        n.desktop_kinds.insert("front".into(), vec!["person".into()]);
+        n.desktop_kinds.insert("back".into(), vec!["vehicle".into()]);
+        assert!(wanted(&n, "front", &person) && !wanted(&n, "front", &truck));
+        assert!(wanted(&n, "back", &truck), "a truck is a vehicle");
+        assert!(!wanted(&n, "back", &person) && !wanted(&n, "side", &person), "a camera not listed shows none");
+        assert!(!wanted(&n, "front", &turned_down));
+    }
 
     #[test]
     fn the_icon_gets_only_what_is_new() {

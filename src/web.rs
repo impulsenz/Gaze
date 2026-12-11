@@ -1164,6 +1164,12 @@ struct StateReq {
     notify: bool,
     #[serde(default)]
     labels: Vec<String>,
+    /// The painted area (its box becomes the region); "" = `region` alone.
+    #[serde(default)]
+    mask: String,
+    /// Only say what changing the area would do to the examples.
+    #[serde(default)]
+    preview: bool,
 }
 
 fn state_interval() -> u32 {
@@ -1198,10 +1204,17 @@ async fn states_create(State(m): App, Json(r): Json<StateReq>) -> Response {
     }
 }
 
+/// Change a state; with `preview`, only how many examples a new area keeps
+/// (cut to it) and loses. Pictures are read and cut off the async threads.
 async fn states_update(State(m): App, Path(id): Path<String>, Json(r): Json<StateReq>) -> Response {
-    match m.states.update(&id, &r.name, r.region, r.interval_secs, r.notify) {
-        Ok(()) => Json(json!({ "ok": true })).into_response(),
-        Err(e) => bad(e),
+    let out = tokio::task::spawn_blocking(move || {
+        if r.preview { m.states.recut_preview(&id, r.region, &r.mask) } else { m.states.update(&id, &r.name, r.region, &r.mask, r.interval_secs, r.notify) }
+    })
+    .await;
+    match out {
+        Ok(Ok(c)) => Json(json!({ "ok": true, "kept": c.kept, "lost": c.lost })).into_response(),
+        Ok(Err(e)) => bad(e),
+        Err(e) => bad(anyhow::anyhow!("{e}")),
     }
 }
 
@@ -1242,18 +1255,24 @@ async fn states_add_example(State(m): App, user: Option<axum::Extension<CurrentU
         Ok(c) => c,
         Err(e) => return bad(e),
     };
-    let frame = match crate::states::picture(&m, &rt, &s).await {
-        Ok((f, _)) => f,
+    let (frame, hd) = match crate::states::picture(&m, &rt, &s).await {
+        Ok(x) => x,
         Err(e) => return bad(e),
     };
+    // The whole picture is kept too, in full quality where the camera has
+    // it, so the area can be changed later and the example cut to it.
+    let whole =
+        if !hd && rt.cfg.has_sub() { crate::detect::hd_frame(&rt.relay_main, &m.config().server.ffmpeg_path).await.unwrap_or_else(|_| frame.clone()) } else { frame.clone() };
     let piece = crate::states::piece(&s, &frame);
-    let out = tokio::task::spawn_blocking(move || -> anyhow::Result<(Vec<f32>, Vec<u8>)> { Ok((clip.region(&piece)?, piece.fit(240).jpeg(80)?)) }).await;
-    let (v, jpg) = match out {
+    let out =
+        tokio::task::spawn_blocking(move || -> anyhow::Result<(Vec<f32>, Vec<u8>, Vec<u8>)> { Ok((clip.region(&piece)?, piece.fit(240).jpeg(80)?, whole.fit(1920).jpeg(85)?)) })
+            .await;
+    let (v, jpg, whole) = match out {
         Ok(Ok(x)) => x,
         Ok(Err(e)) => return bad(e),
         Err(e) => return bad(anyhow::anyhow!("{e}")),
     };
-    match m.states.add_example(&id, &r.label, &v, &jpg, &crate::clip::tag(&model_id)) {
+    match m.states.add_example(&id, &r.label, &v, &jpg, Some(&whole), &crate::clip::tag(&model_id)) {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => bad(e),
     }

@@ -712,6 +712,41 @@ pub struct NotifyConfig {
     /// Windows notifications on this computer (from the GAZE icon by the
     /// clock) for alerts of the chosen kinds, once the AI has confirmed them.
     pub desktop: bool,
+    /// Windows notifications choose their own cameras and kinds
+    /// (`desktop_kinds`) instead of following `objects` and `cameras`.
+    pub desktop_own: bool,
+    /// With `desktop_own`: per camera id, the kinds that show a Windows
+    /// notification ("person", "vehicle", … "doorbell", "sound"); a camera
+    /// not listed shows none.
+    pub desktop_kinds: std::collections::BTreeMap<String, Vec<String>>,
+    /// Parcels (Settings → Parcels): which decisions notify, and where. On
+    /// at all while "package" is in `objects`.
+    pub parcels: ParcelNotify,
+}
+
+/// How a parcel left or taken is told (`notify.rs` `parcel_round`): once
+/// the parcel watch has decided, with the picture of the spot after.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ParcelNotify {
+    /// A parcel left.
+    pub left: bool,
+    /// A parcel taken.
+    pub taken: bool,
+    /// Something left or taken that GAZE couldn't tell apart (no picture of
+    /// the spot empty yet).
+    pub unsure: bool,
+    /// Where to: the phone (ntfy), email, Windows (each only if set up on
+    /// the Notifications page).
+    pub phone: bool,
+    pub email: bool,
+    pub windows: bool,
+}
+
+impl Default for ParcelNotify {
+    fn default() -> Self {
+        Self { left: true, taken: true, unsure: true, phone: true, email: true, windows: true }
+    }
 }
 
 /// The daily digest (digest.rs): what happened in the last 24 hours, and what
@@ -874,6 +909,9 @@ impl Default for NotifyConfig {
             email: EmailConfig::default(),
             digest: DigestConfig::default(),
             desktop: true,
+            desktop_own: false,
+            desktop_kinds: Default::default(),
+            parcels: ParcelNotify::default(),
         }
     }
 }

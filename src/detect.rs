@@ -196,6 +196,8 @@ pub struct PackageDecision {
     pub text: String,
     /// A parcel there after it: yes (left), no (taken), or unknown (nothing changed, or it couldn't tell).
     pub parcel: Option<bool>,
+    /// The alert of the visit (its "after" picture goes with the notification).
+    pub event: String,
 }
 
 pub struct Detector {
@@ -1413,7 +1415,8 @@ impl Detector {
             return;
         }
         a.event.end = a.last_activity.max(a.event.start + CDuration::seconds(1));
-        let decide = |text: String, parcel: Option<bool>| self.package.locked().last = Some(PackageDecision { at: Local::now(), text, parcel });
+        let event = a.event.id.clone();
+        let decide = |text: String, parcel: Option<bool>| self.package.locked().last = Some(PackageDecision { at: Local::now(), text, parcel, event: event.clone() });
         // Item left or taken: the area looks different now that it's quiet.
         if !a.zone_before.is_empty()
             && let Some(now) = self.latest.locked().clone()
