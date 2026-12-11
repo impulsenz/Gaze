@@ -3683,7 +3683,12 @@ fn wd_data(m: &Manager) -> PathBuf {
 }
 
 async fn watchdog_overview(State(m): App) -> Response {
-    Json(crate::watchdog_ctl::overview(&wd_data(&m), &m)).into_response()
+    let mut v = crate::watchdog_ctl::overview(&wd_data(&m), &m);
+    // How long the computer and GAZE have been up (shown whether or not the
+    // watchdog is installed).
+    v["computer_up_seconds"] = json!(sysinfo::System::uptime().ok());
+    v["gaze_up_seconds"] = json!(m.started.elapsed().as_secs());
+    Json(v).into_response()
 }
 
 async fn watchdog_settings(State(m): App, Json(v): Json<serde_json::Value>) -> Response {

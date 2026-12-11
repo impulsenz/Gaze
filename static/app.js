@@ -5616,10 +5616,10 @@ async function playItem(it, card) {
     ${e ? `<dt>Detected</dt><dd>${labelTags(e.labels, e.motion) || '–'}</dd><dt>Video</dt><dd>${e.clip ? 'Full-quality clip' : it.pending ? 'Standard quality until its full-quality clip is saved' : 'From continuous recording'}</dd>` : ''}
     ${it.size ? `<dt>Size</dt><dd>${fmtBytes(it.size)}</dd>` : ''}</dl>
     <div class="actions"><a class="btn small" href="#recordings/${enc(it.camera)}/timeline" data-jump="${esc(it.start)}">Open in timeline</a>
-      ${e && e.identified && (e.labels || []).some(l => l.label === 'person') && !(e.faces || []).some(f => f.name) && settings.ai && settings.ai.faces ? `<button type="button" class="small op-only ad-look" title="Look through the full-quality video again for a face (and number plates)">🧑 Look for faces again</button>` : ''}</div>`;
+      ${e && (e.labels || []).some(l => l.label === 'person') && settings.ai && (settings.ai.faces || settings.ai.plates) ? `<button type="button" class="small op-only ad-look" title="Look through the full-quality video again for faces (and number plates), also when some were found already">🧑 Look for faces again</button>` : ''}</div>`;
   $('rp-info').querySelectorAll('[data-jump]').forEach(a => a.onclick = () => { tl.jump = a.dataset.jump; });
-  // A person but no face (or nobody known): look through the video again,
-  // then show what was found if the alert is still open.
+  // Any alert with a person (a face found or not): look through the video
+  // again, then show what was found if the alert is still open.
   const look = $('rp-info').querySelector('.ad-look');
   if (look) look.onclick = async () => {
     look.disabled = true; look.textContent = 'Looking…';
@@ -11228,6 +11228,13 @@ async function browseArchive(id) {
 // and updated here; it talks to GAZE through files (see watchdog_ctl.rs).
 const WD_STATE = {watching: ['ok', 'Watching GAZE'], starting: ['warn', 'Starting GAZE…'], waiting: ['warn', 'Starting GAZE in a moment'], stopped: ['off', 'GAZE was closed on purpose (left closed)'], cooldown: ['bad', 'Waiting (too many restarts)'], paused: ['off', 'Watching is switched off'], updating: ['warn', 'Updating the watchdog…']};
 function wdAgo(ms) { return ms ? fmtAgo(new Date(ms)) : '–'; }
+// How long something has been up, in its three largest units: "1 year, 3 weeks, 2 days".
+function fmtUptime(s) {
+  s = Math.max(0, Math.floor(s || 0));
+  const units = [['year', 365 * 86400], ['week', 7 * 86400], ['day', 86400], ['hour', 3600], ['minute', 60]], out = [];
+  for (const [n, u] of units) { const k = Math.floor(s / u); if (k) { out.push(`${k} ${n}${k === 1 ? '' : 's'}`); s -= k * u; } if (out.length === 3) break; }
+  return out.join(', ') || 'less than a minute';
+}
 function paintWd(w) {
   const top = $('wd-top'); if (!top) return;
   const st = w.status || {}, run = w.running;
@@ -11237,6 +11244,9 @@ function paintWd(w) {
   top.innerHTML = `<div class="card wd-card"><div class="wd-head"><span class="wd-pill ${cls}"><i></i>${esc(label)}</span>
     <div class="muted" style="flex:1">${w.installed && run ? esc(st.message || '') : ''}</div>
     ${w.installed ? `<span class="muted small">Watchdog ${esc(st.version || '?')}</span>` : ''}</div>
+    ${w.gaze_up_seconds != null ? `<div class="wd-grid wd-up">
+      ${w.computer_up_seconds != null ? `<div><span>This computer has been up for</span><b>${fmtUptime(w.computer_up_seconds)}</b><small>since ${fmtDate(new Date(Date.now() - w.computer_up_seconds * 1000))}</small></div>` : ''}
+      <div><span>GAZE has been running for</span><b>${fmtUptime(w.gaze_up_seconds)}</b><small>since ${fmtDate(new Date(Date.now() - w.gaze_up_seconds * 1000))}</small></div></div>` : ''}
     ${w.installed && run ? `<div class="wd-grid">
       <div><span>GAZE</span><b>${st.gaze_running ? '● running' : '○ not running'}</b><small>${st.gaze_pid ? 'process ' + st.gaze_pid : ''} · opened as a ${esc(st.launch || '')}</small></div>
       <div><span>Last check</span><b class="${st.last_check_ok === false ? 'errc' : ''}">${st.last_check_ok == null ? '–' : st.last_check_ok ? '✓ answered' + (st.last_check_ms != null ? ' in ' + st.last_check_ms + ' ms' : '') : '✗ no answer'}</b><small>${wdAgo(st.last_check_at)}${st.consecutive_failures ? ' · ' + st.consecutive_failures + ' in a row failed' : ''}</small></div>
