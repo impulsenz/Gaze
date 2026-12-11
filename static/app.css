@@ -1108,12 +1108,10 @@ table.where td:first-child { width: 44px; }
 .no-timelapse .preview .img { display: none; }
 
 /* People & vehicles: faces recognised as someone, to check and correct. */
-.k-seen { margin-top: 8px; }
-.k-seen summary { cursor: pointer; color: var(--muted); font-size: 13px; }
-.k-seen-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 8px; margin-top: 8px; }
-.k-seen-f { display: flex; flex-direction: column; gap: 3px; align-items: center; text-align: center; }
-.k-seen-f img { width: 80px; height: 80px; object-fit: cover; border-radius: 8px; background: #000; }
-.k-seen-f select { width: 100%; font-size: 12px; min-height: 0; padding: 3px 4px; }
+.k-check { margin-top: 8px; }
+/* Review faces & plates: how many wait under New and To check. */
+.rv-n { display: inline-block; min-width: 18px; padding: 0 5px; margin-left: 3px; border-radius: 999px; background: var(--accent); color: #fff; font-size: 11px; line-height: 16px; text-align: center; }
+.seg button.on .rv-n { background: #fff; color: var(--accent); }
 
 /* Alerts → "New faces & plates to name" */
 .nf-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }

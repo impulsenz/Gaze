@@ -243,7 +243,7 @@ light override (including the `--tl-*` timeline tokens).
 
 Questions are asked in the page, never with the browser's `confirm` / `prompt` / `alert`: `askOk(text, ok?)` (yes / no; the yes button is named after the action, red for deleting), `askText(text, value, {password, ok})` (typed answer, `null` when cancelled) and `askChoice(title, html, buttons)` (several answers). The exported case viewer (`src/case_viewer.html`) has its own small `ask()`.
 
-Settings pages are grouped in `index.html`'s side list (`.side-h` headings); `SECTIONS` lists every page `#settings/<name>` can open and `drawSettings` maps each to its `render…` function. Two pages that share one side link (`SECTION_TABS`: People & vehicles / Check faces, GPU acceleration / Background tasks) are drawn under a tab strip, and `sideOf` says which link to highlight. `renderOverview` only reads what the page already has.
+Settings pages are grouped in `index.html`'s side list (`.side-h` headings); `SECTIONS` lists every page `#settings/<name>` can open and `drawSettings` maps each to its `render…` function. Two pages that share one side link (`SECTION_TABS`: GPU acceleration / Background tasks) are drawn under a tab strip, and `sideOf` says which link to highlight. `renderOverview` only reads what the page already has. People & vehicles holds the review of faces and plates (`renderReview`: New = the inbox, `inbox.rs`; To check / Confirmed / All = `/api/faces`); the old `#settings/faces` opens it.
 
 The camera window's tabs are `CAM_GROUPS` (each shows one or more `data-tab` parts; `camTabOf` finds a part's tab). "Copy to other cameras" posts to `/api/cameras/{id}/copy`, which applies `CameraConfig::copy_parts_from` (`COPY_PARTS`) to each target and saves it through `update_camera`.
 

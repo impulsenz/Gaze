@@ -8992,10 +8992,10 @@ let lgDeb; $('lg-q').oninput = () => { clearTimeout(lgDeb); lgDeb = setTimeout(r
 // ======================================================================
 // Settings
 // ======================================================================
-const SECTIONS = ['overview', 'modes', 'servers', 'cameras', 'storage', 'display', 'ai', 'known', 'states', 'parcels', 'faces', 'summary', 'longlapse', 'notify', 'smarthome', 'voice', 'tasks', 'hardware', 'cloud', 'watchdog', 'backup', 'users', 'system', 'logs', 'info'];
+const SECTIONS = ['overview', 'modes', 'servers', 'cameras', 'storage', 'display', 'ai', 'known', 'states', 'parcels', 'summary', 'longlapse', 'notify', 'smarthome', 'voice', 'tasks', 'hardware', 'cloud', 'watchdog', 'backup', 'users', 'system', 'logs', 'info'];
 let section = 'overview';
 // Pages shown as tabs of one entry in the menu (each still its own section).
-const SECTION_TABS = [[['known', 'People & vehicles'], ['faces', 'Check faces']], [['hardware', 'GPU acceleration'], ['tasks', 'Background tasks']]];
+const SECTION_TABS = [[['hardware', 'GPU acceleration'], ['tasks', 'Background tasks']]];
 const sideOf = (sec) => { const t = SECTION_TABS.find(x => x.some(y => y[0] === sec)); return t ? t[0][0] : sec; };
 const camPreviewUnbind = [];
 
@@ -9228,6 +9228,7 @@ async function goToSetting([sec, name, tab]) {
 
 async function showSettings(sec) {
   $('page-settings').classList.remove('set-index');
+  if (sec === 'faces') sec = 'known'; // (Check faces was its own page until 1.0.21.)
   section = SECTIONS.includes(sec) ? sec : 'overview';
   document.querySelectorAll('#side a').forEach(a => a.classList.toggle('active', a.dataset.s === sideOf(section)));
   // Drawn at once from the settings already here (fetched fresh behind,
@@ -9256,7 +9257,7 @@ function drawSettings() {
     body = $('set-tab-body');
   }
   ({overview: renderOverview, modes: renderModes, servers: renderServers, cameras: renderCameras, storage: renderStorage, display: renderDisplay, ai: renderAi, hardware: renderHardware,
-    cloud: renderCloud, backup: renderBackup, users: renderUsers, known: renderKnown, states: renderStates, parcels: renderParcels, faces: renderFaces, summary: renderSummarySettings, longlapse: renderLongLapse, notify: renderNotify, smarthome: renderSmartHome, voice: renderVoice, tasks: renderTasks, system: renderSystemSettings, watchdog: renderWatchdog, info: renderInfo,
+    cloud: renderCloud, backup: renderBackup, users: renderUsers, known: renderKnown, states: renderStates, parcels: renderParcels, summary: renderSummarySettings, longlapse: renderLongLapse, notify: renderNotify, smarthome: renderSmartHome, voice: renderVoice, tasks: renderTasks, system: renderSystemSettings, watchdog: renderWatchdog, info: renderInfo,
     logs: (b) => { b.innerHTML = ''; b.appendChild($('logs-box')); showLogs(); }})[section](body);
 }
 function settingsTick() {
@@ -12212,70 +12213,90 @@ function photoToJpeg(file, max = 1600) {
     img.src = URL.createObjectURL(file);
   });
 }
-// ---------- check faces ----------
-// Every face found in alerts, to go through: confirm the right ones (they
-// join that person's faces, so GAZE knows them better) and correct the
-// wrong ones (GAZE won't take that face for them again).
-const facesView = {who: store_get('faces-who', ''), show: store_get('faces-show', 'check'), days: +store_get('faces-days', 30)};
-async function renderFaces(body) {
-  body.innerHTML = '<div class="card"><h2>Check faces</h2><div class="muted">Loading…</div></div>';
-  const [all, list] = await Promise.all([api('api/faces?days=' + facesView.days).catch(() => []), api('api/known').catch(() => [])]);
-  if (section !== 'faces') return;
-  const people = list.filter(k => k.kind === 'person');
-  const v = facesView;
-  const shown = all.filter(f => (v.show === 'check' ? f.name && !f.confirmed : v.show === 'done' ? f.confirmed && f.name : v.show === 'unknown' ? !f.name : true)
-    && (!v.who || f.name === v.who));
-  const toCheck = all.filter(f => f.name && !f.confirmed).length;
-  const names = [...new Set(all.map(f => f.name).filter(Boolean))].sort();
-  body.innerHTML = `<div class="card"><div class="row" style="margin-bottom:6px;flex-wrap:wrap;gap:8px"><h2 style="margin:0;flex:1">Check faces <span class="muted small">${toCheck ? `${toCheck} to check` : ''}</span></h2>
-      <select id="fc-show"><option value="check">To check</option><option value="done">Confirmed</option><option value="unknown">Not named</option><option value="all">All faces</option></select>
-      <select id="fc-who"><option value="">Everyone</option>${names.map(n => `<option ${n === v.who ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>
-      <select id="fc-days">${[[1, 'Today and yesterday'], [7, 'Last 7 days'], [30, 'Last 30 days'], [90, 'Last 90 days']].map(([d, t]) => `<option value="${d}" ${d === v.days ? 'selected' : ''}>${t}</option>`).join('')}</select>
-      ${v.show === 'check' && shown.length ? `<button type="button" class="op-only" id="fc-all" title="Confirm every face shown here is who GAZE says">✓ All ${shown.length} are right</button>` : ''}</div>
-    <p class="muted" style="margin-top:0">Every face GAZE found in alerts. <b>✓ Right</b> adds the face to that person, so GAZE knows them better; <b>✎ Wrong?</b> says who it really is (or nobody you know), and GAZE won't make that mistake again. <b>? Unknown — discard</b> ignores a face you can't tell (or a bad picture) and takes it off this list. Click a face to open its alert.</p>
-    ${shown.length ? '' : `<div class="hint">${v.show === 'check' ? 'Nothing to check — every named face here has been confirmed.' : 'No faces for these choices.'}</div>`}
-    <div class="fc-grid">${shown.slice(0, 600).map((f, i) => `<div class="fc ${f.confirmed ? 'fc-done' : ''}" data-i="${i}">
+// ---------- review faces & plates (People & vehicles) ----------
+// One card for everything to go through: New (faces nobody is named for, the same person in many alerts shown once,
+// and plates of no known vehicle: name them or hide them), To check (faces GAZE named: ✓ Right teaches it, ✎ Wrong
+// corrects it), Confirmed and All faces, with a person and a time span.
+const facesView = {who: store_get('faces-who', ''), show: store_get('faces-show', 'new'), days: +store_get('faces-days', 30)};
+if (!['new', 'check', 'done', 'all'].includes(facesView.show)) facesView.show = 'new';
+function renderReview(box, d, refresh) {
+  const v = facesView, {list, inbox, faces: all} = d, a = settings.ai;
+  const people = list.filter(k => k.kind === 'person'), vehicles = list.filter(k => k.kind === 'vehicle');
+  const nNew = inbox.faces.length + inbox.plates.length, toCheck = all.filter(f => f.name && !f.confirmed).length;
+  const tabs = [['new', 'New', nNew], ['check', 'To check', toCheck], ['done', 'Confirmed'], ['all', 'All faces']];
+  const head = `<div class="row" style="margin-bottom:8px;flex-wrap:wrap;gap:8px"><h2 style="margin:0;flex:1">Review faces &amp; plates${tip('New: faces GAZE couldn’t name and plates of no known vehicle — say who it is and GAZE names all those alerts and learns the face, or hide passers-by. To check: faces GAZE named itself — ✓ Right adds the face to that person so GAZE knows them better; ✎ Wrong? says who it really is (or nobody you know) and GAZE won’t make that mistake again.')}</h2>
+    <div class="seg" id="rv-tabs">${tabs.map(([k, t, n]) => `<button type="button" class="small${v.show === k ? ' on' : ''}" data-v="${k}">${t}${n ? ` <span class="rv-n">${n}</span>` : ''}</button>`).join('')}</div></div>`;
+  if (v.show === 'new') {
+    const pick = (kind, i) => `<select class="ib-who" data-kind="${kind}" data-i="${i}"><option value="">${kind === 'face' ? 'Who is this?' : 'Whose vehicle?'}</option>${(kind === 'face' ? people : vehicles).map(k => `<option value="${esc(k.id)}">${esc(k.name)}</option>`).join('')}<option value="+">${kind === 'face' ? 'New person…' : 'New vehicle…'}</option></select>`;
+    box.innerHTML = head + `<p class="muted" style="margin-top:0">Faces GAZE couldn't name and number plates of no known vehicle, from the last 30 days. The same person seen in several alerts is shown once.</p>
+      ${nNew ? '' : `<div class="hint">${a.faces || a.plates ? `Nothing new. ${toCheck ? `<a href="#" id="rv-go-check">${toCheck} named face${toCheck === 1 ? '' : 's'} to check</a>.` : 'New faces and plates appear here as alerts come in.'}` : 'Turn on faces and/or number plates above first.'}</div>`}
+      <div class="ib-grid">${inbox.faces.map((g, i) => `<div class="ib"><img src="${esc(g.picture)}" alt=""><div class="muted small">${g.count} alert${g.count === 1 ? '' : 's'} · ${fmtAgo(g.last)}</div>${pick('face', i)}<button type="button" class="small ib-hide" data-kind="face" data-i="${i}">Hide</button></div>`).join('')}
+      ${inbox.plates.map((g, i) => `<div class="ib">${g.picture ? `<img src="${esc(g.picture)}" alt="" class="wide">` : ''}<span class="plate">${esc(g.plate)}</span><div class="muted small">${g.count} alert${g.count === 1 ? '' : 's'} · ${fmtAgo(g.last)}</div>${pick('plate', i)}<button type="button" class="small ib-hide" data-kind="plate" data-i="${i}">Hide</button></div>`).join('')}</div>`;
+    const go = $('rv-go-check'); if (go) go.onclick = (e) => { e.preventDefault(); v.show = 'check'; store.set('faces-show', v.show); renderReview(box, d, refresh); };
+    box.querySelectorAll('.ib-who').forEach(sel => sel.onchange = async () => {
+      let id = sel.value; if (!id) return;
+      const face = sel.dataset.kind === 'face', g = (face ? inbox.faces : inbox.plates)[+sel.dataset.i];
+      if (id === '+') {
+        const name = (await askText(face ? 'Name of this person:' : 'Name of the vehicle (e.g. Dad’s car):') || '').trim();
+        if (!name) { sel.value = ''; return; }
+        try { id = (await api('api/known', {method: 'POST', json: {kind: face ? 'person' : 'vehicle', name, plates: []}})).id; } catch (e) { toast(e.message, true); return; }
+      }
+      try { const r = await api('api/known-inbox/assign', {method: 'POST', json: face ? {known: id, members: g.members} : {known: id, plate: g.plate}}); toast(r.message); refresh(); }
+      catch (e) { toast(e.message, true); }
+    });
+    box.querySelectorAll('.ib-hide').forEach(b => b.onclick = async () => {
+      const face = b.dataset.kind === 'face', g = (face ? inbox.faces : inbox.plates)[+b.dataset.i];
+      try { await api('api/known-inbox/dismiss', {method: 'POST', json: face ? {members: g.members} : {plate: g.plate}}); refresh(); } catch (e) { toast(e.message, true); }
+    });
+  } else {
+    const shown = all.filter(f => (v.show === 'check' ? f.name && !f.confirmed : v.show === 'done' ? f.confirmed && f.name : true) && (!v.who || f.name === v.who));
+    const names = [...new Set(all.map(f => f.name).filter(Boolean).concat(v.who ? [v.who] : []))].sort();
+    box.innerHTML = head + `<div class="row" style="flex-wrap:wrap;gap:8px;margin-bottom:8px">
+        <select id="fc-who"><option value="">Everyone</option>${names.map(n => `<option ${n === v.who ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>
+        <select id="fc-days">${[[1, 'Today and yesterday'], [7, 'Last 7 days'], [30, 'Last 30 days'], [90, 'Last 90 days']].map(([dd, t]) => `<option value="${dd}" ${dd === v.days ? 'selected' : ''}>${t}</option>`).join('')}</select>
+        ${v.show === 'check' && shown.length ? `<button type="button" class="op-only" id="fc-all" title="Confirm every face shown here is who GAZE says">✓ All ${shown.length} are right</button>` : ''}</div>
+      ${shown.length ? '' : `<div class="hint">${v.show === 'check' ? 'Nothing to check — every named face here has been confirmed.' : 'No faces for these choices.'}</div>`}
+      <div class="fc-grid">${shown.slice(0, 600).map((f, i) => `<div class="fc ${f.confirmed ? 'fc-done' : ''}" data-i="${i}">
         <a href="#alerts?open=${enc(f.camera)}~${enc(f.event)}" title="Open the alert"><img src="${esc(f.picture)}" alt="" loading="lazy"></a>
         <b>${f.name ? esc(f.name) : '<span class="muted">Not named</span>'}</b>
         <div class="muted small">${esc(f.camera_name)} · ${esc(fmtAgo(f.time))}</div>
         <div class="row op-only">${f.name && !f.confirmed ? '<button type="button" class="small fc-ok">✓ Right</button>' : f.confirmed ? '<span class="muted small">✓ confirmed</span>' : ''}
-          <select class="small fc-fix"><option value="">${f.name ? '✎ Wrong?' : 'Who is this?'}</option>${people.filter(p => p.name !== f.name).map(p => `<option value="${esc(p.id)}">${f.name ? "It's " : ''}${esc(p.name)}</option>`).join('')}<option value="+">New person…</option>${f.name ? '<option value="none">Not anyone I know</option>' : ''}</select><button type="button" class="small danger fc-unk" title="I don\u2019t know who this is (or it\u2019s a bad picture): ignore it and remove it from this list">? Unknown — discard</button></div></div>`).join('')}</div>
-    ${shown.length > 600 ? `<div class="hint">Showing the newest 600 of ${shown.length}: choose fewer days or one person to see the rest.</div>` : ''}</div>`;
-  $('fc-show').value = v.show;
-  const redraw = () => renderFaces(body);
-  $('fc-show').onchange = () => { v.show = val('fc-show'); store.set('faces-show', v.show); redraw(); };
-  $('fc-who').onchange = () => { v.who = val('fc-who'); store.set('faces-who', v.who); redraw(); };
-  $('fc-days').onchange = () => { v.days = +val('fc-days'); store.set('faces-days', v.days); redraw(); };
-  const learn = (f, id) => api(`api/known/${enc(id)}/learn`, {method: 'POST', json: {camera: f.camera, event: f.event, face: f.face}});
-  const idOf = (name) => (people.find(p => p.name === name) || {}).id;
-  body.querySelectorAll('.fc').forEach(el => {
-    const f = shown[+el.dataset.i];
-    const ok = el.querySelector('.fc-ok');
-    if (ok) ok.onclick = async () => {
-      const id = idOf(f.name); if (!id) { toast(`${f.name} isn't in People & vehicles any more`, true); return; }
-      try { await learn(f, id); f.confirmed = true; el.classList.add('fc-done'); ok.outerHTML = '<span class="muted small">✓ confirmed</span>'; if (v.show === 'check') setTimeout(() => el.remove(), 400); }
-      catch (e) { toast(e.message, true); }
+          <select class="small fc-fix"><option value="">${f.name ? '✎ Wrong?' : 'Who is this?'}</option>${people.filter(p => p.name !== f.name).map(p => `<option value="${esc(p.id)}">${f.name ? "It's " : ''}${esc(p.name)}</option>`).join('')}<option value="+">New person…</option>${f.name ? '<option value="none">Not anyone I know</option>' : ''}</select>
+          <button type="button" class="small fc-unk" title="A face you can't tell, or a bad picture: ignored from now on">? Discard</button></div></div>`).join('')}</div>
+      ${shown.length > 600 ? `<div class="hint">Showing the newest 600 of ${shown.length}: choose fewer days or one person to see the rest.</div>` : ''}`;
+    $('fc-who').onchange = () => { v.who = val('fc-who'); store.set('faces-who', v.who); renderReview(box, d, refresh); };
+    $('fc-days').onchange = () => { v.days = +val('fc-days'); store.set('faces-days', v.days); refresh(); };
+    const learn = (f, id) => api(`api/known/${enc(id)}/learn`, {method: 'POST', json: {camera: f.camera, event: f.event, face: f.face}});
+    const idOf = (name) => (people.find(p => p.name === name) || {}).id;
+    box.querySelectorAll('.fc').forEach(el => {
+      const f = shown[+el.dataset.i];
+      const ok = el.querySelector('.fc-ok');
+      if (ok) ok.onclick = async () => {
+        const id = idOf(f.name); if (!id) { toast(`${f.name} isn't in People & vehicles any more`, true); return; }
+        try { await learn(f, id); f.confirmed = true; el.classList.add('fc-done'); ok.outerHTML = '<span class="muted small">✓ confirmed</span>'; if (v.show === 'check') setTimeout(() => el.remove(), 400); }
+        catch (e) { toast(e.message, true); }
+      };
+      el.querySelector('.fc-unk').onclick = async () => {
+        try { await learn(f, 'discard'); el.remove(); f.confirmed = true; } catch (e) { toast(e.message, true); }
+      };
+      el.querySelector('.fc-fix').onchange = async (ev) => {
+        let id = ev.target.value; if (!id) return;
+        if (id === '+') {
+          const name = (await askText('Name of this person:') || '').trim(); if (!name) { ev.target.value = ''; return; }
+          try { id = (await api('api/known', {method: 'POST', json: {kind: 'person', name}})).id; } catch (e) { toast(e.message, true); return; }
+        }
+        try { const r = await learn(f, id); toast(r.message); await loadKnownPeople().catch(() => {}); refresh(); } catch (e) { toast(e.message, true); }
+      };
+    });
+    const all1 = $('fc-all');
+    if (all1) all1.onclick = async () => {
+      if (!await askOk(`Confirm all ${shown.length} faces shown are who GAZE says? Each is added to that person's faces.`)) return;
+      all1.disabled = true; let n = 0;
+      for (const f of shown) { const id = idOf(f.name); if (!id) continue; try { await learn(f, id); n++; all1.textContent = `✓ ${n} of ${shown.length}…`; } catch (_) {} }
+      toast(`Saved — ${n} face${n === 1 ? '' : 's'} confirmed`); refresh();
     };
-    el.querySelector('.fc-unk').onclick = async () => {
-      try { await learn(f, 'discard'); el.remove(); const k = shown.indexOf(f); if (k >= 0) shown[k] = Object.assign(f, {confirmed: true}); }
-      catch (e) { toast(e.message, true); }
-    };
-    el.querySelector('.fc-fix').onchange = async (ev) => {
-      let id = ev.target.value; if (!id) return;
-      if (id === '+') {
-        const name = (await askText('Name of this person:') || '').trim(); if (!name) { ev.target.value = ''; return; }
-        try { id = (await api('api/known', {method: 'POST', json: {kind: 'person', name}})).id; } catch (e) { toast(e.message, true); return; }
-      }
-      try { const r = await learn(f, id); toast(r.message); await loadKnownPeople().catch(() => {}); redraw(); } catch (e) { toast(e.message, true); }
-    };
-  });
-  const all1 = $('fc-all');
-  if (all1) all1.onclick = async () => {
-    if (!await askOk(`Confirm all ${shown.length} faces shown are who GAZE says? Each is added to that person's faces.`)) return;
-    all1.disabled = true; let n = 0;
-    for (const f of shown) { const id = idOf(f.name); if (!id) continue; try { await learn(f, id); n++; all1.textContent = `✓ ${n} of ${shown.length}…`; } catch (_) {} }
-    toast(`Saved — ${n} face${n === 1 ? '' : 's'} confirmed`); redraw();
-  };
+  }
+  box.querySelectorAll('#rv-tabs button').forEach(b => b.onclick = () => { v.show = b.dataset.v; store.set('faces-show', v.show); renderReview(box, d, refresh); });
 }
 
 // A learned state's history (GET api/states/{id}/history): a bar of what it
@@ -12595,15 +12616,10 @@ async function pkgStatus(id, force) {
 }
 
 async function renderKnown(body) {
-  const [list, inbox, seen] = await Promise.all([api('api/known').catch(() => []), api('api/known-inbox').catch(() => ({faces: [], plates: []})), api('api/known-seen').catch(() => ({}))]);
+  const [list, inbox, faces] = await Promise.all([api('api/known').catch(() => []), api('api/known-inbox').catch(() => ({faces: [], plates: []})), api('api/faces?days=' + facesView.days).catch(() => [])]);
+  if (section !== 'known') return;
   const a = settings.ai;
-  const people = list.filter(k => k.kind === 'person'), vehicles = list.filter(k => k.kind === 'vehicle');
-  const pick = (kind, i) => `<select class="ib-who" data-kind="${kind}" data-i="${i}"><option value="">${kind === 'face' ? 'Who is this?' : 'Whose vehicle?'}</option>${(kind === 'face' ? people : vehicles).map(k => `<option value="${esc(k.id)}">${esc(k.name)}</option>`).join('')}<option value="+">${kind === 'face' ? 'New person…' : 'New vehicle…'}</option></select>`;
-  const inboxCard = `<div class="card"><h2>New faces &amp; number plates <span class="muted small">${inbox.faces.length + inbox.plates.length ? `(${inbox.faces.length + inbox.plates.length})` : ''}</span></h2>
-    <p class="muted" style="margin-top:0">Faces GAZE couldn't name and number plates of no known vehicle, from the last 30 days. The same person seen in several alerts is shown once. Choose who it is and GAZE names all those alerts and learns the face; or hide passers-by.</p>
-    ${inbox.faces.length + inbox.plates.length ? '' : `<div class="hint">${a.faces || a.plates ? 'Nothing new. New faces and plates appear here as alerts come in.' : 'Turn on faces and/or number plates below first.'}</div>`}
-    <div class="ib-grid">${inbox.faces.map((g, i) => `<div class="ib"><img src="${esc(g.picture)}" alt=""><div class="muted small">${g.count} alert${g.count === 1 ? '' : 's'} · ${fmtAgo(g.last)}</div>${pick('face', i)}<button type="button" class="small ib-hide" data-kind="face" data-i="${i}">Hide</button></div>`).join('')}
-    ${inbox.plates.map((g, i) => `<div class="ib">${g.picture ? `<img src="${esc(g.picture)}" alt="" class="wide">` : ''}<span class="plate">${esc(g.plate)}</span><div class="muted small">${g.count} alert${g.count === 1 ? '' : 's'} · ${fmtAgo(g.last)}</div>${pick('plate', i)}<button type="button" class="small ib-hide" data-kind="plate" data-i="${i}">Hide</button></div>`).join('')}</div></div>`;
+  const faceCount = (name) => faces.filter(f => f.name === name).length;
   body.innerHTML = `<div class="card"><h2>People &amp; vehicles</h2>
     <p class="muted" style="margin-top:0">Teach GAZE who and what it sees. Alerts then say “Recognized Mum” or “Plate ABC123 — Dad's car”, and you can search for them. Everything runs on this computer.</p>
     <div class="form">
@@ -12612,7 +12628,7 @@ async function renderKnown(body) {
       <span></span><div><label class="check"><input type="checkbox" id="k-plates" ${a.plates ? 'checked' : ''}> Read number plates of vehicles in alerts${tip('Runs on this computer (about 10 MB downloaded once). The plate must be readable in the full-quality video, so it suits a driveway or gate camera. Name a plate (e.g. “Sam’s car”) and alerts say whose car arrived.')}</label>
         <div class="hint">The plate must be readable in the full-quality video.</div></div>
     </div><div class="actions"><button type="button" class="primary" id="k-save-ai">Save</button></div></div>
-    ${inboxCard}
+    <div class="card" id="rv-card"></div>
     <div class="card"><div class="row" style="margin-bottom:8px"><h2 style="margin:0;flex:1">Known people and vehicles</h2>
       <button type="button" id="k-add-person">＋ Person</button><button type="button" id="k-add-vehicle">＋ Vehicle</button></div>
       ${list.length ? '' : '<div class="hint">Nobody yet. Add a person and upload a few clear photos of their face, or a vehicle with its number plate — or name faces straight from an alert (“Who is this?”).</div>'}
@@ -12622,9 +12638,7 @@ async function renderKnown(body) {
           <label class="k-add btn small">＋ Photo<input type="file" accept="image/*" multiple hidden></label></div>
         <div class="hint">${k.kind === 'person' ? `${k.faces} face${k.faces === 1 ? '' : 's'} learned${k.faces < 3 ? ' — 3 or more clear photos work best' : ''}`
           : `Add photos of the vehicle: GAZE reads its plate from them.<br>Plates: <input type="text" class="k-plates" value="${esc(k.plates.join(', '))}" placeholder="ABC123, …" style="width:180px"> <button type="button" class="small k-psave">Save</button>${k.looks ? ` · ${k.looks} look${k.looks === 1 ? '' : 's'} learned` : ''}`}</div>
-        ${k.kind === 'person' && (seen[k.name] || []).length ? `<details class="k-seen"><summary>Recognised as ${esc(k.name)} in alerts (${seen[k.name].length}${seen[k.name].length >= 30 ? '+' : ''}, last 30 days) — check for mistakes</summary>
-          <div class="k-seen-grid">${seen[k.name].map((f, i) => `<div class="k-seen-f" data-i="${i}"><img src="${esc(f.picture)}" alt="" loading="lazy" title="${esc(fmtDate(f.time))}"><div class="muted small">${esc(fmtAgo(f.time))}</div>
-            <select class="k-fix op-only"><option value="">✎ Wrong?</option>${people.filter(p => p.id !== k.id).map(p => `<option value="${esc(p.id)}">It's ${esc(p.name)}</option>`).join('')}<option value="+">New person…</option><option value="none">Not anyone I know</option></select></div>`).join('')}</div></details>` : ''}
+        ${k.kind === 'person' && faceCount(k.name) ? `<button type="button" class="small k-check" title="Every face GAZE named ${esc(k.name)} in the last ${facesView.days} days, in Review faces &amp; plates above">Check ${esc(k.name)}\u2019s faces (${faceCount(k.name)})</button>` : ''}
       </div>`).join('')}</div></div>`;
   $('k-save-ai').onclick = async () => { await saveSettings({ai: {...settings.ai, api_key: '', faces: chk('k-faces'), plates: chk('k-plates')}}, 'Saved'); };
   const add = async (kind) => {
@@ -12632,49 +12646,16 @@ async function renderKnown(body) {
     const plates = kind === 'vehicle' ? (await askText('Number plate (optional):') || '').split(',').map(x => x.trim()).filter(Boolean) : [];
     try { await api('api/known', {method: 'POST', json: {kind, name, plates}}); renderKnown(body); } catch (e) { toast(e.message, true); }
   };
-  // New faces & plates: assign or hide.
-  body.querySelectorAll('.ib-who').forEach(sel => sel.onchange = async () => {
-    let id = sel.value; if (!id) return;
-    const face = sel.dataset.kind === 'face', g = (face ? inbox.faces : inbox.plates)[+sel.dataset.i];
-    if (id === '+') {
-      const name = (await askText(face ? 'Name of this person:' : 'Name of the vehicle (e.g. Dad’s car):') || '').trim();
-      if (!name) { sel.value = ''; return; }
-      try { id = (await api('api/known', {method: 'POST', json: {kind: face ? 'person' : 'vehicle', name, plates: []}})).id; } catch (e) { toast(e.message, true); return; }
-    }
-    try {
-      const r = await api('api/known-inbox/assign', {method: 'POST', json: face ? {known: id, members: g.members} : {known: id, plate: g.plate}});
-      toast(r.message); renderKnown(body);
-    } catch (e) { toast(e.message, true); }
-  });
-  body.querySelectorAll('.ib-hide').forEach(b => b.onclick = async () => {
-    const face = b.dataset.kind === 'face', g = (face ? inbox.faces : inbox.plates)[+b.dataset.i];
-    try { await api('api/known-inbox/dismiss', {method: 'POST', json: face ? {members: g.members} : {plate: g.plate}}); renderKnown(body); } catch (e) { toast(e.message, true); }
+  // Review faces & plates.
+  const rv = $('rv-card'), again = () => renderKnown(body);
+  renderReview(rv, {list, inbox, faces}, again);
+  body.querySelectorAll('.k-check').forEach(b => b.onclick = () => {
+    facesView.who = b.closest('.known') && list.find(x => x.id === b.closest('.known').dataset.id).name; facesView.show = 'all';
+    store.set('faces-who', facesView.who); store.set('faces-show', 'all');
+    renderReview(rv, {list, inbox, faces}, again); rv.scrollIntoView({behavior: 'smooth', block: 'start'});
   });
   $('k-add-person').onclick = () => add('person');
   $('k-add-vehicle').onclick = () => add('vehicle');
-  // A face wrongly taken for this person: name it right (or "not anyone I
-  // know"); GAZE stops taking that face for them.
-  body.querySelectorAll('.known').forEach(el => {
-    const k = list.find(x => x.id === el.dataset.id);
-    el.querySelectorAll('.k-seen-f').forEach(tile => {
-      const sel = tile.querySelector('.k-fix'), f = seen[k.name][+tile.dataset.i];
-      sel.onchange = async () => {
-        let to = sel.value; if (!to) return;
-        if (to === '+') {
-          const name = (await askText('Name of this person:') || '').trim(); if (!name) { sel.value = ''; return; }
-          try { to = (await api('api/known', {method: 'POST', json: {kind: 'person', name}})).id; } catch (e) { toast(e.message, true); sel.value = ''; return; }
-        }
-        try {
-          const r = await api(`api/known/${enc(to)}/learn`, {method: 'POST', json: {camera: f.camera, event: f.event, face: f.face}});
-          toast(r.message);
-          const d = el.querySelector('.k-seen'); const open = d && d.open;
-          await renderKnown(body);
-          // Keep this person's list open to carry on checking.
-          const again = body.querySelector(`.known[data-id="${CSS.escape(k.id)}"] .k-seen`); if (again && open) again.open = true;
-        } catch (e) { toast(e.message, true); sel.value = ''; }
-      };
-    });
-  });
   body.querySelectorAll('.known').forEach(el => {
     const id = el.dataset.id;
     el.querySelector('.k-del').onclick = async () => { if (await askOk('Forget this ' + (el.querySelector('b').textContent.trim()) + '?')) { await api(`api/known/${enc(id)}`, {method: 'DELETE'}).catch(e => toast(e.message, true)); renderKnown(body); } };
