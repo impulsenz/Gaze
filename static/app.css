@@ -1386,9 +1386,9 @@ dialog.wn-dlg ul { margin: 0; padding-left: 20px; display: grid; gap: 8px; line-
 /* Live view as real video, over the picture it replaces */
 .surface > video.live-v { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: fill; background: transparent; pointer-events: none; opacity: 0; transition: opacity .25s; }
 .surface.mse > video.live-v { opacity: 1; }
-.surface.mse > img { visibility: hidden; }
+/* (The picture stays under the video: hiding it at once showed black while the video faded in, a flicker on opening
+   GAZE and on coming back to Live.) */
 #focus-surface.pb > video.live-v { display: none; }
-#focus-surface.pb.mse > img { visibility: visible; }
 /* Home / Away / Night */
 .mode-menu .popover { right: 0; left: auto; min-width: 280px; display: flex; flex-direction: column; gap: 4px; padding: 8px; }
 .mode-menu .popover button { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; padding: 8px 10px; }
