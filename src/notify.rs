@@ -140,6 +140,11 @@ pub async fn send(cfg: &NotifyConfig, m: Message<'_>) -> Result<()> {
     send_to(cfg, m, true, true, None).await
 }
 
+/// Send to the phone and/or email only (learned states choose their channels).
+pub async fn send_some(cfg: &NotifyConfig, m: Message<'_>, phone: bool, mail: bool) -> Result<()> {
+    send_to(cfg, m, phone, mail, None).await
+}
+
 /// Send to some channels only (each still only if it is set up). Each
 /// channel's success or failure goes in the log (Logs → Notifications
 /// sent), linked to `alert` ("<camera>~<alert id>") when it is about one.

@@ -1010,7 +1010,7 @@ pub async fn run(mgr: Arc<crate::manager::Manager>) {
                     }
                 }
                 if let Some(old) = prev.label.clone()
-                    && s.notify
+                    && channels_for(&mgr.config().notify, &s) != crate::config::Channels::default()
                 {
                     tracing::info!("learned states: {} / {}: {old} → {new}", rt.cfg.name, s.name);
                     notify_change(&mgr, &rt.cfg.name, &s, &old, &new, shot).await;
@@ -1025,9 +1025,17 @@ pub async fn run(mgr: Arc<crate::manager::Manager>) {
     }
 }
 
+/// Where a change of this state is told: Settings → Notifications (`notify.states`), or, for a state not listed
+/// there yet, its own switch (phone and email, as before).
+pub fn channels_for(n: &crate::config::NotifyConfig, s: &State) -> crate::config::Channels {
+    n.states.get(&s.id).copied().unwrap_or(crate::config::Channels { phone: s.notify, email: s.notify, windows: false })
+}
+
 async fn notify_change(mgr: &crate::manager::Manager, camera: &str, s: &State, old: &str, new: &str, shot: crate::imgutil::Frame) {
     let cfg = mgr.config().notify;
-    if !cfg.delivers() {
+    let to = channels_for(&cfg, s);
+    let (phone, email, windows) = (to.phone && cfg.phone(), to.email && cfg.email.ready(), to.windows && cfg.desktop);
+    if !phone && !email && !windows {
         return;
     }
     let (s2, new2) = (s.clone(), new.to_string());
@@ -1042,7 +1050,12 @@ async fn notify_change(mgr: &crate::manager::Manager, camera: &str, s: &State, o
         actions: None,
         clip: None,
     };
-    if let Err(e) = crate::notify::send(&cfg, msg).await {
+    if windows {
+        crate::desktop::tell(&mgr.data_dir, camera, &msg.title, "#settings/states", msg.picture.as_deref());
+    }
+    if (phone || email)
+        && let Err(e) = crate::notify::send_some(&cfg, msg, phone, email).await
+    {
         tracing::warn!("learned states: notification: {e:#}");
     }
 }

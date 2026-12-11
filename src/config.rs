@@ -755,6 +755,9 @@ pub struct NotifyConfig {
     /// `desktop_kinds` (`kinds_for`); `Config::migrate` fills a row for each
     /// camera from those.
     pub per_camera: std::collections::BTreeMap<String, ChannelKinds>,
+    /// Per learned state id: where a change of that state is told (Settings → Notifications → Learned states).
+    /// A state not listed (older settings, or made since) follows its own `notify` switch: phone and email.
+    pub states: std::collections::BTreeMap<String, Channels>,
 }
 
 /// One camera's row of the notification table: the kinds told to each
@@ -767,6 +770,15 @@ pub struct ChannelKinds {
     pub phone: Vec<String>,
     pub email: Vec<String>,
     pub windows: Vec<String>,
+}
+
+/// Where something is told: each channel only if it is set up on the Notifications page.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct Channels {
+    pub phone: bool,
+    pub email: bool,
+    pub windows: bool,
 }
 
 /// A notification channel (`NotifyConfig::kinds_for`).
@@ -983,7 +995,7 @@ impl Default for NotifyConfig {
             server: "https://ntfy.sh".into(),
             topic: String::new(),
             token: String::new(),
-            objects: vec!["person".into(), "vehicle".into(), "bicycle".into(), "package".into()],
+            objects: vec!["person".into(), "vehicle".into(), "package".into()],
             known: Vec::new(),
             cameras: Vec::new(),
             gap_minutes: 5,
@@ -1000,6 +1012,7 @@ impl Default for NotifyConfig {
             desktop_kinds: Default::default(),
             parcels: ParcelNotify::default(),
             per_camera: Default::default(),
+            states: Default::default(),
         }
     }
 }
@@ -1983,9 +1996,17 @@ impl Config {
         }
         // 1.0.19: the Doorbell column of the table is gone (Unknown people
         // took its place); camera doorbell presses no longer notify.
-        for v in self.notify.per_camera.values_mut().flat_map(|r| [&mut r.phone, &mut r.email, &mut r.windows]).chain(self.notify.desktop_kinds.values_mut()) {
+        // 1.0.21: bicycles no longer notify (the column is gone).
+        for v in self
+            .notify
+            .per_camera
+            .values_mut()
+            .flat_map(|r| [&mut r.phone, &mut r.email, &mut r.windows])
+            .chain(self.notify.desktop_kinds.values_mut())
+            .chain([&mut self.notify.objects])
+        {
             let before = v.len();
-            v.retain(|k| k != "doorbell");
+            v.retain(|k| k != "doorbell" && k != "bicycle");
             changed |= v.len() != before;
         }
         for c in &mut self.cameras {
@@ -2399,6 +2420,9 @@ mod tests {
         // The Doorbell column is gone (1.0.19).
         cfg.notify.per_camera.get_mut("front").unwrap().email.push("doorbell".into());
         assert!(cfg.migrate() && !cfg.notify.per_camera["front"].email.iter().any(|k| k == "doorbell"));
+        cfg.notify.per_camera.get_mut("front").unwrap().phone.push("bicycle".into());
+        cfg.notify.objects.push("bicycle".into());
+        assert!(cfg.migrate() && !cfg.notify.per_camera["front"].phone.iter().any(|k| k == "bicycle") && !cfg.notify.objects.iter().any(|k| k == "bicycle"));
         // A camera added later follows the old choices until the page saves a row.
         assert_eq!(cfg.notify.kinds_for("new", Channel::Phone), Vec::<String>::new(), "cameras were chosen: not this one");
     }

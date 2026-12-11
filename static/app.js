@@ -12378,7 +12378,7 @@ async function renderStates(body) {
       <details class="st-set"><summary>Settings</summary><div class="form" style="margin-top:8px">
         <label>Name</label><div><input type="text" class="st-name" maxlength="40" value="${esc(st.name)}"></div>
         <label>Look every${tip('How often GAZE compares the camera’s picture with your examples.')}</label><div class="row"><input type="number" class="st-int" min="2" max="3600" value="${st.interval_secs}" style="width:90px"><span class="muted">seconds</span></div>
-        <span></span><div><label class="check"><input type="checkbox" class="st-not" ${st.notify ? 'checked' : ''}> Notify me when it changes${tip('Uses the notification settings (phone and/or email). Sent when it changes from one state to another.')}</label></div>
+        <span></span><div class="hint">Notifications when it changes, and where to: <a href="#settings/notify">Settings → Notifications → Learned states</a>.</div>
         <label>Area${tip('The piece of the picture that matters, painted with the brush. A small area (just the garage door) tells states apart much more reliably than the whole picture; a small area is cut from the camera\u2019s full-quality main stream so it stays sharp. Changing it cuts your examples to the new area (from the whole picture GAZE keeps with each).')}</label><div><button type="button" class="small st-area">${st.region ? 'Change the area' : 'Choose an area'}</button> <span class="muted small">${st.mask ? 'a painted area' : st.region ? 'a piece of the picture' : 'the whole picture'}</span><div class="st-pick" hidden></div></div>
       </div><div class="actions"><button type="button" class="primary st-save">Save</button><button type="button" class="danger st-del">Delete</button></div></details>` : ''}
     </div>`;
@@ -12464,7 +12464,7 @@ async function renderStates(body) {
     };
     el.querySelector('.st-save').onclick = async () => {
       const area = areaChanged ? {region: null, mask: encodeCells(cells)} : {region: st.region, mask: st.mask || ''};
-      const body = {name: el.querySelector('.st-name').value, ...area, interval_secs: Math.round(+el.querySelector('.st-int').value) || 10, notify: el.querySelector('.st-not').checked};
+      const body = {name: el.querySelector('.st-name').value, ...area, interval_secs: Math.round(+el.querySelector('.st-int').value) || 10, notify: st.notify};
       const moved = areaChanged && st.labels.some(l => l.examples.length);
       try {
         // A new area: the examples are cut to it. Ask only when some can't be
@@ -12995,7 +12995,7 @@ async function renderSummarySettings(body) {
 }
 
 // ---------- Settings → Notifications ----------
-const NOTIFY_OBJECTS = [['person', 'People'], ['vehicle', 'Vehicles'], ['bicycle', 'Bicycles'], ['package', 'Packages'], ['dog', 'Dogs'], ['cat', 'Cats']];
+const NOTIFY_OBJECTS = [['person', 'People'], ['vehicle', 'Vehicles'], ['package', 'Packages'], ['dog', 'Dogs'], ['cat', 'Cats']];
 // The notification table (notify.per_camera): per camera, the kinds each
 // channel is told about. (Parcels: Settings → Parcels says where they go.)
 const NT_KINDS = [...NOTIFY_OBJECTS.filter(([k]) => k !== 'package'), ['sound', 'Sounds'], ['known', 'Known people'], ['unknown', 'Unknown people']];
@@ -13335,9 +13335,32 @@ action:
   };
 }
 
+// A drop-down list to tick known people (or vehicles) in, with a search field: the ticks are `.n-known` boxes.
+function knownPick(kind, title, known, chosen) {
+  const items = known.filter(k => k.kind === kind);
+  if (!items.length) return '';
+  const n = items.filter(k => chosen.includes(k.id)).length;
+  return `<div class="dropdown kp" data-title="${esc(title)}"><button type="button" class="kp-btn" aria-haspopup="true">${kind === 'vehicle' ? '🚗' : '👤'} ${esc(title)}: <b class="kp-n">${n ? `${n} of ${items.length}` : 'none'}</b> ▾</button>
+    <div class="popover kp-pop" hidden><input type="search" class="kp-q" placeholder="Search ${esc(title.toLowerCase())}…" autocomplete="off" data-nosave>
+      <div class="kp-list">${items.map(k => `<label class="check" data-name="${esc(k.name.toLowerCase())}"><input type="checkbox" class="n-known" value="${esc(k.id)}" ${chosen.includes(k.id) ? 'checked' : ''}> ${esc(k.name)}</label>`).join('')}</div>
+      <div class="row kp-foot"><button type="button" class="small kp-all">All</button><button type="button" class="small kp-none">None</button></div></div></div>`;
+}
+function wireKnownPicks(box) {
+  box.querySelectorAll('.kp').forEach(dd => {
+    const pop = dd.querySelector('.kp-pop'), q = dd.querySelector('.kp-q'), boxes = [...dd.querySelectorAll('.n-known')];
+    const count = () => { const n = boxes.filter(b => b.checked).length; dd.querySelector('.kp-n').textContent = n ? `${n} of ${boxes.length}` : 'none'; };
+    dd.querySelector('.kp-btn').onclick = (e) => { e.stopPropagation(); closeOtherPops(pop); pop.hidden = !pop.hidden; if (!pop.hidden) { q.value = ''; q.oninput(); q.focus(); } };
+    q.oninput = () => { const t = q.value.trim().toLowerCase(); dd.querySelectorAll('.kp-list label').forEach(l => { l.hidden = !!t && !l.dataset.name.includes(t); }); };
+    const set = (on) => { boxes.forEach(b => { if (!b.closest('label').hidden) b.checked = on; }); count(); boxes[0].dispatchEvent(new Event('change', {bubbles: true})); };
+    dd.querySelector('.kp-all').onclick = () => set(true);
+    dd.querySelector('.kp-none').onclick = () => set(false);
+    boxes.forEach(b => b.addEventListener('change', count));
+  });
+}
 async function renderNotify(body) {
   const n = settings.notify;
-  const [st, known] = await Promise.all([api('api/notify/status').catch(() => ({})), api('api/known').catch(() => [])]);
+  const [st, known, states] = await Promise.all([api('api/notify/status').catch(() => ({})), api('api/known').catch(() => []), api('api/states').catch(() => [])]);
+  const stCh = (x) => (n.states || {})[x.id] || {phone: !!x.notify, email: !!x.notify, windows: false};
   const em = n.email || {enabled: false, host: '', port: 587, security: 'starttls', username: '', from: '', to: '', hd_clip: true};
   const kn = n.known || [];
   const dg = n.digest || {enabled: false, time: '08:00', when_quiet: true, picture: true};
@@ -13350,7 +13373,7 @@ async function renderNotify(body) {
     </tbody></table></div>
     <p class="hint">A camera with nothing ticked sends nothing, parcels included. <b>Known people</b>: the people and vehicles chosen below, when recognised, even when their kind isn't ticked. <b>Unknown people</b>: a person whose face isn't one you've named (untick People and tick this to hear only about strangers; it waits for the face check, and with faces off every person counts). Parcels left or taken: <a href="#settings/parcels">on the Parcels tab</a> (${n.objects.includes('package') ? 'on' : 'off'}). Home / Away / Night and snoozing still apply. A camera added later starts with the kinds ticked anywhere here.</p>
     <div class="form">
-      <label>Known people and vehicles${tip('Also tell me when one of these is recognised (by face, or a vehicle by its number plate), on the cameras and channels where Known people is ticked above, even when its kind is not. Example: untick People, tick Mum: only Mum\u2019s visits are sent. Add people and vehicles on the People & vehicles page.')}</label><div>${known.length ? `<div class="checks">${known.map(k => `<label class="check"><input type="checkbox" class="n-known" value="${esc(k.id)}" ${kn.includes(k.id) ? 'checked' : ''}> ${k.kind === 'vehicle' ? '🚗' : '👤'} ${esc(k.name)}</label>`).join('')}</div>` : '<span class="muted small">None yet: name someone on an alert, or add them on the People & vehicles page.</span>'}</div>
+      <label>Known people and vehicles${tip('Also tell me when one of these is recognised (by face, or a vehicle by its number plate), on the cameras and channels where Known people is ticked above, even when its kind is not. Example: untick People, tick Mum: only Mum\u2019s visits are sent. Add people and vehicles on the People & vehicles page.')}</label><div>${known.length ? `<div class="row" style="gap:8px;flex-wrap:wrap">${knownPick('person', 'People', known, kn)}${knownPick('vehicle', 'Vehicles', known, kn)}</div>` : '<span class="muted small">None yet: name someone on an alert, or add them on the People & vehicles page.</span>'}</div>
       <label for="n-gap">How often${tip('So you are not told constantly: after a notification, the same camera waits this long before sending another. 0 = every alert. Example: 5 minutes.')}</label><div class="row"><span class="muted">at most one every</span><input type="number" id="n-gap" min="0" max="240" value="${n.gap_minutes}" style="width:80px"><span class="muted">minutes per camera</span></div>
       <label for="n-nfrom">At night${tip('A different limit for night time, usually shorter, since someone outside at night matters more. Example: 23:00 to 06:00, one every 0 minutes = every alert at night.')}</label><div class="row"><input type="time" id="n-nfrom" value="${esc(n.night_from)}" style="width:130px"><span class="muted">to</span><input type="time" id="n-nto" value="${esc(n.night_to)}" style="width:130px"><span class="muted">: one every</span><input type="number" id="n-ngap" min="0" max="240" value="${n.night_gap_minutes}" style="width:80px"><span class="muted">minutes — people at night count as suspicious</span></div>
       <span></span><div><label class="check"><input type="checkbox" id="n-sum" ${n.summary ? 'checked' : ''}> Say who it was when the alert is over</label>
@@ -13360,6 +13383,9 @@ async function renderNotify(body) {
       <label for="n-link">Open GAZE at${tip('The address used to open GAZE when you tap a notification or the link in an email. Empty works on your home Wi-Fi. For away from home, use a remote-access address, e.g. your computer\u2019s Tailscale name.')}</label><div><input type="text" id="n-link" value="${esc(n.link)}" placeholder="https://my-pc.tail1234.ts.net">
         <div class="hint">Tapping a notification opens that alert here. Empty: your home network address.</div></div>
     </div></div>
+    <div class="card"><h2>Learned states${tip('A message when one of your learned states changes (\u201cGarage door is now open\u201d), with a picture of it. Choose for each state where it goes; the channels are switched on further down. Make learned states under Settings \u2192 Learned states.')}</h2>
+      ${states.length ? `<table class="users small nt nt-st"><thead><tr><th>State</th><th>Camera</th><th>Tell</th></tr></thead><tbody>${states.map(x => { const c = stCh(x), cn = (status.cameras.find(k => k.id === x.camera) || {}).name || ''; return `<tr><td>${esc(x.name)}</td><td class="muted">${esc(cn)}</td><td>${NT_CH.map(([ch, ic, cname]) => `<button type="button" class="nt-t nt-s" data-field data-s="${esc(x.id)}" data-ch="${ch}" aria-pressed="${!!c[ch]}" title="${esc(x.name)} → ${cname}" aria-label="${esc(x.name)} to ${cname}">${ic}</button>`).join('')}</td></tr>`; }).join('')}</tbody></table>` : '<p class="muted">No learned states yet: teach one under <a href="#settings/states">Settings → Learned states</a>.</p>'}
+    </div>
     <div class="card"><h2>Phone</h2>
     <p class="muted" style="margin-top:0">Notifications on your phone through <b>ntfy</b>, a free notification app (Android and iPhone).</p>
     <ol class="steps">
@@ -13408,6 +13434,8 @@ async function renderNotify(body) {
   $('n-new').onclick = () => { $('n-topic').value = randomTopic(); upd(); };
   $('n-copy').onclick = () => copyText(sub());
   const nts = [...body.querySelectorAll('.nt-t[data-c]')];
+  body.querySelectorAll('.nt-s').forEach(b => b.onclick = () => b.setAttribute('aria-pressed', b.getAttribute('aria-pressed') !== 'true'));
+  wireKnownPicks(body);
   nts.forEach(b => b.onclick = () => b.setAttribute('aria-pressed', b.getAttribute('aria-pressed') !== 'true'));
   body.querySelectorAll('.nt-all .nt-t').forEach(b => b.onclick = () => {
     const col = nts.filter(x => x.dataset.k === b.dataset.k && x.dataset.ch === b.dataset.ch), on = !col.every(x => x.getAttribute('aria-pressed') === 'true');
@@ -13424,6 +13452,7 @@ async function renderNotify(body) {
       gap_minutes: Math.max(0, num('n-gap') | 0), night_from: val('n-nfrom') || '22:00', night_to: val('n-nto') || '06:00',
       night_gap_minutes: Math.max(0, num('n-ngap') | 0), summary: chk('n-sum'), health: chk('n-health'), link: val('n-link').trim(), desktop: chk('n-desk'),
       parcels: n.parcels, // (Settings → Parcels)
+      states: Object.fromEntries(states.map(x => [x.id, Object.fromEntries(NT_CH.map(([ch]) => [ch, !!body.querySelector(`.nt-s[data-s="${CSS.escape(x.id)}"][data-ch="${ch}"][aria-pressed="true"]`)]))])),
       desktop_own: false, desktop_kinds: {},
       digest: {enabled: chk('dg-on'), time: val('dg-time') || '08:00', when_quiet: chk('dg-quiet'), picture: chk('dg-pic')},
       email: {enabled: chk('m-on'), host: val('m-host').trim(), port: Math.round(num('m-port')) || 587, security: val('m-sec'), username: val('m-user').trim(), password: val('m-pass'), from: val('m-from').trim(), to: val('m-to').trim(), hd_clip: chk('m-clip')}};
