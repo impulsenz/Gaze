@@ -197,7 +197,7 @@ async fn warnings(mgr: &Manager) -> Vec<String> {
 pub async fn build(mgr: &Manager, to: DateTime<Local>) -> (Digest, Option<Vec<u8>>) {
     let cfg = mgr.config();
     let from = to - chrono::Duration::hours(24);
-    let rts: Vec<_> = mgr.cameras().into_iter().filter(|rt| cfg.notify.cameras.is_empty() || cfg.notify.cameras.contains(&rt.cfg.id)).collect();
+    let rts: Vec<_> = mgr.cameras().into_iter().filter(|rt| cfg.notify.camera_told(&rt.cfg.id)).collect();
     let cams: Vec<CamDay> = rts.iter().map(|rt| CamDay { name: rt.cfg.name.clone(), events: rt.events.between(from, to) }).collect();
     let warn = warnings(mgr).await;
     let n = cfg.notify.clone();

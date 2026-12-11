@@ -9028,9 +9028,10 @@ function sbScope(btn) {
   return cards;
 }
 function sbValue(cards) {
-  return cards.map(c => [...c.querySelectorAll('input, select, textarea')]
-    .filter(e => !e.closest('.actions, [data-own], [data-nosave]') && !e.hasAttribute('data-nosave') && e.type !== 'file' && e.type !== 'search' && e.type !== 'button')
-    .map(e => e.type === 'checkbox' || e.type === 'radio' ? (e.checked ? '1' : '0') : e.value).join('\u0001')).join('\u0002');
+  // (A toggle button with data-field counts as a field: its aria-pressed.)
+  return cards.map(c => [...c.querySelectorAll('input, select, textarea, [data-field]')]
+    .filter(e => !e.closest('.actions, [data-own], [data-nosave]') && !e.hasAttribute('data-nosave') && e.type !== 'file' && e.type !== 'search' && (e.type !== 'button' || e.hasAttribute('data-field')))
+    .map(e => e.hasAttribute('data-field') ? e.getAttribute('aria-pressed') : e.type === 'checkbox' || e.type === 'radio' ? (e.checked ? '1' : '0') : e.value).join('\u0001')).join('\u0002');
 }
 function wireSaveBar() {
   const body = $('settings-body'); if (!body) return;
@@ -9116,6 +9117,7 @@ async function sbLeave() {
     for (const x of SaveBar.scopes) if (x.cards.some(c => c.contains(t))) {
       if (t.tagName === 'CANVAS') x.touched = x.used = true;
       else if (t.closest('[data-osd]')) x.used = true;  // an on-screen item dragged
+      else if (t.closest('[data-field], .nt-all')) x.used = true;  // a toggle button (sbValue)
     }
     setTimeout(sbCheck, 30);
   }, true);
@@ -12936,14 +12938,18 @@ async function renderSummarySettings(body) {
 
 // ---------- Settings → Notifications ----------
 const NOTIFY_OBJECTS = [['person', 'People'], ['vehicle', 'Vehicles'], ['bicycle', 'Bicycles'], ['package', 'Packages'], ['dog', 'Dogs'], ['cat', 'Cats']];
-// Windows notifications per camera (notify.desktop_kinds): what can be ticked.
-// (Parcels: Settings → Parcels says where they go.)
-const DESK_KINDS = [...NOTIFY_OBJECTS.filter(([k]) => k !== 'package'), ['doorbell', 'Doorbell'], ['sound', 'Sounds']];
-// Ticked for this camera: its own choice once one is saved, else what the
-// other notifications send (so switching to "each camera" starts from that).
-const deskOn = (n, cam, k) => n.desktop_own || Object.keys(n.desktop_kinds || {}).length
-  ? ((n.desktop_kinds || {})[cam] || []).includes(k)
-  : (n.objects.includes(k) || k === 'doorbell' || k === 'sound') && (!n.cameras.length || n.cameras.includes(cam));
+// The notification table (notify.per_camera): per camera, the kinds each
+// channel is told about. (Parcels: Settings → Parcels says where they go.)
+const NT_KINDS = [...NOTIFY_OBJECTS.filter(([k]) => k !== 'package'), ['doorbell', 'Doorbell'], ['sound', 'Sounds'], ['known', 'Known people']];
+const NT_CH = [['phone', '📱', 'Phone'], ['email', '✉', 'Email'], ['windows', '🖥', 'Windows']];
+// A camera's row: saved, else what the settings before the table said
+// (Config::kinds_for in config.rs).
+const ntRow = (n, cam) => {
+  const r = (n.per_camera || {})[cam];
+  if (r) return r;
+  const base = n.cameras.length && !n.cameras.includes(cam) ? [] : n.objects.filter(o => o !== 'package').concat(['doorbell', 'sound']);
+  return {phone: base.concat(base.length ? ['known'] : []), email: base.concat(base.length ? ['known'] : []), windows: n.desktop_own ? ((n.desktop_kinds || {})[cam] || []) : base};
+};
 // Settings → Parcels: how parcels are told, and where (notify.parcels; on at
 // all while Packages is ticked under Notifications → What to be told about).
 function parcelNotifyCard() {
@@ -13255,12 +13261,14 @@ async function renderNotify(body) {
   const dg = n.digest || {enabled: false, time: '08:00', when_quiet: true, picture: true};
   const sub = () => `${(val('n-server') || 'https://ntfy.sh').replace(/\/$/, '')}/${val('n-topic')}`;
   body.innerHTML = `<div class="card"><h2>What to be told about</h2>
-    <p class="muted" style="margin-top:0">Every channel you switch on below (phone, email) gets the same notifications: the alert picture as soon as GAZE sees one of these, then who it was once faces and number plates have been checked.</p>
+    <p class="muted" style="margin-top:0">For each camera, tick what each channel is told about: 📱 phone, ✉ email, 🖥 Windows (each switched on further down). The phone and email get the alert picture as soon as GAZE sees it, then who it was once faces and number plates have been checked.</p>
+    <div class="nt-wrap"><table class="users small nt"><thead><tr><th>Camera</th>${NT_KINDS.map(([, t]) => `<th>${t}</th>`).join('')}</tr></thead><tbody>
+      <tr class="nt-all"><td>All cameras${tip('Sets the whole column: press a channel to tick it for every camera, again to untick it.')}</td>${NT_KINDS.map(([k, t]) => `<td>${NT_CH.map(([ch, ic, cn]) => `<button type="button" class="nt-t" data-k="${k}" data-ch="${ch}" title="${t} → ${cn}, every camera" aria-label="${t} to ${cn}, every camera">${ic}</button>`).join('')}</td>`).join('')}</tr>
+      ${status.cameras.map(c => { const r = ntRow(n, c.id); return `<tr><td>${esc(c.name)}</td>${NT_KINDS.map(([k, t]) => `<td>${NT_CH.map(([ch, ic, cn]) => `<button type="button" class="nt-t" data-field data-c="${esc(c.id)}" data-k="${k}" data-ch="${ch}" aria-pressed="${(r[ch] || []).includes(k)}" title="${esc(c.name)}: ${t} → ${cn}" aria-label="${esc(c.name)}: ${t} to ${cn}">${ic}</button>`).join('')}</td>`).join('')}</tr>`; }).join('')}
+    </tbody></table></div>
+    <p class="hint">A camera with nothing ticked sends nothing, parcels included. <b>Known people</b>: the people and vehicles chosen below, when recognised, even when their kind isn't ticked. Parcels left or taken: <a href="#settings/parcels">on the Parcels tab</a> (${n.objects.includes('package') ? 'on' : 'off'}). Home / Away / Night and snoozing still apply. A camera added later starts with the kinds ticked anywhere here.</p>
     <div class="form">
-      <label>Kinds</label><div><div class="checks">${NOTIFY_OBJECTS.filter(([k]) => k !== 'package').map(([k, t]) => `<label class="check"><input type="checkbox" class="n-obj" value="${k}" ${n.objects.includes(k) ? 'checked' : ''}> ${t}</label>`).join('')}</div>
-        <div class="hint">Parcels left or taken: <a href="#settings/parcels">on the Parcels tab</a> (${n.objects.includes('package') ? 'on' : 'off'}).</div></div>
-      <label>Known people and vehicles${tip('Also tell me when one of these is recognised (by face, or a vehicle by its number plate), even when its kind is not ticked above. Example: untick People, tick Mum: only Mum\u2019s visits are sent. Add people and vehicles on the People & vehicles page.')}</label><div>${known.length ? `<div class="checks">${known.map(k => `<label class="check"><input type="checkbox" class="n-known" value="${esc(k.id)}" ${kn.includes(k.id) ? 'checked' : ''}> ${k.kind === 'vehicle' ? '🚗' : '👤'} ${esc(k.name)}</label>`).join('')}</div>` : '<span class="muted small">None yet: name someone on an alert, or add them on the People & vehicles page.</span>'}</div>
-      <label>Cameras</label><div class="checks">${status.cameras.map(c => `<label class="check"><input type="checkbox" class="n-cam" value="${esc(c.id)}" ${!n.cameras.length || n.cameras.includes(c.id) ? 'checked' : ''}> ${esc(c.name)}</label>`).join('')}</div>
+      <label>Known people and vehicles${tip('Also tell me when one of these is recognised (by face, or a vehicle by its number plate), on the cameras and channels where Known people is ticked above, even when its kind is not. Example: untick People, tick Mum: only Mum\u2019s visits are sent. Add people and vehicles on the People & vehicles page.')}</label><div>${known.length ? `<div class="checks">${known.map(k => `<label class="check"><input type="checkbox" class="n-known" value="${esc(k.id)}" ${kn.includes(k.id) ? 'checked' : ''}> ${k.kind === 'vehicle' ? '🚗' : '👤'} ${esc(k.name)}</label>`).join('')}</div>` : '<span class="muted small">None yet: name someone on an alert, or add them on the People & vehicles page.</span>'}</div>
       <label for="n-gap">How often${tip('So you are not told constantly: after a notification, the same camera waits this long before sending another. 0 = every alert. Example: 5 minutes.')}</label><div class="row"><span class="muted">at most one every</span><input type="number" id="n-gap" min="0" max="240" value="${n.gap_minutes}" style="width:80px"><span class="muted">minutes per camera</span></div>
       <label for="n-nfrom">At night${tip('A different limit for night time, usually shorter, since someone outside at night matters more. Example: 23:00 to 06:00, one every 0 minutes = every alert at night.')}</label><div class="row"><input type="time" id="n-nfrom" value="${esc(n.night_from)}" style="width:130px"><span class="muted">to</span><input type="time" id="n-nto" value="${esc(n.night_to)}" style="width:130px"><span class="muted">: one every</span><input type="number" id="n-ngap" min="0" max="240" value="${n.night_gap_minutes}" style="width:80px"><span class="muted">minutes — people at night count as suspicious</span></div>
       <span></span><div><label class="check"><input type="checkbox" id="n-sum" ${n.summary ? 'checked' : ''}> Say who it was when the alert is over</label>
@@ -13285,15 +13293,10 @@ async function renderNotify(body) {
         <div class="hint">Pictures pass through this server. For full privacy run your own ntfy server and enter its address (and an access token below).</div></div>
       <label for="n-token">Access token${tip('A password for a protected topic, or for your own ntfy server. Not needed with the public server.')}</label><div><input type="password" id="n-token" autocomplete="new-password" placeholder="${n.has_token ? 'Saved – leave empty to keep' : 'Only for a protected topic or your own server'}"></div>
     </div></div>
-    <div class="card"><h2>Windows${tip('A Windows notification on the computer GAZE runs on, from the GAZE icon next to the clock: the camera, \u201cPerson detected\u201d (or who it was) and the picture. It comes once the AI has confirmed the alert, for the kinds and cameras chosen above. Clicking it opens that alert in the browser. Windows\u2019 own Focus / Do not disturb settings apply.')}</h2>
+    <div class="card"><h2>Windows${tip('A Windows notification on the computer GAZE runs on, from the GAZE icon next to the clock: the camera, \u201cPerson detected\u201d (or who it was) and the picture. It comes once the AI has confirmed the alert, for the cameras and kinds ticked 🖥 in the table above. Clicking it opens that alert in the browser. Windows\u2019 own Focus / Do not disturb settings apply.')}</h2>
       <div class="form"><span></span><div><label class="check"><input type="checkbox" id="n-desk" ${n.desktop !== false ? 'checked' : ''}> Show Windows notifications on this computer</label>
         <div class="hint">Needs the GAZE icon next to the clock (it is there whenever GAZE runs, also as a Windows service while someone is signed in). Nothing is sent anywhere.</div></div>
-        <label>Which alerts${tip('Windows notifications can follow the kinds and cameras chosen under \u201cWhat to be told about\u201d, or have their own: for example people at the front door and vehicles on the driveway on this computer, while the phone gets everything.')}</label><div>
-          <label class="check"><input type="radio" name="n-dsk-own" value="0" ${n.desktop_own ? '' : 'checked'}> The same as the other notifications (above)</label>
-          <label class="check"><input type="radio" name="n-dsk-own" value="1" ${n.desktop_own ? 'checked' : ''}> Choose for each camera</label>
-          <div id="n-dsk-table" ${n.desktop_own ? '' : 'hidden'}><table class="users small n-dsk"><thead><tr><th>Camera</th>${DESK_KINDS.map(([, t]) => `<th>${t}</th>`).join('')}</tr></thead><tbody>
-            ${status.cameras.map(c => `<tr><td>${esc(c.name)}</td>${DESK_KINDS.map(([k, t]) => `<td><input type="checkbox" class="n-dk" data-c="${esc(c.id)}" value="${k}" aria-label="${esc(c.name)}: ${t}" ${deskOn(n, c.id, k) ? 'checked' : ''}></td>`).join('')}</tr>`).join('')}</tbody></table>
-            <div class="hint">A camera with nothing ticked shows no Windows notifications. Home / Away / Night and snoozing still apply.</div></div></div>
+        <span></span><div class="hint">Which alerts: the 🖥 ticks in the table at the top.</div>
       </div></div>
     <div class="card"><h2>Email${tip('The same notifications by email, through any SMTP server: your internet provider, Gmail or Outlook with an app password, or a mail server on your network. Works with or without the phone app.')}</h2>
       <p class="muted" style="margin-top:0">Every notification (alert picture, who it was, camera warnings) can also arrive by email, with the picture attached. Subjects start with <b>GAZE:</b>, so a mail filter can sort them.</p>
@@ -13322,17 +13325,24 @@ async function renderNotify(body) {
   upd(); $('n-topic').oninput = upd; $('n-server').oninput = upd;
   $('n-new').onclick = () => { $('n-topic').value = randomTopic(); upd(); };
   $('n-copy').onclick = () => copyText(sub());
-  document.querySelectorAll('input[name=n-dsk-own]').forEach(r => r.onchange = () => { $('n-dsk-table').hidden = r.value !== '1' || !r.checked; });
+  const nts = [...body.querySelectorAll('.nt-t[data-c]')];
+  nts.forEach(b => b.onclick = () => b.setAttribute('aria-pressed', b.getAttribute('aria-pressed') !== 'true'));
+  body.querySelectorAll('.nt-all .nt-t').forEach(b => b.onclick = () => {
+    const col = nts.filter(x => x.dataset.k === b.dataset.k && x.dataset.ch === b.dataset.ch), on = !col.every(x => x.getAttribute('aria-pressed') === 'true');
+    col.forEach(x => x.setAttribute('aria-pressed', on));
+  });
   const form = () => {
-    const cams = [...body.querySelectorAll('.n-cam')], picked = cams.filter(c => c.checked).map(c => c.value);
+    const ticked = (c, ch) => nts.filter(x => x.dataset.c === c && x.dataset.ch === ch && x.getAttribute('aria-pressed') === 'true').map(x => x.dataset.k);
+    const per_camera = Object.fromEntries(status.cameras.map(c => [c.id, Object.fromEntries(NT_CH.map(([ch]) => [ch, ticked(c.id, ch)]))]));
+    // A camera added later: the kinds ticked anywhere (Config::kinds_for).
+    const any = new Set(Object.values(per_camera).flatMap(r => [...r.phone, ...r.email, ...r.windows]));
     return {enabled: chk('n-on'), server: val('n-server').trim() || 'https://ntfy.sh', topic: val('n-topic').trim(), token: val('n-token'),
       // (Parcels are switched on the Parcels tab: kept as they are.)
-      objects: [...body.querySelectorAll('.n-obj:checked')].map(c => c.value).concat(n.objects.includes('package') ? ['package'] : []), known: [...body.querySelectorAll('.n-known:checked')].map(c => c.value), cameras: picked.length === cams.length ? [] : picked,
+      objects: NOTIFY_OBJECTS.map(([k]) => k).filter(k => k !== 'package' && any.has(k)).concat(n.objects.includes('package') ? ['package'] : []), known: [...body.querySelectorAll('.n-known:checked')].map(c => c.value), cameras: [], per_camera,
       gap_minutes: Math.max(0, num('n-gap') | 0), night_from: val('n-nfrom') || '22:00', night_to: val('n-nto') || '06:00',
       night_gap_minutes: Math.max(0, num('n-ngap') | 0), summary: chk('n-sum'), health: chk('n-health'), link: val('n-link').trim(), desktop: chk('n-desk'),
       parcels: n.parcels, // (Settings → Parcels)
-      desktop_own: document.querySelector('input[name=n-dsk-own]:checked').value === '1',
-      desktop_kinds: Object.fromEntries(status.cameras.map(c => [c.id, [...document.querySelectorAll('.n-dk:checked')].filter(x => x.dataset.c === c.id).map(x => x.value)])),
+      desktop_own: false, desktop_kinds: {},
       digest: {enabled: chk('dg-on'), time: val('dg-time') || '08:00', when_quiet: chk('dg-quiet'), picture: chk('dg-pic')},
       email: {enabled: chk('m-on'), host: val('m-host').trim(), port: Math.round(num('m-port')) || 587, security: val('m-sec'), username: val('m-user').trim(), password: val('m-pass'), from: val('m-from').trim(), to: val('m-to').trim(), hd_clip: chk('m-clip')}};
   };

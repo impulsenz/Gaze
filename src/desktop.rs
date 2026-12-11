@@ -109,16 +109,13 @@ fn square(rt: &crate::manager::CameraRuntime, e: &crate::events::Event) -> Optio
     f.crop(cx / fw, cy / fh, side / fw, side / fh).resize(PIC, PIC).jpeg(85).ok()
 }
 
-/// A Windows notification for this alert? The kinds and cameras chosen for
-/// Windows (Settings → Notifications → Windows), else those of the other
-/// notifications. A kind the full-quality check turned down doesn't count.
-fn wanted(n: &crate::config::NotifyConfig, camera: &str, e: &crate::events::Event) -> bool {
-    if !n.desktop_own {
-        return crate::notify::kind_wanted(n, e) && (n.cameras.is_empty() || n.cameras.iter().any(|c| c == camera));
-    }
-    let Some(kinds) = n.desktop_kinds.get(camera) else { return false };
-    // (Parcels: told by `notify::parcel_round`, as Settings → Parcels says.)
-    e.labels.iter().any(|l| l.hd != Some(false) && l.label != "package" && kinds.iter().any(|k| k == crate::ai::canon(&l.label)))
+/// A Windows notification for this alert? The kinds ticked for Windows on
+/// this camera (Settings → Notifications, `NotifyConfig::kinds_for`), or a
+/// chosen known person or vehicle when "known" is ticked. A kind the
+/// full-quality check turned down doesn't count.
+fn wanted(n: &crate::config::NotifyConfig, camera: &str, e: &crate::events::Event, names: &[String], chosen: &[String]) -> bool {
+    use crate::config::Channel::Windows;
+    crate::notify::kind_wanted(n, camera, Windows, e) || (crate::notify::tells_known(n, camera, Windows) && names.iter().any(|x| chosen.contains(x)))
 }
 
 /// Runs for as long as GAZE does.
@@ -154,14 +151,23 @@ pub async fn run(mgr: Arc<Manager>) {
                 if e.thumb.is_none() {
                     continue;
                 }
-                told.insert(key);
-                if !wanted(n, &rt.cfg.id, &e) {
+                let names = crate::notify::names(&mgr.known, &e);
+                let chosen = crate::notify::chosen_names(&mgr.known, n);
+                let maybe_known = crate::notify::tells_known(n, &rt.cfg.id, crate::config::Channel::Windows)
+                    && !e.identified
+                    && (now - e.start).num_seconds() < 300
+                    && e.labels.iter().any(|l| matches!(crate::ai::canon(&l.label), "person" | "vehicle"));
+                if !wanted(n, &rt.cfg.id, &e, &names, &chosen) {
+                    // Faces and plates not looked at yet: ask again later.
+                    if !maybe_known {
+                        told.insert(key);
+                    }
                     continue;
                 }
+                told.insert(key);
                 if !cfg.modes.notifies(&mode, &rt.cfg.id) || crate::notify::snoozed_until(&rt.cfg.id).is_some() {
                     continue;
                 }
-                let names = crate::notify::names(&mgr.known, &e);
                 let item = Item {
                     seq: 0,
                     title: rt.cfg.name.clone(),
@@ -187,7 +193,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn windows_can_choose_its_own_cameras_and_kinds() {
+    fn windows_follow_their_column_of_the_table() {
         let ev = |labels: serde_json::Value| -> crate::events::Event {
             serde_json::from_value(serde_json::json!({"id": "x", "camera": "c", "start": "2026-01-01T00:00:00+00:00", "end": "2026-01-01T00:01:00+00:00", "labels": labels}))
                 .unwrap()
@@ -195,17 +201,26 @@ mod tests {
         let person = ev(serde_json::json!([{"label": "person", "score": 0.9}]));
         let truck = ev(serde_json::json!([{"label": "truck", "score": 0.9}]));
         let turned_down = ev(serde_json::json!([{"label": "person", "score": 0.9, "hd": false}]));
+        let w = |n: &crate::config::NotifyConfig, cam: &str, e: &crate::events::Event| wanted(n, cam, e, &[], &[]);
         let mut n = crate::config::NotifyConfig { objects: vec!["person".into()], cameras: vec!["front".into()], ..Default::default() };
-        // Not chosen separately: as the other notifications.
-        assert!(wanted(&n, "front", &person) && !wanted(&n, "back", &person) && !wanted(&n, "front", &truck));
-        // Its own choice per camera: vehicles at the back, people at the front.
+        // Settings from before the table: as the other notifications.
+        assert!(w(&n, "front", &person) && !w(&n, "back", &person) && !w(&n, "front", &truck));
+        // Windows' own table from before.
         n.desktop_own = true;
         n.desktop_kinds.insert("front".into(), vec!["person".into()]);
         n.desktop_kinds.insert("back".into(), vec!["vehicle".into()]);
-        assert!(wanted(&n, "front", &person) && !wanted(&n, "front", &truck));
-        assert!(wanted(&n, "back", &truck), "a truck is a vehicle");
-        assert!(!wanted(&n, "back", &person) && !wanted(&n, "side", &person), "a camera not listed shows none");
-        assert!(!wanted(&n, "front", &turned_down));
+        assert!(w(&n, "front", &person) && !w(&n, "front", &truck));
+        assert!(w(&n, "back", &truck), "a truck is a vehicle");
+        assert!(!w(&n, "back", &person) && !w(&n, "side", &person), "a camera not listed shows none");
+        assert!(!w(&n, "front", &turned_down));
+        // The table: its Windows column, whatever phone and email get.
+        let row = crate::config::ChannelKinds { phone: vec!["person".into()], email: vec![], windows: vec!["vehicle".into(), "known".into()] };
+        n.per_camera.insert("front".into(), row);
+        assert!(!w(&n, "front", &person) && w(&n, "front", &truck));
+        // "known": a chosen known person, once recognised.
+        n.known = vec!["k1".into()];
+        assert!(wanted(&n, "front", &person, &["Mum".into()], &["Mum".into()]));
+        assert!(!wanted(&n, "front", &person, &["Bob".into()], &["Mum".into()]));
     }
 
     #[test]

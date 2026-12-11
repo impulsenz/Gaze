@@ -765,6 +765,14 @@ body.signed-out > header, body.signed-out > main { visibility: hidden; }
 @keyframes blink { 50% { opacity: .25; } }
 table.users .chips { margin: 0; }
 table.users .u-tf { white-space: nowrap; }
+/* Settings → Notifications: one table of cameras × kinds × channels. */
+.nt-wrap { overflow-x: auto; margin: 4px 0 6px; }
+table.nt th, table.nt td { text-align: center; white-space: nowrap; padding: 4px 6px; }
+table.nt th:first-child, table.nt td:first-child { text-align: left; }
+table.nt .nt-all td { border-bottom: 2px solid var(--border); }
+.nt-t { padding: 1px 3px; margin: 0 1px; min-width: 24px; font-size: 13px; line-height: 1.3; border: 1px solid var(--border); background: var(--panel2); opacity: .35; filter: grayscale(1); }
+.nt-t[aria-pressed="true"] { opacity: 1; filter: none; border-color: var(--accent); background: var(--panel3); }
+.nt-all .nt-t { opacity: .7; filter: none; border-style: dashed; }
 .tf-on { color: var(--green); font-weight: 600; }
 
 /* Phone layout editor */

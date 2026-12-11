@@ -726,6 +726,65 @@ pub struct NotifyConfig {
     /// Parcels (Settings → Parcels): which decisions notify, and where. On
     /// at all while "package" is in `objects`.
     pub parcels: ParcelNotify,
+    /// Per camera id, the kinds each channel is told about (Settings →
+    /// Notifications, one table). A camera not listed (older settings, or
+    /// added since) follows `objects`, `cameras` and `desktop_own` /
+    /// `desktop_kinds` (`kinds_for`); `Config::migrate` fills a row for each
+    /// camera from those.
+    pub per_camera: std::collections::BTreeMap<String, ChannelKinds>,
+}
+
+/// One camera's row of the notification table: the kinds told to each
+/// channel ("person", "vehicle", …, "doorbell", "sound", and "known" for the
+/// chosen known people and vehicles, `NotifyConfig::known`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ChannelKinds {
+    pub phone: Vec<String>,
+    pub email: Vec<String>,
+    pub windows: Vec<String>,
+}
+
+/// A notification channel (`NotifyConfig::kinds_for`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Channel {
+    Phone,
+    Email,
+    Windows,
+}
+
+impl NotifyConfig {
+    /// The kinds `channel` is told about for `camera`: its row of the table,
+    /// else what the settings before the table said (the kinds and cameras
+    /// shared by phone and email, which always included doorbell, sounds
+    /// and the chosen known people; Windows' own table when it had one).
+    pub fn kinds_for(&self, camera: &str, channel: Channel) -> Vec<String> {
+        if let Some(r) = self.per_camera.get(camera) {
+            return match channel {
+                Channel::Phone => r.phone.clone(),
+                Channel::Email => r.email.clone(),
+                Channel::Windows => r.windows.clone(),
+            };
+        }
+        if channel == Channel::Windows && self.desktop_own {
+            return self.desktop_kinds.get(camera).cloned().unwrap_or_default();
+        }
+        if !self.cameras.is_empty() && !self.cameras.iter().any(|c| c == camera) {
+            return Vec::new();
+        }
+        let mut k: Vec<String> = self.objects.iter().filter(|o| *o != "package").cloned().collect();
+        k.extend(["doorbell", "sound"].map(String::from));
+        // (Windows notifications didn't look for known people.)
+        if channel != Channel::Windows {
+            k.push("known".into());
+        }
+        k
+    }
+
+    /// The camera is told about at all, on some channel (parcels follow it).
+    pub fn camera_told(&self, camera: &str) -> bool {
+        [Channel::Phone, Channel::Email, Channel::Windows].iter().any(|&c| !self.kinds_for(camera, c).is_empty())
+    }
 }
 
 /// How a parcel left or taken is told (`notify.rs` `parcel_round`): once
@@ -916,6 +975,7 @@ impl Default for NotifyConfig {
             desktop_own: false,
             desktop_kinds: Default::default(),
             parcels: ParcelNotify::default(),
+            per_camera: Default::default(),
         }
     }
 }
@@ -1881,6 +1941,22 @@ impl Config {
                 }
             }
         }
+        // 1.0.18: one notification table (cameras × kinds × channels), filled
+        // from the kinds and cameras phone and email shared and Windows' own
+        // table, so every camera is told about as before.
+        if self.notify.per_camera.is_empty() && !self.cameras.is_empty() {
+            let n = &self.notify;
+            let rows = self
+                .cameras
+                .iter()
+                .map(|c| {
+                    let k = |ch| n.kinds_for(&c.id, ch);
+                    (c.id.clone(), ChannelKinds { phone: k(Channel::Phone), email: k(Channel::Email), windows: k(Channel::Windows) })
+                })
+                .collect();
+            self.notify.per_camera = rows;
+            changed = true;
+        }
         for c in &mut self.cameras {
             // Object recognition only runs on motion now.
             if c.detect.ai && !c.detect.motion {
@@ -2266,6 +2342,33 @@ mod tests {
     use super::*;
     use chrono::NaiveDate;
 
+    #[test]
+    fn the_notification_table_starts_from_the_old_choices() {
+        let mut cfg = Config::default();
+        for id in ["front", "back", "side"] {
+            cfg.cameras.push(CameraConfig { id: id.into(), url: "rtsp://x".into(), ..Default::default() });
+        }
+        cfg.notify.objects = vec!["person".into(), "package".into()];
+        cfg.notify.cameras = vec!["front".into(), "back".into()];
+        cfg.notify.desktop_own = true;
+        cfg.notify.desktop_kinds.insert("side".into(), vec!["vehicle".into()]);
+        assert!(cfg.migrate());
+        let r = &cfg.notify.per_camera;
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(r["front"].phone, s(&["person", "doorbell", "sound", "known"]), "parcels stay on the Parcels page");
+        assert_eq!(r["front"].email, r["front"].phone);
+        assert!(r["front"].windows.is_empty(), "Windows had its own table without this camera");
+        assert!(r["side"].phone.is_empty() && r["side"].email.is_empty(), "not a chosen camera");
+        assert_eq!(r["side"].windows, s(&["vehicle"]));
+        assert!(!cfg.notify.camera_told("nowhere") && cfg.notify.camera_told("side"));
+        // Once there, the table is what counts, and isn't filled again.
+        let before = cfg.notify.per_camera.clone();
+        cfg.migrate();
+        assert_eq!(cfg.notify.per_camera, before);
+        // A camera added later follows the old choices until the page saves a row.
+        assert_eq!(cfg.notify.kinds_for("new", Channel::Phone), Vec::<String>::new(), "cameras were chosen: not this one");
+    }
+
     fn at(day: u32, h: u32, m: u32) -> NaiveDateTime {
         // 2026-11-02 is a Monday.
         NaiveDate::from_ymd_opt(2026, 11, day).unwrap().and_hms_opt(h, m, 0).unwrap()
@@ -2358,6 +2461,8 @@ mod tests {
         let mut cfg = Config::default();
         cfg.cameras.push(CameraConfig { id: "a".into(), url: "rtsp://x".into(), ..Default::default() });
         cfg.dashboard.tiles.push(Tile { camera: "a".into(), x: 0, y: 0, w: 6, h: 4 });
+        // (A camera without a row of the notification table gets one on load.)
+        cfg.migrate();
         cfg.validate().unwrap();
         let (back, migrated) = Config::from_toml(&cfg.to_toml().unwrap()).unwrap();
         assert!(!migrated);

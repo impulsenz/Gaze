@@ -604,6 +604,7 @@ impl Manager {
             bail!("camera not found");
         }
         cfg.dashboard.remove_camera(id);
+        cfg.notify.per_camera.remove(id);
         self.commit(cfg)?;
         let rt = self.camera(id);
         self.cameras.writer().retain(|c| c.cfg.id != id);

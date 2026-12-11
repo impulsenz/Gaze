@@ -16,7 +16,7 @@
 //! At most one notification per camera per `gap_minutes` (a shorter gap at
 //! night); the follow-up of an alert whose picture was sent always follows.
 
-use crate::config::NotifyConfig;
+use crate::config::{Channel, NotifyConfig};
 use crate::events::Event;
 use crate::manager::{CameraRuntime, Manager};
 use crate::sync::MutexExt;
@@ -267,11 +267,18 @@ pub(crate) fn headline(names: &[String], e: &Event) -> String {
     if names.is_empty() { what(e) } else { names.join(", ") }
 }
 
-/// Chosen kinds in the alert (not turned down by the full-quality check).
-/// (A parcel is told by `parcel_round`, once the parcel watch has decided,
-/// so not here.)
-pub(crate) fn kind_wanted(n: &NotifyConfig, e: &Event) -> bool {
-    e.labels.iter().any(|l| l.label != "package" && (n.objects.contains(&l.label) || l.label == "doorbell" || l.label == "sound") && l.hd != Some(false))
+/// A kind `channel` is told about for this camera is in the alert (and
+/// wasn't turned down by the full-quality check). (A parcel is told by
+/// `parcel_round`, once the parcel watch has decided, so not here.)
+pub(crate) fn kind_wanted(n: &NotifyConfig, camera: &str, channel: Channel, e: &Event) -> bool {
+    let kinds = n.kinds_for(camera, channel);
+    e.labels.iter().any(|l| l.label != "package" && l.hd != Some(false) && kinds.iter().any(|k| k == crate::ai::canon(&l.label)))
+}
+
+/// `channel` is told when a chosen known person or vehicle is recognised on
+/// this camera ("known" in its row of the table).
+pub(crate) fn tells_known(n: &NotifyConfig, camera: &str, channel: Channel) -> bool {
+    !n.known.is_empty() && n.kinds_for(camera, channel).iter().any(|k| k == "known")
 }
 
 /// A parcel decision to tell (Settings → Parcels): the heading, or None.
@@ -288,13 +295,20 @@ pub(crate) fn parcel_wanted(n: &NotifyConfig, d: &crate::detect::PackageDecision
     }
 }
 
-/// Could still turn out to be a chosen known person or vehicle.
-fn may_be_known(n: &NotifyConfig, e: &Event) -> bool {
-    !n.known.is_empty() && e.labels.iter().any(|l| matches!(crate::ai::canon(&l.label), "person" | "vehicle") && l.hd != Some(false))
+/// `channel` is told anything at all about this camera.
+fn tells(n: &NotifyConfig, camera: &str, channel: Channel) -> bool {
+    !n.kinds_for(camera, channel).is_empty()
+}
+
+/// Could still turn out to be a chosen known person or vehicle that the
+/// phone or email is told about.
+fn may_be_known(n: &NotifyConfig, camera: &str, e: &Event) -> bool {
+    (tells_known(n, camera, Channel::Phone) || tells_known(n, camera, Channel::Email))
+        && e.labels.iter().any(|l| matches!(crate::ai::canon(&l.label), "person" | "vehicle") && l.hd != Some(false))
 }
 
 /// The names of the chosen known people and vehicles.
-fn chosen_names(known: &crate::known::KnownStore, n: &NotifyConfig) -> Vec<String> {
+pub(crate) fn chosen_names(known: &crate::known::KnownStore, n: &NotifyConfig) -> Vec<String> {
     n.known.iter().filter_map(|id| known.get(id)).map(|k| k.name).collect()
 }
 
@@ -475,7 +489,7 @@ impl Notifier {
         }
         for (rt, d) in todo {
             let Some(head) = parcel_wanted(n, &d) else { continue };
-            if (!n.cameras.is_empty() && !n.cameras.contains(&rt.cfg.id)) || !cfg.modes.notifies(&mode, &rt.cfg.id) || snoozed_until(&rt.cfg.id).is_some() {
+            if !n.camera_told(&rt.cfg.id) || !cfg.modes.notifies(&mode, &rt.cfg.id) || snoozed_until(&rt.cfg.id).is_some() {
                 continue;
             }
             let e = rt.events.get(&d.event);
@@ -500,7 +514,8 @@ impl Notifier {
         // Home / Away / Night.
         let mode = cfg.modes.effective(is_night(n, now)).to_string();
         for rt in mgr.cameras() {
-            if !n.cameras.is_empty() && !n.cameras.contains(&rt.cfg.id) {
+            let cam = rt.cfg.id.as_str();
+            if !(tells(n, cam, Channel::Phone) || tells(n, cam, Channel::Email)) {
                 continue;
             }
             if !cfg.modes.notifies(&mode, &rt.cfg.id) || snoozed_until(&rt.cfg.id).is_some() {
@@ -519,10 +534,19 @@ impl Notifier {
                 }
                 // A chosen kind (that the full-quality check didn't turn
                 // down), or one of the chosen known people or vehicles.
-                let by_kind = kind_wanted(n, &e);
+                let (kind_phone, kind_mail) = (kind_wanted(n, cam, Channel::Phone, &e), kind_wanted(n, cam, Channel::Email, &e));
+                let by_kind = kind_phone || kind_mail;
                 let names = names(&mgr.known, &e);
+                // A chosen known person or vehicle among those recognised.
+                let known = e.identified && {
+                    let chosen = chosen_names(&mgr.known, n);
+                    names.iter().any(|x| chosen.contains(x))
+                };
+                // Each channel: its kinds for this camera, or a chosen known one.
+                let to_phone = kind_phone || (known && tells_known(n, cam, Channel::Phone));
+                let to_mail = kind_mail || (known && tells_known(n, cam, Channel::Email));
                 if !by_kind {
-                    if !may_be_known(n, &e) {
+                    if !may_be_known(n, cam, &e) {
                         continue;
                     }
                     if !e.identified {
@@ -533,8 +557,7 @@ impl Notifier {
                         }
                         continue;
                     }
-                    let chosen = chosen_names(&mgr.known, n);
-                    if !names.iter().any(|x| chosen.contains(x)) {
+                    if !(to_phone || to_mail) {
                         e.notified = DONE;
                         rt.events.save(e);
                         continue;
@@ -545,7 +568,7 @@ impl Notifier {
                 if e.hd_checking && (now - e.start).num_seconds() < 20 {
                     continue;
                 }
-                let clip_wanted = n.email.ready() && n.email.hd_clip;
+                let clip_wanted = to_mail && n.email.ready() && n.email.hd_clip;
                 // 1. The picture, right away.
                 if e.notified == 0 {
                     if (now - e.start).num_minutes() >= if by_kind { 3 } else { 6 } {
@@ -586,7 +609,7 @@ impl Notifier {
                         }),
                         clip: None,
                     };
-                    if self.report(send_to(n, msg, true, true, Some(format!("{}~{}", rt.cfg.id, e.id))).await) {
+                    if self.report(send_to(n, msg, to_phone, to_mail, Some(format!("{}~{}", rt.cfg.id, e.id))).await) {
                         self.last.insert(rt.cfg.id.clone(), now);
                         // A follow-up comes when it can still say who it
                         // was, or bring the HD video.
@@ -617,7 +640,8 @@ impl Notifier {
                 let held = e.notified == HELD;
                 // To the phone: a held-back suspicious alert, or the names
                 // found since the picture went.
-                let phone = held || (n.summary && by_kind && !names.is_empty());
+                let news = held || (n.summary && by_kind && !names.is_empty());
+                let phone = news && to_phone;
                 // By email: the same, and the HD video.
                 let clip = if clip_wanted {
                     match alert_clip(&rt, &cfg.server.ffmpeg_path, &mgr.data_dir.join("tmp"), &e).await {
@@ -633,7 +657,7 @@ impl Notifier {
                 } else {
                     None
                 };
-                let mail = phone || clip.is_some();
+                let mail = to_mail && (news || clip.is_some());
                 if !phone && !mail {
                     e.notified = DONE;
                     rt.events.save(e);
@@ -714,7 +738,7 @@ mod tests {
             serde_json::json!({"id": "x", "camera": "c", "start": "2026-01-01T00:00:00+00:00", "end": "2026-01-01T00:01:00+00:00", "labels": [{"label": "package", "score": 1.0}]}),
         )
         .unwrap();
-        assert!(!kind_wanted(&NotifyConfig::default(), &e));
+        assert!(!kind_wanted(&NotifyConfig::default(), "c", Channel::Phone, &e));
     }
 
     #[test]
@@ -779,10 +803,11 @@ mod tests {
         assert_eq!(headline(&[], &car), "Vehicle");
         assert_eq!(headline(&["Mum".into(), "Dad's car".into()], &car), "Mum, Dad's car");
         // People aren't ticked: only a chosen known person makes them count.
-        assert!(kind_wanted(&n, &car) && !kind_wanted(&n, &person));
-        assert!(!may_be_known(&n, &person));
+        let k = |n: &NotifyConfig, e| kind_wanted(n, "c", Channel::Phone, e);
+        assert!(k(&n, &car) && !k(&n, &person));
+        assert!(!may_be_known(&n, "c", &person));
         let n = NotifyConfig { known: vec!["k1".into()], ..n };
-        assert!(may_be_known(&n, &person));
+        assert!(may_be_known(&n, "c", &person));
     }
 
     #[test]
