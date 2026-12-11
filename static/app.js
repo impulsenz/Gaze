@@ -12995,14 +12995,14 @@ async function renderSummarySettings(body) {
 const NOTIFY_OBJECTS = [['person', 'People'], ['vehicle', 'Vehicles'], ['bicycle', 'Bicycles'], ['package', 'Packages'], ['dog', 'Dogs'], ['cat', 'Cats']];
 // The notification table (notify.per_camera): per camera, the kinds each
 // channel is told about. (Parcels: Settings → Parcels says where they go.)
-const NT_KINDS = [...NOTIFY_OBJECTS.filter(([k]) => k !== 'package'), ['doorbell', 'Doorbell'], ['sound', 'Sounds'], ['known', 'Known people']];
+const NT_KINDS = [...NOTIFY_OBJECTS.filter(([k]) => k !== 'package'), ['sound', 'Sounds'], ['known', 'Known people'], ['unknown', 'Unknown people']];
 const NT_CH = [['phone', '📱', 'Phone'], ['email', '✉', 'Email'], ['windows', '🖥', 'Windows']];
 // A camera's row: saved, else what the settings before the table said
 // (Config::kinds_for in config.rs).
 const ntRow = (n, cam) => {
   const r = (n.per_camera || {})[cam];
   if (r) return r;
-  const base = n.cameras.length && !n.cameras.includes(cam) ? [] : n.objects.filter(o => o !== 'package').concat(['doorbell', 'sound']);
+  const base = n.cameras.length && !n.cameras.includes(cam) ? [] : n.objects.filter(o => o !== 'package').concat(['sound']);
   return {phone: base.concat(base.length ? ['known'] : []), email: base.concat(base.length ? ['known'] : []), windows: n.desktop_own ? ((n.desktop_kinds || {})[cam] || []) : base};
 };
 // Settings → Parcels: how parcels are told, and where (notify.parcels; on at
@@ -13321,7 +13321,7 @@ async function renderNotify(body) {
       <tr class="nt-all"><td>All cameras${tip('Sets the whole column: press a channel to tick it for every camera, again to untick it.')}</td>${NT_KINDS.map(([k, t]) => `<td>${NT_CH.map(([ch, ic, cn]) => `<button type="button" class="nt-t" data-k="${k}" data-ch="${ch}" title="${t} → ${cn}, every camera" aria-label="${t} to ${cn}, every camera">${ic}</button>`).join('')}</td>`).join('')}</tr>
       ${status.cameras.map(c => { const r = ntRow(n, c.id); return `<tr><td>${esc(c.name)}</td>${NT_KINDS.map(([k, t]) => `<td>${NT_CH.map(([ch, ic, cn]) => `<button type="button" class="nt-t" data-field data-c="${esc(c.id)}" data-k="${k}" data-ch="${ch}" aria-pressed="${(r[ch] || []).includes(k)}" title="${esc(c.name)}: ${t} → ${cn}" aria-label="${esc(c.name)}: ${t} to ${cn}">${ic}</button>`).join('')}</td>`).join('')}</tr>`; }).join('')}
     </tbody></table></div>
-    <p class="hint">A camera with nothing ticked sends nothing, parcels included. <b>Known people</b>: the people and vehicles chosen below, when recognised, even when their kind isn't ticked. Parcels left or taken: <a href="#settings/parcels">on the Parcels tab</a> (${n.objects.includes('package') ? 'on' : 'off'}). Home / Away / Night and snoozing still apply. A camera added later starts with the kinds ticked anywhere here.</p>
+    <p class="hint">A camera with nothing ticked sends nothing, parcels included. <b>Known people</b>: the people and vehicles chosen below, when recognised, even when their kind isn't ticked. <b>Unknown people</b>: a person whose face isn't one you've named (untick People and tick this to hear only about strangers; it waits for the face check, and with faces off every person counts). Parcels left or taken: <a href="#settings/parcels">on the Parcels tab</a> (${n.objects.includes('package') ? 'on' : 'off'}). Home / Away / Night and snoozing still apply. A camera added later starts with the kinds ticked anywhere here.</p>
     <div class="form">
       <label>Known people and vehicles${tip('Also tell me when one of these is recognised (by face, or a vehicle by its number plate), on the cameras and channels where Known people is ticked above, even when its kind is not. Example: untick People, tick Mum: only Mum\u2019s visits are sent. Add people and vehicles on the People & vehicles page.')}</label><div>${known.length ? `<div class="checks">${known.map(k => `<label class="check"><input type="checkbox" class="n-known" value="${esc(k.id)}" ${kn.includes(k.id) ? 'checked' : ''}> ${k.kind === 'vehicle' ? '🚗' : '👤'} ${esc(k.name)}</label>`).join('')}</div>` : '<span class="muted small">None yet: name someone on an alert, or add them on the People & vehicles page.</span>'}</div>
       <label for="n-gap">How often${tip('So you are not told constantly: after a notification, the same camera waits this long before sending another. 0 = every alert. Example: 5 minutes.')}</label><div class="row"><span class="muted">at most one every</span><input type="number" id="n-gap" min="0" max="240" value="${n.gap_minutes}" style="width:80px"><span class="muted">minutes per camera</span></div>

@@ -720,7 +720,7 @@ pub struct NotifyConfig {
     /// (`desktop_kinds`) instead of following `objects` and `cameras`.
     pub desktop_own: bool,
     /// With `desktop_own`: per camera id, the kinds that show a Windows
-    /// notification ("person", "vehicle", … "doorbell", "sound"); a camera
+    /// notification ("person", "vehicle", …, "sound"); a camera
     /// not listed shows none.
     pub desktop_kinds: std::collections::BTreeMap<String, Vec<String>>,
     /// Parcels (Settings → Parcels): which decisions notify, and where. On
@@ -735,8 +735,9 @@ pub struct NotifyConfig {
 }
 
 /// One camera's row of the notification table: the kinds told to each
-/// channel ("person", "vehicle", …, "doorbell", "sound", and "known" for the
-/// chosen known people and vehicles, `NotifyConfig::known`).
+/// channel ("person", "vehicle", …, "sound", "known" for the chosen known
+/// people and vehicles, `NotifyConfig::known`, and "unknown" for a person
+/// whose face isn't a named one, `notify::unknown_person`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct ChannelKinds {
@@ -756,8 +757,8 @@ pub enum Channel {
 impl NotifyConfig {
     /// The kinds `channel` is told about for `camera`: its row of the table,
     /// else what the settings before the table said (the kinds and cameras
-    /// shared by phone and email, which always included doorbell, sounds
-    /// and the chosen known people; Windows' own table when it had one).
+    /// shared by phone and email, which always included sounds and the
+    /// chosen known people; Windows' own table when it had one).
     pub fn kinds_for(&self, camera: &str, channel: Channel) -> Vec<String> {
         if let Some(r) = self.per_camera.get(camera) {
             return match channel {
@@ -773,7 +774,7 @@ impl NotifyConfig {
             return Vec::new();
         }
         let mut k: Vec<String> = self.objects.iter().filter(|o| *o != "package").cloned().collect();
-        k.extend(["doorbell", "sound"].map(String::from));
+        k.push("sound".into());
         // (Windows notifications didn't look for known people.)
         if channel != Channel::Windows {
             k.push("known".into());
@@ -1957,6 +1958,13 @@ impl Config {
             self.notify.per_camera = rows;
             changed = true;
         }
+        // 1.0.19: the Doorbell column of the table is gone (Unknown people
+        // took its place); camera doorbell presses no longer notify.
+        for v in self.notify.per_camera.values_mut().flat_map(|r| [&mut r.phone, &mut r.email, &mut r.windows]).chain(self.notify.desktop_kinds.values_mut()) {
+            let before = v.len();
+            v.retain(|k| k != "doorbell");
+            changed |= v.len() != before;
+        }
         for c in &mut self.cameras {
             // Object recognition only runs on motion now.
             if c.detect.ai && !c.detect.motion {
@@ -2355,7 +2363,7 @@ mod tests {
         assert!(cfg.migrate());
         let r = &cfg.notify.per_camera;
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        assert_eq!(r["front"].phone, s(&["person", "doorbell", "sound", "known"]), "parcels stay on the Parcels page");
+        assert_eq!(r["front"].phone, s(&["person", "sound", "known"]), "parcels stay on the Parcels page");
         assert_eq!(r["front"].email, r["front"].phone);
         assert!(r["front"].windows.is_empty(), "Windows had its own table without this camera");
         assert!(r["side"].phone.is_empty() && r["side"].email.is_empty(), "not a chosen camera");
@@ -2365,6 +2373,9 @@ mod tests {
         let before = cfg.notify.per_camera.clone();
         cfg.migrate();
         assert_eq!(cfg.notify.per_camera, before);
+        // The Doorbell column is gone (1.0.19).
+        cfg.notify.per_camera.get_mut("front").unwrap().email.push("doorbell".into());
+        assert!(cfg.migrate() && !cfg.notify.per_camera["front"].email.iter().any(|k| k == "doorbell"));
         // A camera added later follows the old choices until the page saves a row.
         assert_eq!(cfg.notify.kinds_for("new", Channel::Phone), Vec::<String>::new(), "cameras were chosen: not this one");
     }

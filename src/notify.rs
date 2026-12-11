@@ -275,6 +275,19 @@ pub(crate) fn kind_wanted(n: &NotifyConfig, camera: &str, channel: Channel, e: &
     e.labels.iter().any(|l| l.label != "package" && l.hd != Some(false) && kinds.iter().any(|k| k == crate::ai::canon(&l.label)))
 }
 
+/// `channel` is told about an unknown person on this camera ("unknown" in
+/// its row of the table): someone whose face isn't one of the named people.
+pub(crate) fn tells_unknown(n: &NotifyConfig, camera: &str, channel: Channel) -> bool {
+    n.kinds_for(camera, channel).iter().any(|k| k == "unknown")
+}
+
+/// A person (not turned down by the full-quality check) and, once faces have
+/// been looked for (`looked`), none of the faces is a named person. With
+/// faces off every person counts as unknown.
+pub(crate) fn unknown_person(e: &Event, looked: bool) -> bool {
+    looked && e.labels.iter().any(|l| l.label == "person" && l.hd != Some(false)) && !e.faces.iter().any(|f| !f.ignored && f.name.is_some())
+}
+
 /// `channel` is told when a chosen known person or vehicle is recognised on
 /// this camera ("known" in its row of the table).
 pub(crate) fn tells_known(n: &NotifyConfig, camera: &str, channel: Channel) -> bool {
@@ -542,14 +555,19 @@ impl Notifier {
                     let chosen = chosen_names(&mgr.known, n);
                     names.iter().any(|x| chosen.contains(x))
                 };
-                // Each channel: its kinds for this camera, or a chosen known one.
-                let to_phone = kind_phone || (known && tells_known(n, cam, Channel::Phone));
-                let to_mail = kind_mail || (known && tells_known(n, cam, Channel::Email));
+                // Faces (and plates) looked for, or nothing to look with.
+                let looked = !(cfg.ai.faces || cfg.ai.plates) || e.identified;
+                let unknown = unknown_person(&e, looked);
+                // Each channel: its kinds for this camera, a chosen known one,
+                // or an unknown person.
+                let to_phone = kind_phone || (known && tells_known(n, cam, Channel::Phone)) || (unknown && tells_unknown(n, cam, Channel::Phone));
+                let to_mail = kind_mail || (known && tells_known(n, cam, Channel::Email)) || (unknown && tells_unknown(n, cam, Channel::Email));
                 if !by_kind {
-                    if !may_be_known(n, cam, &e) {
+                    let may_be_unknown = (tells_unknown(n, cam, Channel::Phone) || tells_unknown(n, cam, Channel::Email)) && unknown_person(&e, true);
+                    if !may_be_known(n, cam, &e) && !may_be_unknown {
                         continue;
                     }
-                    if !e.identified {
+                    if !looked {
                         // Faces and plates not looked for yet: wait (a few minutes at most).
                         if (now - e.start).num_seconds() > 300 {
                             e.notified = DONE;

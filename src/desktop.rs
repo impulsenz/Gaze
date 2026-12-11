@@ -111,11 +111,14 @@ fn square(rt: &crate::manager::CameraRuntime, e: &crate::events::Event) -> Optio
 
 /// A Windows notification for this alert? The kinds ticked for Windows on
 /// this camera (Settings → Notifications, `NotifyConfig::kinds_for`), or a
-/// chosen known person or vehicle when "known" is ticked. A kind the
-/// full-quality check turned down doesn't count.
-fn wanted(n: &crate::config::NotifyConfig, camera: &str, e: &crate::events::Event, names: &[String], chosen: &[String]) -> bool {
+/// chosen known person or vehicle when "known" is ticked, or an unknown
+/// person when "unknown" is (once faces were looked for, `looked`). A kind
+/// the full-quality check turned down doesn't count.
+fn wanted(n: &crate::config::NotifyConfig, camera: &str, e: &crate::events::Event, names: &[String], chosen: &[String], looked: bool) -> bool {
     use crate::config::Channel::Windows;
-    crate::notify::kind_wanted(n, camera, Windows, e) || (crate::notify::tells_known(n, camera, Windows) && names.iter().any(|x| chosen.contains(x)))
+    crate::notify::kind_wanted(n, camera, Windows, e)
+        || (crate::notify::tells_known(n, camera, Windows) && names.iter().any(|x| chosen.contains(x)))
+        || (crate::notify::tells_unknown(n, camera, Windows) && crate::notify::unknown_person(e, looked))
 }
 
 /// Runs for as long as GAZE does.
@@ -153,11 +156,13 @@ pub async fn run(mgr: Arc<Manager>) {
                 }
                 let names = crate::notify::names(&mgr.known, &e);
                 let chosen = crate::notify::chosen_names(&mgr.known, n);
-                let maybe_known = crate::notify::tells_known(n, &rt.cfg.id, crate::config::Channel::Windows)
-                    && !e.identified
+                let looked = !(cfg.ai.faces || cfg.ai.plates) || e.identified;
+                let maybe_known = (crate::notify::tells_known(n, &rt.cfg.id, crate::config::Channel::Windows)
+                    || crate::notify::tells_unknown(n, &rt.cfg.id, crate::config::Channel::Windows))
+                    && !looked
                     && (now - e.start).num_seconds() < 300
                     && e.labels.iter().any(|l| matches!(crate::ai::canon(&l.label), "person" | "vehicle"));
-                if !wanted(n, &rt.cfg.id, &e, &names, &chosen) {
+                if !wanted(n, &rt.cfg.id, &e, &names, &chosen, looked) {
                     // Faces and plates not looked at yet: ask again later.
                     if !maybe_known {
                         told.insert(key);
@@ -201,7 +206,7 @@ mod tests {
         let person = ev(serde_json::json!([{"label": "person", "score": 0.9}]));
         let truck = ev(serde_json::json!([{"label": "truck", "score": 0.9}]));
         let turned_down = ev(serde_json::json!([{"label": "person", "score": 0.9, "hd": false}]));
-        let w = |n: &crate::config::NotifyConfig, cam: &str, e: &crate::events::Event| wanted(n, cam, e, &[], &[]);
+        let w = |n: &crate::config::NotifyConfig, cam: &str, e: &crate::events::Event| wanted(n, cam, e, &[], &[], true);
         let mut n = crate::config::NotifyConfig { objects: vec!["person".into()], cameras: vec!["front".into()], ..Default::default() };
         // Settings from before the table: as the other notifications.
         assert!(w(&n, "front", &person) && !w(&n, "back", &person) && !w(&n, "front", &truck));
@@ -219,8 +224,15 @@ mod tests {
         assert!(!w(&n, "front", &person) && w(&n, "front", &truck));
         // "known": a chosen known person, once recognised.
         n.known = vec!["k1".into()];
-        assert!(wanted(&n, "front", &person, &["Mum".into()], &["Mum".into()]));
-        assert!(!wanted(&n, "front", &person, &["Bob".into()], &["Mum".into()]));
+        assert!(wanted(&n, "front", &person, &["Mum".into()], &["Mum".into()], true));
+        assert!(!wanted(&n, "front", &person, &["Bob".into()], &["Mum".into()], true));
+        // "unknown": a person with no named face, once faces were looked for.
+        n.per_camera.get_mut("front").unwrap().windows = vec!["unknown".into()];
+        assert!(w(&n, "front", &person) && !wanted(&n, "front", &person, &[], &[], false));
+        let mut mum = person.clone();
+        mum.faces = serde_json::from_value(serde_json::json!([{"file": "f.jpg", "print": "", "name": "Mum"}])).unwrap();
+        assert!(!w(&n, "front", &mum), "a named face isn't unknown");
+        assert!(!w(&n, "front", &truck));
     }
 
     #[test]

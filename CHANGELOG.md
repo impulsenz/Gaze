@@ -1,6 +1,7 @@
 # What's new in GAZE
 
 ## Next version
+- **Notifications: Unknown people instead of Doorbell.** The notification table has a new **Unknown people** column: a person whose face isn't one you've named. Untick People and tick it to hear only about strangers (it waits for the face check; with face recognition off every person counts). The **Doorbell** column (a video doorbell's own button press) is gone, and its ticks are removed from saved settings.
 - **Watchdog page: how long it has been up.** Settings → Watchdog shows how long this computer and GAZE have been running ("1 week, 2 days, 1 hour", and since when), whether or not the watchdog is installed.
 - **"Look for faces again" on every alert with a person**, also when a face was already found or named (to look again after teaching GAZE someone), and when only number plates are switched on.
 - **AI test pictures: the boxes sit on what was found.** On Settings → AI & models → Test on this camera, the quick check's picture is the camera's small picture, and its boxes were spread out over the whole width of the card, so they looked as if the AI had found things beside the picture. The picture now fills the card, so each box is on its object; labels at the top or right edge stay on the picture.
