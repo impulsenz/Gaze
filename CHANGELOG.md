@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## Next version
+## 1.0.17 — December 2026
 - **Recordings no longer hog the browser's video decoders** (a YouTube video in another tab could freeze while Recordings opened). Each camera has three players (stream, file, next file), and every one holding a picture keeps a video decoder, which Chrome shares with all its tabs: eight cameras held 11 to 24 decoders. Now only the player on screen keeps one (8 for eight cameras); Live on the Recordings page lets the recordings' decoders go; cameras hidden behind an enlarged one let theirs go; and 15 s after leaving Recordings (another page, or the window hidden) all are let go, loading again when you come back. It was not too many connections: opening Recordings with eight cameras had at most 25 requests open for a moment and about 18 MB in the first seconds, then little.
 - Recordings that were playing no longer go on playing (out of sight) after you move to another page: they pause.
 - **Settings groups are easier to tell apart**: each group's name is bigger and bold, with an icon and a line above it, and its pages are indented under it.
