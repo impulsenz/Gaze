@@ -7935,8 +7935,17 @@ function applyTlOrient() {
   layoutSoon();
   if (v && tl.winStart != null) drawVTimeline();
 }
+// The ⋯ menu of the Recordings controls (opens upwards, over the pictures).
+$('tl-more').onclick = (e) => {
+  e.stopPropagation();
+  const pop = $('tl-more-pop'); closeOtherPops(pop); pop.hidden = !pop.hidden;
+  if (pop.hidden) return;
+  const r = $('tl-more').getBoundingClientRect(), w = pop.offsetWidth, h = pop.offsetHeight;
+  pop.style.left = Math.max(8, Math.min(innerWidth - w - 8, r.right - w)) + 'px';
+  pop.style.top = (r.top - h - 6 >= 8 ? r.top - h - 6 : r.bottom + 6) + 'px';
+};
 $('tl-vmerge').onclick = () => { store.set('tl-merge', !tlMerged()); applyTlOrient(); if (tl.winStart != null) drawTimeline(); };
-$('tl-orient').onclick = () => { store.set('tl-vertical2', store.get('tl-vertical2', false) !== true); applyTlOrient(); };
+$('tl-orient').onclick = () => { $('tl-more-pop').hidden = true; store.set('tl-vertical2', store.get('tl-vertical2', false) !== true); applyTlOrient(); };
 window.addEventListener('resize', () => { applyTlOrient(); });
 // Bars down a lane: footage runs of one kind joined when close; what is
 // being recorded now is drawn on its own.
