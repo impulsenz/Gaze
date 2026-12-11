@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## Next version
+## 1.0.21 — December 2026
 - **Checking faces is on the People & vehicles page.** The separate Check faces tab is gone: one **Review faces & plates** card near the top has **New** (faces GAZE couldn't name and unknown plates, to name or hide), **To check** (faces GAZE named, to confirm or correct, with a count), **Confirmed** and **All faces**. Each person's card has a **Check <name>'s faces** button that shows just theirs, in place of the list that repeated it.
 - **Learned states are notifications.** Settings → Notifications has a **Learned states** card: each state with 📱 phone, ✉ email and 🖥 Windows to tick, so "Garage door is now open" goes only where you want, Windows included. A state keeps what it had before (its "Notify me when it changes" box, phone and email) until you change it; the Learned states page now points there.
 - **Known people and vehicles: two drop-down lists** (People, Vehicles) with a search field, so a long list of names stays short, with All / None for what the search shows.
