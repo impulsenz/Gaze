@@ -2023,6 +2023,9 @@ function route() {
   if (page !== 'live' || sub) dropGrid();
   if (page !== 'live' && typeof livePlayers !== 'undefined' && livePlayers.size) stopSound();
   if (page !== 'recordings') pauseAllPlayback();
+  // (Recordings playing stop: they went on playing on the other page, out of sight.)
+  if (page !== 'recordings' && tl.playing) tlPlay(false);
+  tlAway(page !== 'recordings');
   // Leaving a page: its downloads stop (see cutPageDownloads), and videos
   // left behind on it come back when it's shown again.
   // Opening Recordings: the stream that's recorded all the time is chosen
@@ -2064,6 +2067,7 @@ document.querySelector('nav a[data-page="recordings"]').addEventListener('click'
 // in the background (several open windows would all be fetching and asking
 // for time-lapse pictures); it carries on when it's shown again.
 document.addEventListener('visibilitychange', () => {
+  tlAway(document.hidden);
   if (document.hidden) { cutPageDownloads(); pauseAllPlayback(); return; }
   if (page === 'recordings' && rec.mode === 'timeline' && tl.key) { tlSync(true); prefetchSprites(); }
 });
@@ -6436,8 +6440,39 @@ function hlsAt(h, W) {
 function showHls(el) {
   el._hlsBehind = false;
   el._hlsV.style.visibility = '';
-  el._vids.forEach(v => { v.style.visibility = 'hidden'; if (!v.paused) v.pause(); });
+  // (The file players are emptied, not only hidden: each one holding a picture
+  // keeps a video decoder, which the browser shares with every other tab.)
+  el._vids.forEach(v => { v.style.visibility = 'hidden'; freeVideo(v); });
   tlApplySound();
+}
+// ---------- video decoders ----------
+// Every <video> holding a picture keeps a video decoder, and the browser's
+// decoders (the graphics card's) are shared by all its tabs: with three
+// players per camera, Recordings held up to three per camera — 24 for eight
+// cameras — and opening it started 16 at once, enough to make a video in
+// another tab (YouTube) freeze. Players not being looked at let theirs go.
+function freeVideo(v) {
+  if (!v || !(v.getAttribute('src') || v.currentSrc)) return;
+  if (!v.paused) v.pause();
+  v.removeAttribute('src'); delete v.dataset.url; v._base = 0;
+  try { v.load(); } catch (_) {}
+}
+// Every recording player of the timeline (Live on Recordings, the page left or
+// the window hidden): asked for again by tlSync when they're shown again.
+function freeSurface(el) {
+  // (Stopped and let go of its video first, destroyed a moment later: a piece
+  // still being unpacked in its worker otherwise arrives at a destroyed player.)
+  if (el._h) { const old = el._h.hls; el._h = null; old.stopLoad(); old.detachMedia(); setTimeout(() => old.destroy(), 3000); }
+  el._mode = 'file'; el._hlsBehind = false;
+  for (const v of [...(el._vids || []), el._hlsV]) freeVideo(v);
+}
+function freeTimelinePlayers() { document.querySelectorAll('#tl-videos .surface').forEach(freeSurface); }
+// Recordings out of sight for a while (another page, or the window hidden):
+// its players let go of their decoders; a quick look elsewhere keeps them.
+let tlFreeT = 0;
+function tlAway(away) {
+  clearTimeout(tlFreeT); tlFreeT = 0;
+  if (away) tlFreeT = setTimeout(() => { if (document.hidden || page !== 'recordings' || rec.mode !== 'timeline') freeTimelinePlayers(); }, 15000);
 }
 function leaveHls(el, soft) {
   if (el._mode !== 'hls') return;
@@ -6616,7 +6651,8 @@ $('tl-vol').oninput = (e) => setSoundVolume(+e.target.value);
 let tlLiveTimer = null;
 function tlGoLive() {
   if (tl.playing) tlPlay(false);
-  document.querySelectorAll('#tl-videos video').forEach(v => v.pause());
+  // (The recordings under the live pictures let go of their decoders.)
+  freeTimelinePlayers();
   tl.live = true;
   for (const el of document.querySelectorAll('#tl-videos .surface')) {
     if (el._liveUn) continue;
@@ -6761,7 +6797,8 @@ const filePreload = (s) => s.kind === 'clip' ? 'auto' : 'metadata';
 function tlSync(force) {
   // While dragging only the time-lapse shows (a playlist or player that
   // loads meanwhile waits for the drop).
-  if (tl.dragging) return;
+  // (Live on Recordings: the live pictures are shown, no recordings loaded.)
+  if (tl.dragging || tl.live) return;
   for (const el of document.querySelectorAll('#tl-videos .surface')) {
     const c = tl.data.find(x => x.camera === el.dataset.cam);
     const msg = el.querySelector('.msg');
@@ -6770,7 +6807,8 @@ function tlSync(force) {
     // app.css) rather than run on over a picture that isn't moving.
     if (!el.classList.contains('stalled')) el.querySelectorAll('.tl-t').forEach(t => { t.classList.remove('stalled'); t.textContent = fmtDate(new Date(tl.T), t.dataset.fmt || undefined); });
     // Hidden behind an enlarged camera: loads nothing until it's shown again.
-    if (tl.solo && el.dataset.cam !== tl.solo) { if (el._mode === 'hls' || (el._h && el._h.started)) hlsWait(el, ''); el._vids.forEach(x => { if (!x.paused) x.pause(); }); continue; }
+    // (Its players let go of their decoders meanwhile.)
+    if (tl.solo && el.dataset.cam !== tl.solo) { el.querySelector('.msg').hidden = true; freeSurface(el); continue; }
     const s = c && segAt(c, tl.T);
     if (!s) { msg.textContent = noFootageMsg(c && c.camera); msg.hidden = false; el.querySelector('.sprite').hidden = true; [...el._vids, el._hlsV].forEach(x => { x.pause(); x.style.visibility = 'hidden'; }); continue; }
     msg.hidden = true;

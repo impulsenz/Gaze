@@ -1,6 +1,8 @@
 # What's new in GAZE
 
 ## Next version
+- **Recordings no longer hog the browser's video decoders** (a YouTube video in another tab could freeze while Recordings opened). Each camera has three players (stream, file, next file), and every one holding a picture keeps a video decoder, which Chrome shares with all its tabs: eight cameras held 11 to 24 decoders. Now only the player on screen keeps one (8 for eight cameras); Live on the Recordings page lets the recordings' decoders go; cameras hidden behind an enlarged one let theirs go; and 15 s after leaving Recordings (another page, or the window hidden) all are let go, loading again when you come back. It was not too many connections: opening Recordings with eight cameras had at most 25 requests open for a moment and about 18 MB in the first seconds, then little.
+- Recordings that were playing no longer go on playing (out of sight) after you move to another page: they pause.
 - **Settings groups are easier to tell apart**: each group's name is bigger and bold, with an icon and a line above it, and its pages are indented under it.
 - **Settings search finds every setting**, wherever it is — 320 instead of 240, including every part of the camera window and the 👤 menu's choices for this device. It also looks in each setting's help, hints and choices, so **YouTube** finds *Stream live*, **dog** finds *Ignore pets*, **go2rtc** finds *Streaming engine*, and common other words work too (retention, fps, 2FA, theme, NAS, MQTT …). Picking a result opens the right page or camera tab (or the 👤 menu), unfolds the part it's in and highlights it.
 - Email: the mail library (lettre) is updated to 0.11.26, which fixes five security advisories published this week (RUSTSEC-2026-0665 to 0669).
