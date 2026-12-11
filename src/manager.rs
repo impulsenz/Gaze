@@ -29,20 +29,13 @@ use tracing::info;
 pub struct RuntimeEnv {
     pub ffmpeg_path: String,
     pub segment_seconds: u64,
-    pub live: LiveConfig,
     pub hardware: HardwareConfig,
     pub storage_dir: PathBuf,
 }
 
 impl RuntimeEnv {
     fn from(cfg: &Config) -> Self {
-        Self {
-            ffmpeg_path: cfg.server.ffmpeg_path.clone(),
-            segment_seconds: cfg.storage.segment_seconds,
-            live: cfg.live.clone(),
-            hardware: cfg.hardware.clone(),
-            storage_dir: cfg.storage.dir.clone(),
-        }
+        Self { ffmpeg_path: cfg.server.ffmpeg_path.clone(), segment_seconds: cfg.storage.segment_seconds, hardware: cfg.hardware.clone(), storage_dir: cfg.storage.dir.clone() }
     }
 }
 
@@ -71,7 +64,7 @@ pub struct CameraRuntime {
 }
 
 impl CameraRuntime {
-    fn start(cfg: CameraConfig, dir: PathBuf, env: Arc<RuntimeEnv>, ai: Arc<AiHandle>, events: Arc<EventStore>) -> Arc<Self> {
+    fn start(cfg: CameraConfig, dir: PathBuf, env: Arc<RuntimeEnv>, live: LiveConfig, ai: Arc<AiHandle>, events: Arc<EventStore>) -> Arc<Self> {
         let cancel = CancellationToken::new();
         let mut tasks = Vec::new();
         let segment = cfg.segment_seconds(env.segment_seconds);
@@ -129,9 +122,9 @@ impl CameraRuntime {
         }
 
         // HD view: decodes the main stream only while someone has a camera open.
-        let live_main = Live::new(cfg.clone(), env.clone(), Quality::Main, relay_main.clone(), None, cancel.clone());
+        let live_main = Live::new(cfg.clone(), env.clone(), live.clone(), Quality::Main, relay_main.clone(), None, cancel.clone());
         // Grid view: reuses the motion detector's frames when detection is on.
-        let live_sub = Live::new(cfg.clone(), env.clone(), Quality::Sub, relay_sub.clone(), detector.clone(), cancel.clone());
+        let live_sub = Live::new(cfg.clone(), env.clone(), live, Quality::Sub, relay_sub.clone(), detector.clone(), cancel.clone());
 
         let mux_main = crate::livemux::LiveMux::new(relay_main.clone(), &env.ffmpeg_path);
         let mux_sub = if Arc::ptr_eq(&relay_sub, &relay_main) { mux_main.clone() } else { crate::livemux::LiveMux::new(relay_sub.clone(), &env.ffmpeg_path) };
@@ -415,7 +408,7 @@ impl Manager {
             cam.sound.enabled = false;
             cam.onvif_events = false;
         }
-        CameraRuntime::start(cam, dir, Arc::new(RuntimeEnv::from(&cfg)), self.ai.clone(), store)
+        CameraRuntime::start(cam, dir, Arc::new(RuntimeEnv::from(&cfg)), cfg.live.clone(), self.ai.clone(), store)
     }
 
     pub fn config(&self) -> Config {
@@ -959,6 +952,14 @@ impl Manager {
         futures_util::future::join_all(restart.into_iter().map(|cam| self.restart_camera(cam))).await;
         if env_changed {
             info!("settings changed; cameras restarted");
+        }
+        // Live view settings (smoothness, picture size, quality) only change the
+        // live pictures: applied to them as they run, recording carries on.
+        if cfg.live != old.live {
+            for c in self.cameras() {
+                c.live_sub.set_live(cfg.live.clone());
+                c.live_main.set_live(cfg.live.clone());
+            }
         }
         if cfg.storage != old.storage {
             let stores = self.event_stores();

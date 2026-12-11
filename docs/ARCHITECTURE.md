@@ -128,6 +128,10 @@ Detection stamps each kind's first and last sighting in an alert on its label (`
 ## Alert pictures on the timelines (`evMarks`, `drawVTimeline`, `alertTileHtml` in `app.js`)
 Both timelines (along the bottom: `evMarks`; down the side: `drawVTimeline`) draw alert pictures as fixed-size cards at their moment. Walking the alerts in time order, an alert whose card would overlap the previous card joins it; a pass from the end then pulls cards inside the lane and merges any that now overlap. `alertTileHtml` draws one picture, or a mosaic of up to four with the count (a click opens `openAlertPicker`). Side cards are sized from the timeline's width (`--vt-w` / `--vt-h`). The side timeline's width can be dragged with `#vtl-split`; `vtlChosen()` reads it (`tl-vside-w` in local storage, 0 = automatic) and `layoutTlVideos` gives the cameras the rest.
 
+## Live view settings (`live.rs` `Live::set_live`, `Live::set_view`)
+
+Settings → Live view (rate, width, picture quality) and each camera's own live-view options are not part of `RuntimeEnv`: `manager::apply` hands new values to the running `Live` streams, which start their ffmpeg (or detector-frame encoder) again; recording, detection and the camera connection carry on.
+
 ## Camera links (`/live/{id}/stream.mjpeg?k=…&fps=`, `live.rs` `Live::boost`)
 
 A private camera link (Settings → Smart home) streams the same JPEG frames as the Live grid. A link asking for more pictures a second than the camera's live view makes holds a `Boost` guard while it is open: `Live::target_fps` is then the fastest of the view's rate and every open link's (up to `BOOST_MAX`, 30), and the live decoder restarts at that rate; it drops back when the link closes.

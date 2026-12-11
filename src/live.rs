@@ -55,6 +55,9 @@ pub struct Live {
     /// Per-camera live-view options; changing them restarts only the live stream.
     view: Mutex<crate::config::ViewConfig>,
     view_changed: tokio::sync::Notify,
+    /// Settings → Live view (rate, width, picture quality): changed while it
+    /// runs (`set_live`), restarting only this live stream, never recording.
+    settings: Mutex<crate::config::LiveConfig>,
     /// Faster rates asked for by open camera links (Smart home → each
     /// camera's link, `?fps=`): the stream runs at the fastest while any is open.
     boosts: Mutex<Vec<(u64, u32)>>,
@@ -83,6 +86,7 @@ impl Live {
     pub fn new(
         cam: CameraConfig,
         env: Arc<RuntimeEnv>,
+        settings: crate::config::LiveConfig,
         quality: Quality,
         relay: Arc<crate::relay::Relay>,
         detector: Option<Arc<crate::detect::Detector>>,
@@ -105,6 +109,7 @@ impl Live {
             use_gpu: AtomicBool::new(use_gpu),
             view: Mutex::new(cam_view),
             view_changed: tokio::sync::Notify::new(),
+            settings: Mutex::new(settings),
             boosts: Mutex::new(Vec::new()),
             cancel,
         })
@@ -126,9 +131,9 @@ impl Live {
             let v = self.view.locked();
             match self.quality {
                 Quality::Sub if v.grid_fps > 0 => v.grid_fps,
-                Quality::Sub => self.env.live.fps,
+                Quality::Sub => self.settings.locked().fps,
                 Quality::Main if v.hd_fps > 0 => v.hd_fps,
-                Quality::Main => self.env.live.hd_fps,
+                Quality::Main => self.settings.locked().hd_fps,
             }
         };
         let boost = self.boosts.locked().iter().map(|(_, f)| *f).max().unwrap_or(0);
@@ -153,6 +158,20 @@ impl Live {
         let before = self.target_fps();
         *self.view.locked() = v;
         if self.target_fps() != before {
+            self.view_changed.notify_waiters();
+        }
+    }
+
+    /// New Settings → Live view values: this stream starts again with them
+    /// (if any changed), the camera's recording is left alone.
+    pub fn set_live(&self, l: crate::config::LiveConfig) {
+        let changed = {
+            let mut cur = self.settings.locked();
+            let changed = *cur != l;
+            *cur = l;
+            changed
+        };
+        if changed {
             self.view_changed.notify_waiters();
         }
     }
@@ -290,7 +309,7 @@ impl Live {
     async fn run_from_detector(&self, det: &Arc<crate::detect::Detector>) -> Result<bool> {
         let mut rx = det.subscribe_frames();
         // ffmpeg's -q:v scale (2 best .. 31 worst) to JPEG quality.
-        let quality = (100.0 - self.env.live.quality as f32 * 2.5).clamp(40.0, 95.0) as u8;
+        let quality = (100.0 - self.settings.locked().quality as f32 * 2.5).clamp(40.0, 95.0) as u8;
         let mut got = false;
         loop {
             tokio::select! {
@@ -331,7 +350,7 @@ impl Live {
     }
 
     async fn run_once(&self, use_gpu: bool) -> Result<bool> {
-        let live = &self.env.live;
+        let live = self.settings.locked().clone();
         let fps = self.target_fps();
         let width = match self.quality {
             Quality::Sub => live.width,
