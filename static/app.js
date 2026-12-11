@@ -11536,7 +11536,7 @@ function renderAi(body) {
     try {
       const r = await api('api/ai/test', {method: 'POST', json: {camera: val('ai-cam'), ai: form()}});
       const watched = new Set(r.watched || []);
-      const boxes = (ds, hd) => (ds || []).map(d => `<div class="box ${hd ? (d.ok ? 'hd-ok' : 'hd-no') : watched.has(d.label) ? '' : 'unwatched'}" style="left:${d.x * 100}%;top:${d.y * 100}%;width:${d.w * 100}%;height:${d.h * 100}%"><span>${esc(d.label)}${hd ? '' : ' ' + Math.round(d.score * 100) + '%'}</span></div>`).join('');
+      const boxes = (ds, hd) => (ds || []).map(d => `<div class="box ${hd ? (d.ok ? 'hd-ok' : 'hd-no') : watched.has(d.label) ? '' : 'unwatched'}${d.y < 0.06 ? ' top' : ''}${d.x + d.w > 0.85 ? ' end' : ''}" style="left:${d.x * 100}%;top:${d.y * 100}%;width:${d.w * 100}%;height:${d.h * 100}%"><span>${esc(d.label)}${hd ? '' : ' ' + Math.round(d.score * 100) + '%'}</span></div>`).join('');
       const modelName = (k) => ({yolox_nano: 'Nano', yolox_tiny: 'Tiny', yolox_s: 'Small', yolox_m: 'Medium', yolox_l: 'Large', custom: 'your own'})[k] || k.replace(/^(hf|url):/, '');
       // Each step GAZE takes before an alert, on the same moment: the quick
       // model on the sub-stream picture, the bigger model double-checking
@@ -12951,19 +12951,15 @@ async function renderLongLapse(body) {
 async function renderSummarySettings(body) {
   if (!sysinfo) sysinfo = await api('api/system').catch(() => null);
   const sm = settings.summary || {enabled: false, time: '06:30', hours: 24, cameras: [], objects: ['person', 'vehicle', 'dog', 'cat'], seconds: 60, speed: 2, keep_days: 30};
-  const main = (sysinfo && sysinfo.ai_objects) || ['person', 'vehicle'], more = ((sysinfo && sysinfo.ai_more) || []).filter(o => !main.includes(o));
-  const picked = new Set(canonKinds(sm.objects)), ALL = [...new Set([...main, ...more, ...picked])];
-  // The usual four up front; everything else (bicycle, bird, …) under "More kinds".
-  const common = ['person', 'vehicle', 'dog', 'cat'].filter(o => ALL.includes(o) || o === 'person' || o === 'vehicle');
-  const rest = ALL.filter(o => !common.includes(o)), restPicked = rest.filter(o => picked.has(o)).length;
+  // Summaries show these four only (synopsis::SUMMARY_KINDS).
+  const picked = new Set(canonKinds(sm.objects)), common = ['person', 'vehicle', 'dog', 'cat'];
   const chip = (o) => `<label class="check"><input type="checkbox" class="sm-obj" value="${esc(o)}" ${picked.has(o) ? 'checked' : ''}> ${labelIcon(o)} ${esc(o)}</label>`;
   const cams = status.cameras, sel = new Set(sm.cameras.length ? sm.cameras : cams.map(c => c.id));
   body.innerHTML = `<div class="card"><h2>Daily summary${tip('A short video of a camera’s day with only the objects the AI recognised, shown together over the empty scene. They are on the Summaries tab: only the latest for each camera, replaced as soon as a new one is made.')}</h2>
       <p class="muted" style="margin-top:0">A short video of each camera’s day (or the last few hours) showing <b>only what the AI recognised</b>, with its name and the time it was there; click an object to open the real footage. Make them from the <b>Alerts</b> page whenever you like, or have one waiting every day.</p>
       <h3 style="margin:14px 0 6px">What to show</h3>
       <p class="muted small" style="margin:0 0 6px">Chosen kinds are shown <b>even if they never raised an alert or were never recorded as one</b>: the AI looks at the footage again for the summary. “vehicle” covers cars, trucks, buses and motorbikes.</p>
-      <div class="checks">${common.map(chip).join('')}</div>
-      <details style="margin-top:8px" ${restPicked ? 'open' : ''}><summary class="muted small">More kinds the AI knows (${rest.length}${restPicked ? `, ${restPicked} chosen` : ''})</summary><div class="checks" style="margin-top:6px">${rest.map(chip).join('')}</div></details></div>
+      <div class="checks">${common.map(chip).join('')}</div></div>
     <div class="card"><h2>Make one by itself</h2>
       <div class="form">
         <span></span><div><label class="check"><input type="checkbox" id="sm-on" ${sm.enabled ? 'checked' : ''}> Make a summary every day</label></div>

@@ -1373,6 +1373,21 @@ struct Job {
 static JOBS: LazyLock<Mutex<HashMap<String, Job>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 static QUEUE: LazyLock<Mutex<std::collections::VecDeque<String>>> = LazyLock::new(|| Mutex::new(std::collections::VecDeque::new()));
 static WORKER: AtomicBool = AtomicBool::new(false);
+/// The kinds a summary can show (as GAZE names them): other kinds chosen in
+/// older settings are left out (`wanted_kinds`).
+pub const SUMMARY_KINDS: [&str; 4] = ["person", "vehicle", "dog", "cat"];
+
+/// The summary's kinds: those chosen among `SUMMARY_KINDS` (all four if none).
+pub fn wanted_kinds(chosen: &[String]) -> Vec<String> {
+    let mut w = chosen.to_vec();
+    crate::ai::canon_list(&mut w);
+    w.retain(|k| SUMMARY_KINDS.contains(&k.as_str()));
+    if w.is_empty() {
+        w = SUMMARY_KINDS.map(String::from).to_vec();
+    }
+    w
+}
+
 /// Most pictures the AI is shown for one summary.
 const MAX_LOOKS_TOTAL: usize = 20_000;
 
@@ -1440,8 +1455,7 @@ pub fn enqueue(mgr: &Arc<Manager>, handle: &tokio::runtime::Handle, camera: &str
     }
     let cfg = mgr.config();
     let sc = &cfg.summary;
-    let mut wanted = sc.objects.clone();
-    crate::ai::canon_list(&mut wanted);
+    let wanted = wanted_kinds(&sc.objects);
     let d = Params::default();
     let req = Request {
         camera: camera.to_string(),
@@ -1718,6 +1732,13 @@ pub async fn run(mgr: Arc<Manager>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn summaries_show_people_vehicles_dogs_and_cats_only() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(wanted_kinds(&s(&["person", "truck", "bicycle", "bird", "cat"])), s(&["person", "vehicle", "cat"]));
+        assert_eq!(wanted_kinds(&s(&["bicycle"])), s(&["person", "vehicle", "dog", "cat"]), "none of the four: all four");
+    }
 
     #[test]
     fn graphics_card_settings_that_do_not_work_fall_back_to_the_processor() {

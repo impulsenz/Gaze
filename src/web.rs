@@ -1100,7 +1100,7 @@ async fn summaries_list(State(m): App, user: Option<axum::Extension<CurrentUser>
     let vis = visible(&user);
     let (cards, active) = crate::synopsis::list(&m, vis.as_deref(), 60);
     let cfg = m.config();
-    Json(json!({ "cards": cards, "active": active, "objects": cfg.summary.objects, "schedule": { "enabled": cfg.summary.enabled, "time": cfg.summary.time, "hours": cfg.summary.hours } })).into_response()
+    Json(json!({ "cards": cards, "active": active, "objects": crate::synopsis::wanted_kinds(&cfg.summary.objects), "schedule": { "enabled": cfg.summary.enabled, "time": cfg.summary.time, "hours": cfg.summary.hours } })).into_response()
 }
 
 #[derive(Deserialize)]

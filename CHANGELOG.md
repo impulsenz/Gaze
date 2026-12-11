@@ -1,6 +1,8 @@
 # What's new in GAZE
 
 ## Next version
+- **AI test pictures: the boxes sit on what was found.** On Settings → AI & models → Test on this camera, the quick check's picture is the camera's small picture, and its boxes were spread out over the whole width of the card, so they looked as if the AI had found things beside the picture. The picture now fills the card, so each box is on its object; labels at the top or right edge stay on the picture.
+- **Daily summaries show people, vehicles, dogs and cats only.** The list of other kinds (bicycle, bird, …) is gone; any of them chosen before are left out of new summaries.
 - **Learned states keep a history.** Each state's card (Settings → Learned states) shows a coloured bar of what it was over the last 24 hours, 7 days or 30 days (hover it for when and how long), the time spent in each state ("open 3d 15h, 52%"), and a list of every change with a picture of the area at that moment and a **▶ Recording** link to the video just before it. Changes are kept 90 days. The history starts with this version.
 
 ## 1.0.18 — December 2026

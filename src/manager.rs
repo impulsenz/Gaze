@@ -789,6 +789,7 @@ impl Manager {
             s.speed = if s.speed.is_finite() { s.speed.clamp(1.0, 6.0) } else { 2.0 };
             s.keep_days = s.keep_days.clamp(1, 365);
             crate::ai::canon_list(&mut s.objects);
+            s.objects.retain(|k| crate::synopsis::SUMMARY_KINDS.contains(&k.as_str()));
             if s.objects.is_empty() {
                 anyhow::bail!("daily summary: choose at least one kind of object to show");
             }
