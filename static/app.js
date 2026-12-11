@@ -1241,8 +1241,9 @@ function updateOverlay(surface, c, q) {
   }
   const a = surface.querySelector('.ov-alert');
   if (a) {
-    const labels = c.detect && c.detect.event_active ? c.detect.active_labels : [];
-    a.innerHTML = labels.length ? `<span class="alertbadge">${labels.map(l => labelIcon(l.label) + ' ' + esc(l.label)).join(', ')}</span>`
+    // Only what the AI sees now (not everything seen since the alert began, which lingered until it ended).
+    const labels = c.detect && c.detect.event_active ? (c.detect.on_screen || []) : [];
+    a.innerHTML = labels.length ? `<span class="alertbadge">${labels.map(l => labelIcon(l) + ' ' + esc(l)).join(', ')}</span>`
       : (c.detect && c.detect.motion ? `<span class="alertbadge" style="background:rgba(245,158,11,.85)">${labelIcon('motion')} motion</span>` : '');
   }
   surface.classList.toggle('event', !!(c.detect && c.detect.event_active));
@@ -2007,6 +2008,8 @@ function route() {
   if (want) { openAlertId = want.split('~').pop(); history.replaceState(null, '', '#' + h); }
   // The logs are under Settings now.
   if (h === 'logs') { location.replace('#settings/logs'); return; }
+  // Windows' Installed apps → GAZE → Uninstall.
+  if (h === 'uninstall') { location.replace('#settings/info'); if (isAdmin()) setTimeout(uninstallDialog, 300); return; }
   const [p0, sub, extra] = h.split('/');
   // Alerts and Recordings (timeline) share one page section.
   const p = p0 === 'alerts' ? 'recordings' : p0;
@@ -9596,7 +9599,7 @@ async function openCameraDialog(id, clone) {
     schedule: {days: [0,1,2,3,4,5,6], start: '18:00', end: '07:00'}, record_audio: true, live_sound: true, talk: false, talk_chime: true, talk_url: '', transcode: false, record_fps: 0,
     segment_seconds: 0, storage_dir: '', retention_days: 0, max_storage_gb: 0,
     osd: {custom: false, show_name: true, name_corner: 'bl', show_clock: true, clock_corner: 'tl', clock_format: '', show_status: true, status_corner: 'tr',
-      show_detections: true, detections_corner: 'bl', show_fps: false, fps_corner: 'tl', text: '', text_corner: 'br'},
+      show_detections: true, detections_corner: 'tc', show_fps: false, fps_corner: 'tl', text: '', text_corner: 'br'},
     view: {grid_quality: 'auto', grid_fps: 0, hd_fps: 0},
     ptz: {enabled: false, host: '', port: 80, username: '', password: '', speed: 0.5, invert_pan: false, invert_tilt: false},
     detect: {motion: true, min_contrast: 24, min_object_px: 300, make_time_ms: 500, min_travel_px: 0, mask: '', ai: false, objects: ['person','vehicle'], min_confidence: 0.7, trigger: 'objects', pre_seconds: 3, post_seconds: 15, join_seconds: 120, fps: 5, ai_interval: 0.5, hd_frames: 8, ignore_parked: true, ignore_animals: true, ai_ignores_mask: true, parked_seconds: 60}};
@@ -12007,6 +12010,44 @@ async function renderSystemSettings(body) {
   wireDrives();
 }
 
+// Settings → About → Uninstall GAZE (also opened by Windows' Installed apps → Uninstall, as #uninstall): what
+// goes, a choice to keep or delete the recordings and data, and the Evidence Locker only when ticked. See uninstall.rs.
+async function uninstallDialog() {
+  const dlg = document.createElement('dialog'); dlg.className = 'wn-dlg';
+  dlg.innerHTML = `<div class="head"><h2>Uninstall GAZE</h2><span class="spacer"></span><button type="button" class="small" data-x>✕</button></div><div class="body"><p class="muted">Looking at what GAZE has on this computer…</p></div>`;
+  document.body.appendChild(dlg); dlg.showModal();
+  const close = () => { dlg.close(); dlg.remove(); };
+  dlg.querySelector('[data-x]').onclick = close;
+  let p; try { p = await api('api/uninstall'); } catch (e) { dlg.querySelector('.body').innerHTML = `<p class="errc">${esc(e.message)}</p>`; return; }
+  const always = ['the program and its shortcuts (desktop and Start menu)', 'starting with Windows, and GAZE in Windows’ Installed apps', p.service ? 'its Windows service' : '', p.watchdog ? 'the watchdog' : ''].filter(Boolean);
+  dlg.querySelector('.body').innerHTML = `
+    ${p.supported ? '' : '<p class="errc">Uninstalling from here is for the Windows program. On this computer, stop GAZE and delete its folder.</p>'}
+    <p style="margin-top:0">Always removed: ${always.join(', ')}.</p>
+    <div><label class="ck"><input type="radio" name="un-what" value="keep" checked> <b>Keep my recordings, settings and evidence</b> <span class="muted small">— left where they are (${esc(p.data)}${p.footage.length ? ' and the recordings folders' : ''}); installing GAZE again picks them up</span></label></div>
+    <div style="margin-top:8px"><label class="ck"><input type="radio" name="un-what" value="all"> <b>Remove everything</b> <span class="muted small">— also settings, alerts, faces and learned states (${fmtBytes(p.data_bytes)}) and every camera's recordings (${fmtBytes(p.footage_bytes)})</span></label></div>
+    <div id="un-all" hidden style="margin:8px 0 0 24px">
+      ${p.footage.length ? `<details class="small"><summary>The recordings folders (${p.footage.length})</summary><ul>${p.footage.map(f => `<li>${esc(f.camera)}: ${esc(f.path)} <span class="muted">${fmtBytes(f.bytes)}</span></li>`).join('')}</ul><p class="muted">Only each camera's own folder goes; a folder you chose for them stays if anything else is in it.</p></details>` : ''}
+      ${p.cases ? `<label class="ck"><input type="checkbox" id="un-ev"> Also delete the Evidence Locker: ${p.cases} case${p.cases === 1 ? '' : 's'}${p.protected ? `, ${p.protected} protected item${p.protected === 1 ? '' : 's'}` : ''} (${fmtBytes(p.evidence_bytes)}) <span class="muted small">— unticked, it stays in ${esc(p.data)}\\cases</span></label>` : ''}
+      <p class="errc small">Deleted footage can't be brought back. Export anything you want to keep first (Evidence → Export).</p>
+      <div class="row" style="gap:8px"><label for="un-confirm" style="margin:0">Type <b>DELETE</b> to confirm</label><input id="un-confirm" autocomplete="off" style="width:160px"></div>
+    </div>
+    <div class="actions"><button type="button" data-x>Cancel</button><button type="button" class="danger" id="un-go" ${p.supported ? '' : 'disabled'}>Uninstall</button></div>
+    <p class="hint">GAZE closes, then removes itself. An installed GAZE app in Edge or Chrome stays in the browser: remove it there (edge://apps or chrome://apps).</p>`;
+  dlg.querySelectorAll('[data-x]').forEach(b => b.onclick = close);
+  const all = () => dlg.querySelector('input[name=un-what]:checked').value === 'all';
+  dlg.querySelectorAll('input[name=un-what]').forEach(r => r.onchange = () => { $('un-all').hidden = !all(); });
+  $('un-go').onclick = async () => {
+    const everything = all(), evidence = everything && !!$('un-ev') && $('un-ev').checked;
+    if (everything && $('un-confirm').value.trim() !== 'DELETE') { $('un-confirm').focus(); return toast('Type DELETE to remove the recordings and data too', true); }
+    if (!await askOk(everything ? `Uninstall GAZE and delete ${evidence ? 'everything, the Evidence Locker included' : 'its recordings and data'}?` : 'Uninstall GAZE? Your recordings, settings and evidence stay.', 'Uninstall')) return;
+    $('un-go').disabled = true; $('un-go').textContent = 'Uninstalling…';
+    try {
+      const r = await api('api/uninstall', {method: 'POST', json: {everything, evidence, confirm: everything ? 'DELETE' : ''}});
+      dlg.querySelector('.body').innerHTML = `<p><b>${esc(r.message)}.</b></p><p class="muted">You can close this window. Thank you for using GAZE.</p>`;
+    } catch (e) { toast(e.message, true); $('un-go').disabled = false; $('un-go').textContent = 'Uninstall'; }
+  };
+}
+
 async function renderInfo(body) {
   sysinfo = await api('api/system').catch(() => null);
   if (!sysinfo) return;
@@ -12022,7 +12063,10 @@ async function renderInfo(body) {
       <div class="form" style="margin-top:8px"><span></span><div><label class="check"><input type="checkbox" id="upd-auto" ${settings.update && settings.update.auto ? 'checked' : ''}> Install updates automatically${tip('GAZE checks for a new version once a day. Off: a bar at the top tells you, and you choose when (⟳ Updates checks right away). On: it installs as soon as one is found, when no alert is going on, and restarts in a few seconds.')}</label>
         <div class="hint">Off: you're told when there's a new version and choose when to install it.</div></div>
 </div></div>
+    <div class="card admin-only"><h2>Uninstall GAZE</h2><p class="muted" style="margin-top:0">Removes GAZE from this computer: the program, its shortcuts, starting with Windows, its Windows service and watchdog. You choose whether your recordings, settings and evidence go too.</p>
+      <button type="button" class="danger" id="un-open">Uninstall GAZE…</button></div>
 `;
+  if ($('un-open')) $('un-open').onclick = () => uninstallDialog();
   if (!$('upd')) return;
   const saveUpd = (msg) => saveSettings({update: {auto: chk('upd-auto'), repo: (settings.update && settings.update.repo) || ''}}, msg);
   $('upd-auto').onchange = () => saveUpd(chk('upd-auto') ? 'Updates will install automatically' : 'Automatic updates off');

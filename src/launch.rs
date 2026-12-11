@@ -11,6 +11,8 @@ use std::time::Duration;
 
 /// Started from the shortcut (`--open`): open GAZE once it's listening.
 pub static OPEN_WHEN_READY: AtomicBool = AtomicBool::new(false);
+/// …at this page (`#uninstall`) rather than the front page.
+pub static OPEN_PAGE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 /// The web port from the settings file (8080 if there's none yet).
 #[cfg_attr(not(windows), allow(dead_code))]

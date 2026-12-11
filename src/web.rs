@@ -128,6 +128,7 @@ pub fn router(mgr: Arc<Manager>) -> Router {
         .route("/api/watchdog/settings", put(watchdog_settings))
         .route("/api/watchdog/install", post(watchdog_install))
         .route("/api/watchdog/uninstall", post(watchdog_uninstall))
+        .route("/api/uninstall", get(uninstall_plan).post(uninstall_start))
         .route("/api/share/email", post(share_email).layer(DefaultBodyLimit::max(SHARE_EMAIL_MAX)))
         .route("/api/share/cloud", post(share_cloud).layer(DefaultBodyLimit::max(1024 * 1024 * 1024)))
         .route("/api/watchdog/start", post(watchdog_start))
@@ -356,7 +357,13 @@ fn static_text(h: &axum::http::HeaderMap, p: &Packed, ctype: &'static str, cache
 async fn index(h: axum::http::HeaderMap) -> Response {
     static PAGE: std::sync::LazyLock<Packed> = std::sync::LazyLock::new(|| {
         let v = env!("CARGO_PKG_VERSION");
-        pack(&include_str!("../static/index.html").replace("href=\"app.css\"", &format!("href=\"app.css?v={v}\"")).replace("src=\"app.js\"", &format!("src=\"app.js?v={v}\"")))
+        // The pictures too (cached a day): a new icon shows at once after an update.
+        let mut page =
+            include_str!("../static/index.html").replace("href=\"app.css\"", &format!("href=\"app.css?v={v}\"")).replace("src=\"app.js\"", &format!("src=\"app.js?v={v}\""));
+        for f in ["logo.png", "icon.png", "favicon.png", "icon-192.png"] {
+            page = page.replace(&format!("=\"{f}\""), &format!("=\"{f}?v={v}\""));
+        }
+        pack(&page)
     });
     static_text(&h, &PAGE, "text/html; charset=utf-8", "no-cache")
 }
@@ -3702,6 +3709,51 @@ async fn watchdog_install(State(m): App, Json(r): Json<WatchdogInstall>) -> Resp
     }
 }
 
+/// Settings → About → Uninstall GAZE: what would be removed (sizes are counted, so in the background).
+async fn uninstall_plan(State(m): App) -> Response {
+    let cfg = m.config();
+    let data = m.data_dir.clone();
+    let program = std::env::current_exe().ok().and_then(|e| e.parent().map(std::path::Path::to_path_buf)).unwrap_or_default();
+    match tokio::task::spawn_blocking(move || crate::uninstall::plan(&cfg, &data, &program)).await {
+        Ok(p) => Json(p).into_response(),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct UninstallRequest {
+    #[serde(default)]
+    everything: bool,
+    #[serde(default)]
+    evidence: bool,
+    /// "DELETE", typed, when recordings are to go.
+    #[serde(default)]
+    confirm: String,
+}
+
+/// Uninstall: hand the removal to the clean-up, then close GAZE.
+async fn uninstall_start(State(m): App, user: Option<axum::Extension<CurrentUser>>, Json(r): Json<UninstallRequest>) -> Response {
+    if r.everything && r.confirm.trim() != "DELETE" {
+        return err(StatusCode::BAD_REQUEST, "type DELETE to remove the recordings and data too");
+    }
+    let cfg = m.config();
+    let data = m.data_dir.clone();
+    let who = user.as_ref().map(|u| u.0.0.username.clone()).unwrap_or_default();
+    match tokio::task::spawn_blocking(move || crate::uninstall::start(&cfg, &data, r.everything, r.everything && r.evidence)).await {
+        Ok(Ok(())) => {
+            tracing::warn!(target: "event", "{who} uninstalled GAZE");
+            let data = m.data_dir.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                crate::quit_now(&data);
+            });
+            Json(json!({"message": "GAZE is closing and removing itself"})).into_response()
+        }
+        Ok(Err(e)) => err(StatusCode::CONFLICT, format!("{e:#}")),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
 /// Share → Email: the biggest request (the picture and the video, base64).
 const SHARE_EMAIL_MAX: usize = 36 * 1024 * 1024;
 /// The biggest video attached to a shared email (mail servers refuse about 25 MB with the encoding).
@@ -6727,6 +6779,7 @@ fn allowed(role: crate::users::Role, method: &axum::http::Method, path: &str) ->
         "/api/ai/",
         "/api/cloud/",
         "/api/watchdog",
+        "/api/uninstall",
         "/api/ptz/test",
         "/api/maintenance",
         "/api/notify",

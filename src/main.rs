@@ -82,6 +82,7 @@ mod tls;
 mod tracks;
 mod tray;
 mod tts;
+mod uninstall;
 mod update;
 mod users;
 mod vstore;
@@ -99,6 +100,13 @@ use tracing::{error, info, warn};
 static QUIT: tokio::sync::Notify = tokio::sync::Notify::const_new();
 /// What to do after stopping (a tray::Action).
 static AFTER: std::sync::Mutex<Option<tray::Action>> = std::sync::Mutex::new(None);
+
+/// Close GAZE on purpose (uninstalling): the watchdog, if any, leaves it closed.
+pub fn quit_now(data_dir: &std::path::Path) {
+    watchdog_ctl::mark_quit(data_dir);
+    *AFTER.locked() = Some(tray::Action::Quit);
+    QUIT.notify_one();
+}
 /// This program, as it was started (an update renames the running file).
 static EXE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
@@ -174,7 +182,17 @@ fn main() -> Result<()> {
                 // open it instead of complaining that the port is taken.
                 // Started by Windows at sign-in (--dir): nothing to do.
                 let port = launch::port_of(&path);
+                // Windows' Installed apps → Uninstall: GAZE's own uninstall page (started first if need be).
+                let uninstalling = args.iter().any(|a| a == "--uninstall");
+                if uninstalling {
+                    launch::OPEN_PAGE.get_or_init(|| "#uninstall".into());
+                }
                 if launch::running(port) {
+                    if uninstalling {
+                        let url = launch::local_url(port, launch::https_port_of(&path));
+                        let _ = load::std_cmd("explorer").arg(format!("{url}#uninstall")).spawn();
+                        return Ok(());
+                    }
                     if dir.is_none() {
                         let url = launch::local_url(port, launch::https_port_of(&path));
                         launch::open_ui(url, &std::path::absolute("nvr-data").unwrap_or_default());
@@ -190,7 +208,7 @@ fn main() -> Result<()> {
             if launch::install_if_downloaded(dir.is_some() || path != std::path::Path::new("nvr.toml")) {
                 return Ok(());
             }
-            if args.iter().any(|a| a == "--open") {
+            if args.iter().any(|a| a == "--open" || a == "--uninstall") {
                 launch::OPEN_WHEN_READY.store(true, std::sync::atomic::Ordering::SeqCst);
             }
         }
@@ -512,6 +530,9 @@ async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
     #[cfg(windows)]
     if with_tray {
         launch::make_shortcuts(&std::path::absolute(&mgr.data_dir).unwrap_or(mgr.data_dir.clone()));
+        if let Ok(exe) = std::env::current_exe() {
+            std::thread::spawn(move || uninstall::register(&exe));
+        }
     }
     // Started from the shortcut: open GAZE now it's ready.
     if launch::OPEN_WHEN_READY.swap(false, std::sync::atomic::Ordering::SeqCst) {
@@ -519,7 +540,14 @@ async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
         let d = mgr.data_dir.clone();
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(800));
-            launch::open_ui(url, &std::path::absolute(&d).unwrap_or(d.clone()));
+            match launch::OPEN_PAGE.get() {
+                // A page of GAZE (the app shortcut would open the front page).
+                #[cfg(windows)]
+                Some(page) => {
+                    let _ = load::std_cmd("explorer").arg(format!("{url}{page}")).spawn();
+                }
+                _ => launch::open_ui(url, &std::path::absolute(&d).unwrap_or(d.clone())),
+            }
         });
     }
 

@@ -333,6 +333,9 @@ pub const MAX_SEGMENT_SECONDS: u64 = 86_400;
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 #[serde(default)]
 pub struct Config {
+    /// The one-time settings changes already made by `Config::migrate` (so one isn't made again
+    /// over a later choice). Absent in old files = 0.
+    pub settings_version: u32,
     pub server: ServerConfig,
     pub storage: StorageConfig,
     pub live: LiveConfig,
@@ -1344,7 +1347,7 @@ impl Default for OsdConfig {
             show_status: true,
             status_corner: "tr".into(),
             show_detections: true,
-            detections_corner: "bl".into(),
+            detections_corner: "tc".into(),
             show_fps: false,
             fps_corner: "tl".into(),
             show_res: false,
@@ -2009,6 +2012,16 @@ impl Config {
             v.retain(|k| k != "doorbell" && k != "bicycle");
             changed |= v.len() != before;
         }
+        // 1.0.21 (settings 1): the live AI badge moved from bottom left to top centre.
+        if self.settings_version < 1 {
+            for o in std::iter::once(&mut self.display.osd).chain(self.cameras.iter_mut().map(|c| &mut c.osd)) {
+                if o.detections_corner == "bl" {
+                    o.detections_corner = "tc".into();
+                }
+            }
+            self.settings_version = 1;
+            changed = true;
+        }
         for c in &mut self.cameras {
             // Object recognition only runs on motion now.
             if c.detect.ai && !c.detect.motion {
@@ -2423,6 +2436,14 @@ mod tests {
         cfg.notify.per_camera.get_mut("front").unwrap().phone.push("bicycle".into());
         cfg.notify.objects.push("bicycle".into());
         assert!(cfg.migrate() && !cfg.notify.per_camera["front"].phone.iter().any(|k| k == "bicycle") && !cfg.notify.objects.iter().any(|k| k == "bicycle"));
+        // The AI badge moves to the top once; chosen again later, it stays.
+        let mut m = Config { settings_version: 0, ..cfg.clone() };
+        m.cameras[0].osd.detections_corner = "bl".into();
+        m.migrate();
+        assert_eq!((m.cameras[0].osd.detections_corner.as_str(), m.settings_version), ("tc", 1));
+        m.cameras[0].osd.detections_corner = "bl".into();
+        m.migrate();
+        assert_eq!(m.cameras[0].osd.detections_corner, "bl");
         // A camera added later follows the old choices until the page saves a row.
         assert_eq!(cfg.notify.kinds_for("new", Channel::Phone), Vec::<String>::new(), "cameras were chosen: not this one");
     }

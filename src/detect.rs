@@ -162,6 +162,9 @@ pub struct DetectStatus {
     pub peak_px: u32,
     /// Objects seen in the event in progress.
     pub active_labels: Vec<Label>,
+    /// What the AI's latest look found, if that was in the last few seconds (the live badge: only
+    /// while it is on screen). Filled by `Detector::status`.
+    pub on_screen: Vec<String>,
     pub event_active: bool,
     pub last_event: Option<DateTime<Local>>,
     /// What the AI found in its latest look (for PTZ follow), and when.
@@ -485,6 +488,8 @@ pub const EMPTY_SPOT_DIR: &str = "package-empty";
 pub const EMPTY_SPOT_MAX: usize = 12;
 /// A spot this alike one of those pictures counts as empty.
 const EMPTY_ALIKE: f32 = 0.12;
+/// How long what the AI last saw counts as on screen (the AI looks every second or two while something moves).
+const ON_SCREEN_SECS: u64 = 4;
 /// How different a watched spot must look after a visit to count as something left or taken.
 pub const ITEM_CHANGE: f32 = 0.12;
 
@@ -547,7 +552,15 @@ impl Detector {
     }
 
     pub fn status(&self) -> DetectStatus {
-        self.status.locked().clone()
+        let mut s = self.status.locked().clone();
+        if s.seen_at.is_some_and(|t| t.elapsed() < Duration::from_secs(ON_SCREEN_SECS)) {
+            for b in &s.seen_now {
+                if !s.on_screen.contains(&b.label) {
+                    s.on_screen.push(b.label.clone());
+                }
+            }
+        }
+        s
     }
 
     /// Frames as they are analysed (RGB, about 640 px wide).

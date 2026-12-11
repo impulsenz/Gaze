@@ -200,6 +200,7 @@
 ["info","About","",""],
 ["info","Updates","",""],
 ["info","Install updates automatically","","checks new version once day bar top tells choose right away installs soon found alert going restarts few seconds told"],
+["info","Uninstall GAZE","",""],
 ["camera","Name","general","front door"],
 ["camera","Camera enabled","general",""],
 ["camera","Camera address and login","general",""],

@@ -320,7 +320,7 @@ pub fn clean_old() {
 /// Old and half-downloaded copies of GAZE's program in its folder:
 /// "<name>.old.exe", "<name>.old2.exe" …, "<name>.new.exe" (no ".exe"
 /// elsewhere), for this program's name.
-fn left_over_programs(exe: &Path) -> Vec<PathBuf> {
+pub(crate) fn left_over_programs(exe: &Path) -> Vec<PathBuf> {
     let Some(dir) = exe.parent() else { return vec![] };
     let ext = exe.extension().and_then(|e| e.to_str()).map(|e| format!(".{e}")).unwrap_or_default();
     let own = exe.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
