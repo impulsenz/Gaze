@@ -6978,6 +6978,30 @@ $('tl-quality').onchange = (e) => { tl.quality = e.target.value; store.set('tl-q
 const tlZoomStep = (d) => { const z = $('tl-zoom'), i = Math.min(z.options.length - 1, Math.max(0, z.selectedIndex + d)); if (i === z.selectedIndex) return; z.selectedIndex = i; z.dispatchEvent(new Event('change')); paintTlZoomBtns(); };
 function paintTlZoomBtns() { const z = $('tl-zoom'); $('tl-zout').disabled = z.selectedIndex <= 0; $('tl-zin').disabled = z.selectedIndex >= z.options.length - 1; }
 $('tl-zin').onclick = () => tlZoomStep(1); $('tl-zout').onclick = () => tlZoomStep(-1);
+// The mouse wheel over a timeline zooms it, about the moment under the pointer
+// (`at`, which stays where it is; `frac`: how far along the timeline it is).
+// A wheel notch is one step; a touchpad's many small events add up to one.
+// Shift + wheel, or a sideways swipe, moves along the timeline instead.
+function tlWheel(e, at, frac, move) {
+  e.preventDefault();
+  const dx = e.deltaMode === 1 ? e.deltaX * 33 : e.deltaX, dy = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY;
+  if (e.shiftKey || Math.abs(dx) > Math.abs(dy)) return move(e.shiftKey && !dx ? dy : dx);
+  if (at == null) return;
+  const now = performance.now();
+  if (now - (tlWheel.t || 0) > 300) tlWheel.acc = 0;
+  tlWheel.t = now; tlWheel.acc = (tlWheel.acc || 0) + dy;
+  if (Math.abs(tlWheel.acc) < 60) return;
+  const step = tlWheel.acc < 0 ? 1 : -1; tlWheel.acc = 0;
+  const z = $('tl-zoom'), i = Math.min(z.options.length - 1, Math.max(0, z.selectedIndex + step));
+  if (i === z.selectedIndex) return;
+  z.selectedIndex = i; paintTlZoomBtns();
+  tl.zoom = +z.value;
+  const span = tl.zoom * 1000;
+  // (No further back than is loaded, nor past now: as when moving along; older days load as needed.)
+  const lo = Math.min(tl.winStart, tlMinStart()), hi = Date.now() - span * 0.95;
+  tl.winStart = Math.min(hi, Math.max(lo, at - frac * span));
+  drawTimeline(); prefetchSprites(); tlExtendBack();
+}
 $('tl-zoom').onchange = (e) => { paintTlZoomBtns(); tl.zoom = +e.target.value; centerWindow(); drawTimeline(); prefetchSprites(); tlExtendBack(); };
 $('tl-left').onclick = () => { tl.winStart = Math.max(tlMinStart(), tl.winStart - tl.zoom * 500); drawTimeline(); prefetchSprites(); tlExtendBack(); };
 $('tl-right').onclick = () => { tl.winStart += tl.zoom * 500; drawTimeline(); prefetchSprites(); };
@@ -7783,6 +7807,16 @@ function tlMenu(e, t, on = recMenuTarget()) {
     const r = lane.getBoundingClientRect();
     return tl.winStart + Math.min(Math.max((e.clientX - r.left) / r.width, 0), 1) * tl.zoom * 1000;
   };
+  // The wheel zooms (Shift + wheel or a sideways swipe: earlier / later).
+  box.addEventListener('wheel', (e) => {
+    const lane = box.querySelector('.lane'); if (!lane || tl.winStart == null) return;
+    const r = lane.getBoundingClientRect(), frac = Math.min(Math.max((e.clientX - r.left) / r.width, 0), 1);
+    tlWheel(e, tl.winStart + frac * tl.zoom * 1000, frac, (d) => {
+      const span = tl.zoom * 1000, max = Math.max(tl.winStart, Date.now() - span * 0.95), min = Math.min(tl.winStart, tlMinStart());
+      tl.winStart = Math.max(min, Math.min(max, tl.winStart + Math.max(-1, Math.min(1, d / 300)) * span * 0.12));
+      slideDraw(); clearTimeout(slideDraw.t); slideDraw.t = setTimeout(() => { drawTimeline(); prefetchSprites(); }, 160);
+    });
+  }, {passive: false});
   let handle = null;
   // Dragging up to (or past) either end of the timeline slides it along, so
   // you can keep going back (or forward up to now) without letting go —
@@ -8125,14 +8159,16 @@ function drawVHead() {
     hideSpritesWhenReady().then(() => { if (page === 'recordings' && !tl.dragging) prefetchSprites(); });
   };
   box.addEventListener('pointerup', end); box.addEventListener('pointercancel', end);
-  // The wheel moves along the timeline.
+  // The wheel zooms, as on the timeline across; Shift + wheel moves along it.
   box.addEventListener('wheel', (e) => {
-    e.preventDefault();
-    const span = tl.zoom * 1000, max = Math.max(tl.winStart, Date.now() - span * 0.95), min = Math.min(tl.winStart, tlMinStart());
-    // (A touchpad sends many small wheel events: move by what was asked, not a fixed step each.)
-    const dy = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY;
-    tl.winStart = Math.max(min, Math.min(max, tl.winStart + Math.max(-1, Math.min(1, dy / 300)) * span * 0.12));
-    slideDraw(); clearTimeout(slideDraw.t); slideDraw.t = setTimeout(() => { drawTimeline(); prefetchSprites(); }, 160);
+    const bar = box.querySelector('.vbar'); if (!bar || tl.winStart == null) return;
+    const r = bar.getBoundingClientRect(), frac = Math.min(Math.max((e.clientY - r.top) / r.height, 0), 1);
+    tlWheel(e, tl.winStart + frac * tl.zoom * 1000, frac, (d) => {
+      const span = tl.zoom * 1000, max = Math.max(tl.winStart, Date.now() - span * 0.95), min = Math.min(tl.winStart, tlMinStart());
+      // (A touchpad sends many small wheel events: move by what was asked, not a fixed step each.)
+      tl.winStart = Math.max(min, Math.min(max, tl.winStart + Math.max(-1, Math.min(1, d / 300)) * span * 0.12));
+      slideDraw(); clearTimeout(slideDraw.t); slideDraw.t = setTimeout(() => { drawTimeline(); prefetchSprites(); }, 160);
+    });
   }, {passive: false});
 })();
 

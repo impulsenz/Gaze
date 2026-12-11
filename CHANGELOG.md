@@ -1,5 +1,8 @@
 # What's new in GAZE
 
+## Next version
+- **Zoom the Recordings timeline with the mouse wheel**: up zooms in, down zooms out, one step per notch (as the + and − buttons), keeping the moment under the pointer where it is. Touchpad swipes add up to a step. To move earlier or later, hold Shift while turning the wheel, or swipe sideways; the ◀ ▶ buttons and dragging work as before. The timeline down the side works the same way (its wheel used to move along it).
+
 ## 1.0.17 — December 2026
 - **Recordings no longer hog the browser's video decoders** (a YouTube video in another tab could freeze while Recordings opened). Each camera has three players (stream, file, next file), and every one holding a picture keeps a video decoder, which Chrome shares with all its tabs: eight cameras held 11 to 24 decoders. Now only the player on screen keeps one (8 for eight cameras); Live on the Recordings page lets the recordings' decoders go; cameras hidden behind an enlarged one let theirs go; and 15 s after leaving Recordings (another page, or the window hidden) all are let go, loading again when you come back. It was not too many connections: opening Recordings with eight cameras had at most 25 requests open for a moment and about 18 MB in the first seconds, then little.
 - Recordings that were playing no longer go on playing (out of sight) after you move to another page: they pause.
