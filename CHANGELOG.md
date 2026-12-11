@@ -1,6 +1,7 @@
 # What's new in GAZE
 
 ## Next version
+- **Home / Away / Night can warn people off.** A new row, **When a person is seen**, chooses for each mode what cameras with a speaker (two-way audio) do by themselves: nothing, a **spoken warning**, or the **siren**. For example Home = nothing, Away = siren, Night = spoken warning. It uses the cameras ticked for that mode, at most once every 3 minutes per camera, and not on a snoozed camera. The warning is the first of the siren's warnings (Settings → Voice, siren & talking). Until now the siren and spoken warnings only started from the Live view buttons; existing settings keep "nothing".
 - **Changing Settings → Live view & display no longer interrupts recording.** Smoothness, picture size and picture quality used to restart every camera (recording included) and took about 8 seconds to save; now only the live pictures start again with the new values, at once, and recording carries on in the same file.
 - **Zoom the Recordings timeline with the mouse wheel**: up zooms in, down zooms out, one step per notch (as the + and − buttons), keeping the moment under the pointer where it is. Touchpad swipes add up to a step. To move earlier or later, hold Shift while turning the wheel, or swipe sideways; the ◀ ▶ buttons and dragging work as before. The timeline down the side works the same way (its wheel used to move along it).
 

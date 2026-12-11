@@ -31,6 +31,7 @@ const sections = () => {
 // [section, name, camera window part, words that also find it]. Section
 // "menu" is the 👤 menu at the top right (choices kept on each device).
 const EXTRA = [
+  ['modes', 'When a person is seen (spoken warning or siren)', '', 'siren spoken warning voice speaker deter scare automatic answer intruder'],
   ['menu', 'Data saver on this device', '', 'phone mobile data smaller pictures bandwidth'],
   ['menu', 'Live view on this device', '', 'smooth video pictures mjpeg mse browser'],
   ['menu', 'Colours on this device', '', 'theme dark light day night colors'],

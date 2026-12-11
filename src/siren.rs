@@ -1,10 +1,17 @@
 //! A deterrent siren through a camera's speaker: a loud alarm (its tone is
 //! chosen in Settings → Voice & talking, [`TONES`]) with spoken warnings in between ("The homeowner has been notified"), for a
-//! set time or until stopped.
+//! set time or until stopped; and the camera saying something ("Say…").
+//! Both start from the Live view, or by themselves when a person is seen in a
+//! Home / Away / Night mode that asks for it ([`respond`]).
 
+use crate::config::CameraConfig;
+use crate::manager::Manager;
 use crate::sync::MutexExt;
-use std::collections::HashSet;
-use std::sync::Mutex;
+use anyhow::{Result, bail};
+use chrono::{DateTime, Local};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// Cameras with the siren going (taking one out stops it).
 static RUNNING: Mutex<Option<HashSet<String>>> = Mutex::new(None);
@@ -96,5 +103,236 @@ mod tests {
         assert!(super::is_running("x1"));
         super::stop("x1");
         assert!(!super::is_running("x1"));
+    }
+}
+
+/// The camera's speaker address (its own talk address, or the camera's).
+fn talk_url(cam: &CameraConfig) -> String {
+    if cam.talk_url.trim().is_empty() { cam.url.clone() } else { cam.talk_url.trim().to_string() }
+}
+
+/// Sound the siren on a camera with two-way audio, in the background, for the
+/// set time or until stopped (Settings → Voice & talking). Returns how long.
+/// `who`: for the log (a user's name, or what started it).
+pub async fn sound(m: Arc<Manager>, cam: CameraConfig, who: String) -> Result<u32> {
+    let cfg = m.config();
+    // Connect first, so a camera that can't play it says so now.
+    let mut talk = crate::talk::Talk::open(&cam.id, &talk_url(&cam)).await?;
+    if !begin(&cam.id) {
+        talk.stop().await;
+        bail!("the siren is already sounding on this camera");
+    }
+    tracing::warn!("[{}] siren sounded by {who}", cam.name);
+    let t = cfg.tts.clone();
+    let ffmpeg = cfg.server.ffmpeg_path.clone();
+    let seconds = t.siren_seconds.clamp(5, 300);
+    // The warnings are made while the first wail plays.
+    let voices = tokio::spawn({
+        let t = t.clone();
+        async move {
+            let mut v = Vec::new();
+            if t.siren_voice {
+                let plain = crate::config::TtsConfig { chime: false, volume: 100, ..t.clone() };
+                for msg in &t.siren_messages {
+                    if let Ok(s) = crate::tts::speak(&ffmpeg, msg, &plain).await {
+                        v.push(s);
+                    }
+                }
+            }
+            v
+        }
+    });
+    let id2 = cam.id.clone();
+    let tone = t.siren_tone.clone();
+    tokio::spawn(async move {
+        let end = std::time::Instant::now() + Duration::from_secs(seconds as u64);
+        let from = Local::now();
+        let mut kept: Vec<i16> = Vec::new();
+        let mut voices = Some(voices);
+        let mut said: Vec<Vec<i16>> = Vec::new();
+        let mut turn = 0usize;
+        'outer: while std::time::Instant::now() < end && is_running(&id2) {
+            for chunk in self::tone(&tone, 4.8).chunks(800) {
+                if !is_running(&id2) || std::time::Instant::now() >= end {
+                    break 'outer;
+                }
+                if talk.send(chunk).await.is_err() {
+                    break 'outer;
+                }
+                kept.extend_from_slice(chunk);
+            }
+            let _ = talk.tick().await;
+            if let Some(v) = voices.take() {
+                said = v.await.unwrap_or_default();
+            }
+            if !said.is_empty() {
+                let msg = said[turn % said.len()].clone();
+                turn += 1;
+                for chunk in msg.chunks(800) {
+                    if !is_running(&id2) {
+                        break 'outer;
+                    }
+                    if talk.send(chunk).await.is_err() {
+                        break 'outer;
+                    }
+                    kept.extend_from_slice(chunk);
+                }
+            }
+        }
+        talk.stop().await;
+        stop(&id2);
+        tracing::info!("[{id2}] siren stopped");
+        if let Some(c) = m.camera(&id2) {
+            let _ = crate::talkmix::save(&c.dir, from, &kept);
+        }
+    });
+    Ok(seconds)
+}
+
+/// The camera says `text` (the chosen voice, Settings → Voice & talking).
+/// One after another: messages sent quickly wait their turn, and so do
+/// messages while someone talks or the siren sounds (up to 2 minutes).
+/// Returns how many seconds it spoke.
+pub async fn say(m: &Arc<Manager>, cam: &CameraConfig, text: &str, who: &str) -> Result<f64> {
+    let cfg = m.config();
+    let line = {
+        static LINES: std::sync::LazyLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = std::sync::LazyLock::new(Default::default);
+        LINES.locked().entry(cam.id.clone()).or_default().clone()
+    };
+    let url = talk_url(cam);
+    // The speech is made while the camera's speaker is connected (both take
+    // a moment; one after the other, they added up).
+    let speech = crate::tts::speak(&cfg.server.ffmpeg_path, text, &cfg.tts);
+    let connect = async {
+        let turn = line.lock().await;
+        let waited = std::time::Instant::now();
+        loop {
+            match crate::talk::Talk::open(&cam.id, &url).await {
+                Ok(t) => break Ok((turn, t)),
+                Err(e) if format!("{e}").contains("already talking") && waited.elapsed() < Duration::from_secs(120) => {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+                Err(e) => break Err(e),
+            }
+        }
+    };
+    let (samples, connected) = tokio::join!(speech, connect);
+    let samples = match samples {
+        Ok(s) => s,
+        Err(e) => {
+            if let Ok((_, t)) = connected {
+                t.stop().await;
+            }
+            return Err(e);
+        }
+    };
+    let (_turn, mut talk) = connected?;
+    tracing::info!("[{}] {who} had the camera say: {}", cam.name, text.trim());
+    let from = Local::now();
+    // Played in real time, a tenth of a second at a time.
+    let start = tokio::time::Instant::now();
+    for (i, chunk) in samples.chunks(800).enumerate() {
+        talk.send(chunk).await?;
+        tokio::time::sleep_until(start + Duration::from_millis(100 * (i as u64 + 1)) - Duration::from_millis(40)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    talk.stop().await;
+    if let Some(c) = m.camera(&cam.id)
+        && let Err(e) = crate::talkmix::save(&c.dir, from, &samples)
+    {
+        tracing::warn!("[{}] couldn't keep what was said: {e:#}", cam.name);
+    }
+    Ok(samples.len() as f64 / 8000.0)
+}
+
+/// What a mode does by itself when a person is seen (Settings → Home / Away /
+/// Night): nothing (""), a spoken warning ("say") or the siren ("siren").
+pub const RESPONSES: &[&str] = &["", "say", "siren"];
+
+/// The same camera answers again only after this long.
+const RESPOND_GAP: Duration = Duration::from_secs(180);
+
+/// Does this alert call for an answer: a person seen in it?
+fn person_seen(e: &crate::events::Event) -> bool {
+    e.labels.iter().any(|l| l.label == "person")
+}
+
+/// Which alerts are new since the last look (`seen`: the newest start per camera;
+/// a camera seen for the first time starts from now, so nothing from before
+/// GAZE started is answered).
+fn new_people(seen: &mut HashMap<String, DateTime<Local>>, camera: &str, events: &[crate::events::Event], now: DateTime<Local>) -> bool {
+    let last = *seen.entry(camera.to_string()).or_insert(now);
+    let mut found = false;
+    for e in events.iter().filter(|e| e.start > last) {
+        seen.insert(camera.to_string(), e.start.max(*seen.get(camera).unwrap_or(&last)));
+        found |= person_seen(e);
+    }
+    found
+}
+
+/// The mode's answer to a person seen, on the cameras with two-way audio that
+/// the mode includes (its cameras; snoozed cameras stay quiet). Never part of
+/// recording: it only reads the alerts.
+pub async fn respond(m: Arc<Manager>) {
+    let mut seen: HashMap<String, DateTime<Local>> = HashMap::new();
+    let mut last_answer: HashMap<String, std::time::Instant> = HashMap::new();
+    let mut tick = tokio::time::interval(Duration::from_secs(2));
+    loop {
+        tick.tick().await;
+        let cfg = m.config();
+        let now = Local::now();
+        let mode = cfg.modes.effective(crate::notify::is_night(&cfg.notify, now)).to_string();
+        let mc = cfg.modes.mode(&mode).clone();
+        for rt in m.cameras() {
+            let cam = &rt.cfg;
+            let fresh = new_people(&mut seen, &cam.id, &rt.events.between(now - chrono::Duration::minutes(2), now), now);
+            if !fresh || mc.respond.is_empty() || !cam.talk || !(mc.cameras.is_empty() || mc.cameras.contains(&cam.id)) || crate::notify::snoozed_until(&cam.id).is_some() {
+                continue;
+            }
+            if last_answer.get(&cam.id).is_some_and(|t| t.elapsed() < RESPOND_GAP) || is_running(&cam.id) {
+                continue;
+            }
+            last_answer.insert(cam.id.clone(), std::time::Instant::now());
+            let (m, cam, what, mode) = (m.clone(), cam.clone(), mc.respond.clone(), mode.clone());
+            tokio::spawn(async move {
+                let who = format!("the {mode} mode (a person was seen)");
+                let r = if what == "siren" {
+                    sound(m, cam.clone(), who).await.map(|_| ())
+                } else {
+                    let text = m.config().tts.siren_messages.first().cloned().unwrap_or_else(|| "Warning! You are being recorded.".into());
+                    say(&m, &cam, &text, &who).await.map(|_| ())
+                };
+                if let Err(e) = r {
+                    tracing::warn!("[{}] couldn't answer the person seen ({what}): {e:#}", cam.name);
+                }
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod respond_tests {
+    use super::*;
+
+    fn ev(start: DateTime<Local>, label: &str) -> crate::events::Event {
+        let mut e: crate::events::Event = serde_json::from_value(serde_json::json!({"id": "x", "camera": "c", "start": start, "end": start})).unwrap();
+        if !label.is_empty() {
+            e.labels.push(serde_json::from_value(serde_json::json!({"label": label, "score": 0.9})).unwrap());
+        }
+        e
+    }
+
+    #[test]
+    fn only_people_seen_after_the_first_look_are_answered() {
+        let now = Local::now();
+        let mut seen = HashMap::new();
+        // Alerts from before GAZE looked: not answered.
+        assert!(!new_people(&mut seen, "c", &[ev(now - chrono::Duration::seconds(30), "person")], now));
+        let later = now + chrono::Duration::seconds(5);
+        assert!(!new_people(&mut seen, "c", &[ev(later, "car")], later));
+        let later2 = later + chrono::Duration::seconds(5);
+        assert!(new_people(&mut seen, "c", &[ev(later, "car"), ev(later2, "person")], later2));
+        // The same alert again (it is still going on): not a second time.
+        assert!(!new_people(&mut seen, "c", &[ev(later2, "person")], later2 + chrono::Duration::seconds(2)));
     }
 }

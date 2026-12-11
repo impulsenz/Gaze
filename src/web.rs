@@ -6282,82 +6282,12 @@ async fn siren_start(State(m): App, Path(id): Path<String>, user: Option<axum::E
     if !cam.talk {
         return err(StatusCode::BAD_REQUEST, "two-way audio is off for this camera (camera settings → Audio)");
     }
-    let url = if cam.talk_url.trim().is_empty() { cam.url.clone() } else { cam.talk_url.trim().to_string() };
-    // Connect first, so a camera that can't play it says so now.
-    let mut talk = match crate::talk::Talk::open(&cam.id, &url).await {
-        Ok(t) => t,
-        Err(e) => return bad(e),
-    };
-    if !crate::siren::begin(&cam.id) {
-        talk.stop().await;
-        return err(StatusCode::CONFLICT, "the siren is already sounding on this camera");
-    }
     let who = user.map(|u| u.0.0.username.clone()).unwrap_or_default();
-    tracing::warn!("[{}] siren sounded by {}", cam.name, if who.is_empty() { "someone" } else { &who });
-    let t = cfg.tts.clone();
-    let ffmpeg = cfg.server.ffmpeg_path.clone();
-    let seconds = t.siren_seconds.clamp(5, 300);
-    // The warnings are made while the first wail plays.
-    let voices = tokio::spawn({
-        let t = t.clone();
-        async move {
-            let mut v = Vec::new();
-            if t.siren_voice {
-                let plain = crate::config::TtsConfig { chime: false, volume: 100, ..t.clone() };
-                for msg in &t.siren_messages {
-                    if let Ok(s) = crate::tts::speak(&ffmpeg, msg, &plain).await {
-                        v.push(s);
-                    }
-                }
-            }
-            v
-        }
-    });
-    let id2 = cam.id.clone();
-    let tone = t.siren_tone.clone();
-    tokio::spawn(async move {
-        let end = std::time::Instant::now() + Duration::from_secs(seconds as u64);
-        let from = Local::now();
-        let mut kept: Vec<i16> = Vec::new();
-        let mut voices = Some(voices);
-        let mut said: Vec<Vec<i16>> = Vec::new();
-        let mut turn = 0usize;
-        'outer: while std::time::Instant::now() < end && crate::siren::is_running(&id2) {
-            for chunk in crate::siren::tone(&tone, 4.8).chunks(800) {
-                if !crate::siren::is_running(&id2) || std::time::Instant::now() >= end {
-                    break 'outer;
-                }
-                if talk.send(chunk).await.is_err() {
-                    break 'outer;
-                }
-                kept.extend_from_slice(chunk);
-            }
-            let _ = talk.tick().await;
-            if let Some(v) = voices.take() {
-                said = v.await.unwrap_or_default();
-            }
-            if !said.is_empty() {
-                let msg = said[turn % said.len()].clone();
-                turn += 1;
-                for chunk in msg.chunks(800) {
-                    if !crate::siren::is_running(&id2) {
-                        break 'outer;
-                    }
-                    if talk.send(chunk).await.is_err() {
-                        break 'outer;
-                    }
-                    kept.extend_from_slice(chunk);
-                }
-            }
-        }
-        talk.stop().await;
-        crate::siren::stop(&id2);
-        tracing::info!("[{id2}] siren stopped");
-        if let Some(c) = m.camera(&id2) {
-            let _ = crate::talkmix::save(&c.dir, from, &kept);
-        }
-    });
-    Json(json!({"ok": true, "seconds": seconds})).into_response()
+    match crate::siren::sound(m.clone(), cam, if who.is_empty() { "someone".into() } else { who }).await {
+        Ok(seconds) => Json(json!({"ok": true, "seconds": seconds})).into_response(),
+        Err(e) if crate::siren::is_running(&id) && format!("{e}").contains("already sounding") => err(StatusCode::CONFLICT, "the siren is already sounding on this camera"),
+        Err(e) => bad(e),
+    }
 }
 
 async fn siren_stop(Path(id): Path<String>) -> Response {
@@ -6395,62 +6325,11 @@ async fn say(State(m): App, Path(id): Path<String>, user: Option<axum::Extension
     if !cam.talk {
         return err(StatusCode::BAD_REQUEST, "two-way audio is off for this camera (camera settings → Audio)");
     }
-    // One after another: messages sent quickly wait their turn, and so do
-    // messages while someone talks or the siren sounds (up to 2 minutes).
-    let line = {
-        static LINES: std::sync::LazyLock<std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = std::sync::LazyLock::new(Default::default);
-        LINES.locked().entry(cam.id.clone()).or_default().clone()
-    };
-    let url = if cam.talk_url.trim().is_empty() { cam.url.clone() } else { cam.talk_url.trim().to_string() };
-    // The speech is made while the camera's speaker is connected (both take
-    // a moment; one after the other, they added up).
-    let speech = crate::tts::speak(&cfg.server.ffmpeg_path, &r.text, &cfg.tts);
-    let connect = async {
-        let turn = line.lock().await;
-        let waited = std::time::Instant::now();
-        loop {
-            match crate::talk::Talk::open(&cam.id, &url).await {
-                Ok(t) => break Ok((turn, t)),
-                Err(e) if format!("{e}").contains("already talking") && waited.elapsed() < Duration::from_secs(120) => {
-                    tokio::time::sleep(Duration::from_millis(500)).await;
-                }
-                Err(e) => break Err(e),
-            }
-        }
-    };
-    let (samples, connected) = tokio::join!(speech, connect);
-    let samples = match samples {
-        Ok(s) => s,
-        Err(e) => {
-            if let Ok((_, t)) = connected {
-                t.stop().await;
-            }
-            return bad(e);
-        }
-    };
-    let (_turn, mut talk) = match connected {
-        Ok(x) => x,
-        Err(e) => return bad(e),
-    };
     let who = user.map(|u| u.0.0.username.clone()).unwrap_or_default();
-    tracing::info!("[{}] {} had the camera say: {}", cam.name, if who.is_empty() { "someone" } else { &who }, r.text.trim());
-    let from = Local::now();
-    // Played in real time, a tenth of a second at a time.
-    let start = tokio::time::Instant::now();
-    for (i, chunk) in samples.chunks(800).enumerate() {
-        if let Err(e) = talk.send(chunk).await {
-            return bad(e);
-        }
-        tokio::time::sleep_until(start + Duration::from_millis(100 * (i as u64 + 1)) - Duration::from_millis(40)).await;
+    match crate::siren::say(&m, &cam, &r.text, if who.is_empty() { "someone" } else { &who }).await {
+        Ok(seconds) => Json(json!({"ok": true, "seconds": seconds})).into_response(),
+        Err(e) => bad(e),
     }
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    talk.stop().await;
-    if let Some(c) = m.camera(&cam.id)
-        && let Err(e) = crate::talkmix::save(&c.dir, from, &samples)
-    {
-        tracing::warn!("[{}] couldn't keep what was said: {e:#}", cam.name);
-    }
-    Json(json!({"ok": true, "seconds": samples.len() as f64 / 8000.0})).into_response()
 }
 
 #[derive(Deserialize)]

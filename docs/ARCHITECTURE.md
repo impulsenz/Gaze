@@ -51,6 +51,8 @@ A state ("garage door": open / closed) is a camera, an optional area, and labell
 
 Each example keeps its cut picture and, since the painted areas, the camera's whole picture (`<t>.full.jpg`, at most 1920 px). Changing the area (`StateStore::update`) cuts every example again (`cut`): from the whole picture, or, for older examples, from the old cut when the new area lies inside the old one; new pictures are written first, the numbers are marked `RECUT` to be made again by `renew_examples`, and only then are old files removed. `recut_preview` tells the page beforehand how many can't be kept. The page (`wantLive` / `liveCheck` in `app.js`) shows the live picture before an example or a Parcels "empty" picture is saved.
 
+Answering a person (`siren::respond`, its own loop every 2 s): in the current mode, a camera the mode includes, with two-way audio and not snoozed, that gets a new alert with a person in it says the first siren warning (`siren::say`) or sounds the siren (`siren::sound`), at most every 3 minutes; the Live view's Say and Siren buttons use the same two functions. It only reads alerts: recording never depends on it.
+
 Parcel notifications (`notify::parcel_round`, every round of `notify::run`): a parcel decision (`detect::PackageDecision`, left / taken / unsure) is told once, with the spot's picture, to the channels in `notify.parcels` (Windows through `desktop::tell`), when `objects` holds "package"; it follows the camera choice, modes and snooze but not the "how often" gap, and the ordinary alert rounds no longer send package alerts (`kind_wanted`). Windows notifications have their own cameras and kinds when `desktop_own` is on (`desktop::wanted`).
 
 ## Drive health (`smart.rs`)

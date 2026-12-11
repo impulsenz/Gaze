@@ -140,11 +140,15 @@ pub struct ModeConfig {
     pub notify: bool,
     /// The cameras that notify (empty = every camera).
     pub cameras: Vec<String>,
+    /// What these cameras do by themselves when a person is seen (only those
+    /// with two-way audio): "" nothing, "say" a spoken warning, "siren" the
+    /// siren (`siren::RESPONSES`). Nothing in settings files from before.
+    pub respond: String,
 }
 
 impl Default for ModeConfig {
     fn default() -> Self {
-        Self { notify: true, cameras: Vec::new() }
+        Self { notify: true, cameras: Vec::new(), respond: String::new() }
     }
 }
 
@@ -154,7 +158,7 @@ impl Default for ModesConfig {
             // Away = everything notifies, as before modes existed.
             current: "away".into(),
             auto_night: false,
-            home: ModeConfig { notify: false, cameras: Vec::new() },
+            home: ModeConfig { notify: false, ..ModeConfig::default() },
             away: ModeConfig::default(),
             night: ModeConfig::default(),
         }
@@ -1948,6 +1952,11 @@ impl Config {
         }
         if !HWACCELS.contains(&self.hardware.hwaccel.as_str()) {
             bail!("unknown hardware decoder \"{}\"", self.hardware.hwaccel);
+        }
+        for m in [&self.modes.home, &self.modes.away, &self.modes.night] {
+            if !crate::siren::RESPONSES.contains(&m.respond.as_str()) {
+                bail!("unknown answer to a person seen \"{}\" (nothing, say or siren)", m.respond);
+            }
         }
         if !ENCODERS.contains(&self.hardware.encoder.as_str()) {
             bail!("unknown encoder \"{}\"", self.hardware.encoder);

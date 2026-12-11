@@ -13102,23 +13102,27 @@ function renderModes(body) {
   const md = JSON.parse(JSON.stringify((status.mode && status.mode.modes) || {}));
   const modeKeys = ['home', 'away', 'night'];
   const camOn = (k, id) => !md[k] || !md[k].cameras || !md[k].cameras.length || md[k].cameras.includes(id);
-  body.innerHTML = `<div class="card"><h2>Home, Away and Night${tip('Like an alarm system: switch modes with the button at the top of every page. Each mode chooses which cameras notify you — on the phone, by email and in Windows notifications alike. Recording and alerts carry on in every mode \u2014 only the notifications change. Example: Home = only the driveway; Away = everything; Night = everything outside.')}</h2>
-    <p class="muted" style="margin-top:0">Choose which cameras send notifications in each mode, then switch with the mode button at the top (now: <b>${esc((MODE_INFO[status.mode.current] || MODE_INFO.away)[1])}</b>).</p>
+  const talkers = status.cameras.some(c => c.talk);
+  body.innerHTML = `<div class="card"><h2>Home, Away and Night${tip('Like an alarm system: switch modes with the button at the top of every page. Each mode chooses which cameras notify you — on the phone, by email and in Windows notifications alike — and whether cameras with a speaker warn a person they see. Recording and alerts carry on in every mode. Example: Home = only the driveway; Away = everything; Night = everything outside.')}</h2>
+    <p class="muted" style="margin-top:0">Choose which cameras send notifications in each mode, and what cameras with a speaker do when they see a person; then switch with the mode button at the top (now: <b>${esc((MODE_INFO[status.mode.current] || MODE_INFO.away)[1])}</b>).</p>
     <table class="modes"><thead><tr><th></th>${modeKeys.map(k => `<th>${MODE_INFO[k][0]} ${MODE_INFO[k][1]}</th>`).join('')}</tr></thead><tbody>
       <tr class="mode-on"><td><b>Notifications</b></td>${modeKeys.map(k => `<td><label class="check"><input type="checkbox" class="md-on" data-m="${k}" ${md[k] && md[k].notify ? 'checked' : ''}> On</label></td>`).join('')}</tr>
       ${status.cameras.map(c => `<tr><td>${esc(c.name)}</td>${modeKeys.map(k => `<td><input type="checkbox" class="md-cam" data-m="${k}" value="${esc(c.id)}" ${camOn(k, c.id) ? 'checked' : ''}></td>`).join('')}</tr>`).join('')}
+      <tr class="mode-on"><td><b>When a person is seen</b>${tip('Cameras ticked in that mode that have a speaker (two-way audio on, camera window \u2192 Recording) answer by themselves: a spoken warning (the first of the siren\u2019s warnings, Settings \u2192 Voice & talking, in the voice chosen there) or the siren itself, for its set time. Once every 3 minutes at most per camera; not on a snoozed camera. Example: Home = nothing, Away = the siren, Night = a spoken warning.')}${talkers ? '' : '<div class="hint">No camera has two-way audio on, so this does nothing yet.</div>'}</td>${modeKeys.map(k => `<td><select class="md-resp" data-m="${k}">${[['', 'Nothing'], ['say', 'Spoken warning'], ['siren', 'Siren']].map(([v, l]) => `<option value="${v}"${((md[k] && md[k].respond) || '') === v ? ' selected' : ''}>${l}</option>`).join('')}</select></td>`).join('')}</tr>
     </tbody></table>
     <label class="check" style="margin-top:10px"><input type="checkbox" id="md-auto" ${md.auto_night ? 'checked' : ''}> While at Home, switch to Night by itself during the night hours${tip('Uses the \u201cAt night\u201d hours of Settings \u2192 Notifications. Example: Home all day, then Night from 23:00 to 06:00 without touching anything. Away stays Away.')}</label>
     <div class="actions"><button type="button" class="primary" id="md-save">Save</button></div></div>`;
-  const syncOn = () => modeKeys.forEach(k => body.querySelectorAll(`.md-cam[data-m="${k}"]`).forEach(i => i.disabled = !body.querySelector(`.md-on[data-m="${k}"]`).checked));
-  body.querySelectorAll('.md-on').forEach(i => i.onchange = syncOn); syncOn();
+  // (A mode's cameras count while it notifies or answers a person seen.)
+  const used = (k) => body.querySelector(`.md-on[data-m="${k}"]`).checked || !!body.querySelector(`.md-resp[data-m="${k}"]`).value;
+  const syncOn = () => modeKeys.forEach(k => body.querySelectorAll(`.md-cam[data-m="${k}"]`).forEach(i => i.disabled = !used(k)));
+  body.querySelectorAll('.md-on, .md-resp').forEach(i => i.onchange = syncOn); syncOn();
   $('md-save').onclick = async () => {
     const out = {current: status.mode.current, auto_night: chk('md-auto')};
     for (const k of modeKeys) {
       const all = [...body.querySelectorAll(`.md-cam[data-m="${k}"]`)], picked = all.filter(i => i.checked).map(i => i.value);
       // Every camera ticked = all cameras (also ones added later).
-      out[k] = {notify: body.querySelector(`.md-on[data-m="${k}"]`).checked, cameras: picked.length === all.length ? [] : picked};
-      if (out[k].notify && !picked.length) out[k].notify = false;
+      out[k] = {notify: body.querySelector(`.md-on[data-m="${k}"]`).checked, cameras: picked.length === all.length ? [] : picked, respond: body.querySelector(`.md-resp[data-m="${k}"]`).value};
+      if (!picked.length) { out[k].notify = false; out[k].respond = ''; }
     }
     try { await api('api/modes', {method: 'PUT', json: out}); toast('Modes saved'); await refreshStatus(); } catch (e) { toast(e.message, true); }
   };
