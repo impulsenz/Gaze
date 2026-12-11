@@ -1,6 +1,7 @@
 # What's new in GAZE
 
 ## Next version
+- **Recordings timeline: one camera on its own shows its footage again.** With a single camera, a camera recording only the sub-stream showed an empty timeline (no green bars) while it played fine; with several cameras the bars came back. The bars now follow what each camera actually plays, on both the horizontal and the vertical timeline, and the key no longer says "Recording now" in HD colours for such a camera.
 - **Notifications: Unknown people instead of Doorbell.** The notification table has a new **Unknown people** column: a person whose face isn't one you've named. Untick People and tick it to hear only about strangers (it waits for the face check; with face recognition off every person counts). The **Doorbell** column (a video doorbell's own button press) is gone, and its ticks are removed from saved settings.
 - **Watchdog page: how long it has been up.** Settings → Watchdog shows how long this computer and GAZE have been running ("1 week, 2 days, 1 hour", and since when), whether or not the watchdog is installed.
 - **"Look for faces again" on every alert with a person**, also when a face was already found or named (to look again after teaching GAZE someone), and when only number plates are switched on.

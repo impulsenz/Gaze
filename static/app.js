@@ -960,7 +960,7 @@ function legendHtml(kind, data) {
   // Recording now: purple stripes when the HD main stream is what's shown.
   if (segs.some(x => x.archived)) bars.push(['<i class="lg-bar rec arch"></i>', 'In deep storage (darker)']);
   const grow = segs.filter(isGrowing);
-  const hdNow = kind === 'tl' ? tlQ() === 'main' : grow.length && grow.every(x => sm(x) === 'main');
+  const hdNow = kind === 'tl' ? rows.length > 0 && rows.every(c => tlQ(c.camera) === 'main') : grow.length && grow.every(x => sm(x) === 'main');
   if (grow.length) bars.push([`<i class="lg-bar live${hdNow ? ' clip' : ''}"></i>`, 'Recording now']);
   // Alerts in the colour of their kind (only kinds that are on it).
   const cats = new Set(evs.map(evCat));
@@ -6739,6 +6739,8 @@ function pickRecordedStream() {
 // Footage drawn and played for the chosen stream: main stream = HD only
 // (full-quality 24/7 recording and alert clips); sub-stream = only the
 // sub-stream recording.
+// (Give the camera: what a camera without footage of the chosen stream
+// shows depends on it, tlQ.)
 function tlShows(s, cam) { return tlQ(cam) === 'main' ? streamOf(s) === 'main' : streamOf(s) === 'sub'; }
 const noFootageMsg = (cam) => tlQ(cam) === 'main' ? 'No main-stream (HD) recording at this time' : 'No sub-stream recording at this time';
 // The stream choice shows what's recorded: a stream with no footage here
@@ -7253,7 +7255,7 @@ function drawTimeline() {
     const pieces = [], evs = [];
     let recOn = false;
     for (const c of shownCams) {
-      const shown = c.segments.filter(tlShows), lastRec = shown.filter(x => x.kind !== 'clip').slice(-1)[0];
+      const shown = c.segments.filter(s => tlShows(s, c.camera)), lastRec = shown.filter(x => x.kind !== 'clip').slice(-1)[0];
       for (const s of shown) {
         const live = s === lastRec && isGrowing(s);
         const a = Math.max(0, pct(new Date(s.start).getTime())), b = Math.min(100, pct(live ? Date.now() : new Date(s.end).getTime()));
@@ -7270,7 +7272,7 @@ function drawTimeline() {
     let lane = '';
     // The newest recording, still being made, reaches up to now (and shows
     // it's still being recorded).
-    const shown = c.segments.filter(tlShows), lastRec = shown.filter(x => x.kind !== 'clip').slice(-1)[0], pieces = [];
+    const shown = c.segments.filter(s => tlShows(s, c.camera)), lastRec = shown.filter(x => x.kind !== 'clip').slice(-1)[0], pieces = [];
     for (const s of shown) {
       const live = s === lastRec && isGrowing(s);
       const a = Math.max(0, pct(new Date(s.start).getTime())), b = Math.min(100, pct(live ? Date.now() : new Date(s.end).getTime()));
@@ -8006,7 +8008,7 @@ function drawVTimeline() {
   lanes.forEach((ln, li) => {
     const pcs = [];
     for (const c of ln.list) {
-      const shown = c.segments.filter(tlShows), lastRec = shown.filter(x => x.kind !== 'clip').slice(-1)[0];
+      const shown = c.segments.filter(s => tlShows(s, c.camera)), lastRec = shown.filter(x => x.kind !== 'clip').slice(-1)[0];
       for (const sg of shown) {
         const live = sg === lastRec && isGrowing(sg);
         const a = Math.max(0, pct(new Date(sg.start).getTime())), b = Math.min(100, pct(live ? Date.now() : new Date(sg.end).getTime()));
@@ -8016,7 +8018,7 @@ function drawVTimeline() {
     let evBars = '', prune = '';
     for (const c of ln.list) {
       for (const e of c.events) { const a = pct(new Date(e.start).getTime()), b = pct(new Date(e.end).getTime()); if (b >= 0 && a <= 100) evBars += `<div class="vev cat-${evCat(e)}" style="top:${Math.max(0, a)}%;height:${Math.max(0.25, Math.min(100, b) - Math.max(0, a))}%" data-cam="${esc(c.camera)}" data-t="${new Date(e.start).getTime()}" title="${esc(e.labels.length ? e.labels.map(l => l.label).join(', ') : 'motion')} · ${fmtTime(e.start)} — click to watch"></div>`; }
-      const shown = c.segments.filter(tlShows);
+      const shown = c.segments.filter(s => tlShows(s, c.camera));
       if (c.pruning && shown.length) { const a = pct(new Date(shown[0].start).getTime()); if (a >= -2 && a < 100) prune += `<div class="vprune" style="top:${Math.max(0, a)}%" title="The oldest footage is being deleted to keep room free on the disk">🗑</div>`; }
     }
     laneHtml += `<div class="vlane" data-cam="${esc(ln.camera)}" style="left:${58 + li * (LW + 4)}px;width:${LW}px"><div class="vtlp" data-cam="${merged ? '*' : esc(ln.camera)}" title="Time-lapse previews — blue: ready to scrub · striped: loading · grey: not loaded yet · red: couldn\u2019t be made"></div>${vBars(pcs, gap)}<div class="vbuf"></div>${evBars}${prune}</div>`;
