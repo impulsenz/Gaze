@@ -131,6 +131,28 @@ pub struct ModesConfig {
     pub home: ModeConfig,
     pub away: ModeConfig,
     pub night: ModeConfig,
+    /// Home / Away by itself from who is home (`presence.rs`).
+    pub presence: PresenceConfig,
+}
+
+/// Switching Home / Away by itself. Besides these phones, Home Assistant (or
+/// anything else) can say who is home: MQTT `<prefix>/presence/set`, or
+/// `POST /api/presence`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct PresenceConfig {
+    /// Phones (or other devices) on the home network, by IP address or
+    /// name: one answering = someone is home. Empty = not used.
+    pub devices: Vec<String>,
+    /// Minutes with none answering before it counts as everyone gone
+    /// (phones drop off the Wi-Fi now and then while asleep).
+    pub away_minutes: u32,
+}
+
+impl Default for PresenceConfig {
+    fn default() -> Self {
+        Self { devices: Vec::new(), away_minutes: 15 }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -161,6 +183,7 @@ impl Default for ModesConfig {
             home: ModeConfig { notify: false, ..ModeConfig::default() },
             away: ModeConfig::default(),
             night: ModeConfig::default(),
+            presence: PresenceConfig::default(),
         }
     }
 }

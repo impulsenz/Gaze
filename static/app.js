@@ -13285,6 +13285,7 @@ function renderModes(body) {
   const modeKeys = ['home', 'away', 'night'];
   const camOn = (k, id) => !md[k] || !md[k].cameras || !md[k].cameras.length || md[k].cameras.includes(id);
   const talkers = status.cameras.some(c => c.talk);
+  const mqPre = esc((settings.mqtt && settings.mqtt.prefix) || 'gaze');
   body.innerHTML = `<div class="card"><h2>Home, Away and Night${tip('Like an alarm system: switch modes with the button at the top of every page. Each mode chooses which cameras notify you — on the phone, by email and in Windows notifications alike — and whether cameras with a speaker warn a person they see. Recording and alerts carry on in every mode. Example: Home = only the driveway; Away = everything; Night = everything outside.')}</h2>
     <p class="muted" style="margin-top:0">Choose which cameras send notifications in each mode, and what cameras with a speaker do when they see a person; then switch with the mode button at the top (now: <b>${esc((MODE_INFO[status.mode.current] || MODE_INFO.away)[1])}</b>).</p>
     <table class="modes"><thead><tr><th></th>${modeKeys.map(k => `<th>${MODE_INFO[k][0]} ${MODE_INFO[k][1]}</th>`).join('')}</tr></thead><tbody>
@@ -13293,13 +13294,36 @@ function renderModes(body) {
       <tr class="mode-on"><td><b>When a person is seen</b>${tip('Cameras ticked in that mode that have a speaker (two-way audio on, camera window \u2192 Recording) answer by themselves: a spoken warning (the first of the siren\u2019s warnings, Settings \u2192 Voice & talking, in the voice chosen there) or the siren itself, for its set time. Once every 3 minutes at most per camera; not on a snoozed camera. Example: Home = nothing, Away = the siren, Night = a spoken warning.')}${talkers ? '' : '<div class="hint">No camera has two-way audio on, so this does nothing yet.</div>'}</td>${modeKeys.map(k => `<td><select class="md-resp" data-m="${k}">${[['', 'Nothing'], ['say', 'Spoken warning'], ['siren', 'Siren']].map(([v, l]) => `<option value="${v}"${((md[k] && md[k].respond) || '') === v ? ' selected' : ''}>${l}</option>`).join('')}</select></td>`).join('')}</tr>
     </tbody></table>
     <label class="check" style="margin-top:10px"><input type="checkbox" id="md-auto" ${md.auto_night ? 'checked' : ''}> While at Home, switch to Night by itself during the night hours${tip('Uses the \u201cAt night\u201d hours of Settings \u2192 Notifications. Example: Home all day, then Night from 23:00 to 06:00 without touching anything. Away stays Away.')}</label>
+    <h3 style="margin-top:18px">Switch by who is home${tip('Away when everyone has left, Home when someone comes back. Night is left alone, except that leaving switches it to Away. The mode button still works as before; the next arrival or departure switches again.')}</h3>
+    <label>Phones on the home Wi-Fi${tip('One address or name per line, e.g. 192.168.1.40. Give each phone a fixed address in the router (\u201cDHCP reservation\u201d) and turn off \u201cprivate Wi-Fi address\u201d for the home network, or the address changes. GAZE asks each phone every 30 seconds. Phones asleep may not answer for a while: that is what the minutes below are for.')}
+      <textarea id="pr-dev" rows="3" placeholder="192.168.1.40" style="width:100%">${esc(((md.presence || {}).devices || []).join('\n'))}</textarea></label>
+    <label>Away after nobody is seen for <input type="number" id="pr-min" min="1" max="240" value="${(md.presence || {}).away_minutes || 15}" style="width:70px"> minutes</label>
+    <div id="pr-st" class="muted small"></div>
+    <details style="margin-top:8px"><summary>Home Assistant or another system</summary>
+      <p class="small">With <b>Home Assistant (MQTT)</b> connected (Settings \u2192 Integrations), publish <code>home</code> or <code>not_home</code> to <code>${mqPre}/presence/set</code>. Example automation:</p>
+      <pre class="small">trigger:
+  - platform: state
+    entity_id: zone.home
+action:
+  - service: mqtt.publish
+    data:
+      topic: ${mqPre}/presence/set
+      payload: "{{ 'home' if states('zone.home') | int > 0 else 'not_home' }}"</pre>
+      <p class="small">Without MQTT: <code>POST /api/presence</code> with <code>{"state": "home"}</code> or <code>{"state": "away"}</code> and an API token (\u{1F464} menu \u2192 API tokens) as <code>Authorization: Bearer \u2026</code>.</p>
+    </details>
     <div class="actions"><button type="button" class="primary" id="md-save">Save</button></div></div>`;
   // (A mode's cameras count while it notifies or answers a person seen.)
   const used = (k) => body.querySelector(`.md-on[data-m="${k}"]`).checked || !!body.querySelector(`.md-resp[data-m="${k}"]`).value;
   const syncOn = () => modeKeys.forEach(k => body.querySelectorAll(`.md-cam[data-m="${k}"]`).forEach(i => i.disabled = !used(k)));
   body.querySelectorAll('.md-on, .md-resp').forEach(i => i.onchange = syncOn); syncOn();
+  api('api/presence').then(p => {
+    const el = $('pr-st'); if (!el) return;
+    const ago = (t) => t ? fmtDate(t) : 'not seen yet';
+    const src = Object.entries(p.sources || {}).map(([k, v]) => `${esc(k)}: <b>${v ? 'someone home' : 'nobody home'}</b>`);
+    el.innerHTML = [...(p.devices || []).map(d => `${esc(d.device)} \u2014 ${d.seen ? 'last seen ' + esc(ago(d.seen)) : 'not seen yet'}`), ...src].join('<br>');
+  }).catch(() => {});
   $('md-save').onclick = async () => {
-    const out = {current: status.mode.current, auto_night: chk('md-auto')};
+    const out = {current: status.mode.current, auto_night: chk('md-auto'), presence: {devices: val('pr-dev').split('\n').map(x => x.trim()).filter(Boolean), away_minutes: Math.round(num('pr-min')) || 15}};
     for (const k of modeKeys) {
       const all = [...body.querySelectorAll(`.md-cam[data-m="${k}"]`)], picked = all.filter(i => i.checked).map(i => i.value);
       // Every camera ticked = all cameras (also ones added later).

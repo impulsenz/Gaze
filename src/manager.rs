@@ -682,10 +682,15 @@ impl Manager {
     }
 
     /// Save what each mode does.
-    pub async fn update_modes(&self, m: crate::config::ModesConfig) -> Result<()> {
+    pub async fn update_modes(&self, mut m: crate::config::ModesConfig) -> Result<()> {
         if !crate::config::MODES.contains(&m.current.as_str()) {
             anyhow::bail!("unknown mode {:?}", m.current);
         }
+        m.presence.devices = m.presence.devices.iter().map(|d| d.trim().to_string()).filter(|d| !d.is_empty()).collect();
+        if let Some(d) = m.presence.devices.iter().find(|d| !crate::presence::address_ok(d)) {
+            anyhow::bail!("phone {d:?}: write its IP address (e.g. 192.168.1.23) or its network name");
+        }
+        m.presence.away_minutes = m.presence.away_minutes.clamp(1, 240);
         let _g = self.edit.lock().await;
         let mut cfg = self.config();
         cfg.modes = m;

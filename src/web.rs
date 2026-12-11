@@ -189,6 +189,7 @@ pub fn router(mgr: Arc<Manager>) -> Router {
         .route("/api/cameras/{id}/snooze", post(snooze_camera))
         .route("/api/webhooks/test", post(webhook_test))
         .route("/api/modes", put(put_modes))
+        .route("/api/presence", get(presence_get).post(presence_post))
         .route("/api/https/tailscale", post(https_tailscale))
         .route("/api/update", get(update_status))
         .route("/api/update/check", post(update_check))
@@ -5802,6 +5803,32 @@ async fn put_modes(State(m): App, Json(c): Json<crate::config::ModesConfig>) -> 
     }
 }
 
+/// Who is home (Settings → Modes): each phone and when it last answered.
+async fn presence_get(State(m): App) -> Response {
+    Json(crate::presence::status(&m)).into_response()
+}
+
+#[derive(Deserialize)]
+struct PresenceReq {
+    /// "home" / "not_home" (also on / off, true / false…).
+    state: String,
+    /// Who says so (shown in the log), e.g. "phone shortcut".
+    #[serde(default)]
+    source: String,
+}
+
+/// Something (Home Assistant, a phone shortcut…) says whether anyone is
+/// home: Home / Away switch as `presence.rs` says. Admin accounts and API
+/// tokens only (it changes the mode).
+async fn presence_post(State(m): App, Json(r): Json<PresenceReq>) -> Response {
+    let Some(home) = crate::presence::parse(&r.state) else {
+        return err(StatusCode::BAD_REQUEST, "state: \"home\" or \"not_home\"");
+    };
+    let src: String = r.source.chars().filter(|c| !c.is_control()).take(40).collect();
+    crate::presence::report(&m, if src.trim().is_empty() { "the API" } else { src.trim() }, home).await;
+    Json(json!({ "ok": true, "mode": m.config().modes.current })).into_response()
+}
+
 /// "More things to watch for": your own model's classes first, if you use one.
 fn ai_more(m: &Manager) -> Vec<String> {
     let mut v: Vec<String> = crate::ai::more_objects().into_iter().map(String::from).collect();
@@ -6651,6 +6678,7 @@ fn allowed(role: crate::users::Role, method: &axum::http::Method, path: &str) ->
         "/api/jobs/pause",
         "/api/https",
         "/api/modes",
+        "/api/presence",
         "/api/safe-mode",
         "/api/webhooks",
         "/api/overview",

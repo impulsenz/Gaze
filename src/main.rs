@@ -56,6 +56,7 @@ mod picturelog;
 mod piper;
 mod plan;
 mod prefetch;
+mod presence;
 mod ptz_auto;
 mod recog;
 mod recorder;
@@ -436,6 +437,7 @@ async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
     tokio::spawn(notify::run(mgr.clone()));
     // Home / Away / Night: a spoken warning or the siren when a person is seen (if the mode asks).
     tokio::spawn(siren::respond(mgr.clone()));
+    tokio::spawn(presence::run(mgr.clone()));
     // Windows notifications, shown by the tray icon (tray.rs).
     if cfg!(windows) {
         tokio::spawn(desktop::run(mgr.clone()));

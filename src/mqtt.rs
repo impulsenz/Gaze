@@ -7,6 +7,8 @@
 //! Topics (prefix "gaze" by default):
 //!   gaze/available                  online / offline
 //!   gaze/mode, gaze/mode/set        home / away / night
+//!   gaze/presence/set               home / not_home: someone is home or not
+//!                                   (switches Home / Away, presence.rs)
 //!   gaze/<camera>/motion            ON / OFF
 //!   gaze/<camera>/<object>          ON / OFF (person, car, …)
 //!   gaze/<camera>/online            ON / OFF
@@ -72,12 +74,17 @@ async fn session(mgr: &Arc<Manager>, cfg: &crate::config::MqttConfig) {
     // Connection events (and mode commands) on their own task.
     let (tx, mut cmds) = tokio::sync::mpsc::channel::<Result<String, String>>(16);
     let set_topic = format!("{p}/mode/set");
+    let presence_topic = format!("{p}/presence/set");
     let pfx = format!("{p}/");
     let pump = tokio::spawn(async move {
         loop {
             match events.poll().await {
                 Ok(Event::Incoming(Packet::ConnAck(_))) => {
                     let _ = tx.send(Ok(String::new())).await;
+                }
+                // Who is home: passed on as "presence:<word>".
+                Ok(Event::Incoming(Packet::Publish(m))) if m.topic == presence_topic => {
+                    let _ = tx.send(Ok(format!("presence:{}", String::from_utf8_lossy(&m.payload).trim()))).await;
                 }
                 Ok(Event::Incoming(Packet::Publish(m))) if m.topic == set_topic => {
                     let _ = tx.send(Ok(String::from_utf8_lossy(&m.payload).trim().to_lowercase())).await;
@@ -114,10 +121,18 @@ async fn session(mgr: &Arc<Manager>, cfg: &crate::config::MqttConfig) {
                     sent.clear();
                     let _ = client.publish(format!("{p}/available"), QoS::AtLeastOnce, true, "online").await;
                     let _ = client.subscribe(format!("{p}/mode/set"), QoS::AtLeastOnce).await;
+                    let _ = client.subscribe(format!("{p}/presence/set"), QoS::AtLeastOnce).await;
                     let _ = client.subscribe(format!("{p}/+/state/+/check"), QoS::AtLeastOnce).await;
                     if started.discovery {
                         announced = discovery(mgr, &client, &p, &HashSet::new()).await;
                         states_sig = states_signature(mgr);
+                    }
+                }
+                Some(Ok(cmd)) if cmd.starts_with("presence:") => {
+                    let word = &cmd["presence:".len()..];
+                    match crate::presence::parse(word) {
+                        Some(home) => crate::presence::report(mgr, "Home Assistant (MQTT)", home).await,
+                        None => warn!("MQTT presence: {word:?} isn't home or not_home"),
                     }
                 }
                 Some(Ok(cmd)) if cmd.ends_with("/check") => {
