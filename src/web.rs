@@ -239,6 +239,7 @@ pub fn router(mgr: Arc<Manager>) -> Router {
         .route("/api/ai/test", post(ai_test))
         .route("/api/ai/models", get(ai_models))
         .route("/api/cameras/{id}/motion", get(camera_motion))
+        .route("/api/live/boxes", get(live_boxes))
         .route("/api/cameras/{id}/log", get(camera_log))
         .route("/api/cloud/test", post(cloud_test))
         .route("/api/live/ws", get(live_ws))
@@ -2718,6 +2719,29 @@ async fn camera_motion(State(m): App, Path(id): Path<String>) -> Response {
         "labels": d.as_ref().map(|d| d.active_labels.clone()).unwrap_or_default(),
     }))
     .into_response()
+}
+
+#[derive(Deserialize)]
+struct LiveBoxesQuery {
+    /// The cameras on screen, comma-separated.
+    cameras: String,
+}
+
+/// What the AI sees right now on each camera asked for (and the account may
+/// see), for drawing boxes on the live pictures: {camera: [box…]}. Asking
+/// also makes the AI follow those cameras closely (`Detector::live_boxes`).
+async fn live_boxes(State(m): App, user: Option<axum::Extension<CurrentUser>>, Query(q): Query<LiveBoxesQuery>) -> Response {
+    let vis = visible(&user);
+    let mut out = serde_json::Map::new();
+    for id in q.cameras.split(',').map(str::trim).filter(|c| !c.is_empty()).take(64) {
+        if vis.as_ref().is_some_and(|v| !v.iter().any(|c| c == id)) {
+            continue;
+        }
+        if let Some(d) = m.camera(id).and_then(|c| c.detector()) {
+            out.insert(id.to_string(), json!(d.live_boxes()));
+        }
+    }
+    Json(serde_json::Value::Object(out)).into_response()
 }
 
 /// Run object recognition once on a camera's current picture.

@@ -12,6 +12,7 @@
   --tl-head: #fff; --tl-head-glow: rgba(255,255,255,.55); --tl-head-em-bg: #fff; --tl-head-em-fg: #0b0d12; --tl-hover-line: rgba(255,255,255,.35);
   --feed-shadow: 0 3px 14px rgba(0,0,0,.6), 0 1px 3px rgba(0,0,0,.5); --cat-person: #a78bfa; --tl-lapse: #38bdf8; --tl-lapse2: #22d3ee; --tl-lapse-glow: rgba(56,189,248,.5);
   --tl-wait: rgba(255,255,255,.07); --gg-grid: rgba(255,255,255,.06); --gg-grid0: rgba(255,255,255,.14); --gg-cursor: rgba(255,255,255,.4); --gg-dot: #0f1218;
+  --box-text: #fff; /* labels on the live AI boxes (over video: the same in both themes) */
   color-scheme: dark;
 }
 /* Day colours (👤 menu → Colours), or the device's own choice on Automatic.
@@ -30,6 +31,7 @@
   --feed-shadow: 0 3px 12px rgba(15,23,42,.2), 0 1px 3px rgba(15,23,42,.16); --cat-person: #7c3aed; --tl-lapse: #0284c7; --tl-lapse2: #0891b2; --tl-lapse-glow: rgba(2,132,199,.35);
   --tl-wait: rgba(15,23,42,.09); --gg-grid: rgba(15,23,42,.09); --gg-grid0: rgba(15,23,42,.2); --gg-cursor: rgba(15,23,42,.45); --gg-dot: #ffffff;
   color-scheme: light;
+  --box-text: #fff;
 }
 @media (prefers-color-scheme: light) {
   :root[data-theme="auto"] {
@@ -176,6 +178,17 @@ dt { color: var(--muted); } dd { margin: 0; text-align: right; word-break: break
 #dash { position: relative; width: 100%; user-select: none; }
 #dash.fit-stretch .tile > img { object-fit: fill; }
 .tile { position: absolute; cursor: pointer; transition: box-shadow .15s; }
+/* Live AI boxes (drawLiveBoxes): over the picture, gliding between looks. */
+.live-boxes { position: absolute; pointer-events: none; z-index: 1; }
+.live-boxes .lb { position: absolute; border: 2px solid var(--green); border-radius: 3px; transition: left .25s linear, top .25s linear, width .25s linear, height .25s linear; }
+.live-boxes .lb span { position: absolute; left: -2px; bottom: 100%; background: var(--green); color: var(--box-text); font-size: 11px; font-weight: 700; padding: 0 5px; border-radius: 3px 3px 3px 0; white-space: nowrap; line-height: 16px; }
+.live-boxes .lb-person { border-color: var(--cat-person); }
+.live-boxes .lb-person span { background: var(--cat-person); }
+.live-boxes .lb-vehicle { border-color: var(--accent); }
+.live-boxes .lb-vehicle span { background: var(--accent); }
+.live-boxes .lb-animal { border-color: var(--amber); }
+.live-boxes .lb-animal span { background: var(--amber); }
+.live-boxes-btn.on { background: var(--accent2); border-color: var(--accent); }
 .tile:hover { border-color: var(--accent); }
 .tile.event { box-shadow: 0 0 0 2px var(--purple); }
 #dash.editing .tile { cursor: move; outline: 2px dashed rgba(79,140,255,.6); outline-offset: -2px; }

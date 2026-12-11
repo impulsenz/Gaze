@@ -4975,6 +4975,61 @@ async function updateFocusMotion() {
 }
 $('focus-back').onclick = () => location.hash = '#live';
 
+// Live AI boxes: a box around each person, vehicle or animal the AI sees now, on
+// every Live tile and on one camera's view (button "AI boxes", remembered per
+// browser). Asked for 4 times a second while shown; asking also makes the AI
+// follow those cameras closely (/api/live/boxes, Detector::live_boxes).
+let liveBoxesOn = !!store.get('live-boxes', false), liveBoxTimer = 0;
+function liveBoxSurfaces() {
+  if (page !== 'live' || document.hidden) return [];
+  if (focusId) return focusPlayback ? [] : [[$('focus-surface'), focusId]];
+  return [...document.querySelectorAll('#dash .surface.tile[data-id]')].map(el => [el, el.dataset.id]);
+}
+async function liveBoxesTick() {
+  clearTimeout(liveBoxTimer);
+  const list = liveBoxesOn ? liveBoxSurfaces() : [];
+  const keep = new Set(list.map(x => x[0]));
+  document.querySelectorAll('.live-boxes').forEach(b => { if (!keep.has(b.parentElement)) b.remove(); });
+  if (!liveBoxesOn) return;
+  if (list.length) {
+    const r = await api('api/live/boxes?cameras=' + enc(list.map(x => x[1]).join(','))).catch(() => null);
+    if (r && liveBoxesOn) for (const [el, id] of list) if (el.isConnected) drawLiveBoxes(el, r[id] || []);
+  }
+  liveBoxTimer = setTimeout(liveBoxesTick, list.length ? 250 : 1000);
+}
+// The boxes over the picture as it is shown (letterboxed, cropped or stretched,
+// as the picture's object-fit has it), each a percentage of the picture.
+function drawLiveBoxes(el, boxes) {
+  const media = [...el.querySelectorAll(':scope > img, :scope > video')].find(m => !m.hidden && m.clientWidth);
+  if (!media) return;
+  let lay = el.querySelector(':scope > .live-boxes');
+  if (!lay) { lay = document.createElement('div'); lay.className = 'live-boxes'; el.appendChild(lay); }
+  const W = media.clientWidth, H = media.clientHeight, fit = getComputedStyle(media).objectFit;
+  const iw = media.naturalWidth || media.videoWidth || 16, ih = media.naturalHeight || media.videoHeight || 9;
+  let w = W, h = H;
+  if (fit === 'contain' || fit === 'scale-down') { const k = Math.min(W / iw, H / ih); w = iw * k; h = ih * k; }
+  else if (fit === 'cover') { const k = Math.max(W / iw, H / ih); w = iw * k; h = ih * k; }
+  Object.assign(lay.style, {left: media.offsetLeft + (W - w) / 2 + 'px', top: media.offsetTop + (H - h) / 2 + 'px', width: w + 'px', height: h + 'px'});
+  // The same element per place in the list, so a box glides to where the person went.
+  while (lay.children.length > boxes.length) lay.lastChild.remove();
+  while (lay.children.length < boxes.length) { const d = document.createElement('div'); d.innerHTML = '<span></span>'; lay.appendChild(d); }
+  boxes.forEach((b, i) => {
+    const d = lay.children[i], kind = canonKind(b.label);
+    d.className = 'lb lb-' + (['person', 'vehicle'].includes(kind) ? kind : ['dog', 'cat', 'bird', 'horse', 'sheep', 'cow', 'bear'].includes(kind) ? 'animal' : 'other');
+    Object.assign(d.style, {left: b.x * 100 + '%', top: b.y * 100 + '%', width: b.w * 100 + '%', height: b.h * 100 + '%'});
+    d.firstChild.textContent = `${labelIcon(b.label)} ${b.label} ${Math.round(b.score * 100)}%`;
+  });
+}
+function setLiveBoxes(on) {
+  liveBoxesOn = on; store.set('live-boxes', on);
+  document.querySelectorAll('.live-boxes-btn').forEach(b => { b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
+  liveBoxesTick();
+}
+document.querySelectorAll('.live-boxes-btn').forEach(b => b.onclick = () => setLiveBoxes(!liveBoxesOn));
+document.addEventListener('visibilitychange', () => { if (liveBoxesOn && !document.hidden) liveBoxesTick(); });
+window.addEventListener('hashchange', () => { if (liveBoxesOn) setTimeout(liveBoxesTick, 300); });
+setLiveBoxes(liveBoxesOn);
+
 // ======================================================================
 // Recordings
 // ======================================================================

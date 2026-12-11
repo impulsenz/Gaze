@@ -102,6 +102,7 @@
         <label class="check wall-only" style="padding:0" title="Switch between groups automatically"><input type="checkbox" id="wall-cycle"> Cycle every</label>
         <select id="wall-cycle-s" class="wall-only"><option value="10">10 s</option><option value="20">20 s</option><option value="30">30 s</option><option value="60">1 min</option><option value="300">5 min</option></select>
         <div class="seg" id="grid-stream" title="Show every camera on this page from stream 1 (main, full quality) or stream 2 (sub-stream, light)"><button type="button" data-q="main">Stream 1</button><button type="button" data-q="sub">Stream 2</button></div>
+        <button type="button" class="live-boxes-btn" aria-pressed="false" title="Draw a box around each person, vehicle or animal the AI sees, as it happens (the AI then follows these cameras closely)">▢ AI boxes</button>
         <button id="dash-layouts" title="Ready-made layouts: equal grids, or big pictures with smaller ones around them">▦ Layouts</button>
         <button id="dash-edit">Edit layout</button>
         <button id="dash-auto" hidden>Auto arrange</button>
@@ -172,6 +173,7 @@
             <button id="focus-siren" class="op-only siren-btn" hidden title="Sound a loud siren with spoken warnings through the camera's speaker"><i class="bi">🚨</i><span>Siren</span></button>
             <a class="btn" id="focus-snap"><i class="bi">📷</i><span>Snapshot</span></a>
             <a class="btn" id="focus-recs"><i class="bi">🎞️</i><span>Recordings</span></a>
+            <button type="button" class="live-boxes-btn" aria-pressed="false" title="Draw a box around each person, vehicle or animal the AI sees, as it happens"><i class="bi">▢</i><span>AI boxes</span></button>
             <button id="focus-motion" title="Draw boxes around moving objects with their size"><i class="bi">〰️</i><span>Show motion</span></button>
           </div>
           <div class="card camtl" id="cam-tl">

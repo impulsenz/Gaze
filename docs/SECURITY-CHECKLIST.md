@@ -87,6 +87,10 @@ See the S-entries in `TECH-DEBT.md`.
 - [ ] `/api/share/email` and `/api/share/cloud` are refused for viewers (`allowed`) and check the camera with `camera_denied`. They only send what the page uploads (the alert picture it drew, the video it downloaded through the camera-checked media routes); they read no footage themselves.
 - [ ] Email goes through the administrator's notification account to at most ten typed addresses (logged with the account name). The cloud file name is cleaned of path characters and must end `.mp4`; it lands only in `<backup destination>/GAZE shared/`. An rclone link can be opened by anyone who has it — the page says so.
 
+## Live AI boxes
+
+* `/api/live/boxes` takes camera ids from the query: each is checked against the account's cameras (`visible`) and skipped if not allowed, at most 64; it returns only boxes (label, score, position), no pictures.
+
 ## Floor plan and following people
 
 - [ ] GAZE's server fetches no map imagery: the *browser* loads tiles from the chosen provider (the address you type in the search box goes to Nominatim; custom tile URLs must be http(s) and are used only by the page).
