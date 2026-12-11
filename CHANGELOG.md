@@ -1,6 +1,10 @@
 # What's new in GAZE
 
 ## Next version
+- **Settings in groups.** The list on the left is now in six groups — Cameras, Detection & AI, Alerts & notifications, Viewing, Connections, System — under a new **Overview** page, which shows at a glance what is set up and what isn't (cameras connected, recording, AI, phone and email notifications, the mode, backup, the secure address, two-step sign-in, updates, errors), each line linking to its page. Settings opens on the Overview.
+- **Home / Away / Night** has its own page (it was at the bottom of Notifications), and so has **Other GAZE servers** (it was in Network & system). **Check faces** is now a tab of **People & vehicles**, and **Background tasks** a tab of **Performance & tasks** (GPU acceleration), instead of separate entries.
+- The **learned states picture model** is now chosen in **AI & models**, beside the other models (Learned states says which one is used, with a link).
+- The **Watchdog** page is only listed on Windows, where it works (or where one is installed).
 - **One Save for each settings page.** The Save buttons in each card are replaced by one bar at the bottom of the page that only shows when you've changed something: **Save** (everything changed on the page) or **Discard**. Ctrl+S (⌘S) saves too. Leaving the page, or closing the browser tab, with changes asks first. Notifications, Parcels and Smart home no longer have two or three Save buttons each.
 - Settings: the menu on the left scrolls on its own, so Logs and About are no longer hidden behind the status bar at the bottom of the screen.
 - Notifications → Kinds no longer has **Packages**: parcels are switched on the Parcels tab (the two did the same thing); a line there says whether they're on.

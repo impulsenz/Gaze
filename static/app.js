@@ -545,7 +545,7 @@ function paintMode() {
   const can = me && me.role !== 'viewer';
   $('mode-btn').disabled = !can;
   $('mode-pop').innerHTML = Object.entries(MODE_INFO).map(([k, [i, t, d]]) => `<button type="button" data-mode="${k}" class="${k === m.current ? 'on' : ''}"><b>${i} ${t}</b><small>${d}</small></button>`).join('')
-    + (me && me.role === 'admin' ? '<a href="#settings/notify" class="small muted" style="padding:6px 10px;display:block">Choose the cameras for each mode…</a>' : '');
+    + (me && me.role === 'admin' ? '<a href="#settings/modes" class="small muted" style="padding:6px 10px;display:block">Choose the cameras for each mode…</a>' : '');
   // The same choice in the phone "More" sheet, as three buttons side by side.
   $('um-mode-box').hidden = false;
   $('um-mode').innerHTML = Object.entries(MODE_INFO).map(([k, [i, t]]) => `<button type="button" data-mode="${k}" class="${k === m.current ? 'on' : ''}" ${can ? '' : 'disabled'}><i>${i}</i>${t}</button>`).join('');
@@ -2028,7 +2028,7 @@ function route() {
   else if (page === 'summaries') loadSummaries();
   // Phones: Settings opens on the list of sections; each opens on its own screen (‹ Settings goes back).
   else if (!sub && narrow()) { $('page-settings').classList.add('set-index'); document.querySelectorAll('#side a').forEach(a => a.classList.remove('active')); }
-  else { $('page-settings').classList.remove('set-index'); showSettings(sub || 'cameras'); }
+  else { $('page-settings').classList.remove('set-index'); showSettings(sub || 'overview'); }
   updateSubscriptions();
 }
 window.addEventListener('hashchange', route);
@@ -2124,6 +2124,8 @@ let bootSeen = null, reloadingForBoot = false, serverWasDown = false;
 // and writes it in the log). Not installed: once per visit a box offers to install it (and to stop asking).
 let wdAsked = false;
 function paintWatchdog(w) {
+  // The watchdog is for Windows: elsewhere its Settings link isn't shown (unless installed).
+  const wl = document.querySelector('#side a[data-s=watchdog]'); if (wl && w) wl.hidden = !w.supported && !w.installed;
   const chip = $('wd-chip'); if (!chip) return;
   if (!w || !w.installed) { chip.hidden = true; if (w && w.ask_install && !wdAsked && isAdmin()) { wdAsked = true; askInstallWatchdog(); } return; }
   chip.hidden = false;
@@ -8901,8 +8903,11 @@ let lgDeb; $('lg-q').oninput = () => { clearTimeout(lgDeb); lgDeb = setTimeout(r
 // ======================================================================
 // Settings
 // ======================================================================
-const SECTIONS = ['cameras', 'storage', 'display', 'ai', 'known', 'states', 'parcels', 'faces', 'summary', 'longlapse', 'notify', 'smarthome', 'voice', 'tasks', 'hardware', 'cloud', 'watchdog', 'backup', 'users', 'system', 'logs', 'info'];
-let section = 'cameras';
+const SECTIONS = ['overview', 'modes', 'servers', 'cameras', 'storage', 'display', 'ai', 'known', 'states', 'parcels', 'faces', 'summary', 'longlapse', 'notify', 'smarthome', 'voice', 'tasks', 'hardware', 'cloud', 'watchdog', 'backup', 'users', 'system', 'logs', 'info'];
+let section = 'overview';
+// Pages shown as tabs of one entry in the menu (each still its own section).
+const SECTION_TABS = [[['known', 'People & vehicles'], ['faces', 'Check faces']], [['hardware', 'GPU acceleration'], ['tasks', 'Background tasks']]];
+const sideOf = (sec) => { const t = SECTION_TABS.find(x => x.some(y => y[0] === sec)); return t ? t[0][0] : sec; };
 const camPreviewUnbind = [];
 
 async function loadSettings() { [settings, cameraCfgs] = await Promise.all([api('api/settings'), api('api/cameras')]); }
@@ -8990,8 +8995,15 @@ async function sbLeave() {
   $('sb-save').onclick = () => sbSave();
   $('sb-discard').onclick = () => sbDiscard();
   let queued = false;
-  new MutationObserver(() => { if (queued) return; queued = true; requestAnimationFrame(() => { queued = false; wireSaveBar(); }); })
-    .observe(body, {childList: true, subtree: true});
+  new MutationObserver((recs) => {
+    // A row of fields taken away (a webhook, a server…) from a part whose
+    // Save is still there: that part has changed.
+    for (const r of recs) for (const n of r.removedNodes) {
+      if (n.nodeType !== 1 || !(n.matches('input, select, textarea') || n.querySelector('input, select, textarea'))) continue;
+      for (const x of SaveBar.scopes) if (x.btn.isConnected && r.target.isConnected && x.cards.some(c => c.contains(r.target))) x.touched = x.used = true;
+    }
+    if (queued) return; queued = true; requestAnimationFrame(() => { queued = false; wireSaveBar(); });
+  }).observe(body, {childList: true, subtree: true});
   // A change by hand (not this browser's own choices) starts counting.
   const used = (e) => {
     const t = e.target;
@@ -9020,9 +9032,12 @@ async function sbLeave() {
 // ---------- searching the settings ----------
 // Every setting's name (from each settings page and the camera window's
 // tabs): [section, name, camera tab].
-const SETTINGS_INDEX = [["longlapse", "Long-term time-lapse"], ["longlapse", "One picture a day"], ["summary", "Daily summary"], ["summary", "Daily summary: what to show and when"], ["cameras", "Cameras"], ["storage", "Default file length"], ["storage", "Keep recordings for"], ["storage", "Deep storage"], ["storage", "Keep on the local disk for"], ["storage", "Keep in deep storage for"], ["storage", "Deep storage size limit"], ["storage", "Each camera"], ["storage", "Keep alerts for"], ["storage", "Maximum storage space"], ["storage", "Keep free on disk"], ["storage", "Time-lapse pictures: how often and picture size"], ["storage", "Recording & storage"], ["storage", "Where each camera saves"], ["storage", "🖼️ New time-lapse settings"], ["storage", "Move existing recordings to the new folder"], ["storage", "Time-lapse previews"], ["display", "Smoothness in the grid"], ["display", "Picture size in the grid"], ["display", "Smoothness when opened"], ["display", "Picture quality"], ["display", "Data saver (this browser)"], ["display", "Live pictures (this browser)"], ["display", "Preview"], ["display", "Date & time format"], ["display", "Live view"], ["ai", "Run AI on"], ["ai", "Graphics API"], ["ai", "AI model"], ["ai", "Model file"], ["ai", "Picture size"], ["ai", "Class names"], ["ai", "Double-check alerts"], ["ai", "How GAZE's AI works"], ["ai", "Object recognition (AI)"], ["ai", "Search alerts by description"], ["ai", "Description model"], ["ai", "＋ Add a model…"], ["ai", "Night boost"], ["hardware", "Video decoding"], ["hardware", "Video encoder"], ["hardware", "Graphics card device"], ["hardware", "Your graphics card"], ["hardware", "GPU acceleration"], ["hardware", "Choose automatically (recommended)"], ["hardware", "Share the work between graphics card and processor"], ["cloud", "Folder"], ["cloud", "NAS login"], ["cloud", "NAS address"], ["cloud", "Login"], ["cloud", "Step 1"], ["cloud", "Step 2"], ["cloud", "Step 3"], ["cloud", "Backup — cloud or NAS"], ["cloud", "Copy new recordings there automatically"], ["watchdog", "Watchdog"], ["watchdog", "Restart GAZE if it crashes or stalls"], ["watchdog", "Start with Windows"], ["watchdog", "Checks every"], ["watchdog", "Restart after"], ["watchdog", "Too many restarts"], ["watchdog", "Watchdog updates"], ["backup", "Export setup"], ["backup", "Import setup"], ["backup", "Users, with their camera access and layouts"], ["backup", "Include passwords, keys and tokens"], ["backup", "Keep this NVR's login and web address"], ["users", "Stay signed in for"], ["users", "Sign out when not used"], ["users", "User name"], ["users", "Password"], ["users", "Access"], ["users", "Cameras"], ["users", "Users"], ["users", "Signing in"], ["users", "Add a user"], ["known", "＋ Photo"], ["known", "New faces & number plates"], ["known", "People & vehicles"], ["known", "Known people and vehicles"], ["known", "Look for faces in alerts and name the people below"], ["known", "Read number plates of vehicles in alerts"], ["states", "Learned states"], ["states", "Picture model"], ["states", "What to watch"], ["states", "Its states"], ["parcels", "Parcels"], ["parcels", "Package delivery"], ["parcels", "Notice parcels delivered or picked up"], ["parcels", "Delivered after"], ["parcels", "Picked up after"], ["parcels", "What it looks like empty"], ["parcels", "Parcel notifications"], ["parcels", "Tell me about parcels"], ["faces", "Check faces"], ["notify", "Topic"], ["notify", "ntfy server"], ["notify", "Access token"], ["notify", "Kinds"], ["notify", "What to be told about"], ["notify", "Known people and vehicles"], ["notify", "Email"], ["notify", "Email the alert's video when it is over"], ["notify", "Cameras"], ["notify", "How often"], ["notify", "At night"], ["notify", "Open GAZE at"], ["notify", "Phone"], ["notify", "Daily report"], ["notify", "Send a daily report"], ["notify", "Send at"], ["notify", "Home, Away and Night"], ["notify", "Send notifications to my phone"], ["notify", "Send notifications by email"], ["notify", "Windows"], ["notify", "Show Windows notifications on this computer"], ["notify", "Which alerts"], ["notify", "Warn me when something's wrong"], ["notify", "Say who it was when the alert is over"], ["notify", "While at Home, switch to Night by itself during the night hours above"], ["smarthome", "Broker address"], ["smarthome", "Login"], ["smarthome", "Topic prefix"], ["smarthome", "Private link (works without signing in — keep it to yourself)"], ["smarthome", "Home Assistant (MQTT)"], ["smarthome", "Webhooks"], ["smarthome", "Overview of all cameras"], ["smarthome", "Connect to an MQTT broker"], ["smarthome", "Add everything to Home Assistant automatically"], ["smarthome", "Include the alert picture"], ["smarthome", "Only cameras with something going on"], ["voice", "Voice"], ["voice", "Download voices"], ["voice", "Speed"], ["voice", "Loudness"], ["voice", "Ready phrases"], ["voice", "Try it"], ["voice", "Sounds for"], ["voice", "Warnings"], ["voice", "Voice & talking"], ["voice", "Play a short chime first, to get attention"], ["voice", "Speak warnings between the alarms (in the voice above)"], ["tasks", "What the AI is doing"], ["tasks", "What runs where"], ["tasks", "Run again"], ["system", "Name of this system"], ["system", "Web address"], ["system", "Port"], ["system", "Reachable from"], ["system", "Secure port"], ["system", "Certificate"], ["system", "ffmpeg program"], ["system", "Streaming engine"], ["system", "System"], ["system", "trust its own certificate"], ["system", "Other GAZE servers: bring in their cameras"], ["info", "About"], ["info", "Updates"], ["info", "Install updates automatically"], ["camera", "Name", "general"], ["camera", "Camera brand", "general"], ["camera", "IP address", "general"], ["camera", "Camera login", "general"], ["camera", "Main stream (HD)", "general"], ["camera", "Sub-stream (low resolution)", "general"], ["camera", "Rotate picture", "picture"], ["camera", "Privacy areas", "picture"], ["camera", "Fisheye (360°) camera", "picture"], ["camera", "Stream live", "general"], ["camera", "Connection type", "general"], ["camera", "Smoothness in the grid", "picture"], ["camera", "Smoothness when opened", "picture"], ["camera", "Camera enabled", "general"], ["camera", "Show a flat picture instead of the circle", "picture"], ["camera", "Stream this camera live", "general"], ["camera", "Recording mode", "recording"], ["camera", "Schedule", "recording"], ["camera", "Recording frame rate", "recording"], ["camera", "File length", "recording"], ["camera", "Storage folder", "recording"], ["camera", "Keep recordings for", "recording"], ["camera", "Space for this camera", "recording"], ["camera", "Only record on a schedule", "recording"], ["camera", "Also record the sub-stream, for a quick timeline", "recording"], ["camera", "Convert recordings to H.264", "recording"], ["camera", "Move existing recordings to the new folder", "recording"], ["camera", "Sensitivity", "detection"], ["camera", "Smallest movement", "detection"], ["camera", "Must move for", "detection"], ["camera", "Must move at least", "detection"], ["camera", "Ignore areas", "detection"], ["camera", "Where alerts happened", "detection"], ["camera", "Brush", "detection"], ["camera", "Record before alert", "detection"], ["camera", "Record after activity stops", "detection"], ["camera", "Join alerts within", "detection"], ["camera", "Analysis frame rate", "detection"], ["camera", "Motion detection", "detection"], ["camera", "Recording", "audio"], ["camera", "Live sound", "audio"], ["camera", "Two-way audio", "audio"], ["camera", "Sound detection", "audio"], ["camera", "Sensitivity", "audio"], ["camera", "Record audio", "audio"], ["camera", "Speaker button on the live picture", "audio"], ["camera", "Talk through this camera's speaker", "audio"], ["camera", "Listen for sounds and alert on them", "audio"], ["camera", "Alert on", "ai"], ["camera", "How sure the AI must be", "ai"], ["camera", "What makes an alert", "ai"], ["camera", "Double-check in full quality (HD)", "ai"], ["camera", "AI looks every", "ai"], ["camera", "Stationary objects", "ai"], ["camera", "Brush", "ai"], ["camera", "Camera's own detection", "ai"], ["camera", "Object recognition (AI)", "ai"], ["camera", "Stop alerting for objects that stay in one place", "ai"], ["camera", "Use what the camera itself detects", "ai"], ["camera", "Also the camera's plain motion detection", "ai"], ["camera", "Preview", "osd"], ["camera", "Date & time format", "osd"], ["camera", "Use settings just for this camera", "osd"], ["camera", "Camera address", "ptz"], ["camera", "Control port", "ptz"], ["camera", "Control login", "ptz"], ["camera", "Speed", "ptz"], ["camera", "Patrol", "ptz"], ["camera", "This camera can pan, tilt or zoom", "ptz"], ["camera", "Reverse left/right", "ptz"], ["camera", "Reverse up/down", "ptz"], ["camera", "0) ? 'checked' : ''}> Roam between the ticked presets,", "ptz"], ["camera", "Follow people (auto-tracking)", "ptz"], ["camera", "ONVIF camera settings", "device"], ["camera", "Camera IP address and network (ONVIF)", "device"], ["camera", "Camera date & time / time zone", "device"], ["camera", "Camera video streams: resolution, frame rate, bitrate", "device"], ["camera", "Camera picture: brightness, contrast, day / night", "device"], ["camera", "Backlight compensation", "device"], ["camera", "Wide dynamic range (WDR)", "device"], ["camera", "White balance", "device"], ["camera", "Open the camera's web page", "device"]];
+const SETTINGS_INDEX = [["overview", "Overview"], ["longlapse", "Long-term time-lapse"], ["longlapse", "One picture a day"], ["summary", "Daily summary"], ["summary", "Daily summary: what to show and when"], ["cameras", "Cameras"], ["storage", "Default file length"], ["storage", "Keep recordings for"], ["storage", "Deep storage"], ["storage", "Keep on the local disk for"], ["storage", "Keep in deep storage for"], ["storage", "Deep storage size limit"], ["storage", "Each camera"], ["storage", "Keep alerts for"], ["storage", "Maximum storage space"], ["storage", "Keep free on disk"], ["storage", "Time-lapse pictures: how often and picture size"], ["storage", "Recording & storage"], ["storage", "Where each camera saves"], ["storage", "🖼️ New time-lapse settings"], ["storage", "Move existing recordings to the new folder"], ["storage", "Time-lapse previews"], ["display", "Smoothness in the grid"], ["display", "Picture size in the grid"], ["display", "Smoothness when opened"], ["display", "Picture quality"], ["display", "Data saver (this browser)"], ["display", "Live pictures (this browser)"], ["display", "Preview"], ["display", "Date & time format"], ["display", "Live view"], ["ai", "Run AI on"], ["ai", "Graphics API"], ["ai", "AI model"], ["ai", "Model file"], ["ai", "Picture size"], ["ai", "Class names"], ["ai", "Double-check alerts"], ["ai", "How GAZE's AI works"], ["ai", "Object recognition (AI)"], ["ai", "Search alerts by description"], ["ai", "Description model"], ["ai", "＋ Add a model…"], ["ai", "Night boost"], ["hardware", "Video decoding"], ["hardware", "Video encoder"], ["hardware", "Graphics card device"], ["hardware", "Your graphics card"], ["hardware", "GPU acceleration"], ["hardware", "Choose automatically (recommended)"], ["hardware", "Share the work between graphics card and processor"], ["cloud", "Folder"], ["cloud", "NAS login"], ["cloud", "NAS address"], ["cloud", "Login"], ["cloud", "Step 1"], ["cloud", "Step 2"], ["cloud", "Step 3"], ["cloud", "Backup — cloud or NAS"], ["cloud", "Copy new recordings there automatically"], ["watchdog", "Watchdog"], ["watchdog", "Restart GAZE if it crashes or stalls"], ["watchdog", "Start with Windows"], ["watchdog", "Checks every"], ["watchdog", "Restart after"], ["watchdog", "Too many restarts"], ["watchdog", "Watchdog updates"], ["backup", "Export setup"], ["backup", "Import setup"], ["backup", "Users, with their camera access and layouts"], ["backup", "Include passwords, keys and tokens"], ["backup", "Keep this NVR's login and web address"], ["users", "Stay signed in for"], ["users", "Sign out when not used"], ["users", "User name"], ["users", "Password"], ["users", "Access"], ["users", "Cameras"], ["users", "Users"], ["users", "Signing in"], ["users", "Add a user"], ["known", "＋ Photo"], ["known", "New faces & number plates"], ["known", "People & vehicles"], ["known", "Known people and vehicles"], ["known", "Look for faces in alerts and name the people below"], ["known", "Read number plates of vehicles in alerts"], ["states", "Learned states"], ["ai", "Learned states model"], ["states", "What to watch"], ["states", "Its states"], ["parcels", "Parcels"], ["parcels", "Package delivery"], ["parcels", "Notice parcels delivered or picked up"], ["parcels", "Delivered after"], ["parcels", "Picked up after"], ["parcels", "What it looks like empty"], ["parcels", "Parcel notifications"], ["parcels", "Tell me about parcels"], ["faces", "Check faces"], ["notify", "Topic"], ["notify", "ntfy server"], ["notify", "Access token"], ["notify", "Kinds"], ["notify", "What to be told about"], ["notify", "Known people and vehicles"], ["notify", "Email"], ["notify", "Email the alert's video when it is over"], ["notify", "Cameras"], ["notify", "How often"], ["notify", "At night"], ["notify", "Open GAZE at"], ["notify", "Phone"], ["notify", "Daily report"], ["notify", "Send a daily report"], ["notify", "Send at"], ["modes", "Home, Away and Night"], ["notify", "Send notifications to my phone"], ["notify", "Send notifications by email"], ["notify", "Windows"], ["notify", "Show Windows notifications on this computer"], ["notify", "Which alerts"], ["notify", "Warn me when something's wrong"], ["notify", "Say who it was when the alert is over"], ["modes", "While at Home, switch to Night by itself during the night hours"], ["smarthome", "Broker address"], ["smarthome", "Login"], ["smarthome", "Topic prefix"], ["smarthome", "Private link (works without signing in — keep it to yourself)"], ["smarthome", "Home Assistant (MQTT)"], ["smarthome", "Webhooks"], ["smarthome", "Overview of all cameras"], ["smarthome", "Connect to an MQTT broker"], ["smarthome", "Add everything to Home Assistant automatically"], ["smarthome", "Include the alert picture"], ["smarthome", "Only cameras with something going on"], ["voice", "Voice"], ["voice", "Download voices"], ["voice", "Speed"], ["voice", "Loudness"], ["voice", "Ready phrases"], ["voice", "Try it"], ["voice", "Sounds for"], ["voice", "Warnings"], ["voice", "Voice & talking"], ["voice", "Play a short chime first, to get attention"], ["voice", "Speak warnings between the alarms (in the voice above)"], ["tasks", "What the AI is doing"], ["tasks", "What runs where"], ["tasks", "Run again"], ["system", "Name of this system"], ["system", "Web address"], ["system", "Port"], ["system", "Reachable from"], ["system", "Secure port"], ["system", "Certificate"], ["system", "ffmpeg program"], ["system", "Streaming engine"], ["system", "System"], ["system", "trust its own certificate"], ["servers", "Other GAZE servers"], ["info", "About"], ["info", "Updates"], ["info", "Install updates automatically"], ["camera", "Name", "general"], ["camera", "Camera brand", "general"], ["camera", "IP address", "general"], ["camera", "Camera login", "general"], ["camera", "Main stream (HD)", "general"], ["camera", "Sub-stream (low resolution)", "general"], ["camera", "Rotate picture", "picture"], ["camera", "Privacy areas", "picture"], ["camera", "Fisheye (360°) camera", "picture"], ["camera", "Stream live", "general"], ["camera", "Connection type", "general"], ["camera", "Smoothness in the grid", "picture"], ["camera", "Smoothness when opened", "picture"], ["camera", "Camera enabled", "general"], ["camera", "Show a flat picture instead of the circle", "picture"], ["camera", "Stream this camera live", "general"], ["camera", "Recording mode", "recording"], ["camera", "Schedule", "recording"], ["camera", "Recording frame rate", "recording"], ["camera", "File length", "recording"], ["camera", "Storage folder", "recording"], ["camera", "Keep recordings for", "recording"], ["camera", "Space for this camera", "recording"], ["camera", "Only record on a schedule", "recording"], ["camera", "Also record the sub-stream, for a quick timeline", "recording"], ["camera", "Convert recordings to H.264", "recording"], ["camera", "Move existing recordings to the new folder", "recording"], ["camera", "Sensitivity", "detection"], ["camera", "Smallest movement", "detection"], ["camera", "Must move for", "detection"], ["camera", "Must move at least", "detection"], ["camera", "Ignore areas", "detection"], ["camera", "Where alerts happened", "detection"], ["camera", "Brush", "detection"], ["camera", "Record before alert", "detection"], ["camera", "Record after activity stops", "detection"], ["camera", "Join alerts within", "detection"], ["camera", "Analysis frame rate", "detection"], ["camera", "Motion detection", "detection"], ["camera", "Recording", "audio"], ["camera", "Live sound", "audio"], ["camera", "Two-way audio", "audio"], ["camera", "Sound detection", "audio"], ["camera", "Sensitivity", "audio"], ["camera", "Record audio", "audio"], ["camera", "Speaker button on the live picture", "audio"], ["camera", "Talk through this camera's speaker", "audio"], ["camera", "Listen for sounds and alert on them", "audio"], ["camera", "Alert on", "ai"], ["camera", "How sure the AI must be", "ai"], ["camera", "What makes an alert", "ai"], ["camera", "Double-check in full quality (HD)", "ai"], ["camera", "AI looks every", "ai"], ["camera", "Stationary objects", "ai"], ["camera", "Brush", "ai"], ["camera", "Camera's own detection", "ai"], ["camera", "Object recognition (AI)", "ai"], ["camera", "Stop alerting for objects that stay in one place", "ai"], ["camera", "Use what the camera itself detects", "ai"], ["camera", "Also the camera's plain motion detection", "ai"], ["camera", "Preview", "osd"], ["camera", "Date & time format", "osd"], ["camera", "Use settings just for this camera", "osd"], ["camera", "Camera address", "ptz"], ["camera", "Control port", "ptz"], ["camera", "Control login", "ptz"], ["camera", "Speed", "ptz"], ["camera", "Patrol", "ptz"], ["camera", "This camera can pan, tilt or zoom", "ptz"], ["camera", "Reverse left/right", "ptz"], ["camera", "Reverse up/down", "ptz"], ["camera", "0) ? 'checked' : ''}> Roam between the ticked presets,", "ptz"], ["camera", "Follow people (auto-tracking)", "ptz"], ["camera", "ONVIF camera settings", "device"], ["camera", "Camera IP address and network (ONVIF)", "device"], ["camera", "Camera date & time / time zone", "device"], ["camera", "Camera video streams: resolution, frame rate, bitrate", "device"], ["camera", "Camera picture: brightness, contrast, day / night", "device"], ["camera", "Backlight compensation", "device"], ["camera", "Wide dynamic range (WDR)", "device"], ["camera", "White balance", "device"], ["camera", "Open the camera's web page", "device"]];
 const CAM_TABS = {general: 'Connection', picture: 'Picture', recording: 'Recording', detection: 'Motion', ai: 'AI', audio: 'Sound', osd: 'On-screen display', ptz: 'Pan / tilt / zoom', device: 'ONVIF', zones: 'Zones'};
-function sectionName(sec) { const a = document.querySelector(`#side a[data-s="${sec}"]`); return a ? a.textContent.trim() : sec; }
+function sectionName(sec) {
+  const a = document.querySelector(`#side a[data-s="${sideOf(sec)}"]`), t = SECTION_TABS.flat().find(x => x[0] === sec);
+  return a ? a.textContent.trim() + (t && sideOf(sec) !== sec ? ' › ' + t[1] : '') : sec;
+}
 // Find a setting's row on the page (or in the camera window) and show it.
 function flashSetting(root, name) {
   const want = name.toLowerCase();
@@ -9078,8 +9093,8 @@ async function goToSetting([sec, name, tab]) {
 
 async function showSettings(sec) {
   $('page-settings').classList.remove('set-index');
-  section = SECTIONS.includes(sec) ? sec : 'cameras';
-  document.querySelectorAll('#side a').forEach(a => a.classList.toggle('active', a.dataset.s === section));
+  section = SECTIONS.includes(sec) ? sec : 'overview';
+  document.querySelectorAll('#side a').forEach(a => a.classList.toggle('active', a.dataset.s === sideOf(section)));
   // Drawn at once from the settings already here (fetched fresh behind,
   // and drawn again only if something changed meanwhile).
   if (settings && cameraCfgs) {
@@ -9096,10 +9111,16 @@ async function showSettings(sec) {
 function drawSettings() {
   camPreviewUnbind.splice(0).forEach(u => u());
   if (pkgUnbind) { pkgUnbind(); pkgUnbind = null; }
-  const body = $('settings-body');
+  let body = $('settings-body');
   // The log view is kept, and lent to the Logs section while it's open.
   const lb = $('logs-box'); if (lb.parentElement !== $('page-logs')) $('page-logs').appendChild(lb);
-  ({cameras: renderCameras, storage: renderStorage, display: renderDisplay, ai: renderAi, hardware: renderHardware,
+  // A page shown as tabs: the tabs on top, the page under them.
+  const tabs = SECTION_TABS.find(x => x.some(y => y[0] === section));
+  if (tabs) {
+    body.innerHTML = `<div class="set-tabs">${tabs.map(([k, t]) => `<a href="#settings/${k}" class="${k === section ? 'on' : ''}">${esc(t)}</a>`).join('')}</div><div id="set-tab-body"></div>`;
+    body = $('set-tab-body');
+  }
+  ({overview: renderOverview, modes: renderModes, servers: renderServers, cameras: renderCameras, storage: renderStorage, display: renderDisplay, ai: renderAi, hardware: renderHardware,
     cloud: renderCloud, backup: renderBackup, users: renderUsers, known: renderKnown, states: renderStates, parcels: renderParcels, faces: renderFaces, summary: renderSummarySettings, longlapse: renderLongLapse, notify: renderNotify, smarthome: renderSmartHome, voice: renderVoice, tasks: renderTasks, system: renderSystemSettings, watchdog: renderWatchdog, info: renderInfo,
     logs: (b) => { b.innerHTML = ''; b.appendChild($('logs-box')); showLogs(); }})[section](body);
 }
@@ -11177,6 +11198,8 @@ function renderAi(body) {
         <div class="hint model-note"></div></div>
       <span class="p-builtin"></span><div class="p-builtin"><label class="check"><input type="checkbox" id="ai-night" ${a.night_boost !== false ? 'checked' : ''}> Night boost${tip('Dark and infrared (black & white) pictures are brightened and their contrast stretched before the AI looks at them, so people and animals are recognised better at night. Recordings aren’t changed.')}</label>
         <div class="hint">Better recognition in dark and infrared pictures.</div></div>
+      <label for="ai-stmodel">Learned states model${tip('What compares a camera’s picture with your examples on the Learned states page. The recommended one suits most; a bigger one can tell apart smaller differences but takes longer for each look. After a change, your examples are made again from their pictures by themselves. It is separate from the object recognition above and runs even when that is off.')}</label><div><select id="ai-stmodel"><option value="${esc(a.states_model || '')}">${esc(a.states_model || 'CLIP ViT-B/32 (OpenAI) (recommended)')}</option></select>
+        <div class="hint model-note"></div></div>
     </div>
     <div class="hint" id="ai-status" style="margin-top:10px"></div>
     <div class="actions"><button class="primary">Save</button>
@@ -11192,6 +11215,7 @@ function renderAi(body) {
   fillModels($('ai-model'), 'detect', a.builtin_model, `<optgroup label="Your own file"><option value="custom">Your own model (.onnx file)…</option></optgroup>`);
   $('ai-model').addEventListener('model-change', () => { $('ai-custom').hidden = val('ai-model') !== 'custom'; });
   fillModels($('ai-smodel'), 'picture', a.search_model || '');
+  fillModels($('ai-stmodel'), 'picture', a.states_model || '');
   const smodelRow = () => { $('ai-smodel').disabled = !chk('ai-search'); };
   $('ai-search').addEventListener('change', smodelRow); smodelRow();
   const accelRows = () => { const none = !((status && status.ai_accelerators) || []).length; document.querySelectorAll('.ai-accel-row').forEach(e => e.hidden = none || val('ai-device') === 'cpu'); document.querySelectorAll('.ai-ov-row').forEach(e => e.hidden = val('ai-accel') === 'cuda' || val('ai-accel') === 'directml' || (val('ai-accel') === 'auto' && !(((status && status.ai_accelerators) || []).includes('openvino')))); };
@@ -11200,6 +11224,7 @@ function renderAi(body) {
   const form = () => ({...settings.ai, search: chk('ai-search'), provider: document.querySelector('input[name=ai-p]:checked').value, builtin_model: val('ai-model'),
     custom_model: val('ai-cpath').trim(), custom_size: +val('ai-csize') || 640, custom_labels: val('ai-clabels').split('\n').map(x => x.trim()).filter(Boolean),
     search_model: val('ai-smodel') === 'Xenova/clip-vit-base-patch32' ? '' : val('ai-smodel'),
+    states_model: val('ai-stmodel') === 'Xenova/clip-vit-base-patch32' ? '' : val('ai-stmodel'),
     verify_model: val('ai-verify'), night_boost: chk('ai-night'), device: val('ai-device'), accelerator: val('ai-accel'), openvino_device: val('ai-ovdev')});
   const showStatus = () => {
     if ($('ai-device-st') && status) $('ai-device-st').innerHTML = `Running on: <b>${esc(status.ai_device || '')}</b>`;
@@ -11452,47 +11477,15 @@ function renderBackup(body) {
 }
 
 // ---------- system & login ----------
-async function renderSystemSettings(body) {
-  const s = settings.server;
-  if (!sysinfo) sysinfo = await api('api/system').catch(() => null);
-  const addrs = (sysinfo && sysinfo.addresses) || [];
-  const [bind, port] = (() => { const i = s.listen.lastIndexOf(':'); return [s.listen.slice(0, i), s.listen.slice(i + 1)]; })();
-  body.innerHTML = `<form class="card" id="f-sys"><h2>System</h2><div class="form">
-    <label for="y-name">Name of this system${tip('Shown in the browser tab and on notifications — handy with more than one GAZE. Example: Home, or Shop.')}</label><div><input type="text" id="y-name" required value="${esc(s.name)}"></div>
-    <label>Web address</label><div id="y-addr"></div>
-    <label for="y-port">Port${tip('The number after the colon in GAZE’s web address, e.g. http://192.168.1.10:8080. Only change it if another program already uses 8080.')}</label><div class="row"><input type="number" id="y-port" min="1" max="65535" value="${esc(port)}" style="width:110px"><span class="muted">1–65535 (default 8080)</span></div>
-    <label for="y-bind">Reachable from${tip('Who can open GAZE. “Every device on my network” lets your phone and other computers at home use it. “Only this computer” keeps it private to this PC.')}</label><div><select id="y-bind"><option value="0.0.0.0">Every device on my network (all network adapters)</option><option value="127.0.0.1">Only this computer</option>
-      ${addrs.map(a => `<option value="${esc(a)}">Only via ${esc(a)}</option>`).join('')}</select><div class="hint">Changing the port or this setting takes effect after the NVR restarts.</div></div>
-    <h3>Secure address (https)</h3>
-    <label for="y-hport">Secure port${tip('GAZE also answers on a secure https address. Phones need it for the share menu and to install GAZE as an app, and it keeps passwords and video private on the way. 0 turns it off.')}</label><div class="row"><input type="number" id="y-hport" min="0" max="65535" value="${s.https_port ?? 8443}" style="width:110px"><span class="muted">0 = off (default 8443)</span></div>
-    <label>Certificate${tip('Proves to browsers that this really is your GAZE. GAZE\u2019s own works straight away, but each browser warns once (\u201cAdvanced \u2192 Continue\u201d). A Tailscale certificate is trusted everywhere with no warning, and is also the easy, safe way to reach GAZE away from home.')}</label><div>
-      <select id="y-cert"><option value="own">GAZE's own — browsers warn once</option><option value="tailscale">From Tailscale — trusted, works away from home</option><option value="files">My own certificate files</option></select>
-      <div id="y-cert-files" class="row" style="margin-top:6px" hidden><input type="text" id="y-hcert" placeholder="Certificate file (.crt / .pem)" value="${esc(s.https_cert || '')}" style="flex:1"><input type="text" id="y-hkey" placeholder="Key file (.key / .pem)" value="${esc(s.https_key || '')}" style="flex:1"></div>
-      <div id="y-cert-ts" style="margin-top:6px" hidden><button type="button" id="y-ts">Get a certificate from Tailscale</button>
-        <div class="hint">Needs Tailscale installed and signed in on this computer, with MagicDNS and HTTPS certificates turned on in the Tailscale admin page (DNS tab). Renewed by itself.</div></div>
-      <div class="hint" id="y-https-st"></div></div>
-    <h3>Other GAZE servers${tip('See the cameras of another GAZE (a holiday house, the shop, a relative\u2019s) on this Live page. On that GAZE, make an API token (\u{1F464} menu \u2192 API tokens), then add its address and the token here. Its cameras show under your own; click one to open it there.')}</h3>
+// ---------- other GAZE servers (remotes) ----------
+function renderServers(body) {
+  body.innerHTML = `<div class="card" id="f-servers">
+    <h2>Other GAZE servers${tip('See the cameras of another GAZE (a holiday house, the shop, a relative\u2019s) on this Live page. On that GAZE, make an API token (\u{1F464} menu \u2192 API tokens), then add its address and the token here. Its cameras show under your own; click one to open it there.')}</h2>
+    <p class="muted" style="margin-top:0">See the cameras of another GAZE (a holiday house, the shop, a relative’s) on this Live page, or bring them in to record here too.</p>
+    <div class="form">
     <span></span><div id="y-remotes"></div>
     <span></span><div><button type="button" class="small" id="y-remote-add">＋ Add a server</button></div>
-    <label for="y-ffmpeg">ffmpeg program${tip('ffmpeg is the free video tool GAZE uses to record and convert. Leave as “ffmpeg” unless it’s somewhere unusual; then give its full path, e.g. C:\\ffmpeg\\bin\\ffmpeg.exe (ffprobe must be in the same folder).')}</label><div><input type="text" id="y-ffmpeg" required value="${esc(s.ffmpeg_path)}"><div class="hint">The video tool GAZE uses. Leave as it is unless you were told otherwise.</div></div>
-    <label for="y-engine">Streaming engine${tip('How GAZE connects to the cameras. FFmpeg (built in) is the normal way. go2rtc (to try out): go2rtc holds the one connection to each camera and GAZE records, detects and shows live from it — useful for cameras that drop connections. If go2rtc stops or can\u2019t start, the cameras connect directly again by themselves, so recording carries on either way.')}</label><div>
-      <select id="y-engine"><option value="ffmpeg" ${((settings.streaming || {}).engine || 'ffmpeg') === 'ffmpeg' ? 'selected' : ''}>FFmpeg (built in, recommended)</option><option value="go2rtc" ${(settings.streaming || {}).engine === 'go2rtc' ? 'selected' : ''}>go2rtc (to try out)</option></select>
-      <div class="row" id="y-g2r-row" style="margin-top:6px" ${(settings.streaming || {}).engine === 'go2rtc' ? '' : 'hidden'}><input type="text" id="y-g2r" placeholder="go2rtc program (empty: GAZE downloads it)" value="${esc((settings.streaming || {}).go2rtc_path || '')}" style="flex:1"></div>
-      <div class="hint">${sysinfo && sysinfo.go2rtc ? 'go2rtc: ' + esc(sysinfo.go2rtc) : 'Switching moves every camera over within a few seconds (recordings start a new file).'}</div></div>
-  </div><div class="actions"><button class="primary">Save</button></div></form>`;
-  if (![...$('y-bind').options].some(o => o.value === bind)) $('y-bind').add(new Option('Only via ' + bind, bind));
-  $('y-engine').onchange = () => { $('y-g2r-row').hidden = val('y-engine') !== 'go2rtc'; };
-  $('y-bind').value = bind;
-  const showAddr = () => {
-    const p = Math.round(num('y-port')) || 8080, b = val('y-bind');
-    const hosts = b === '0.0.0.0' ? (addrs.length ? addrs : ['this-computer']) : [b === '127.0.0.1' ? 'localhost' : b];
-    const hp = Math.round(num('y-hport')) || 0;
-    const urls = hosts.map(h => hp ? `https://${h}${hp === 443 ? '' : ':' + hp}` : `http://${h}${p === 80 ? '' : ':' + p}`);
-    $('y-addr').innerHTML = urls.map(u => `<a href="${esc(u)}" target="_blank" rel="noopener"><b>${esc(u)}</b></a>`).join('<br>') +
-      `<div class="hint">${b === '127.0.0.1' ? 'Only this computer can open it.' : 'Open this address on your phone, tablet or another computer on the same network.'} Detected automatically from this computer's network connection.</div>`;
-  };
-  $('y-port').oninput = $('y-hport').oninput = $('y-bind').onchange = showAddr;
-  showAddr();
+    </div><div class="actions"><button type="button" class="primary" id="srv-save">Save</button></div></div>`;
   // Other GAZE servers.
   // Its address in parts (http or https, address, port), put together for you.
   const rmParts = (u) => { const m = /^(https?):\/\/([^/:]+)(?::(\d+))?/i.exec((u || '').trim()); return m ? {s: m[1].toLowerCase(), h: m[2], p: m[3] || (m[1].toLowerCase() === 'https' ? '443' : '80')} : {s: 'http', h: '', p: '8080'}; };
@@ -11548,6 +11541,55 @@ async function renderSystemSettings(body) {
   });
   $('y-remotes').innerHTML = (settings.remotes || []).map((x, i) => rmRow(x, i)).join(''); rmWire();
   $('y-remote-add').onclick = () => { $('y-remotes').insertAdjacentHTML('beforeend', rmRow({})); rmWire(); };
+  $('srv-save').onclick = async () => {
+    const remotes = [...document.querySelectorAll('#y-remotes .rm')].map(el => {
+      const boxes = [...el.querySelectorAll('.rm-show')], ticked = boxes.filter(b => b.checked).map(b => b.value);
+      // (All ticked, or never checked: every camera, including ones added there later.)
+      const cameras = boxes.length ? (ticked.length === boxes.length ? [] : ticked) : JSON.parse(el.dataset.cams || '[]');
+      return {name: el.querySelector('.rm-name').value.trim(), url: rmUrl(el), token: el.querySelector('.rm-token').value.trim(), trust_own_cert: el.querySelector('.rm-trust').checked, cameras};
+    }).filter(r => r.url);
+    if (await saveSettings({remotes})) { remotesAt = 0; renderServers(body); }
+  };
+}
+
+async function renderSystemSettings(body) {
+  const s = settings.server;
+  if (!sysinfo) sysinfo = await api('api/system').catch(() => null);
+  const addrs = (sysinfo && sysinfo.addresses) || [];
+  const [bind, port] = (() => { const i = s.listen.lastIndexOf(':'); return [s.listen.slice(0, i), s.listen.slice(i + 1)]; })();
+  body.innerHTML = `<form class="card" id="f-sys"><h2>System</h2><div class="form">
+    <label for="y-name">Name of this system${tip('Shown in the browser tab and on notifications — handy with more than one GAZE. Example: Home, or Shop.')}</label><div><input type="text" id="y-name" required value="${esc(s.name)}"></div>
+    <label>Web address</label><div id="y-addr"></div>
+    <label for="y-port">Port${tip('The number after the colon in GAZE’s web address, e.g. http://192.168.1.10:8080. Only change it if another program already uses 8080.')}</label><div class="row"><input type="number" id="y-port" min="1" max="65535" value="${esc(port)}" style="width:110px"><span class="muted">1–65535 (default 8080)</span></div>
+    <label for="y-bind">Reachable from${tip('Who can open GAZE. “Every device on my network” lets your phone and other computers at home use it. “Only this computer” keeps it private to this PC.')}</label><div><select id="y-bind"><option value="0.0.0.0">Every device on my network (all network adapters)</option><option value="127.0.0.1">Only this computer</option>
+      ${addrs.map(a => `<option value="${esc(a)}">Only via ${esc(a)}</option>`).join('')}</select><div class="hint">Changing the port or this setting takes effect after the NVR restarts.</div></div>
+    <h3>Secure address (https)</h3>
+    <label for="y-hport">Secure port${tip('GAZE also answers on a secure https address. Phones need it for the share menu and to install GAZE as an app, and it keeps passwords and video private on the way. 0 turns it off.')}</label><div class="row"><input type="number" id="y-hport" min="0" max="65535" value="${s.https_port ?? 8443}" style="width:110px"><span class="muted">0 = off (default 8443)</span></div>
+    <label>Certificate${tip('Proves to browsers that this really is your GAZE. GAZE\u2019s own works straight away, but each browser warns once (\u201cAdvanced \u2192 Continue\u201d). A Tailscale certificate is trusted everywhere with no warning, and is also the easy, safe way to reach GAZE away from home.')}</label><div>
+      <select id="y-cert"><option value="own">GAZE's own — browsers warn once</option><option value="tailscale">From Tailscale — trusted, works away from home</option><option value="files">My own certificate files</option></select>
+      <div id="y-cert-files" class="row" style="margin-top:6px" hidden><input type="text" id="y-hcert" placeholder="Certificate file (.crt / .pem)" value="${esc(s.https_cert || '')}" style="flex:1"><input type="text" id="y-hkey" placeholder="Key file (.key / .pem)" value="${esc(s.https_key || '')}" style="flex:1"></div>
+      <div id="y-cert-ts" style="margin-top:6px" hidden><button type="button" id="y-ts">Get a certificate from Tailscale</button>
+        <div class="hint">Needs Tailscale installed and signed in on this computer, with MagicDNS and HTTPS certificates turned on in the Tailscale admin page (DNS tab). Renewed by itself.</div></div>
+      <div class="hint" id="y-https-st"></div></div>
+    <label for="y-ffmpeg">ffmpeg program${tip('ffmpeg is the free video tool GAZE uses to record and convert. Leave as “ffmpeg” unless it’s somewhere unusual; then give its full path, e.g. C:\\ffmpeg\\bin\\ffmpeg.exe (ffprobe must be in the same folder).')}</label><div><input type="text" id="y-ffmpeg" required value="${esc(s.ffmpeg_path)}"><div class="hint">The video tool GAZE uses. Leave as it is unless you were told otherwise.</div></div>
+    <label for="y-engine">Streaming engine${tip('How GAZE connects to the cameras. FFmpeg (built in) is the normal way. go2rtc (to try out): go2rtc holds the one connection to each camera and GAZE records, detects and shows live from it — useful for cameras that drop connections. If go2rtc stops or can\u2019t start, the cameras connect directly again by themselves, so recording carries on either way.')}</label><div>
+      <select id="y-engine"><option value="ffmpeg" ${((settings.streaming || {}).engine || 'ffmpeg') === 'ffmpeg' ? 'selected' : ''}>FFmpeg (built in, recommended)</option><option value="go2rtc" ${(settings.streaming || {}).engine === 'go2rtc' ? 'selected' : ''}>go2rtc (to try out)</option></select>
+      <div class="row" id="y-g2r-row" style="margin-top:6px" ${(settings.streaming || {}).engine === 'go2rtc' ? '' : 'hidden'}><input type="text" id="y-g2r" placeholder="go2rtc program (empty: GAZE downloads it)" value="${esc((settings.streaming || {}).go2rtc_path || '')}" style="flex:1"></div>
+      <div class="hint">${sysinfo && sysinfo.go2rtc ? 'go2rtc: ' + esc(sysinfo.go2rtc) : 'Switching moves every camera over within a few seconds (recordings start a new file).'}</div></div>
+  </div><div class="actions"><button class="primary">Save</button></div></form>`;
+  if (![...$('y-bind').options].some(o => o.value === bind)) $('y-bind').add(new Option('Only via ' + bind, bind));
+  $('y-engine').onchange = () => { $('y-g2r-row').hidden = val('y-engine') !== 'go2rtc'; };
+  $('y-bind').value = bind;
+  const showAddr = () => {
+    const p = Math.round(num('y-port')) || 8080, b = val('y-bind');
+    const hosts = b === '0.0.0.0' ? (addrs.length ? addrs : ['this-computer']) : [b === '127.0.0.1' ? 'localhost' : b];
+    const hp = Math.round(num('y-hport')) || 0;
+    const urls = hosts.map(h => hp ? `https://${h}${hp === 443 ? '' : ':' + hp}` : `http://${h}${p === 80 ? '' : ':' + p}`);
+    $('y-addr').innerHTML = urls.map(u => `<a href="${esc(u)}" target="_blank" rel="noopener"><b>${esc(u)}</b></a>`).join('<br>') +
+      `<div class="hint">${b === '127.0.0.1' ? 'Only this computer can open it.' : 'Open this address on your phone, tablet or another computer on the same network.'} Detected automatically from this computer's network connection.</div>`;
+  };
+  $('y-port').oninput = $('y-hport').oninput = $('y-bind').onchange = showAddr;
+  showAddr();
   // https: which certificate, and how it's going.
   const certKind = () => !s.https_cert ? 'own' : /tailscale\.crt$/.test(s.https_cert) ? 'tailscale' : 'files';
   $('y-cert').value = certKind();
@@ -11567,18 +11609,12 @@ async function renderSystemSettings(body) {
   $('f-sys').onsubmit = async (e) => {
     e.preventDefault();
     const listen = `${val('y-bind')}:${Math.round(num('y-port'))}`;
-    const remotes = [...document.querySelectorAll('#y-remotes .rm')].map(el => {
-      const boxes = [...el.querySelectorAll('.rm-show')], ticked = boxes.filter(b => b.checked).map(b => b.value);
-      // (All ticked, or never checked: every camera, including ones added there later.)
-      const cameras = boxes.length ? (ticked.length === boxes.length ? [] : ticked) : JSON.parse(el.dataset.cams || '[]');
-      return {name: el.querySelector('.rm-name').value.trim(), url: rmUrl(el), token: el.querySelector('.rm-token').value.trim(), trust_own_cert: el.querySelector('.rm-trust').checked, cameras};
-    }).filter(r => r.url);
     const kind = val('y-cert'), files = kind === 'files';
     const server = {name: val('y-name'), listen, ffmpeg_path: val('y-ffmpeg'), https_port: Math.max(0, Math.round(num('y-hport')) || 0)};
     if (kind === 'own') { server.https_cert = ''; server.https_key = ''; }
     if (files) { server.https_cert = val('y-hcert'); server.https_key = val('y-hkey'); }
     const streaming = {engine: val('y-engine'), go2rtc_path: val('y-g2r').trim()};
-    if (await saveSettings({server, remotes, streaming})) { remotesAt = 0; sysinfo = null; renderSystemSettings(body); }
+    if (await saveSettings({server, streaming})) { sysinfo = null; renderSystemSettings(body); }
   };
   // Drive health (smart.rs): every drive smartctl can see.
   const driveCard = async () => {
@@ -11975,7 +12011,7 @@ async function renderStates(body) {
   };
   body.innerHTML = `<div class="card"><h2>Learned states${tip('Show GAZE a few pictures of each state and it tells them apart by itself. It uses the same picture model as search by description (420 MB, downloaded once), runs on this computer and never affects recording.')}</h2>
     <p class="muted" style="margin-top:0">Teach GAZE what a camera is looking at: <b>garage door</b> open or closed, <b>bin</b> out or in, <b>gate</b>, a <b>light</b> on or off. Make one, then press <b>Add example</b> while the scene is in each state — three or four examples per state is plenty, taken in different light. The answer shows here, goes to Home Assistant (MQTT) and can notify you when it changes.</p>
-    ${admin ? `<div class="form st-model"><label for="st-model">Picture model${tip('What compares the camera’s picture with your examples. The recommended one suits most; a bigger one can tell apart smaller differences but takes longer for each look. After a change, your examples are made again from their pictures by themselves.')}</label><div><select id="st-model"><option value="${esc(settings.ai.states_model || '')}">${esc(settings.ai.states_model || 'CLIP ViT-B/32 (OpenAI) (recommended)')}</option></select><div class="hint model-note"></div></div></div>` : ''}
+    ${admin ? `<p class="hint st-model">Picture model: <b>${esc(settings.ai.states_model || 'CLIP ViT-B/32 (OpenAI) (recommended)')}</b> — change it in <a href="#settings/ai">AI &amp; models</a>.</p>` : ''}
     ${admin ? `<div class="form">
       <label for="st-cam">Camera</label><div><select id="st-cam">${cams.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}</select></div>
       <label for="st-nm">What to watch</label><div><input type="text" id="st-nm" maxlength="40" placeholder="Garage door"></div>
@@ -11983,13 +12019,6 @@ async function renderStates(body) {
     </div><div class="actions"><button type="button" class="primary" id="st-new">Create</button></div>` : '<p class="muted">Only an admin can change these.</p>'}</div>
     ${list.map(card).join('') || '<div class="card muted">Nothing learned yet.</div>'}`;
   const again = () => renderStates(body);
-  if (admin) {
-    fillModels($('st-model'), 'picture', settings.ai.states_model || '');
-    $('st-model').addEventListener('model-change', async () => {
-      const v = val('st-model') === 'Xenova/clip-vit-base-patch32' ? '' : val('st-model');
-      if (v !== (settings.ai.states_model || '')) await saveSettings({ai: {...settings.ai, states_model: v}}, 'Picture model chosen — it downloads if needed, then your examples are made again with it');
-    });
-  }
   if (admin) $('st-new').onclick = async () => {
     const labels = val('st-ls').split(',').map(x => x.trim()).filter(Boolean);
     try { await api('api/states', {method: 'POST', json: {camera: val('st-cam'), name: val('st-nm'), labels}}); toast('Created — now add an example of each state'); again(); } catch (e) { toast(e.message, true); }
@@ -12858,6 +12887,65 @@ function renderSmartHome(body) {
   };
 }
 
+// ---------- Home / Away / Night (modes) ----------
+// Settings → Overview: what is set up and what is not, at a glance, each
+// line linking to its page. Reads only what the page already has (status,
+// settings, the signed-in user); changes nothing.
+function renderOverview(body) {
+  const cams = (status && status.cameras) || [], n = settings.notify || {}, admin = isAdmin();
+  const on = cams.filter(c => c.enabled), off = on.filter(c => camState(c).cls === 'retrying'), conn = on.filter(c => camState(c).cls === 'connecting');
+  const rec = on.filter(c => ['recording', 'armed'].includes(camState(c).cls));
+  const ai = settings.ai && settings.ai.provider !== 'none', aiCams = on.filter(c => c.ai).length;
+  const phone = n.enabled && !!n.topic, mail = !!(n.email && n.email.enabled && n.email.host && n.email.to);
+  const mode = (settings.modes && settings.modes.current) || 'home';
+  const disk = status && status.disk, freePct = disk && disk.total ? Math.round(disk.free / disk.total * 100) : null;
+  const errs = (status && status.problems && status.problems.errors) || 0;
+  const upd = status && status.update;
+  // [state ok|warn|off, icon, title, what it is now, link, link text]
+  const rows = [
+    [!on.length ? 'warn' : off.length ? 'warn' : 'ok', '📷', 'Cameras', !on.length ? 'No cameras yet' : `${on.length} camera${on.length === 1 ? '' : 's'}${off.length ? ` — <b>${off.length} offline</b>: ${off.map(c => esc(c.name)).join(', ')}` : conn.length ? ` — ${conn.length} connecting` : ', all connected'}`, 'cameras', on.length ? 'Cameras' : 'Add a camera'],
+    [on.length && !rec.length && !conn.length ? 'warn' : 'ok', '⏺', 'Recording', `${rec.length} of ${on.length} recording or ready to record${freePct != null ? ` · ${fmtBytes(disk.free)} free (${freePct}%)` : ''}`, 'storage', 'Recording & storage'],
+    [ai ? 'ok' : 'off', '🧠', 'Object recognition (AI)', ai ? `On — used by ${aiCams} camera${aiCams === 1 ? '' : 's'}` : 'Off: alerts come from motion only', 'ai', 'AI & models'],
+    [phone ? 'ok' : 'off', '📱', 'Phone notifications', phone ? 'On' : 'Off', 'notify', 'Notifications'],
+    [mail ? 'ok' : 'off', '✉️', 'Email', mail ? `To ${esc(n.email.to)}` : 'Not set up', 'notify', 'Notifications'],
+    ['ok', '🏠', 'Home / Away / Night', `Now: <b>${esc(mode[0].toUpperCase() + mode.slice(1))}</b>`, 'modes', 'Modes'],
+    [settings.cloud && settings.cloud.enabled ? 'ok' : 'off', '☁️', 'Backup', settings.cloud && settings.cloud.enabled ? 'New recordings are copied off this computer' : 'Off: recordings are only on this computer', 'cloud', 'Backup'],
+    [settings.server && settings.server.https_port ? 'ok' : 'warn', '🔒', 'Secure address (https)', settings.server && settings.server.https_port ? `On, port ${settings.server.https_port}` : 'Off: passwords and video cross the network unencrypted', 'system', 'Network & system'],
+    [me && me.two_step ? 'ok' : 'off', '🔐', 'Two-step sign-in', me && me.two_step ? 'On for you' : 'Off for you', 'users', 'Users & sign-in'],
+    [upd && upd.available ? 'warn' : 'ok', '⬆', 'Updates', upd && upd.available ? `GAZE ${esc(upd.latest || '')} is available` : `Up to date${settings.update && settings.update.auto ? ', installed by itself' : ''}`, 'info', 'About & updates'],
+    [errs ? 'warn' : 'ok', '📋', 'Problems', errs ? `${errs} error${errs === 1 ? '' : 's'} in the last day` : 'No errors in the last day', 'logs', 'Logs'],
+  ];
+  body.innerHTML = `<div class="card so-card"><h2>Overview</h2>
+    <p class="muted" style="margin-top:0">How this GAZE is set up. Each line opens its settings.${admin ? '' : ' Only an admin can change most of them.'}</p>
+    <div class="so-list">${rows.map(([st, ic, t, now, k, l]) => `<a class="so-row so-${st}" href="#settings/${k}"><span class="so-ic">${ic}</span><span class="so-t"><b>${t}</b><span class="muted small">${now}</span></span><span class="so-go">${l} ›</span></a>`).join('')}</div></div>`;
+}
+function renderModes(body) {
+  // Home / Away / Night: which cameras notify in each.
+  const md = JSON.parse(JSON.stringify((status.mode && status.mode.modes) || {}));
+  const modeKeys = ['home', 'away', 'night'];
+  const camOn = (k, id) => !md[k] || !md[k].cameras || !md[k].cameras.length || md[k].cameras.includes(id);
+  body.innerHTML = `<div class="card"><h2>Home, Away and Night${tip('Like an alarm system: switch modes with the button at the top of every page. Each mode chooses which cameras send phone notifications. Recording and alerts carry on in every mode \u2014 only the notifications change. Example: Home = only the driveway; Away = everything; Night = everything outside.')}</h2>
+    <p class="muted" style="margin-top:0">Choose which cameras send notifications in each mode, then switch with the mode button at the top (now: <b>${esc((MODE_INFO[status.mode.current] || MODE_INFO.away)[1])}</b>).</p>
+    <table class="modes"><thead><tr><th></th>${modeKeys.map(k => `<th>${MODE_INFO[k][0]} ${MODE_INFO[k][1]}</th>`).join('')}</tr></thead><tbody>
+      <tr class="mode-on"><td><b>Notifications</b></td>${modeKeys.map(k => `<td><label class="check"><input type="checkbox" class="md-on" data-m="${k}" ${md[k] && md[k].notify ? 'checked' : ''}> On</label></td>`).join('')}</tr>
+      ${status.cameras.map(c => `<tr><td>${esc(c.name)}</td>${modeKeys.map(k => `<td><input type="checkbox" class="md-cam" data-m="${k}" value="${esc(c.id)}" ${camOn(k, c.id) ? 'checked' : ''}></td>`).join('')}</tr>`).join('')}
+    </tbody></table>
+    <label class="check" style="margin-top:10px"><input type="checkbox" id="md-auto" ${md.auto_night ? 'checked' : ''}> While at Home, switch to Night by itself during the night hours${tip('Uses the \u201cAt night\u201d hours of Settings \u2192 Notifications. Example: Home all day, then Night from 23:00 to 06:00 without touching anything. Away stays Away.')}</label>
+    <div class="actions"><button type="button" class="primary" id="md-save">Save</button></div></div>`;
+  const syncOn = () => modeKeys.forEach(k => body.querySelectorAll(`.md-cam[data-m="${k}"]`).forEach(i => i.disabled = !body.querySelector(`.md-on[data-m="${k}"]`).checked));
+  body.querySelectorAll('.md-on').forEach(i => i.onchange = syncOn); syncOn();
+  $('md-save').onclick = async () => {
+    const out = {current: status.mode.current, auto_night: chk('md-auto')};
+    for (const k of modeKeys) {
+      const all = [...body.querySelectorAll(`.md-cam[data-m="${k}"]`)], picked = all.filter(i => i.checked).map(i => i.value);
+      // Every camera ticked = all cameras (also ones added later).
+      out[k] = {notify: body.querySelector(`.md-on[data-m="${k}"]`).checked, cameras: picked.length === all.length ? [] : picked};
+      if (out[k].notify && !picked.length) out[k].notify = false;
+    }
+    try { await api('api/modes', {method: 'PUT', json: out}); toast('Modes saved'); await refreshStatus(); } catch (e) { toast(e.message, true); }
+  };
+}
+
 async function renderNotify(body) {
   const n = settings.notify;
   const [st, known] = await Promise.all([api('api/notify/status').catch(() => ({})), api('api/known').catch(() => [])]);
@@ -12929,30 +13017,6 @@ async function renderNotify(body) {
       <div class="actions"><button type="button" id="dg-test">Send a test report now</button><span class="muted small" style="margin-left:auto">Uses the saved settings: press Save first.</span></div></div>
     <div class="card"><div class="actions" style="margin:0"><button type="button" class="primary" id="n-save">Save</button><button type="button" id="n-test">Send a test</button>
       <span class="muted" style="margin-left:auto">${st.sent ? `${st.sent} sent since GAZE started${st.last_sent ? ', last ' + fmtDate(st.last_sent) : ''}` : ''}${st.last_error ? ` <span class="errc">· ${esc(st.last_error)}</span>` : ''}</span></div></div>`;
-  // Home / Away / Night: which cameras notify in each.
-  const md = JSON.parse(JSON.stringify((status.mode && status.mode.modes) || {}));
-  const modeKeys = ['home', 'away', 'night'];
-  const camOn = (k, id) => !md[k] || !md[k].cameras || !md[k].cameras.length || md[k].cameras.includes(id);
-  body.insertAdjacentHTML('beforeend', `<div class="card"><h2>Home, Away and Night${tip('Like an alarm system: switch modes with the button at the top of every page. Each mode chooses which cameras send phone notifications. Recording and alerts carry on in every mode \u2014 only the notifications change. Example: Home = only the driveway; Away = everything; Night = everything outside.')}</h2>
-    <p class="muted" style="margin-top:0">Choose which cameras send notifications in each mode, then switch with the mode button at the top (now: <b>${esc((MODE_INFO[status.mode.current] || MODE_INFO.away)[1])}</b>).</p>
-    <table class="modes"><thead><tr><th></th>${modeKeys.map(k => `<th>${MODE_INFO[k][0]} ${MODE_INFO[k][1]}</th>`).join('')}</tr></thead><tbody>
-      <tr class="mode-on"><td><b>Notifications</b></td>${modeKeys.map(k => `<td><label class="check"><input type="checkbox" class="md-on" data-m="${k}" ${md[k] && md[k].notify ? 'checked' : ''}> On</label></td>`).join('')}</tr>
-      ${status.cameras.map(c => `<tr><td>${esc(c.name)}</td>${modeKeys.map(k => `<td><input type="checkbox" class="md-cam" data-m="${k}" value="${esc(c.id)}" ${camOn(k, c.id) ? 'checked' : ''}></td>`).join('')}</tr>`).join('')}
-    </tbody></table>
-    <label class="check" style="margin-top:10px"><input type="checkbox" id="md-auto" ${md.auto_night ? 'checked' : ''}> While at Home, switch to Night by itself during the night hours above${tip('Uses the \u201cAt night\u201d hours set above. Example: Home all day, then Night from 23:00 to 06:00 without touching anything. Away stays Away.')}</label>
-    <div class="actions"><button type="button" class="primary" id="md-save">Save modes</button></div></div>`);
-  const syncOn = () => modeKeys.forEach(k => body.querySelectorAll(`.md-cam[data-m="${k}"]`).forEach(i => i.disabled = !body.querySelector(`.md-on[data-m="${k}"]`).checked));
-  body.querySelectorAll('.md-on').forEach(i => i.onchange = syncOn); syncOn();
-  $('md-save').onclick = async () => {
-    const out = {current: status.mode.current, auto_night: chk('md-auto')};
-    for (const k of modeKeys) {
-      const all = [...body.querySelectorAll(`.md-cam[data-m="${k}"]`)], picked = all.filter(i => i.checked).map(i => i.value);
-      // Every camera ticked = all cameras (also ones added later).
-      out[k] = {notify: body.querySelector(`.md-on[data-m="${k}"]`).checked, cameras: picked.length === all.length ? [] : picked};
-      if (out[k].notify && !picked.length) out[k].notify = false;
-    }
-    try { await api('api/modes', {method: 'PUT', json: out}); toast('Modes saved'); await refreshStatus(); } catch (e) { toast(e.message, true); }
-  };
   const upd = () => { $('n-sub').textContent = sub(); };
   upd(); $('n-topic').oninput = upd; $('n-server').oninput = upd;
   $('n-new').onclick = () => { $('n-topic').value = randomTopic(); upd(); };

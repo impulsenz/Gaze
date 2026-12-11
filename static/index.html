@@ -346,28 +346,35 @@
     <div class="settings">
       <div class="side" id="side">
         <div class="set-search"><input type="search" id="set-q" placeholder="🔍 Search settings" autocomplete="off"><div class="set-res" id="set-res" hidden></div></div>
+        <a href="#settings/overview" data-s="overview">Overview</a>
+        <div class="side-h">Cameras</div>
         <a href="#settings/cameras" data-s="cameras">Cameras</a>
         <a href="#settings/storage" data-s="storage">Recording &amp; storage</a>
-        <a href="#settings/display" data-s="display">Live view &amp; display</a>
-        <a href="#settings/ai" data-s="ai">Object recognition (AI)</a>
+        <div class="side-h">Detection &amp; AI</div>
+        <a href="#settings/ai" data-s="ai">AI &amp; models</a>
         <a href="#settings/known" data-s="known">People &amp; vehicles</a>
         <a href="#settings/states" data-s="states">Learned states</a>
         <a href="#settings/parcels" data-s="parcels">Parcels</a>
-        <a href="#settings/faces" data-s="faces">Check faces</a>
-        <a href="#settings/hardware" data-s="hardware">GPU acceleration</a>
+        <div class="side-h">Alerts &amp; notifications</div>
+        <a href="#settings/notify" data-s="notify">Notifications</a>
+        <a href="#settings/modes" data-s="modes">Home / Away / Night</a>
+        <a href="#settings/voice" data-s="voice">Voice, siren &amp; talking</a>
+        <div class="side-h">Viewing</div>
+        <a href="#settings/display" data-s="display">Live view &amp; display</a>
         <a href="#settings/summary" data-s="summary">Daily summary</a>
         <a href="#settings/longlapse" data-s="longlapse">Long-term time-lapse</a>
-        <a href="#settings/notify" data-s="notify">Notifications</a>
+        <div class="side-h">Connections</div>
         <a href="#settings/smarthome" data-s="smarthome">Smart home</a>
-        <a href="#settings/voice" data-s="voice">Voice &amp; talking</a>
-        <a href="#settings/tasks" data-s="tasks">Tasks</a>
         <a href="#settings/cloud" data-s="cloud">Backup (cloud / NAS)</a>
+        <a href="#settings/servers" data-s="servers">Other GAZE servers</a>
+        <div class="side-h">System</div>
+        <a href="#settings/users" data-s="users">Users &amp; sign-in</a>
+        <a href="#settings/system" data-s="system">Network &amp; system</a>
+        <a href="#settings/hardware" data-s="hardware">Performance &amp; tasks</a>
         <a href="#settings/watchdog" data-s="watchdog">Watchdog</a>
         <a href="#settings/backup" data-s="backup">Export / import setup</a>
-        <a href="#settings/users" data-s="users">Users</a>
-        <a href="#settings/system" data-s="system">System</a>
         <a href="#settings/logs" data-s="logs">Logs</a>
-        <a href="#settings/info" data-s="info">About</a>
+        <a href="#settings/info" data-s="info">About &amp; updates</a>
       </div>
       <a href="#settings" class="set-back phone-only" id="set-back">‹ Settings</a>
       <div id="settings-body"></div>
