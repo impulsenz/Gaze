@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## Next version
+## 1.0.23 — December 2026
 - **The sign-in page's GAZE lettering matches the header**: the eye with GAZE written in the page's own text colour (black by day, white at night), no longer the grey picture lettering.
 - **An alert's "Parcel settings and history" link closes the alert** and opens Settings → Parcels behind it, instead of leaving the alert on top.
 
