@@ -6,6 +6,12 @@
 - The **learned states picture model** is now chosen in **AI & models**, beside the other models (Learned states says which one is used, with a link).
 - The **Watchdog** page is only listed on Windows, where it works (or where one is installed).
 - **Camera window: 7 tabs instead of 11.** On-screen display is now under **Picture**, Sound under **Recording**, Zones under **Motion**, and Pan / tilt / zoom with the camera's own ONVIF settings under a new **Camera control** tab; each part keeps its own heading.
+- **Motion: start from a kind of place.** The Motion tab has **Quiet spot**, **Indoors**, **Garden with trees** and **Busy street**: each fills in the sensitivity, smallest movement, how long and how far something must move — a starting point to adjust, saved with the camera.
+- **Insights ▾** in the top bar holds **Summaries**, **Heat map** and **Plan**, so the bar has room for the pages used most.
+- **Alerts: View ▾** holds Columns and Group by, so the filters take less room.
+- **Live view on this device** (smooth video or pictures) is now in the 👤 menu with Data saver and Colours, the choices made on each phone or computer itself; Settings → Live view & display no longer has them.
+- Settings → Network & system: **ffmpeg program** and **Streaming engine** are under **Advanced** (open by itself when either isn't the default).
+- Home / Away / Night: the texts now say what it already did — a mode chooses which cameras notify you on the phone, by email and in Windows notifications alike (not just the phone).
 - **Copy to other cameras.** A button at the bottom of the camera window copies this camera's motion detection, AI, recording, sound, on-screen display or live-view smoothness settings (tick which) to the cameras you tick. Never copied: the camera's address and login, its folder, and anything drawn on its picture (ignore areas, zones, privacy areas, the parcel spot).
 - **One Save for each settings page.** The Save buttons in each card are replaced by one bar at the bottom of the page that only shows when you've changed something: **Save** (everything changed on the page) or **Discard**. Ctrl+S (⌘S) saves too. Leaving the page, or closing the browser tab, with changes asks first. Notifications, Parcels and Smart home no longer have two or three Save buttons each.
 - Settings: the menu on the left scrolls on its own, so Logs and About are no longer hidden behind the status bar at the bottom of the screen.

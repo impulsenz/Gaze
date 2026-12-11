@@ -119,7 +119,7 @@ impl Default for MqttConfig {
 }
 
 /// Home, Away and Night (like an alarm system): each says which cameras
-/// send phone notifications. Recording and alerts carry on in every mode.
+/// notify (phone, email, Windows). Recording and alerts carry on in every mode.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct ModesConfig {
@@ -319,7 +319,7 @@ pub struct Config {
     /// through go2rtc.
     pub streaming: StreamingConfig,
     pub dashboard: DashboardConfig,
-    /// Home / Away / Night: which cameras send phone notifications.
+    /// Home / Away / Night: which cameras notify (phone, email, Windows).
     pub modes: ModesConfig,
     /// MQTT (Home Assistant and other home automation).
     pub mqtt: MqttConfig,

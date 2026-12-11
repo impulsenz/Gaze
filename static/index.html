@@ -25,20 +25,24 @@
     <a href="#live" data-page="live"><i class="ni">📹</i><span>Live</span></a>
     <a href="#alerts" data-page="alerts"><i class="ni">🔔</i><span>Alerts</span> <span class="badge" id="alert-badge" hidden></span></a>
     <a href="#recordings" data-page="recordings"><i class="ni">🎞️</i><span>Recordings</span></a>
-    <a href="#summaries" data-page="summaries"><i class="ni">🎬</i><span>Summaries</span></a>
-    <a href="#heat" data-page="heat"><i class="ni">🔥</i><span>Heat map</span></a>
-    <a href="#plan" data-page="plan"><i class="ni">🗺️</i><span>Plan</span></a>
+    <a href="#summaries" id="ins-btn" class="ins-btn" data-pages="summaries heat plan" aria-haspopup="true" title="Daily summaries, heat map and floor plan"><i class="ni">📈</i><span>Insights ▾</span></a>
     <a href="#evidence" data-page="evidence"><i class="ni">🗄️</i><span>Evidence</span></a>
     <a href="#system" data-page="system"><i class="ni">📊</i><span>System</span></a>
     <a href="#settings" data-page="settings" class="admin-only"><i class="ni">⚙️</i><span>Settings</span> <span class="badge" id="log-badge" hidden></span></a>
   </nav>
+  <!-- Insights ▾ (outside the nav, which scrolls sideways and would cut it off). -->
+  <div class="popover ins-pop" id="ins-pop" hidden>
+    <a href="#summaries" data-page="summaries">🎬 Summaries<small class="muted">A short video of each day</small></a>
+    <a href="#heat" data-page="heat">🔥 Heat map<small class="muted">Where things move and are seen</small></a>
+    <a href="#plan" data-page="plan">🗺️ Plan<small class="muted">Cameras on a floor plan</small></a>
+  </div>
   <span class="spacer"></span>
   <span id="bw" class="bw"></span>
   <a id="dl-chip" class="dl-chip admin-only" href="#settings/tasks" hidden></a>
   <button type="button" id="wd-chip" class="dl-chip wd-chip" hidden></button>
   <span id="clock"></span>
   <div class="dropdown mode-menu" id="mode-menu" hidden>
-    <button type="button" id="mode-btn" class="small" title="Home / Away / Night: which cameras send phone notifications"><span id="mode-ic">🚶</span> <span class="hide-sm" id="mode-name">Away</span></button>
+    <button type="button" id="mode-btn" class="small" title="Home / Away / Night: which cameras notify you"><span id="mode-ic">🚶</span> <span class="hide-sm" id="mode-name">Away</span></button>
     <div class="popover" id="mode-pop" hidden></div>
   </div>
   <button type="button" id="app-fs" class="small" title="Full screen (any page)"><i class="ni">⛶</i><span class="fs-label"> Full screen</span></button>
@@ -66,6 +70,8 @@
       <div class="muted small" id="um-role"></div>
       <label class="small muted" style="display:block;margin:6px 0 2px">Data saver on this device</label>
       <select id="um-ds"><option value="auto">Automatic (on for phones)</option><option value="on">Always on</option><option value="off">Off</option></select>
+      <label class="small muted" style="display:block;margin:6px 0 2px" for="um-video" title="Smooth video plays the camera's own video at its full frame rate and uses less of this computer. Pictures: a few still images a second. Data saver always uses pictures.">Live view on this device</label>
+      <select id="um-video"><option value="1">Smooth video (recommended)</option><option value="0">Pictures</option></select>
       <label class="small muted" style="display:block;margin:6px 0 2px">Colours on this device</label>
       <select id="um-theme"><option value="auto">Automatic (follow this device)</option><option value="light">☀️ Day (light)</option><option value="dark">🌙 Night (dark)</option></select>
       <button type="button" id="um-install" hidden title="Add GAZE to this device's home screen or Start menu, like an app">📲 Install GAZE as an app</button>
@@ -184,7 +190,7 @@
         <div>
           <div class="card">
             <div class="row" style="margin-bottom:6px"><h2 id="focus-title" style="margin:0;flex:1;text-transform:none;letter-spacing:0;font-size:16px;color:var(--text, inherit)">Camera</h2>
-              <select id="focus-snooze" class="small op-only" title="Pause this camera's phone notifications for a while (it still records and keeps alerts)"></select>
+              <select id="focus-snooze" class="small op-only" title="Pause this camera's notifications for a while (it still records and keeps alerts)"></select>
               <button id="focus-edit" class="small admin-only" title="Change this camera's settings">✎ Edit</button></div>
             <dl id="focus-info"></dl>
             <div class="err" id="focus-err" style="margin-top:8px" hidden></div>
@@ -216,6 +222,15 @@
         <button id="f-date-btn">📅 Today</button>
         <div class="popover" id="f-date-pop" hidden></div>
       </div>
+      <div class="dropdown list-only">
+        <button id="f-view-btn" title="How the alerts are laid out">View ▾</button>
+        <div class="popover f-view-pop" id="f-view-pop" hidden>
+          <label class="small muted" for="rec-cols" title="How many alerts side by side: fewer columns, bigger pictures">Columns</label>
+          <select id="rec-cols"><option value="">Auto</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option>7</option><option>8</option><option>9</option><option>10</option></select>
+          <label class="small muted" for="rec-group">Group by</label>
+          <select id="rec-group"><option value="day">Day</option><option value="part">Time of day</option><option value="hour">Hour</option></select>
+        </div>
+      </div>
       <button id="f-refresh" class="list-only" title="Load the list again">↻ <span class="rf-t">Refresh</span></button>
       <button id="f-tlx" class="tl-only" title="Download a sped-up video of a camera's day (or any time), made from its time-lapse pictures">🎞 <span class="rf-t">Time-lapse video</span></button>
     </div>
@@ -225,8 +240,6 @@
     <div id="rec-list">
       <form class="row ds-bar" id="ds-bar" hidden><input type="search" id="ds-q" placeholder="🔎 Describe what you're looking for — e.g. a red car, someone carrying a box, a dog at night" autocomplete="off"><button class="primary" id="ds-go">Search</button><button type="button" id="ds-clear" hidden>✕ Clear</button><span class="muted small" id="ds-info"></span></form>
       <div class="row rec-grouping" style="margin-bottom:8px"><span class="muted" id="rec-count"></span><button type="button" class="small" id="rec-key-btn" title="What the badges and symbols on the alerts mean">ⓘ What these mean</button><span class="spacer"></span>
-        <label class="muted small" style="margin:0" title="How many alerts side by side: fewer columns, bigger pictures">Columns <select id="rec-cols" class="small"><option value="">Auto</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option>7</option><option>8</option><option>9</option><option>10</option></select></label>
-        <label class="muted small" style="margin:0">Group by <select id="rec-group" class="small"><option value="day">Day</option><option value="part">Time of day</option><option value="hour">Hour</option></select></label>
         <button type="button" class="small" id="rec-collapse" title="Fold every group away (−) or open them all (+)">− All</button></div>
       <div class="rec-key" id="rec-key" hidden></div>
       <div class="cards" id="rec-cards"></div>

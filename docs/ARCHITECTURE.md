@@ -232,6 +232,8 @@ Settings pages are grouped in `index.html`'s side list (`.side-h` headings); `SE
 
 The camera window's tabs are `CAM_GROUPS` (each shows one or more `data-tab` parts; `camTabOf` finds a part's tab). "Copy to other cameras" posts to `/api/cameras/{id}/copy`, which applies `CameraConfig::copy_parts_from` (`COPY_PARTS`) to each target and saves it through `update_camera`.
 
+The top bar's **Insights ▾** (`#ins-btn`, `#ins-pop`) holds Summaries, Heat map and Plan; its menu sits outside the scrolling `nav`. A button that opens its own popover and stops the click calls `closeOtherPops`. Choices kept in the browser (data saver, live video or pictures, colours) are in the 👤 menu only.
+
 Settings pages save through one bar (`SaveBar`, `wireSaveBar` in `app.js`): each card's Save button (a `.primary` or submit button labelled Save) is hidden and covers its card plus the cards just before it without a Save of their own (`data-own` keeps a card out, `data-nosave` a control: this browser's own choices). A part counts as changed once something in it was changed by hand and its fields differ from when it was drawn (or a canvas was painted, or an on-screen item dragged). The bar's Save runs each changed part's own handler in turn and stops at the first error message; `route` asks before leaving a page with changes, and the background refresh of the settings doesn't redraw it meanwhile.
 
 Live sound (`warmSound` / `startSound` / `playSound`): opening a camera
