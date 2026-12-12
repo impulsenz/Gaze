@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## Next version
+## 1.0.27 — December 2026
 - **Backup: step-by-step setup for Google Drive and OneDrive on the page.** Choosing either now shows the one-time registration as numbered steps with links straight to each Google / Microsoft page, and only the boxes that service needs. It stays open until it's done.
 - **Notifications: the phone access token can be removed.** An empty box keeps the saved token, so a wrong token (ntfy answers "unauthorized") couldn't be taken out; a **Remove** button next to it now does that. The tip explains when a token is needed at all (not with the public ntfy.sh server).
 
