@@ -1352,7 +1352,13 @@ async fn package_empty_add(State(m): App, user: Option<axum::Extension<CurrentUs
         Ok(name)
     })();
     match res {
-        Ok(name) => Json(json!({ "ok": true, "file": name })).into_response(),
+        Ok(name) => {
+            // Shown empty: the parcel watch forgets any parcel it thought was there.
+            if let Some(d) = rt.detector() {
+                d.parcel_reset();
+            }
+            Json(json!({ "ok": true, "file": name })).into_response()
+        }
         Err(e) => bad(e),
     }
 }
@@ -1386,6 +1392,7 @@ async fn package_status(State(m): App, user: Option<axum::Extension<CurrentUser>
         "taught": look.as_ref().map(|l| l.2).unwrap_or(0),
         "visit": watch.visit,
         "waiting_until": watch.waiting_until,
+        "present_since": watch.present_since,
         "last": watch.last,
         "checked": Local::now(),
     }))

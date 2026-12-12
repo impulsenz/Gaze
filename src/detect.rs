@@ -190,6 +190,8 @@ pub struct PackageWatch {
     pub waiting_until: Option<DateTime<Local>>,
     /// The last decision after a visit that reached the spot.
     pub last: Option<PackageDecision>,
+    /// Since when a parcel is on the spot (the watch remembers one left).
+    pub present_since: Option<DateTime<Local>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -285,8 +287,15 @@ pub struct Detector {
     relay: Arc<crate::relay::Relay>,
     /// Follows objects through the camera's zones.
     zones: Mutex<crate::zones::ZoneWatch>,
-    /// The latest picture without any activity (for "item left or taken").
-    quiet: Mutex<Option<(Frame, Instant)>>,
+    /// The parcel watch (parcel.rs): the package spot, a parcel on it or not.
+    spot: Mutex<crate::parcel::Spot>,
+    /// The AI's last look found a person or animal on the package spot:
+    /// (when, a person).
+    spot_living: Mutex<Option<(Instant, bool)>>,
+    /// When the quiet spot was last looked at.
+    spot_last: Mutex<Instant>,
+    /// The taught empty pictures' signatures, and when they were read.
+    spot_empties: Mutex<Option<(Instant, Vec<Vec<f32>>)>>,
     /// Parked vehicles (no alerts until they move).
     parked: Mutex<crate::stationary::Stationary>,
     /// The full-quality stream, for checking what the AI found (none when
@@ -485,65 +494,23 @@ struct Active {
     motion_best: f32,
     /// Recent recognitions (to settle one label per object).
     seen: Vec<(Detection, Instant)>,
-    /// "Item left or taken" areas: (zone index, how the area looked before).
-    /// Watched areas before the activity: signature and picture.
-    zone_before: Vec<(Watched, Vec<f32>, Frame)>,
-    /// For each of those areas: did the activity (something moving, or an
-    /// object the AI found) reach it? Only those are checked afterwards.
-    touched: Vec<bool>,
-    /// Per watched area: the last AI look found a person or animal there
-    /// (a bird sitting on the deck: what changed is not a parcel).
-    living_last: Vec<bool>,
-    /// An area looked different once things went quiet: the alert is kept
-    /// open a while (since when, for how long — Settings → Parcels — and how
-    /// each area looked then) to see the
-    /// change stays — a parcel left, not a shadow or something set down
-    /// for a moment.
-    item_hold: Option<(Instant, Duration, AreaLooks)>,
 }
-
-/// How each watched area looks (None: unchanged or not reached).
-type AreaLooks = Vec<Option<Vec<f32>>>;
 
 /// Pictures of the package spot with nothing on it (taught in Settings →
 /// Parcels), in a folder of the camera.
 pub const EMPTY_SPOT_DIR: &str = "package-empty";
 pub const EMPTY_SPOT_MAX: usize = 12;
 /// A spot this alike one of those pictures counts as empty.
-const EMPTY_ALIKE: f32 = 0.12;
+const EMPTY_ALIKE: f32 = crate::parcel::EMPTY_ALIKE;
 /// How long what the AI last saw counts as on screen (the AI looks every second or two while something moves).
 const ON_SCREEN_SECS: u64 = 4;
-/// How different a watched spot must look after a visit to count as something left or taken.
-pub const ITEM_CHANGE: f32 = 0.12;
-/// The picture model's chance at or above which it sees a parcel on the spot.
-pub const PARCEL_SEEN: f32 = 0.5;
-
-/// Was there a parcel on the spot (before, after), going by the picture
-/// model's chances: sure enough on its own (`PARCEL_SEEN`), or a clear jump
-/// from one picture to the other (at least twice as likely, and 8 points),
-/// since a small or plain box scores low but still far above the bare spot.
-/// Light and shadows leave both low and close: (false, false).
-pub fn parcel_seen(before: f32, after: f32) -> (bool, bool) {
-    let jump = |a: f32, b: f32| a >= b * 2.0 && a - b >= 0.08;
-    (before >= PARCEL_SEEN || jump(before, after), after >= PARCEL_SEEN || jump(after, before))
-}
+/// Where the parcel watch remembers a parcel on the spot (camera folder).
+pub const PARCEL_STATE: &str = "parcel-state.json";
 
 /// Is this person, pet or animal: something that comes and goes (or sits
 /// down for a while) and is never a parcel.
 fn is_living(label: &str) -> bool {
     label == "person" || crate::ai::ANIMALS.contains(&label) || crate::ai::PETS.contains(&label)
-}
-
-impl Active {
-    /// Something was seen at this box (normalized): mark the watched areas
-    /// it reaches (with a small margin, for an arm putting a parcel down).
-    fn touch(&mut self, x: f32, y: f32, w: f32, h: f32) {
-        for (i, (z, ..)) in self.zone_before.iter().enumerate() {
-            if !self.touched[i] && z.reaches(x, y, w, h) {
-                self.touched[i] = true;
-            }
-        }
-    }
 }
 
 impl Detector {
@@ -568,7 +535,10 @@ impl Detector {
             frames: tokio::sync::watch::Sender::new(None),
             relay,
             zones: Mutex::new(crate::zones::ZoneWatch::default()),
-            quiet: Mutex::new(None),
+            spot: Mutex::new(crate::parcel::Spot::open(store.dir().parent().map(|d| d.join(PARCEL_STATE)))),
+            spot_living: Mutex::new(None),
+            spot_last: Mutex::new(Instant::now()),
+            spot_empties: Mutex::new(None),
             parked: Mutex::new(crate::stationary::Stationary::open(Some(store.dir().join("parked.json")))),
             relay_main,
             rejected: Mutex::new(Vec::new()),
@@ -884,20 +854,15 @@ impl Detector {
                         peak_at = Instant::now();
                     }
                 }
-                if !moving && active.is_none() {
-                    *self.quiet.locked() = Some((frame.clone(), Instant::now()));
-                }
                 let now = Local::now();
                 if moving && let Some(o) = m.as_ref().and_then(|m| m.objects.first()) {
                     // Thumbnail around the biggest moving object.
                     self.on_motion(active, now, &frame, (o.x, o.y, o.w, o.h), o.size as f32);
-                    // Which package / item areas the movement reached.
-                    if let (Some(a), Some(m)) = (active.as_mut(), m.as_ref()) {
-                        for o in &m.objects {
-                            a.touch(o.x, o.y, o.w, o.h);
-                        }
-                    }
                 }
+                // The parcel watch: anything moving on the package spot counts as a visit
+                // (all motion, whatever its size or travel: a courier's arm counts).
+                let near: &[MotionObject] = if settling { &[] } else { m.as_ref().map(|m| &m.objects[..]).unwrap_or(&[]) };
+                self.parcel_step(&frame, near, settling, active);
 
                 // What the camera itself reported.
                 let ext: Vec<(String, String, bool)> = std::mem::take(&mut *self.external.locked());
@@ -988,22 +953,6 @@ impl Detector {
         if let Some(b) = &self.buffer {
             b.hold(&id, now);
         }
-        // How the "item left or taken" areas looked before the activity.
-        // Only a recent quiet picture is a fair "before" (one from long ago
-        // differs anyway: light, shadows, day and night).
-        let quiet = self.quiet.locked().clone().filter(|(_, at)| at.elapsed() < Duration::from_secs(120)).map(|(f, _)| f);
-        let zone_before: Vec<(Watched, Vec<f32>, Frame)> = quiet
-            .map(|f| {
-                self.watched_areas()
-                    .into_iter()
-                    .map(|w| {
-                        let sig = w.signature(&f);
-                        let pic = w.picture(&f);
-                        (w, sig, pic)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
         Active {
             event: Event {
                 id,
@@ -1040,10 +989,6 @@ impl Detector {
             thumb_at: Instant::now() - Duration::from_secs(10),
             motion_best: 0.0,
             seen: Vec::new(),
-            touched: vec![false; zone_before.len()],
-            living_last: vec![false; zone_before.len()],
-            zone_before,
-            item_hold: None,
         }
     }
 
@@ -1128,18 +1073,19 @@ impl Detector {
             s.seen_now = hits.iter().map(|x| SeenBox { label: x.label.clone(), score: x.score, x: x.x, y: x.y, w: x.w, h: x.h }).collect();
             s.seen_at = Some(Instant::now());
         }
+        // The parcel watch: a person or animal on the package spot (any look, boxes-only ones too).
+        if let Some(z) = self.watched_areas().first() {
+            let on: Vec<&Detection> = best.iter().filter(|x| x.score >= 0.4 && is_living(&x.label) && z.reaches(x.x, x.y, x.w, x.h)).collect();
+            if !on.is_empty() {
+                *self.spot_living.locked() = Some((Instant::now(), on.iter().any(|x| x.label == "person")));
+            }
+        }
         if boxes_only {
             return;
         }
         // For "ignore animals": what this look found.
         if let Some(a) = active.as_mut() {
-            for x in best.iter().filter(|x| x.score >= 0.4) {
-                a.touch(x.x, x.y, x.w, x.h);
-            }
             a.ai_looks += 1;
-            for (i, (z, ..)) in a.zone_before.iter().enumerate() {
-                a.living_last[i] = best.iter().any(|x| x.score >= 0.4 && is_living(&x.label) && z.reaches(x.x, x.y, x.w, x.h));
-            }
             let animal = best.iter().any(|x| {
                 let l = x.label.as_str();
                 x.score >= d.min_confidence.min(0.4)
@@ -1470,40 +1416,9 @@ impl Detector {
         let post = d.post_seconds.max(d.join_seconds).max(3) as i64;
         let too_long = (now - a.event.start).num_seconds() > MAX_EVENT_SECONDS;
         if idle >= post || too_long {
-            // A watched area changed: wait (a minute by default) before deciding (the
-            // alert stays open; more activity carries on as usual).
-            if !too_long {
-                let a = active.as_mut().unwrap();
-                match &a.item_hold {
-                    None => {
-                        if let Some(sigs) = self.changed_areas(a) {
-                            let hold = self.item_hold_for(a, &sigs);
-                            info!(target: "event", "[{}] watched area looks different: checking again in {} s", self.cam.name, hold.as_secs());
-                            a.item_hold = Some((Instant::now(), hold, sigs));
-                            self.package.locked().waiting_until = Some(Local::now() + CDuration::from_std(hold).unwrap_or_default());
-                            return;
-                        }
-                    }
-                    Some((t, hold, _)) if t.elapsed() < *hold => return,
-                    Some(_) => {}
-                }
-            }
             let a = active.take().unwrap();
             self.finish(a);
         }
-    }
-
-    /// How long a changed spot must stay changed: the "taken" time when
-    /// every changed spot now looks like a taught empty picture, otherwise
-    /// the "left" time (Settings → Parcels).
-    fn item_hold_for(&self, a: &Active, sigs: &[Option<Vec<f32>>]) -> Duration {
-        let d = &self.cam.detect;
-        let secs = |s: u32| Duration::from_secs(s.clamp(5, 1800) as u64);
-        let taken = a.zone_before.iter().zip(sigs).filter_map(|((z, _, _), sig)| sig.as_ref().map(|s| (z, s))).all(|(z, s)| {
-            let empties = self.empty_spot_signatures(z);
-            !empties.is_empty() && empties.iter().any(|e| crate::zones::area_change(e, s) < EMPTY_ALIKE)
-        });
-        if taken { secs(d.package_taken_seconds) } else { secs(d.package_left_seconds) }
     }
 
     /// How sure the picture model is that the spot shows a parcel in each of
@@ -1522,35 +1437,120 @@ impl Detector {
         empty_signatures_in(&dir, z)
     }
 
-    /// The parcel watch's state (a visit going on, waiting, the last decision).
+    /// The parcel watch's state (a visit going on, waiting, a parcel there, the last decision).
     pub fn package_watch(&self) -> PackageWatch {
         let mut w = self.package.locked().clone();
-        w.visit = self.status.locked().event_active;
+        let d = &self.cam.detect;
+        let spot = self.spot.locked();
+        w.visit = spot.visiting();
+        w.waiting_until = spot.deciding_at(hold_secs(d.package_left_seconds), hold_secs(d.package_taken_seconds));
+        w.present_since = spot.present_since();
         w
     }
 
-    /// The watched areas the activity reached that look different now: how
-    /// each looks (None: unchanged / not reached). None if none changed.
-    fn changed_areas(&self, a: &Active) -> Option<Vec<Option<Vec<f32>>>> {
-        if a.zone_before.is_empty() {
-            return None;
+    /// The spot is empty now (a picture of it empty was just taught).
+    pub fn parcel_reset(&self) {
+        self.spot.locked().reset();
+        *self.spot_empties.locked() = None;
+    }
+
+    /// One analysed frame for the parcel watch (parcel.rs): is the spot being
+    /// visited, and once quiet, what changed?
+    fn parcel_step(&self, frame: &Frame, moving: &[MotionObject], settling: bool, active: &mut Option<Active>) {
+        let Some(z) = self.watched_areas().into_iter().next() else { return };
+        let living = self.spot_living.locked().filter(|(t, _)| t.elapsed() < Duration::from_secs(ON_SCREEN_SECS));
+        let busy = settling || living.is_some() || moving.iter().any(|o| z.reaches(o.x, o.y, o.w, o.h));
+        // Quiet: looked at twice a second at most.
+        if !busy {
+            let mut last = self.spot_last.locked();
+            if last.elapsed() < Duration::from_millis(500) {
+                return;
+            }
+            *last = Instant::now();
         }
-        let now = self.latest.locked().clone()?;
-        let sigs: Vec<Option<Vec<f32>>> = a
-            .zone_before
-            .iter()
-            .enumerate()
-            .map(|(zi, (z, before, _))| {
-                let sig = z.signature(&now);
-                (a.touched.get(zi).copied().unwrap_or(false) && !a.living_last.get(zi).copied().unwrap_or(false) && crate::zones::area_change(before, &sig) > ITEM_CHANGE)
-                    .then_some(sig)
-            })
-            .collect();
-        sigs.iter().any(Option::is_some).then_some(sigs)
+        let labels: Vec<String> = active.as_ref().map(|a| a.event.labels.iter().map(|l| l.label.clone()).filter(|l| l != "package").collect()).unwrap_or_default();
+        let event = active.as_ref().map(|a| a.event.id.clone());
+        let empties = if busy { Vec::new() } else { self.empty_spot_signatures_cached(&z) };
+        let d = &self.cam.detect;
+        let verdict = self.spot.locked().step(
+            Instant::now(),
+            || crate::parcel::Look { sig: z.signature(frame), pic: z.context(frame) },
+            crate::parcel::Seen { busy, person: living.is_some_and(|(_, p)| p), labels: &labels, event: event.as_deref() },
+            hold_secs(d.package_left_seconds),
+            hold_secs(d.package_taken_seconds),
+            &empties,
+            &mut |b, a| self.parcel_chances(b, a),
+        );
+        if let Some(v) = verdict {
+            self.parcel_verdict(v, active);
+        }
+    }
+
+    /// The taught empty pictures' signatures, read again once a minute.
+    fn empty_spot_signatures_cached(&self, z: &Watched) -> Vec<Vec<f32>> {
+        let mut c = self.spot_empties.locked();
+        if let Some((at, v)) = c.as_ref()
+            && at.elapsed() < Duration::from_secs(60)
+        {
+            return v.clone();
+        }
+        let v = self.empty_spot_signatures(z);
+        *c = Some((Instant::now(), v.clone()));
+        v
+    }
+
+    /// A parcel decision: logged (Settings → Parcels → History), told (notify.rs
+    /// `parcel_round`), and added to the alert of the visit with the spot's pictures.
+    fn parcel_verdict(&self, v: crate::parcel::Verdict, active: &mut Option<Active>) {
+        info!(target: "event", "[{}] parcels: {}", self.cam.name, v.text);
+        let at = Local::now();
+        let event = v.event.clone().unwrap_or_default();
+        let mut pic = String::new();
+        let mut item = None;
+        if let Some((before, after)) = &v.pictures {
+            let stem = if event.is_empty() { format!("parcel-{}", at.format("%Y%m%d-%H%M%S")) } else { format!("{event}-parcel-{}", at.format("%H%M%S")) };
+            let (bn, an) = (format!("{stem}-before.jpg"), format!("{stem}-after.jpg"));
+            let dir = self.store.dir();
+            if let (Ok(b), Ok(a)) = (before.jpeg(85), after.jpeg(85))
+                && std::fs::write(dir.join(&bn), b).is_ok()
+                && std::fs::write(dir.join(&an), a).is_ok()
+            {
+                pic = an.clone();
+                item = Some(crate::events::ItemChange { zone: "the package spot".into(), before: bn, after: an, checked: false });
+            }
+        }
+        if let Some(dir) = self.store.dir().parent()
+            && let Err(e) = record_parcel(dir, ParcelEntry { at, text: v.text.clone(), parcel: v.parcel, event: event.clone(), pic, why: Some(v.why.clone()) })
+        {
+            warn!("[{}] parcel decision not logged: {e:#}", self.cam.name);
+        }
+        self.package.locked().last = Some(PackageDecision { at, text: v.text.clone(), parcel: v.parcel, event: event.clone() });
+        // Only a change goes on the alert (left / taken / unsure).
+        let Some(item) = item else { return };
+        let add = |e: &mut Event| {
+            e.items.push(item.clone());
+            if !e.notes.contains(&v.text) {
+                e.notes.push(v.text.clone());
+            }
+            if !e.labels.iter().any(|l| l.label == "package") {
+                e.labels.push(Label { label: "package".into(), score: 1.0, color: None, hd: None, first: None, last: None });
+            }
+        };
+        match active.as_mut().filter(|a| a.event.id == event && a.qualified) {
+            Some(a) => {
+                add(&mut a.event);
+                self.store.save_detected(a.event.clone());
+            }
+            None => {
+                if let Some(mut e) = self.store.get(&event) {
+                    add(&mut e);
+                    self.store.save(e);
+                }
+            }
+        }
     }
 
     fn finish(&self, mut a: Active) {
-        self.package.locked().waiting_until = None;
         {
             let mut s = self.status.locked();
             s.event_active = false;
@@ -1576,121 +1576,6 @@ impl Detector {
             return;
         }
         a.event.end = a.last_activity.max(a.event.start + CDuration::seconds(1));
-        let event = a.event.id.clone();
-        let seen: Vec<String> = a.event.labels.iter().map(|l| l.label.clone()).filter(|l| l != "package").collect();
-        let visit_secs = (a.event.end - a.event.start).num_seconds();
-        let why = |zone: &str| ParcelWhy { zone: zone.to_string(), seen: seen.clone(), visit_secs, limit: ITEM_CHANGE, ..Default::default() };
-        let decide_with = |text: String, parcel: Option<bool>, pic: String, why: ParcelWhy| {
-            let at = Local::now();
-            if let Some(dir) = self.store.dir().parent()
-                && let Err(e) = record_parcel(dir, ParcelEntry { at, text: text.clone(), parcel, event: event.clone(), pic, why: Some(why) })
-            {
-                warn!("[{}] parcel decision not logged: {e:#}", self.cam.name);
-            }
-            self.package.locked().last = Some(PackageDecision { at, text, parcel, event: event.clone() });
-        };
-        let decide = |text: String, parcel: Option<bool>, why: ParcelWhy| decide_with(text, parcel, String::new(), why);
-        // Item left or taken: the area looks different now that it's quiet.
-        if !a.zone_before.is_empty()
-            && let Some(now) = self.latest.locked().clone()
-        {
-            let person = a.event.labels.iter().any(|l| l.label == "person");
-            for (zi, (z, before, before_pic)) in a.zone_before.iter().enumerate() {
-                // Activity elsewhere in the picture: this area isn't checked
-                // (shadows and light changing over it are no parcel).
-                if !a.touched.get(zi).copied().unwrap_or(false) {
-                    continue;
-                }
-                if a.living_last.get(zi).copied().unwrap_or(false) {
-                    info!(target: "event", "[{}] {}: a person or animal is still there — not an item", self.cam.name, z.name);
-                    decide("A person or animal was still on the spot when the visit ended — not counted as a parcel".into(), None, ParcelWhy { living: true, ..why(&z.name) });
-                    continue;
-                }
-                let now_sig = z.signature(&now);
-                let change = crate::zones::area_change(before, &now_sig);
-                // Taught what the spot looks like empty: a change from one
-                // empty look to another (shadows, light) is no parcel.
-                let empties = self.empty_spot_signatures(z);
-                let alike = |s: &[f32]| empties.iter().any(|e| crate::zones::area_change(e, s) < EMPTY_ALIKE);
-                let (was_empty, is_empty) = (alike(before), alike(&now_sig));
-                let taught = !empties.is_empty();
-                let measured =
-                    ParcelWhy { change: Some(change), taught: empties.len(), empty_before: taught.then_some(was_empty), empty_after: taught.then_some(is_empty), ..why(&z.name) };
-                if !empties.is_empty() && was_empty && is_empty {
-                    info!(target: "event", "[{}] {}: empty before and after — not an item", self.cam.name, z.name);
-                    decide("Empty before and after the visit — no parcel".into(), Some(false), measured);
-                    continue;
-                }
-                // Still different, and the same as a minute ago (it stayed:
-                // not something that came and went or moved on).
-                let stayed = match &a.item_hold {
-                    Some((_, _, sigs)) => sigs.get(zi).and_then(|x| x.as_ref()).is_some_and(|then| crate::zones::area_change(then, &z.signature(&now)) < 0.08),
-                    None => true,
-                };
-                let measured = ParcelWhy { stayed: (change > ITEM_CHANGE).then_some(stayed), ..measured };
-                if change > ITEM_CHANGE && !stayed {
-                    info!(target: "event", "[{}] {}: the change didn't stay a minute — not an item", self.cam.name, z.name);
-                    decide("Something changed on the spot but didn't stay — not counted as a parcel".into(), None, measured.clone());
-                }
-                if change <= ITEM_CHANGE {
-                    decide(format!("Visited, the spot unchanged ({:.0}% different)", change * 100.0), None, measured.clone());
-                }
-                if change > ITEM_CHANGE && stayed {
-                    // The spot looks different: the picture model looks for a
-                    // parcel in it before and after. Seen in neither, it was
-                    // light or shadows moving over the spot.
-                    let after_pic = z.picture(&now);
-                    let ai = self.parcel_chances(before_pic, &after_pic);
-                    let measured = ParcelWhy { ai_before: ai.map(|x| x.0), ai_after: ai.map(|x| x.1), ..measured };
-                    let (ai_was, ai_is) = match ai.map(|(b, af)| parcel_seen(b, af)) {
-                        Some((b, af)) => (Some(b), Some(af)),
-                        None => (None, None),
-                    };
-                    if ai_was == Some(false) && ai_is == Some(false) {
-                        info!(target: "event", "[{}] {}: the spot changed but the AI sees no parcel before or after (light or shadows)", self.cam.name, z.name);
-                        decide("The spot changed, but the AI saw no parcel before or after — light or shadows, not counted".into(), None, measured);
-                        continue;
-                    }
-                    // Keep both pictures: smart search tells a delivered
-                    // parcel from one picked up (or a moved bin).
-                    let dir = self.store.dir();
-                    let (bn, an) = (format!("{}-z{zi}-before.jpg", a.event.id), format!("{}-z{zi}-after.jpg", a.event.id));
-                    if let (Ok(b), Ok(af)) = (before_pic.jpeg(85), after_pic.jpeg(85))
-                        && std::fs::write(dir.join(&bn), b).is_ok()
-                        && std::fs::write(dir.join(&an), af).is_ok()
-                    {
-                        a.event.items.push(crate::events::ItemChange { zone: z.name.clone(), before: bn, after: an, checked: false });
-                    }
-                    // Empty before / after: by the taught pictures of the spot
-                    // empty, otherwise by what the picture model saw.
-                    let (was_empty, is_empty) = if taught { (was_empty, is_empty) } else { (ai_was == Some(false), ai_is == Some(false)) };
-                    let known = taught || ai.is_some();
-                    let note = if known && is_empty {
-                        format!("Item taken from {}", z.name)
-                    } else if known && was_empty {
-                        format!("Item left in {}{}", z.name, if person { " (possible delivery)" } else { "" })
-                    } else if person {
-                        format!("Item left or taken in {} (possible delivery)", z.name)
-                    } else {
-                        format!("Item left or taken in {}", z.name)
-                    };
-                    info!(target: "event", "[{}] {note} ({:.0}% of the area changed)", self.cam.name, change * 100.0);
-                    let parcel = if note.starts_with("Item taken") {
-                        Some(false)
-                    } else if note.starts_with("Item left in") {
-                        Some(true)
-                    } else {
-                        None
-                    };
-                    let pic = a.event.items.last().filter(|i| i.zone == z.name).map(|i| i.after.clone()).unwrap_or_default();
-                    decide_with(note.replacen("Item", "Parcel", 1), parcel, pic, measured);
-                    a.event.notes.push(note);
-                    if !a.event.labels.iter().any(|l| l.label == "package") {
-                        a.event.labels.push(Label { label: "package".into(), score: 1.0, color: None, hd: None, first: None, last: None });
-                    }
-                }
-            }
-        }
         self.store.save_detected(a.event.clone());
         if let Some(b) = &self.buffer {
             b.finish(&a.event.id, a.event.start - CDuration::seconds(d.pre_seconds as i64), a.event.end + CDuration::seconds(d.post_seconds as i64));
@@ -1713,9 +1598,14 @@ fn empty_signatures_in(dir: &std::path::Path, z: &Watched) -> Vec<Vec<f32>> {
 /// The package spot as it looks now (Settings → Parcels): "empty" (like a picture taught as empty), "something"
 /// (like none of them), or "unknown" (none taught), how far it is from the nearest empty picture (0..1; below
 /// `EMPTY_ALIKE` counts as empty), how many are taught, and the picture of just the spot. None: no spot painted.
+/// The hold times of Settings → Parcels, kept to 5 s … 30 min.
+fn hold_secs(s: u32) -> Duration {
+    Duration::from_secs(s.clamp(5, 1800) as u64)
+}
+
 pub fn package_spot_now(d: &crate::config::DetectConfig, camera_dir: &std::path::Path, frame: &Frame) -> Option<(&'static str, Option<f32>, usize, Frame)> {
     let cells = crate::config::decode_mask(&d.package_mask).filter(|m| m.iter().any(|x| *x))?;
-    let z = Watched { name: "the package spot".into(), cells };
+    let z = Watched { cells };
     let empties = empty_signatures_in(&camera_dir.join(EMPTY_SPOT_DIR), &z);
     let sig = z.signature(frame);
     let nearest = empties.iter().map(|e| crate::zones::area_change(e, &sig)).fold(None, |m: Option<f32>, c| Some(m.map_or(c, |m| m.min(c))));
@@ -1733,7 +1623,6 @@ pub const EMPTY_SPOT_ALIKE: f32 = EMPTY_ALIKE;
 /// The package spot (camera → AI): cells painted on the picture, the same
 /// grid as the ignore areas.
 struct Watched {
-    name: String,
     cells: Vec<bool>,
 }
 
@@ -1765,6 +1654,16 @@ impl Watched {
         let (mx, my) = (w * 0.1, h * 0.1);
         let (x0, y0, x1, y1) = (x - mx, y - my, x + w + mx, y + h + my);
         (0..=12).any(|i| (0..=12).any(|j| self.contains([x0 + (x1 - x0) * i as f32 / 12.0, y0 + (y1 - y0) * j as f32 / 12.0])))
+    }
+    /// The spot with some of its surroundings, as it looks (not blacked out):
+    /// what the picture model judges, and the alert's before / after.
+    fn context(&self, f: &Frame) -> Frame {
+        let (x0, y0, x1, y1) = self.bounds();
+        let (mx, my) = ((x1 - x0) * 0.2, (y1 - y0) * 0.2);
+        let (x0, y0, x1, y1) = ((x0 - mx).max(0.0), (y0 - my).max(0.0), (x1 + mx).min(1.0), (y1 + my).min(1.0));
+        let (fw, fh) = (f.width as f32, f.height as f32);
+        let (px, py) = ((x0 * fw).floor(), (y0 * fh).floor());
+        crate::recog::crop(f, px, py, ((x1 * fw).ceil() - px).max(2.0), ((y1 * fh).ceil() - py).max(2.0)).fit(640)
     }
     /// What the area looks like, for comparing before and after.
     fn signature(&self, f: &Frame) -> Vec<f32> {
@@ -1800,7 +1699,7 @@ impl Detector {
         if d.packages
             && let Some(cells) = crate::config::decode_mask(&d.package_mask).filter(|m| m.iter().any(|x| *x))
         {
-            v.push(Watched { name: "the package spot".into(), cells });
+            v.push(Watched { cells });
         }
         v
     }
@@ -2201,11 +2100,11 @@ mod tests {
     fn shadows_are_no_parcel() {
         // Measured on a real false alert (sun and shadows on a deck), and a
         // plain box drawn on the same spot.
-        assert_eq!(super::parcel_seen(0.06, 0.06), (false, false));
-        assert_eq!(super::parcel_seen(0.06, 0.18), (false, true));
-        assert_eq!(super::parcel_seen(0.18, 0.06), (true, false));
-        assert_eq!(super::parcel_seen(0.30, 0.36), (false, false));
-        assert_eq!(super::parcel_seen(0.7, 0.8), (true, true));
+        use crate::parcel::{ai_no, ai_yes};
+        assert!(!ai_yes(0.06, 0.06) && ai_no(0.06, 0.06));
+        assert!(ai_yes(0.06, 0.18) && !ai_no(0.06, 0.18));
+        assert!(!ai_yes(0.30, 0.36));
+        assert!(ai_yes(0.7, 0.8));
     }
 
     #[test]
@@ -2290,7 +2189,7 @@ mod tests {
                 (0.05..0.3).contains(&x) && (0.7..0.95).contains(&y)
             })
             .collect();
-        let spot = super::Watched { name: "spot".into(), cells };
+        let spot = super::Watched { cells };
         assert!(spot.reaches(0.1, 0.4, 0.15, 0.45)); // someone at the door
         assert!(spot.reaches(0.0, 0.0, 1.0, 1.0)); // covers it all
         assert!(!spot.reaches(0.6, 0.1, 0.2, 0.3)); // a tree, top right
@@ -2316,7 +2215,7 @@ mod tests {
                 cells[y * MASK_W + x] = true;
             }
         }
-        let spot = super::Watched { name: "spot".into(), cells };
+        let spot = super::Watched { cells };
         let frame = |parcel: bool, beside: bool| {
             let (w, h) = (320u32, 180u32);
             let mut rgb = vec![90u8; (w * h * 3) as usize];

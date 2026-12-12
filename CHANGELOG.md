@@ -1,6 +1,7 @@
 # What's new in GAZE
 
 ## Next version
+- **Parcel detection rebuilt.** The old check ran only inside an alert and compared the spot with a picture from when the alert began, which was often missing or out of date. It also gave up whenever the AI's last look saw the courier still on the spot. Parcels are now watched on their own: GAZE keeps a picture of the spot empty (following the light), waits for any visit to end and the spot to stay the same for the time set (Delivered after / Picked up after), then compares. A person who reached the spot is enough with a lukewarm AI answer, and shadows the AI sees no parcel in still don't count. GAZE now **remembers a parcel is there** (over restarts too), so it can tell you when it's **taken**. Settings → Parcels shows "A parcel is on the spot since…"; adding a picture of the spot empty starts afresh. The alert of the visit gets the before and after pictures as before.
 - **Alerts: a thinner blue outline on alerts not yet viewed** (the card's own 1 px border turns blue, instead of a thick ring around it).
 - **The mouse wheel moves the Recordings timeline**: left and right across, up and down when it's vertical. Hold **Ctrl** and turn the wheel (or pinch a touchpad) to zoom in and out.
 - **The live AI badge ("🧍 person, 🚗 vehicle") is at the top centre of each picture.** Cameras that still had it in another corner are moved there once; it can be moved again in the on-screen display settings.

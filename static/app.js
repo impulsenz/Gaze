@@ -12744,7 +12744,7 @@ function packageSection(box) {
         <button type="button" class="small" id="d-pkg-clear">Clear</button></div>` : '<div class="hint">Only an admin can change this.</div>'}
       <div class="form" style="margin-top:12px">
         <label for="pk-left">Delivered after${tip('How long something new must stay on the spot, once the visit is over, before it counts as a parcel left. Longer: fewer false alarms from things set down for a moment; shorter: you are told sooner.')}</label><div class="row"><input type="number" id="pk-left" min="5" max="1800" value="${cur.detect.package_left_seconds || 60}" style="width:90px" ${admin ? '' : 'disabled'}><span class="muted">seconds standing still</span></div>
-        <label for="pk-taken">Picked up after${tip('How long the spot must stay empty before the parcel counts as taken. Used when GAZE has been shown what the spot looks like empty (below); otherwise the time above is used.')}</label><div class="row"><input type="number" id="pk-taken" min="5" max="1800" value="${cur.detect.package_taken_seconds || 60}" style="width:90px" ${admin ? '' : 'disabled'}><span class="muted">seconds gone</span></div>
+        <label for="pk-taken">Picked up after${tip('Once GAZE knows a parcel is on the spot, how long the spot must stay quiet and changed after a visit before the parcel counts as taken.')}</label><div class="row"><input type="number" id="pk-taken" min="5" max="1800" value="${cur.detect.package_taken_seconds || 60}" style="width:90px" ${admin ? '' : 'disabled'}><span class="muted">seconds gone</span></div>
       </div>
       <div class="hint" id="pk-hint">The alert stays open while GAZE waits. Needs motion detection on for the camera.</div>
       ${admin ? '<div class="actions"><button type="button" class="primary" id="pk-save">Save</button></div>' : ''}
@@ -12852,8 +12852,9 @@ async function pkgStatus(id, force) {
   else head = `<b>Can't tell empty from not yet</b> <span class="muted small">· add a picture of the spot empty (below): until then GAZE only compares before and after each visit</span>`;
   const lines = [];
   if (r.painted && !r.watching) lines.push('<span class="tag">Off</span> Not watching for parcels on this camera: tick the box below and save.');
-  if (r.visit) lines.push('👣 A visit is going on: the spot is checked once it\u2019s over.');
-  if (r.waiting_until) lines.push(`⏳ The spot changed: checking again at ${fmtTime(r.waiting_until)} to see the change stays.`);
+  if (r.visit) lines.push('👣 Someone or something is on the spot: it is checked once it\u2019s quiet.');
+  if (r.present_since) lines.push(`📦 A parcel is on the spot since ${fmtTime(r.present_since)} (${ago(r.present_since)}). <span class="muted">Not so? Add a picture of the spot empty below: GAZE then starts afresh.</span>`);
+  if (r.waiting_until) lines.push(`⏳ The visit is over: the spot is checked at ${fmtTime(r.waiting_until)}, once it has stayed the same.`);
   if (r.last) lines.push(`${r.last.parcel === true ? '📦' : r.last.parcel === false ? '○' : '·'} Last: ${esc(r.last.text)} <span class="muted">— ${fmtTime(r.last.at)}, ${ago(r.last.at)}</span>`);
   else if (r.watching && !r.visit) lines.push('<span class="muted">No visit to the spot since GAZE started.</span>');
   el.innerHTML = `${r.picture ? `<img class="pkg-spot" src="${r.picture}" alt="The package spot now">` : ''}<div class="pkg-st-text"><div>${head}</div>${lines.map(l => `<div class="small">${l}</div>`).join('')}<div class="muted small">${r.checked ? 'Checked ' + ago(r.checked) : ''} <button type="button" class="small" id="pk-check" title="Look at the spot now">↻ Check now</button></div></div>`;

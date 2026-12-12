@@ -52,6 +52,7 @@ mod onvif;
 mod onvif_device;
 mod onvif_events;
 mod overview;
+mod parcel;
 mod picturelog;
 mod piper;
 mod plan;
