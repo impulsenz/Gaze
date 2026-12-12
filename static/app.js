@@ -4231,8 +4231,9 @@ document.addEventListener('fullscreenchange', () => setTimeout(replacePtzPad, 10
   // Mouse wheel: a short zoom burst per notch.
   let zt = null;
   surf.addEventListener('wheel', (e) => {
-    // (Ctrl + wheel zooms the picture instead, as on every picture: digitalZoom.)
-    if (!ptzCam || focusPlayback || !ptzMove || zoomKey(e)) return;
+    // (Ctrl + wheel zooms the picture instead, as on every picture, and once zoomed into it the wheel
+    // moves around it: digitalZoom.)
+    if (!ptzCam || focusPlayback || !ptzMove || zoomKey(e) || surf._zoom) return;
     e.preventDefault();
     ptzMove([0, 0, e.deltaY < 0 ? 0.6 : -0.6]);
     clearTimeout(zt); zt = setTimeout(() => ptzStop && ptzStop(), 350);
@@ -7362,7 +7363,8 @@ function recBoxLooks(camId, T) {
 // (redrawn only when that moment or the looks change).
 function recBoxesFrame() {
   recBoxesRaf = 0;
-  if (!recBoxesOn || page !== 'recordings') return;
+  // (Only while the timeline shows: the list has no players, and setRecMode starts this again.)
+  if (!recBoxesOn || page !== 'recordings' || rec.mode !== 'timeline') { document.querySelectorAll('.live-boxes.rec').forEach(l => l.remove()); return; }
   const on = rec.mode === 'timeline' && !tl.dragging && !tl.live && !document.hidden;
   for (const el of document.querySelectorAll('#tl-videos .surface')) {
     const T = on && !(tl.solo && el.dataset.cam !== tl.solo) ? shownAt(el) : null;
@@ -7513,7 +7515,7 @@ const CONTROLS = {
     [`${CTRL} + wheel`, 'Zoom into the picture (or pinch)'], ['Drag, wheel', 'Move around a zoomed-in picture'], ['Double-click', 'Zoomed in: the whole picture again']]],
   camPicture: ['Picture', [['Double-click', 'Full screen (again: back)'], [`${CTRL} + wheel`, 'Zoom into the picture (or pinch)'],
     ['Drag, wheel', 'Move around a zoomed-in picture'], ['Double-click', 'Zoomed in: the whole picture again']]],
-  ptz: ['Pan / tilt / zoom camera', [['Wheel', 'Zoom the camera'], ['Drag on the picture', 'Turn the camera'], ['← ↑ → ↓ + −', 'Turn, zoom'], ['1 … 9, 0', 'Go to a preset']]],
+  ptz: ['Pan / tilt / zoom camera', [['Wheel', 'Zoom the camera (zoomed into the picture: moves around it)'], ['Drag on the picture', 'Turn the camera'], ['← ↑ → ↓ + −', 'Turn, zoom'], ['1 … 9, 0', 'Go to a preset']]],
   recKeys: ['Keys', [['Space', 'Play / pause'], ['← →', 'Ten seconds back / forward'], [', .', 'One frame back / forward'], ['+ −', 'Zoom the timeline'], ['Esc', 'Leave full screen']]],
   wallKeys: ['Keys in full screen', [['← →', 'Previous / next group'], ['Esc', 'Back from one camera, then leave full screen']]],
 };
@@ -12804,7 +12806,7 @@ function mdLite(md) {
 
 // ---------- signing in ----------
 let me = null, started = false;
-function showAuth(mode, damaged) {
+function showAuth(mode, damaged, codeFile) {
   $('auth').hidden = false;
   document.body.classList.add('signed-out');
   const setup = mode === 'setup';
@@ -12813,11 +12815,18 @@ function showAuth(mode, damaged) {
   // a new admin account can only be made on the computer GAZE runs on.
   $('auth-intro').hidden = !setup && !damaged;
   $('auth-intro').textContent = damaged
-    ? (setup ? 'The accounts file couldn\u2019t be read (a copy was kept next to it, and nothing else was changed). Make a new admin account here, then put the other accounts back from a backup in Settings.'
+    ? (setup ? `The accounts file couldn\u2019t be read (a copy was kept next to it, and nothing else was changed). Make a new admin account here with the code GAZE wrote in ${codeFile || 'new-admin-code.txt in its data folder'}, then put the other accounts back from a backup in Settings.`
       : 'The accounts file couldn\u2019t be read, so nobody can sign in. Open GAZE on the computer it runs on to make a new admin account, or put back users.json from a backup.')
     : 'This account can change every setting and add other users (for example family members who may only watch). Keep the password safe.';
   $('auth-pass2-row').hidden = !setup;
   $('auth-pass2').required = setup;
+  // After damage, making the account takes the code from that file (the same box as a two-step code).
+  const byCode = setup && !!damaged;
+  $('auth-code-row').hidden = !byCode;
+  $('auth-code').required = byCode;
+  $('auth-code-lbl').textContent = byCode ? 'Code from new-admin-code.txt' : 'Code from your authenticator app';
+  $('auth-code').placeholder = byCode ? '10 letters and digits' : '6-digit code (or a recovery code)';
+  $('auth-code').inputMode = byCode ? 'text' : 'numeric';
   $('auth-pass').autocomplete = setup ? 'new-password' : 'current-password';
   $('auth-go').textContent = setup ? 'Create admin account' : 'Sign in';
   $('auth-err').hidden = true;
@@ -12848,7 +12857,7 @@ async function boot() {
   let st;
   try { st = await (await fetch('api/auth/state')).json(); } catch (e) { setTimeout(boot, 3000); return; }
   $('auth-name').textContent = st.name || 'GAZE';
-  if (st.setup_needed) return showAuth('setup', st.accounts_damaged);
+  if (st.setup_needed) return showAuth('setup', st.accounts_damaged, st.code_file);
   if (!st.user) return showAuth('login', st.accounts_damaged);
   me = st.user;
   watchIdle(st.idle_minutes || 0);

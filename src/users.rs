@@ -163,6 +163,17 @@ pub struct Users {
     /// can sign in, and a new admin account may only be made on the computer
     /// GAZE runs on (`setup_on_this_computer`), never by any visitor.
     damaged: std::sync::atomic::AtomicBool,
+    /// While `damaged`: the one-time code written next to the accounts file
+    /// (`reset_code_file`) that making that account needs. Coming from this
+    /// computer's own address isn't proof enough on its own: a reverse proxy
+    /// on the same computer makes every visitor look local.
+    reset_code: Mutex<Option<String>>,
+}
+
+/// Where the one-time code for a new admin account is written while the
+/// accounts file is damaged (readable only on the computer GAZE runs on).
+pub fn reset_code_file(data_dir: &Path) -> PathBuf {
+    data_dir.join("new-admin-code.txt")
 }
 
 /// Signing in needs the code from the authenticator app (the page asks for it).
@@ -366,7 +377,35 @@ impl Users {
         let (users, damaged) = read_accounts(&file);
         let mut sessions: HashMap<String, Session> = crate::sync::read_json(&sessions_file).unwrap_or_default();
         sessions.retain(|_, s| s.expires > Utc::now() && users.iter().any(|u| u.username == s.user));
-        Self { file, sessions_file, users: RwLock::new(users), sessions: Mutex::new(sessions), failures: Mutex::default(), damaged: std::sync::atomic::AtomicBool::new(damaged) }
+        let code_file = reset_code_file(data_dir);
+        let reset_code = if damaged {
+            // 10 letters and digits, none that look alike.
+            use rand_core::RngCore;
+            const ABC: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+            let mut b = [0u8; 10];
+            rand_core::OsRng.fill_bytes(&mut b);
+            let code: String = b.iter().map(|x| ABC[*x as usize % ABC.len()] as char).collect();
+            let text = format!(
+                "GAZE's accounts file (users.json) couldn't be read, so nobody can sign in.\n\nTo make a new admin account, open GAZE in a browser on this computer and enter this code:\n\n    {code}\n\nThe code changes every time GAZE starts, and this file is deleted once the account is made.\n"
+            );
+            match crate::sync::write_atomic_private(&code_file, text.as_bytes()) {
+                Ok(()) => tracing::error!("the accounts file can't be read: the code for a new admin account is in {}", code_file.display()),
+                Err(e) => tracing::error!("the accounts file can't be read, and the code for a new admin account couldn't be written to {}: {e}", code_file.display()),
+            }
+            Some(code)
+        } else {
+            let _ = std::fs::remove_file(&code_file);
+            None
+        };
+        Self {
+            file,
+            sessions_file,
+            users: RwLock::new(users),
+            sessions: Mutex::new(sessions),
+            failures: Mutex::default(),
+            damaged: std::sync::atomic::AtomicBool::new(damaged),
+            reset_code: Mutex::new(reset_code),
+        }
     }
 
     fn save(&self) -> Result<()> {
@@ -473,21 +512,34 @@ impl Users {
     }
 
     pub fn setup(&self, username: &str, password: &str) -> Result<String> {
-        self.first_admin(username, password, false)
+        self.first_admin(username, password, None)
     }
 
     /// The first admin account, asked for on the computer GAZE runs on: the
-    /// only way in once the accounts file was found damaged with no good copy.
-    pub fn setup_on_this_computer(&self, username: &str, password: &str) -> Result<String> {
-        self.first_admin(username, password, true)
+    /// only way in once the accounts file was found damaged with no good
+    /// copy, and then only with the code from `reset_code_file`.
+    pub fn setup_on_this_computer(&self, username: &str, password: &str, code: Option<&str>) -> Result<String> {
+        self.first_admin(username, password, Some(code.unwrap_or("")))
     }
 
-    fn first_admin(&self, username: &str, password: &str, on_this_computer: bool) -> Result<String> {
-        if self.damaged() && !on_this_computer {
-            bail!("the accounts file can't be read: make a new admin account on the computer GAZE runs on, or put back users.json from a backup");
+    fn first_admin(&self, username: &str, password: &str, on_this_computer: Option<&str>) -> Result<String> {
+        if self.damaged() {
+            let Some(code) = on_this_computer else {
+                bail!("the accounts file can't be read: make a new admin account on the computer GAZE runs on, or put back users.json from a backup");
+            };
+            let want = self.reset_code.locked().clone().unwrap_or_default();
+            let given: String = code.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_uppercase();
+            // (Compared in full whatever differs: how long it took tells nothing.)
+            let same = given.len() == want.len() && given.bytes().zip(want.bytes()).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0;
+            if want.is_empty() || !same {
+                bail!("that isn't the code: it's in {} on the computer GAZE runs on", reset_code_file(self.file.parent().unwrap_or(Path::new("."))).display());
+            }
         }
         let name = self.add(username, password, Role::Admin, vec![], true)?;
-        self.damaged.store(false, std::sync::atomic::Ordering::Relaxed);
+        if self.damaged.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            *self.reset_code.locked() = None;
+            let _ = std::fs::remove_file(reset_code_file(self.file.parent().unwrap_or(Path::new("."))));
+        }
         Ok(self.new_session(&name, true))
     }
 
@@ -954,8 +1006,17 @@ mod tests {
         assert!(u.setup("stranger", "password-3").is_err());
         assert_eq!(std::fs::read(&file).unwrap(), b"{", "not written over");
         assert_eq!(kept(), 2);
-        // On the computer GAZE runs on, a new admin account can be made.
-        let t = u.setup_on_this_computer("owner", "password-4").unwrap();
+        // On the computer GAZE runs on, a new admin account can be made, with
+        // the code written next to the accounts file (where the address alone
+        // could be a reverse proxy's).
+        let text = std::fs::read_to_string(reset_code_file(&dir)).unwrap();
+        let code = text.lines().map(str::trim).find(|l| l.len() == 10 && l.chars().all(|c| c.is_ascii_alphanumeric())).unwrap().to_string();
+        assert!(u.setup_on_this_computer("owner", "password-4", None).is_err());
+        if code != "ABCDEFGHJK" {
+            assert!(u.setup_on_this_computer("owner", "password-4", Some("ABCDEFGHJK")).is_err());
+        }
+        let t = u.setup_on_this_computer("owner", "password-4", Some(&format!(" {} ", code.to_lowercase()))).unwrap();
+        assert!(!reset_code_file(&dir).exists(), "the code is used up");
         assert_eq!(u.session_user(&t).unwrap().role, Role::Admin);
         assert!(!u.damaged() && u.setup("stranger", "password-3").is_err());
         drop(u);

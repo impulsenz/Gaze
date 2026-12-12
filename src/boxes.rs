@@ -305,8 +305,9 @@ pub fn read(data: &Path, cam: &str, from: i64, to: i64) -> Vec<Look> {
 }
 
 /// Delete the log's days before each camera's footage: `keep_from` gives,
-/// for each camera, the moment of its oldest recording or alert; a camera
-/// not in it (no footage, or removed) keeps only the last day.
+/// for each camera, the moment of its oldest recording or alert (`i64::MIN`:
+/// keep all of it); a camera not in it (no footage, or removed) keeps only
+/// the last day.
 pub fn tidy(data: &Path, keep_from: &HashMap<String, i64>, now: i64) -> usize {
     let mut gone = 0;
     let Ok(cams) = std::fs::read_dir(data.join("boxes")) else { return 0 };
@@ -344,8 +345,11 @@ pub async fn run(mgr: std::sync::Arc<crate::manager::Manager>) {
         let _ = tokio::task::spawn_blocking(move || {
             flush(&m.data_dir);
             if n % 720 == 1 {
-                let mut keep_from = HashMap::new();
+                // A camera in the settings that isn't running (switched off) keeps its log as
+                // it is: its footage is still there, and nothing is known of it until it runs.
+                let mut keep_from: HashMap<String, i64> = m.config().cameras.iter().map(|c| (c.id.clone(), i64::MIN)).collect();
                 for rt in m.cameras() {
+                    keep_from.remove(&rt.cfg.id);
                     let rec = crate::library::recordings_all(&rt).last().map(|r| r.start.timestamp_millis());
                     let alert = rt.events.oldest_start().map(|t| t.timestamp_millis());
                     if let Some(t) = [rec, alert].into_iter().flatten().min() {
@@ -480,10 +484,13 @@ mod tests {
         // Tidy: days before the camera's oldest footage go, the rest stay; a camera without footage keeps a day.
         std::fs::create_dir_all(dir.join("boxes").join(cam).join("2025-12-10")).unwrap();
         std::fs::create_dir_all(dir.join("boxes").join("gone-cam").join("2025-12-01")).unwrap();
-        let keep = HashMap::from([(cam.to_string(), t0 - 86_400_000)]);
+        std::fs::create_dir_all(dir.join("boxes").join("off-cam").join("2025-12-01")).unwrap();
+        let keep = HashMap::from([(cam.to_string(), t0 - 86_400_000), ("off-cam".to_string(), i64::MIN)]);
         assert_eq!(tidy(&dir, &keep, t0), 2);
         assert!(file.exists());
         assert!(!dir.join("boxes").join(cam).join("2025-12-10").exists());
+        // A camera that is switched off keeps all of it.
+        assert!(dir.join("boxes").join("off-cam").join("2025-12-01").exists());
         // Delete all footage: all of it.
         assert!(clear_all(&dir) >= 1);
         assert!(!dir.join("boxes").exists());

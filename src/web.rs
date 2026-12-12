@@ -3978,7 +3978,10 @@ async fn share_cloud(State(m): App, user: Option<axum::Extension<CurrentUser>>, 
     }
     // Into a file as it arrives, not memory: up to 1 GB, and a few at once
     // mustn't take the memory recording needs.
-    let tmp = m.data_dir.join("tmp").join(format!("share-{}.mp4", Local::now().format("%Y%m%d%H%M%S%3f")));
+    // (Numbered as well: two shares in the same millisecond each get their own file.)
+    static SHARES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = SHARES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = m.data_dir.join("tmp").join(format!("share-{}-{n}.mp4", Local::now().format("%Y%m%d%H%M%S%3f")));
     let size = match save_upload(body, &tmp, SHARE_CLOUD_MAX).await {
         Ok(n) => n,
         Err(e) => {
@@ -7437,7 +7440,9 @@ async fn auth_state(State(m): App, axum::extract::ConnectInfo(addr): axum::extra
     // made on the computer GAZE runs on; everyone else sees why nobody can sign in.
     let damaged = m.users.damaged();
     let setup = m.users.setup_needed() || (damaged && client_ip(addr, &headers).is_loopback());
-    Json(json!({ "setup_needed": setup, "accounts_damaged": damaged, "user": me, "name": m.config().server.name, "idle_minutes": me.as_ref().map_or_else(crate::users::idle_minutes, |u| crate::users::idle_minutes_for(u.role)) })).into_response()
+    // (Where to find the code that making it needs.)
+    let code_file = damaged.then(|| crate::users::reset_code_file(&m.data_dir).display().to_string());
+    Json(json!({ "setup_needed": setup, "accounts_damaged": damaged, "code_file": if setup { code_file } else { None }, "user": me, "name": m.config().server.name, "idle_minutes": me.as_ref().map_or_else(crate::users::idle_minutes, |u| crate::users::idle_minutes_for(u.role)) })).into_response()
 }
 
 #[derive(Deserialize)]
@@ -7458,10 +7463,11 @@ async fn auth_setup(
     Json(r): Json<LoginReq>,
 ) -> Response {
     let m2 = m.clone();
-    let (u, p) = (r.username.clone(), r.password.clone());
+    let (u, p, code) = (r.username.clone(), r.password.clone(), r.code.clone());
     let here = client_ip(addr, &headers).is_loopback();
     let after_damage = m.users.damaged();
-    let res = check_password_blocking(move || if here { m2.users.setup_on_this_computer(&u, &p) } else { m2.users.setup(&u, &p) }).await;
+    // (After damage, also the code GAZE wrote next to the accounts file: users::reset_code_file.)
+    let res = check_password_blocking(move || if here { m2.users.setup_on_this_computer(&u, &p, code.as_deref()) } else { m2.users.setup(&u, &p) }).await;
     match res.unwrap_or_else(|| Err(anyhow::anyhow!("busy, try again"))) {
         Ok(t) => {
             if after_damage {

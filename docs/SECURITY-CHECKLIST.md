@@ -6,7 +6,11 @@ the page. Findings and history: `AUDIT-2026-11.md` (section E).
 ## Every new or changed route
 
 - [ ] Which roles may call it? Add it to `allowed()` in `web.rs` (admin-only
-      is the default for anything that isn't a read). Confirming faces is a
+      is the default for anything that isn't a read). A read (GET) is
+      admin-only too until its address is listed in `READS`: list it only
+      once it shows a restricted account nothing of other cameras
+      (`every_read_route_is_admin_only_or_listed` fails for a GET route in
+      neither `READS` nor `admin_path()`). Confirming faces is a
       per-account permission instead (`User::faces`, on by default;
       `faces_path()`): only teaching a face and naming a new person, and
       `known_learn` still checks the camera.
@@ -51,6 +55,12 @@ the page. Findings and history: `AUDIT-2026-11.md` (section E).
       upgrades). Don't add routes before the `auth` layer.
 - [ ] Open (no sign-in) paths are listed in `check_access`: keep that list
       minimal; each needs a reason (page assets, sign-in API, signed links).
+- [ ] A `users.json` that can't be read (and has no good copy) never reopens
+      first-time setup: `Users::damaged`. A new admin account then needs a
+      request from GAZE's own computer (`client_ip` loopback) **and** the
+      one-time code in `nvr-data/new-admin-code.txt` (`users::reset_code_file`),
+      because a reverse proxy on the same computer makes every visitor look
+      local.
 
 ## Build and supply chain
 
@@ -59,6 +69,10 @@ the page. Findings and history: `AUDIT-2026-11.md` (section E).
 - [ ] New dependency? First check that nothing existing does the job
       (`CLAUDE.md`), then its maintenance status.
 - [ ] Downloaded programs/models: pin a SHA-256 (as `clip.rs` does).
+- [ ] Updates (GAZE, the watchdog, GAZE Windows Notifier) are checked against
+      the release's `.sha256`, and in builds made with a release key also
+      against its signature (`signing.rs`, UPDATES.md "Signed releases"): a new
+      downloaded program goes through `update::checksum` too.
 - [ ] No secrets in the repository, logs or error messages.
 
 ## Open items

@@ -212,21 +212,31 @@ deep storage <archive dir>/<camera folder>/*.mp4     archive::retention (days, G
   keeps the originals; deep storage *moves*.
 * Evidence Locker (`cases.rs`): copies of footage in `nvr-data/cases/`;
   protected items block every delete path (`locks_time`, `locks_event`).
+  File names in a case are plain names only (`cases::plain_file_name`): a
+  backup naming a folder, `..` or a drive is refused on import.
+* Recording names are in UTC (`<camera>_YYYY-MM-DD_HH-MM-SSZ.mp4`, 1.0.30):
+  ffmpeg runs with `TZ=UTC0`, so a clock change (daylight saving) can never
+  make a new recording take an existing one's name. `storage::utc_names`
+  checks once at start that this ffmpeg follows `TZ` (`tz_followed`) and
+  otherwise keeps local names; `storage::parse_start` reads both forms and
+  lists sort by start time, not by name, so older local names mix in.
 
 ## State (no database)
 
 | What | Where |
 |---|---|
-| Settings | `nvr.toml` (`config.rs`; migrations in `Config::migrate`; safe mode if unreadable) |
+| Settings | `nvr.toml` (`config.rs`; migrations in `Config::migrate`); every good start and save also writes `nvr.toml.good`. Unreadable: safe mode (nothing saved over it), the cameras recording with `nvr.toml.good` (`Config::set_safe_mode_on_good_copy`), or with no cameras when there is no good copy |
 | Alerts | JSON lines per camera in `events/`, all held in memory (`events.rs`) |
 | Recordings | files; listing cached 5 s (`storage::list`) |
 | Time-lapse previews | `.thumbs/` beside each camera folder |
-| Users, sessions, tokens | `users.rs` (Argon2), files in `nvr-data/`; per account `faces` (may confirm faces, any role; on by default, `faces_path` in `web.rs`) |
+| Users, sessions, tokens | `users.rs` (Argon2), files in `nvr-data/` with a last good copy `users.json.good`; per account `faces` (may confirm faces, any role; on by default, `faces_path` in `web.rs`). An unreadable `users.json` with no good copy is kept aside and never taken for "no accounts" (`Users::damaged`): nobody can sign in, and a new admin account can be made only from GAZE's own computer with the one-time code written to `nvr-data/new-admin-code.txt` (`users::reset_code_file`, new at each start, deleted once used) |
 | Cases | `nvr-data/cases/cases.json` + files |
 | Windows notifications | `nvr-data/desktop/alerts.json` (last 20) + `<seq>.jpg` (`desktop.rs`, read by `tray.rs`) |
 | Learned states | `nvr-data/states.json` (CLIP numbers per example) + `nvr-data/states/<id>/` example pictures and the change log `history.jsonl` with `h-<ms>.jpg` area pictures, 90 days (`states.rs`); in backups as `states.json` + `states/<id>/<file>` |
 | Parcel decisions | `recordings/<camera>/parcel-history.jsonl` (each decision after a visit, 90 days; `detect.rs`) |
 | Watchdog | `nvr-data/watchdog/{settings.toml,status.json,commands/,watchdog.log}` |
+| AI boxes for recorded video | `nvr-data/boxes/<camera>/<UTC day>/<UTC hour>.jsonl` (`boxes.rs`, see above) |
+| Durable writes | `sync::write_atomic` / `write_atomic_private` (a new file, flushed to disk, then renamed over the old one) for every data file a power cut must not cut short; `sync::read_json` keeps a file it can't read aside (`<name>.unreadable-<time>`, `keep_aside`) instead of starting over it |
 | Global runtime state | 72 `static` Mutex/LazyLock/OnceLock (jobs, snooze, cloud/archive status, registries …); locked through `sync.rs` (`.locked()`, `.reader()`, `.writer()`), which ignores poisoning |
 
 ## Web layer (`src/web.rs`, 6,500 lines)
@@ -237,7 +247,12 @@ theme script in `index.html` is worked out from the page at start) →
 `check_access` (open paths, private-link keys, bearer token or session cookie,
 `allowed()` role check, `camera_in_path()` camera check) → handler. Handlers
 that take a camera **also** check `visible(&user)` (35 do). Admin-only
-prefixes are listed in `allowed()`.
+prefixes are listed in `admin_path()`. Reads are deny-by-default for
+accounts that aren't administrators (1.0.30): a GET is allowed only when its
+address matches an entry of `READS` (`route_matches`: `*` one part, `/**`
+the address and below), each checked to show a restricted account only its
+own cameras; the test `every_read_route_is_admin_only_or_listed` scans the
+router and fails for a readable route that is in neither list.
 
 Static assets: `app.js`, `app.css`, `hls.min.js`, index page — gzipped once,
 ETag, 304 (`pack`, `static_text`).
@@ -286,6 +301,8 @@ Playback: a recording plays as the file itself (HLS by byte ranges, `hls.rs`); c
 
 Phones (`max-width: 760px`, `narrow()` in `app.js`) are view-only: for watching live, reviewing alerts and recordings. The header becomes a bottom tab bar of four (Live, Alerts, Recordings, More); *More* is the account menu (`#um-pop`) with a phone-only part (`.um-more`: Summaries, Statistics, Heat map, Plan, Evidence, System, Home / Away / Night). Settings shows a note instead (`phoneSettingsNote`: "changed on a computer", with *Open settings anyway* remembered in `sessionStorage` for the tab); behind it `#settings` with no section shows the section list (`.set-index`), a section has `‹ Settings` (`#set-back`). Hidden on phones (CSS only; the server's permissions are unchanged): layout editing, groups, the stream and AI-box switches, full screen, list tools (View, Refresh, time-lapse video, the badge key), updates, delete footage, API tokens, restart, and on alerts Delete, Add to case and Mark new. The readings bar is hidden. Wide tables scroll inside themselves.
 
+Controls (1.0.30) are the same on every page: the wheel moves a timeline, Ctrl (⌘) + wheel or a pinch zooms it about the pointer (`wheelTimeline`, used by the Recordings timelines, `tlWheel`, and the camera view's) or zooms the picture under the pointer (`digitalZoom`; zoomed in, the wheel alone moves around it; a pan/tilt/zoom camera's wheel zooms the camera otherwise). A double-click on the Recordings timeline opens that camera there (`tlDblOpen`, `tlOpenAt`), on a picture full screen; a learned state's ◆ opens just that camera from before the change (`tlOpenState`, `StateMark.every`). Keys on Recordings: Space, ← →, `,` `.`, + −. The ⌨ buttons list what works where (`controlsPanel`, `CONTROLS`). A click that must not fire for a double-click goes through `singleClick`.
+
 Only one design exists (the original); the 1.3.x "looks" (`skins.css`) were removed. Day / night is the only choice (`data-theme`, `um-theme`).
 
 ## Updates and installation (Windows)
@@ -298,7 +315,7 @@ Uninstalling (`uninstall.rs`): GAZE registers itself in Windows' Installed apps 
 
 Installing (`launch.rs`): a downloaded `GAZE.exe` copies itself to `%LOCALAPPDATA%\Programs\GAZE` and starts from there; it puts GAZE in the Start menu and on the desktop, and the shortcut (`GAZE.exe --open`) opens the page, starting GAZE first when it isn't running.
 
-Releases on GitHub (`release.yml`, Windows only): `GAZE.exe`, `GAZE-Watchdog.exe` (+ `.sha256` each) and `GAZE-Watchdog.version`. The watchdog has its own version (`VERSION` in `src/watchdog/main.rs`, raised only when the watchdog is changed on purpose) and updates only when that file differs from its own.
+Releases on GitHub (`release.yml`, Windows only): `GAZE.exe`, `GAZE-Watchdog.exe`, `GAZE-Windows-Notifier.exe` (+ `.sha256` each) and `GAZE-Watchdog.version`. With a release key (the `GAZE_UPDATE_SIGNING_KEY` secret and `GAZE_UPDATE_PUBKEY` variable, UPDATES.md) each `.sha256` also gets a `.sha256.sig` (Ed25519), and builds made with the key install only what it signed (`signing.rs`, shared with the watchdog; `update::checksum` for GAZE and the notifier). Without one, nothing is signed and the checksum alone is checked. The watchdog has its own version (`VERSION` in `src/watchdog/main.rs`, raised only when the watchdog is changed on purpose) and updates only when that file differs from its own.
 GAZE updates itself (`update.rs`, swap-and-restart); the watchdog updates
 itself (`watchdog/main.rs`) or on request from GAZE's page. Every open page
 reloads when the server's boot id changes.
