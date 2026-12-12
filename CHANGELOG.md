@@ -1,5 +1,9 @@
 # What's new in GAZE
 
+## Next version
+- **The GAZE eye has no grey shadow under it any more**: a leftover of the photo's background under the eye is cut away (every icon size, the tray and the sign-in page), and the sign-in eye no longer has a blurred shadow behind it.
+- **Settings → Users & sign-in: Add a user comes before Signing in.**
+
 ## 1.0.24 — December 2026
 - **Live AI boxes.** The Live page and one camera's view have an **AI boxes** button: a box is drawn around each person (purple), vehicle (blue) and animal (amber) the AI sees, with what it is and how sure, following them as they move. Remembered per browser.
 - **The AI follows people closely.** While a person (or anything else alerted on) is in view, the AI looks at every analysed picture it can (up to the camera's analysis frame rate, 5 a second by default) instead of every half second, so more of each visit is seen: better alert pictures, and so better faces. While you watch the AI boxes it also keeps looking when nobody moves, so someone standing still keeps their box (those looks never start or lengthen an alert). On a busy processor it slows down as before.

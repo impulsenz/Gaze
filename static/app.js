@@ -13671,6 +13671,12 @@ async function renderUsers(body) {
         : '<span class="muted" title="They turn it on themselves, from the 👤 menu at the top right, after signing in">Off</span>'}</td>
       <td style="text-align:right;white-space:nowrap"><button type="button" class="small u-save">Save</button> <button type="button" class="small u-pw">Set password</button> <button type="button" class="small danger u-del" ${me && u.username === me.username ? 'disabled' : ''}>Delete</button></td></tr>`).join('')}
     </tbody></table></div>
+    <form class="card" id="u-new"><h2>Add a user</h2><div class="form">
+      <label for="un-name">User name</label><div><input type="text" id="un-name" required autocomplete="off"></div>
+      <label for="un-pass">Password</label><div><input type="password" id="un-pass" required minlength="8" autocomplete="new-password"><div class="hint">At least 8 characters. They can change it later from the 👤 menu.</div></div>
+      <label>Access</label><div id="un-role">${roleSel('viewer')}</div>
+      <label>Cameras</label><div id="un-cams">${camPick([])}</div>
+    </div><div class="actions"><button class="primary">Add user</button></div></form>
     <form class="card" id="u-signin"><h2>Signing in</h2><div class="form">
       <label for="si-days">Stay signed in for${tip('How long GAZE remembers a browser or app after signing in — also while it’s closed — unless it signs out sooner for not being used (below). After that it asks for the password again.')}</label>
         <div class="row"><select id="si-days">${[[1, '1 day'], [3, '3 days'], [7, '1 week'], [14, '2 weeks'], [30, '30 days'], [90, '90 days'], [365, '1 year']].map(([d, t]) => `<option value="${d}" ${d === (settings.server.remember_days || 30) ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
@@ -13678,13 +13684,7 @@ async function renderUsers(body) {
         <div class="row"><select id="si-idle">${idleOpts(settings.server.idle_minutes || 0)}</select><span class="muted">with no activity</span></div>
       <label for="si-aidle">Administrators${tip('Administrators can change every setting, so their sign-in ends sooner: after this long with no activity (or sooner, if the setting above is shorter).')}</label>
         <div class="row"><select id="si-aidle">${idleOpts(settings.server.admin_idle_minutes ?? 5)}</select><span class="muted">with no activity</span></div>
-    </div><div class="actions"><button class="primary">Save</button></div></form>
-    <form class="card" id="u-new"><h2>Add a user</h2><div class="form">
-      <label for="un-name">User name</label><div><input type="text" id="un-name" required autocomplete="off"></div>
-      <label for="un-pass">Password</label><div><input type="password" id="un-pass" required minlength="8" autocomplete="new-password"><div class="hint">At least 8 characters. They can change it later from the 👤 menu.</div></div>
-      <label>Access</label><div id="un-role">${roleSel('viewer')}</div>
-      <label>Cameras</label><div id="un-cams">${camPick([])}</div>
-    </div><div class="actions"><button class="primary">Add user</button></div></form>`;
+    </div><div class="actions"><button class="primary">Save</button></div></form>`;
   const rowData = (tr) => ({role: tr.querySelector('.u-role').value, cameras: [...tr.querySelectorAll('.u-cams input:checked')].map(i => i.value)});
   body.querySelectorAll('tr[data-u]').forEach(tr => {
     const name = tr.dataset.u;
