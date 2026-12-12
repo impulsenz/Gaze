@@ -1288,8 +1288,11 @@ async function loadLiveStates() {
 }
 function statesHtml(camId) {
   return (liveStates.get(camId) || []).map(s => {
-    const cur = s.current || {}, now = cur.label;
-    return `<span class="ovtext ov-state${now ? '' : ' unknown'}" title="${esc(s.name)}${cur.checked ? ' · checked ' + esc(fmtTime(cur.checked)) : ''}">${esc(s.name)}: <b>${now ? esc(now) : '…'}</b></span>`;
+    const cur = s.current || {}, now = cur.label, note = cur.note || '';
+    // Not decided yet: why, in a word or two (the whole reason on hover).
+    const why = !s.ready ? 'still learning' : /^no picture/.test(note) ? 'no picture' : /model/.test(note) ? 'AI starting' : /not sure/.test(note) ? 'not sure yet' : 'checking…';
+    const tip = s.name + (note ? ' · ' + note : '') + (cur.checked ? ' · checked ' + fmtTime(cur.checked) : '');
+    return `<span class="ovtext ov-state${now ? '' : ' unknown'}" title="${esc(tip)}">${esc(s.name)}: <b>${now ? esc(now) : why}</b></span>`;
   }).join('');
 }
 setTimeout(loadLiveStates, 1500);
@@ -7151,14 +7154,16 @@ $('tl-quality').onchange = (e) => { tl.quality = e.target.value; store.set('tl-q
 const tlZoomStep = (d) => { const z = $('tl-zoom'), i = Math.min(z.options.length - 1, Math.max(0, z.selectedIndex + d)); if (i === z.selectedIndex) return; z.selectedIndex = i; z.dispatchEvent(new Event('change')); paintTlZoomBtns(); };
 function paintTlZoomBtns() { const z = $('tl-zoom'); $('tl-zout').disabled = z.selectedIndex <= 0; $('tl-zin').disabled = z.selectedIndex >= z.options.length - 1; }
 $('tl-zin').onclick = () => tlZoomStep(1); $('tl-zout').onclick = () => tlZoomStep(-1);
-// The mouse wheel over a timeline zooms it, about the moment under the pointer
-// (`at`, which stays where it is; `frac`: how far along the timeline it is).
-// A wheel notch is one step; a touchpad's many small events add up to one.
-// Shift + wheel, or a sideways swipe, moves along the timeline instead.
+// The mouse wheel over a timeline moves it (earlier / later: left / right
+// across, up / down when vertical). Ctrl + wheel, or a touchpad pinch, zooms
+// about the moment under the pointer (`at`, which stays where it is; `frac`:
+// how far along the timeline it is): a notch is one step; a touchpad's many
+// small events add up to one.
 function tlWheel(e, at, frac, move) {
   e.preventDefault();
   const dx = e.deltaMode === 1 ? e.deltaX * 33 : e.deltaX, dy = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY;
-  if (e.shiftKey || Math.abs(dx) > Math.abs(dy)) return move(e.shiftKey && !dx ? dy : dx);
+  // The wheel (or a swipe) moves along the timeline; Ctrl + wheel (or a pinch) zooms.
+  if (!e.ctrlKey) return move(Math.abs(dx) > Math.abs(dy) ? dx : dy);
   if (at == null) return;
   const now = performance.now();
   if (now - (tlWheel.t || 0) > 300) tlWheel.acc = 0;
@@ -7980,7 +7985,7 @@ function tlMenu(e, t, on = recMenuTarget()) {
     const r = lane.getBoundingClientRect();
     return tl.winStart + Math.min(Math.max((e.clientX - r.left) / r.width, 0), 1) * tl.zoom * 1000;
   };
-  // The wheel zooms (Shift + wheel or a sideways swipe: earlier / later).
+  // The wheel: earlier / later; Ctrl + wheel zooms (tlWheel).
   box.addEventListener('wheel', (e) => {
     const lane = box.querySelector('.lane'); if (!lane || tl.winStart == null) return;
     const r = lane.getBoundingClientRect(), frac = Math.min(Math.max((e.clientX - r.left) / r.width, 0), 1);
@@ -8332,7 +8337,7 @@ function drawVHead() {
     hideSpritesWhenReady().then(() => { if (page === 'recordings' && !tl.dragging) prefetchSprites(); });
   };
   box.addEventListener('pointerup', end); box.addEventListener('pointercancel', end);
-  // The wheel zooms, as on the timeline across; Shift + wheel moves along it.
+  // The wheel moves up / down it, as on the timeline across; Ctrl + wheel zooms.
   box.addEventListener('wheel', (e) => {
     const bar = box.querySelector('.vbar'); if (!bar || tl.winStart == null) return;
     const r = bar.getBoundingClientRect(), frac = Math.min(Math.max((e.clientY - r.top) / r.height, 0), 1);

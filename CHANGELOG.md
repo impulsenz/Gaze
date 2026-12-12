@@ -1,5 +1,10 @@
 # What's new in GAZE
 
+## Next version
+- **The mouse wheel moves the Recordings timeline**: left and right across, up and down when it's vertical. Hold **Ctrl** and turn the wheel (or pinch a touchpad) to zoom in and out.
+- **The live AI badge ("🧍 person, 🚗 vehicle") is at the top centre of each picture.** Cameras that still had it in another corner are moved there once; it can be moved again in the on-screen display settings.
+- **Learned states on the live pictures say why there's no answer yet**: "not sure yet", "still learning", "no picture" or "AI starting" instead of "…" (the whole reason shows on hover).
+
 ## 1.0.25 — December 2026
 - **Learned states on the live pictures.** A camera with learned states shows them at the bottom centre of its live picture: "Garage door: **open**", "Window: **closed**". Switch it off, or move it, under Settings → Live view (on-screen display, **Learned states**) or per camera.
 - **A person next to a car no longer becomes a car.** When the full-quality check didn't find the person but found a car beside them, the alert called the person a car and drew a 🚗 on every person's box. Now a find is only renamed when the other object is in the same place (about the same box), and only that box changes.

@@ -2046,6 +2046,15 @@ impl Config {
             self.settings_version = 1;
             changed = true;
         }
+        // 1.0.26 (settings 2): wherever it had been put, the live AI badge goes
+        // to the top centre once (asked for; chosen again later, it stays).
+        if self.settings_version < 2 {
+            for o in std::iter::once(&mut self.display.osd).chain(self.cameras.iter_mut().map(|c| &mut c.osd)) {
+                o.detections_corner = "tc".into();
+            }
+            self.settings_version = 2;
+            changed = true;
+        }
         for c in &mut self.cameras {
             // Object recognition only runs on motion now.
             if c.detect.ai && !c.detect.motion {
@@ -2477,7 +2486,11 @@ mod tests {
         let mut m = Config { settings_version: 0, ..cfg.clone() };
         m.cameras[0].osd.detections_corner = "bl".into();
         m.migrate();
-        assert_eq!((m.cameras[0].osd.detections_corner.as_str(), m.settings_version), ("tc", 1));
+        assert_eq!((m.cameras[0].osd.detections_corner.as_str(), m.settings_version), ("tc", 2));
+        let mut m2 = Config { settings_version: 1, ..cfg.clone() };
+        m2.display.osd.detections_corner = "tl".into();
+        m2.migrate();
+        assert_eq!(m2.display.osd.detections_corner, "tc");
         m.cameras[0].osd.detections_corner = "bl".into();
         m.migrate();
         assert_eq!(m.cameras[0].osd.detections_corner, "bl");
