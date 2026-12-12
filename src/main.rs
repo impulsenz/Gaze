@@ -69,6 +69,7 @@ mod rtmp;
 mod scrub;
 mod secrets;
 mod seen;
+mod signing;
 mod siren;
 mod smart;
 mod sound;

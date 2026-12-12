@@ -19,6 +19,9 @@
 
 mod win;
 
+#[path = "../signing.rs"]
+mod signing;
+
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -650,17 +653,25 @@ async fn install_update(data: &Path) -> Result<String, String> {
         .timeout(Duration::from_secs(300))
         .build()
         .map_err(|e| e.to_string())?;
-    let want = client
+    let sums = client
         .get(format!("{base}.sha256"))
         .send()
         .await
         .map_err(|e| e.to_string())?
         .error_for_status()
         .map_err(|e| format!("no checksum for {latest}: {e}"))?
-        .text()
+        .bytes()
         .await
         .map_err(|e| e.to_string())?;
-    let want = want.split_whitespace().next().unwrap_or("").to_lowercase();
+    // Signed by GAZE's release key, when this watchdog was built with one.
+    if signing::required() {
+        let sig = match client.get(format!("{base}.sha256.sig")).send().await.map_err(|e| e.to_string())? {
+            r if r.status() == reqwest::StatusCode::NOT_FOUND => None,
+            r => Some(r.error_for_status().map_err(|e| e.to_string())?.bytes().await.map_err(|e| e.to_string())?),
+        };
+        signing::check(&sums, sig.as_deref())?;
+    }
+    let want = String::from_utf8_lossy(&sums).split_whitespace().next().unwrap_or("").to_lowercase();
     let bytes = client
         .get(&base)
         .send()

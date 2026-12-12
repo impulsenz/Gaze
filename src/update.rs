@@ -3,7 +3,8 @@
 //! GitHub builds GAZE for Windows and Linux when a version is tagged
 //! (.github/workflows/release.yml). GAZE checks the newest release now and
 //! then; to update it downloads the program for this system, checks its
-//! SHA-256, puts it in place of the running one (the old one is kept as
+//! SHA-256 (and the release signature, in builds made with a release key:
+//! signing.rs), puts it in place of the running one (the old one is kept as
 //! `nvr.old`) and restarts — as a Windows service too. With automatic
 //! updates on, this happens at night when no alert is going on.
 
@@ -36,6 +37,26 @@ pub fn repo(cfg: &crate::config::UpdateConfig) -> String {
     }
 }
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// A release file's checksum (`<file>.sha256`, lowercase hex), checked
+/// against the release signature when this GAZE was built with a release
+/// key (signing.rs). For GAZE, the watchdog and the notifier alike.
+pub async fn checksum(c: &reqwest::Client, sha_url: &str) -> Result<String> {
+    let resp = c.get(sha_url).send().await.context("cannot reach GitHub")?;
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        let name = sha_url.rsplit('/').next().unwrap_or("").trim_end_matches(".sha256");
+        bail!("the release has no {name} yet");
+    }
+    let file = resp.error_for_status()?.bytes().await?;
+    if crate::signing::required() {
+        let sig = match c.get(format!("{sha_url}.sig")).send().await.context("cannot reach GitHub")? {
+            r if r.status() == reqwest::StatusCode::NOT_FOUND => None,
+            r => Some(r.error_for_status()?.bytes().await?),
+        };
+        crate::signing::check(&file, sig.as_deref()).map_err(anyhow::Error::msg)?;
+    }
+    Ok(String::from_utf8_lossy(&file).split_whitespace().next().unwrap_or("").to_lowercase())
+}
 
 /// The release file for this system.
 fn asset_names() -> &'static [&'static str] {
@@ -386,12 +407,7 @@ pub async fn install() -> Result<()> {
         });
         let job = crate::jobs::start("download", format!("Downloading GAZE {}", st.latest.clone().unwrap_or_default()));
         let c = client()?;
-        let want = if st.sha_url.is_empty() {
-            None
-        } else {
-            let t = c.get(&st.sha_url).send().await?.error_for_status()?.text().await?;
-            Some(t.split_whitespace().next().unwrap_or("").to_lowercase())
-        };
+        let want = if st.sha_url.is_empty() { None } else { Some(checksum(&c, &st.sha_url).await?) };
         let mut resp = c.get(&st.url).send().await.context("cannot reach GitHub")?.error_for_status()?;
         let total = resp.content_length().unwrap_or(0);
         let mut file = tokio::fs::File::create(&new).await.with_context(|| format!("writing {}", new.display()))?;

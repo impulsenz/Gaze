@@ -273,8 +273,7 @@ async fn download(data: &Path, repo: &str) -> Result<()> {
     let web = std::env::var("GAZE_UPDATE_WEB").unwrap_or_else(|_| "https://github.com".into());
     let base = format!("{web}/{repo}/releases/latest/download/{ASSET}");
     let c = client()?;
-    let want = c.get(format!("{base}.sha256")).send().await.context("cannot reach GitHub")?.error_for_status().context("the newest release has no watchdog yet")?.text().await?;
-    let want = want.split_whitespace().next().unwrap_or("").to_lowercase();
+    let want = crate::update::checksum(&c, &format!("{base}.sha256")).await?;
     let bytes = c.get(&base).send().await?.error_for_status().context("the newest release has no watchdog yet")?.bytes().await?;
     use sha2::Digest;
     let got: String = sha2::Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();

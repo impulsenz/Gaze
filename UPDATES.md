@@ -143,7 +143,8 @@ down, GAZE waits until the time GitHub gives before checking again.
 **Updating:**
 1. GAZE downloads the program for this system from the release.
 2. It checks the download against the published SHA-256 checksum, and stops
-   without changing anything if they differ.
+   without changing anything if they differ. A build made with a release
+   key also checks the checksum's signature (see [Signed releases](#signed-releases)).
 3. It renames the running program to `nvr.old.exe`, which Windows allows
    while it runs, and puts the new one in its place.
 4. It restarts as a new process. If GAZE runs as a Windows service, it
@@ -156,6 +157,38 @@ down, GAZE waits until the time GitHub gives before checking again.
 **Who can update:** only admin accounts can see or use the update controls.
 Updates only come from the configured GitHub repository's releases, over
 HTTPS.
+
+### Signed releases
+
+A checksum only catches a damaged download: anyone who could change a
+release could change its checksum too. With a **release key**, the release
+workflow also signs each checksum file (`<file>.sha256.sig`), and GAZE
+builds made with the key's public half install only releases signed with
+it. This covers GAZE itself, the watchdog and the Windows notifier. Until
+a key is set up, nothing changes: releases aren't signed and GAZE checks
+the checksum alone.
+
+To set one up (once per repository):
+
+1. Make the key on your own computer, and keep `release-key.pem` somewhere
+   safe and private. Without it you can't publish updates that signed
+   builds will install.
+   ```bash
+   openssl genpkey -algorithm ed25519 -out release-key.pem
+   openssl pkey -in release-key.pem -pubout -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n'; echo
+   ```
+2. In the repository's **Settings → Secrets and variables → Actions**:
+   - add a **secret** `GAZE_UPDATE_SIGNING_KEY` holding the whole of
+     `release-key.pem` (from `-----BEGIN PRIVATE KEY-----` to the end);
+   - add a **variable** `GAZE_UPDATE_PUBKEY` holding the 64 characters
+     the second command printed.
+3. Publish the next version as usual. Its builds trust the key, and the
+   release is signed. Installations still on an older, unsigned build
+   update to it as before; from then on they install only signed releases.
+
+The release fails, without publishing anything, if only one of the two is
+set or if they don't belong together. Don't remove the key later: builds
+that trust it would refuse every unsigned update.
 
 ---
 

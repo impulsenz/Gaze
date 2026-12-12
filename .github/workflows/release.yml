@@ -75,9 +75,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build
-        # Updates of this build come from this repository's releases.
+        # Updates of this build come from this repository's releases, and
+        # with a release key (repository variable GAZE_UPDATE_PUBKEY) it
+        # installs only releases signed with it (UPDATES.md, "Signed releases").
         env:
           GAZE_UPDATE_REPO: ${{ github.repository }}
+          GAZE_UPDATE_PUBKEY: ${{ vars.GAZE_UPDATE_PUBKEY }}
         run: cargo build --release --locked
       - name: Package
         shell: bash
@@ -118,6 +121,33 @@ jobs:
           # The section of CHANGELOG.md for this version.
           awk -v v="$v" '/^## /{p = index($0, v) > 0; next} p' CHANGELOG.md > notes.md
           [ -s notes.md ] || echo "GAZE $v" > notes.md
+      - name: Sign the checksums (with a release key)
+        # Each <file>.sha256 gets <file>.sha256.sig (Ed25519). Without the
+        # GAZE_UPDATE_SIGNING_KEY secret and the GAZE_UPDATE_PUBKEY variable
+        # nothing is signed and GAZE checks the checksum alone, as before.
+        # A build that trusts a key is never published unsigned, or signed
+        # with another key: its users couldn't update again.
+        shell: bash
+        env:
+          SIGNING_KEY: ${{ secrets.GAZE_UPDATE_SIGNING_KEY }}
+          PUBKEY: ${{ vars.GAZE_UPDATE_PUBKEY }}
+        run: |
+          if [ -z "$PUBKEY" ] && [ -z "$SIGNING_KEY" ]; then echo "no release key: not signed"; exit 0; fi
+          if [ -z "$PUBKEY" ] || [ -z "$SIGNING_KEY" ]; then
+            echo "::error::set both the GAZE_UPDATE_SIGNING_KEY secret and the GAZE_UPDATE_PUBKEY variable, or neither"; exit 1
+          fi
+          umask 077
+          printf '%s\n' "$SIGNING_KEY" > "$RUNNER_TEMP/release-key.pem"
+          have=$(openssl pkey -in "$RUNNER_TEMP/release-key.pem" -pubout -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n')
+          if [ "$have" != "$(printf '%s' "$PUBKEY" | tr 'A-F' 'a-f' | tr -d ' \n')" ]; then
+            rm -f "$RUNNER_TEMP/release-key.pem"
+            echo "::error::GAZE_UPDATE_SIGNING_KEY is not the key GAZE_UPDATE_PUBKEY names"; exit 1
+          fi
+          for f in dist/*.sha256; do
+            openssl pkeyutl -sign -rawin -inkey "$RUNNER_TEMP/release-key.pem" -in "$f" -out "$f.sig"
+          done
+          rm -f "$RUNNER_TEMP/release-key.pem"
+          ls -l dist
       - uses: softprops/action-gh-release@v3
         with:
           tag_name: v${{ needs.version.outputs.version }}

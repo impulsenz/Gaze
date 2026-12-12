@@ -53,8 +53,7 @@ async fn program(mgr: &Manager) -> Result<Vec<u8>> {
         .timeout(Duration::from_secs(300))
         .build()?;
     let missing = "the newest GAZE release has no notifier yet";
-    let want = c.get(format!("{base}.sha256")).send().await.context("cannot reach GitHub")?.error_for_status().context(missing)?.text().await?;
-    let want = want.split_whitespace().next().unwrap_or("").to_lowercase();
+    let want = crate::update::checksum(&c, &format!("{base}.sha256")).await?;
     let bytes = c.get(&base).send().await.context("cannot reach GitHub")?.error_for_status().context(missing)?.bytes().await?.to_vec();
     if crate::jobs::sha256_hex(&bytes) != want {
         bail!("the notifier download doesn't match its checksum");
