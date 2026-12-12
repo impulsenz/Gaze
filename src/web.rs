@@ -511,7 +511,7 @@ async fn status_value(m: &Arc<Manager>, user: &Option<axum::Extension<CurrentUse
         // The user's own layout for this kind of device (else the shared one).
         "mode": { "current": cfg.modes.current, "effective": cfg.modes.effective(crate::notify::is_night(&cfg.notify, Local::now())), "modes": cfg.modes },
         "dashboard": user.as_ref().and_then(|u| m.users.layout(&u.0.0.username, device_kind(device))).unwrap_or(cfg.dashboard.clone()),
-        "me": user.as_ref().map(|u| crate::users::Me { username: u.0.0.username.clone(), role: u.0.0.role, two_step: u.0.0.two_step(), cameras: u.0.0.cameras.clone() }),
+        "me": user.as_ref().map(|u| crate::users::Me { username: u.0.0.username.clone(), role: u.0.0.role, two_step: u.0.0.two_step(), cameras: u.0.0.cameras.clone(), faces: u.0.0.may_confirm_faces() }),
         "cameras": cameras,
         "ai": m.ai.get().status(),
         // Where the AI models run (GPU or processor, and why).
@@ -6880,6 +6880,14 @@ fn camera_in_path(path: &str) -> Option<&str> {
     }
 }
 
+/// Confirming and correcting who a face is, from an alert or Review faces:
+/// teach the face (`/api/known/{id}/learn`, also "none" / "discard"), name
+/// a new person for it. Allowed to any account with `User::faces` (on by
+/// default), whatever its role; `known_learn` still checks the camera.
+fn faces_path(method: &axum::http::Method, path: &str) -> bool {
+    method == axum::http::Method::POST && ((path.starts_with("/api/known/") && path.ends_with("/learn") && path.matches('/').count() == 4) || path == "/api/known")
+}
+
 /// What a role may change (everything else that isn't a read needs admin).
 fn allowed(role: crate::users::Role, method: &axum::http::Method, path: &str) -> bool {
     use crate::users::Role::*;
@@ -6944,10 +6952,6 @@ fn allowed(role: crate::users::Role, method: &axum::http::Method, path: &str) ->
         return role != Viewer;
     }
     if read {
-        return true;
-    }
-    // Operators may teach who someone is from an alert.
-    if role == Operator && path.starts_with("/api/known/") && path.ends_with("/learn") {
         return true;
     }
     // Changes anyone signed in may make.
@@ -7118,7 +7122,7 @@ async fn check_access(m: Arc<Manager>, mut req: Request, next: Next) -> Response
     let Some(user) = user else {
         return err(StatusCode::UNAUTHORIZED, "please sign in");
     };
-    if !allowed(user.role, req.method(), &path) {
+    if !allowed(user.role, req.method(), &path) && !(user.may_confirm_faces() && faces_path(req.method(), &path)) {
         return err(StatusCode::FORBIDDEN, "your account isn't allowed to do this — ask the admin");
     }
     if let Some(cam) = camera_in_path(&path)
@@ -7161,8 +7165,13 @@ fn visible(user: &Option<axum::Extension<CurrentUser>>) -> Option<Vec<String>> {
 }
 
 async fn auth_state(State(m): App, headers: axum::http::HeaderMap) -> Response {
-    let me =
-        session_token(&headers).and_then(|t| m.users.session_user(&t)).map(|u| crate::users::Me { two_step: u.two_step(), username: u.username, role: u.role, cameras: u.cameras });
+    let me = session_token(&headers).and_then(|t| m.users.session_user(&t)).map(|u| crate::users::Me {
+        two_step: u.two_step(),
+        faces: u.may_confirm_faces(),
+        username: u.username,
+        role: u.role,
+        cameras: u.cameras,
+    });
     Json(json!({ "setup_needed": m.users.setup_needed(), "user": me, "name": m.config().server.name, "idle_minutes": me.as_ref().map_or_else(crate::users::idle_minutes, |u| crate::users::idle_minutes_for(u.role)) })).into_response()
 }
 
@@ -7354,7 +7363,7 @@ async fn auth_password(
         _ => return err(StatusCode::BAD_REQUEST, "the current password is wrong"),
     }
     let (m3, n3, new) = (m.clone(), name.clone(), r.new.clone());
-    let res = check_password_blocking(move || m3.users.update(&n3, None, None, Some(&new))).await;
+    let res = check_password_blocking(move || m3.users.update(&n3, None, None, Some(&new), None)).await;
     match res.unwrap_or_else(|| Err(anyhow::anyhow!("busy, try again"))) {
         Ok(()) => {
             tracing::info!(target: "access", "{name:?} changed their password (signed out everywhere else)");
@@ -7378,11 +7387,16 @@ struct UserReq {
     password: String,
     role: Option<crate::users::Role>,
     cameras: Option<Vec<String>>,
+    /// May confirm who faces are (`User::faces`); new accounts: on.
+    faces: Option<bool>,
 }
 
 async fn users_create(State(m): App, Json(r): Json<UserReq>) -> Response {
     match m.users.create(&r.username, &r.password, r.role.unwrap_or(crate::users::Role::Viewer), r.cameras.unwrap_or_default()) {
         Ok(()) => {
+            if r.faces == Some(false) {
+                let _ = m.users.update(r.username.trim(), None, None, None, Some(false));
+            }
             tracing::info!(target: "access", "user {:?} created ({})", r.username.trim(), r.role.unwrap_or(crate::users::Role::Viewer).name());
             Json(json!({ "ok": true })).into_response()
         }
@@ -7392,12 +7406,17 @@ async fn users_create(State(m): App, Json(r): Json<UserReq>) -> Response {
 
 async fn users_update(State(m): App, Path(name): Path<String>, Json(r): Json<UserReq>) -> Response {
     let pw = (!r.password.is_empty()).then_some(r.password.as_str());
-    let what = [r.role.map(|x| format!("access: {}", x.name())), r.cameras.as_ref().map(|_| "cameras".to_string()), pw.map(|_| "password".to_string())]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(", ");
-    match m.users.update(&name, r.role, r.cameras, pw) {
+    let what = [
+        r.role.map(|x| format!("access: {}", x.name())),
+        r.cameras.as_ref().map(|_| "cameras".to_string()),
+        pw.map(|_| "password".to_string()),
+        r.faces.map(|f| format!("confirm faces: {}", if f { "yes" } else { "no" })),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(", ");
+    match m.users.update(&name, r.role, r.cameras, pw, r.faces) {
         Ok(()) => {
             tracing::info!(target: "access", "user {name:?} changed ({what})");
             Json(json!({ "ok": true })).into_response()
@@ -7498,6 +7517,17 @@ mod tests {
     /// camera check (`camera_in_path`) or has been reviewed by a person and is
     /// listed here. A new parameterised route fails this test until someone
     /// decides which it is (see docs/SECURITY-CHECKLIST.md): that is the point.
+    #[test]
+    fn confirming_faces_is_its_own_permission() {
+        let (post, get) = (axum::http::Method::POST, axum::http::Method::GET);
+        assert!(faces_path(&post, "/api/known/abc/learn") && faces_path(&post, "/api/known/none/learn") && faces_path(&post, "/api/known"));
+        assert!(!faces_path(&get, "/api/known/abc/learn"), "only teaching");
+        assert!(!faces_path(&post, "/api/known/abc/photo") && !faces_path(&post, "/api/known/abc/x/learn"), "not photos or other paths");
+        assert!(!faces_path(&post, "/api/known-inbox/dismiss"), "hiding is for every camera: admins");
+        // The role rule alone no longer lets operators teach: the permission does.
+        assert!(!allowed(crate::users::Role::Operator, &post, "/api/known/abc/learn"));
+    }
+
     #[test]
     fn operators_may_make_a_day_summary_but_viewers_only_watch_it() {
         use crate::users::Role::*;

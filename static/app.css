@@ -777,6 +777,8 @@ dialog.alert-dlg .head h2 { margin: 0; font-size: 15px; }
 /* Roles: hide what an account can't use */
 body:not(.role-admin) .admin-only { display: none !important; }
 body.role-viewer .op-only { display: none !important; }
+body:not(.may-faces) .face-only { display: none !important; }
+.u-faces-l { display: flex; margin-top: 6px; }
 body.role-viewer #focus-surface.has-ptz { cursor: default; }
 
 /* Brand */

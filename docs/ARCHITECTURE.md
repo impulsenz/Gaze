@@ -214,7 +214,7 @@ deep storage <archive dir>/<camera folder>/*.mp4     archive::retention (days, G
 | Alerts | JSON lines per camera in `events/`, all held in memory (`events.rs`) |
 | Recordings | files; listing cached 5 s (`storage::list`) |
 | Time-lapse previews | `.thumbs/` beside each camera folder |
-| Users, sessions, tokens | `users.rs` (Argon2), files in `nvr-data/` |
+| Users, sessions, tokens | `users.rs` (Argon2), files in `nvr-data/`; per account `faces` (may confirm faces, any role; on by default, `faces_path` in `web.rs`) |
 | Cases | `nvr-data/cases/cases.json` + files |
 | Windows notifications | `nvr-data/desktop/alerts.json` (last 20) + `<seq>.jpg` (`desktop.rs`, read by `tray.rs`) |
 | Learned states | `nvr-data/states.json` (CLIP numbers per example) + `nvr-data/states/<id>/` example pictures and the change log `history.jsonl` with `h-<ms>.jpg` area pictures, 90 days (`states.rs`); in backups as `states.json` + `states/<id>/<file>` |

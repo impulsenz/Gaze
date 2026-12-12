@@ -6,7 +6,10 @@ the page. Findings and history: `AUDIT-2026-11.md` (section E).
 ## Every new or changed route
 
 - [ ] Which roles may call it? Add it to `allowed()` in `web.rs` (admin-only
-      is the default for anything that isn't a read).
+      is the default for anything that isn't a read). Confirming faces is a
+      per-account permission instead (`User::faces`, on by default;
+      `faces_path()`): only teaching a face and naming a new person, and
+      `known_learn` still checks the camera.
 - [ ] Does it take a **camera id** (path, query, body, or inside a case/alert)?
       The central `camera_in_path()` covers path shapes only. The handler must
       also call `visible(&user)` — and a test in `camera_ids_are_found_in_every_camera_path`

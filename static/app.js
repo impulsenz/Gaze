@@ -5742,8 +5742,8 @@ async function playItem(it, card) {
     ${e && it.thumb ? `<div class="review"><img src="${esc(it.thumb)}" alt="">${boxesHtml(e, true)}</div>
       ${e.boxes && e.boxes.length ? `<label class="check" style="margin:-2px 0 8px"><input type="checkbox" class="bx-toggle" ${showBoxes ? 'checked' : ''}> Show detection boxes</label>` : ''}` : ''}
     ${e && e.faces && e.faces.length ? `<div class="faces"><div class="muted small">Faces</div>${e.faces.map((f, i) => `<div class="face"><img src="media/${enc(it.camera)}/events/${enc(f.file)}" alt="">
-      ${f.name ? `<b>${esc(f.name)}</b>${f.confirmed ? '<span class="muted small" title="Added to this person’s faces">✓ confirmed</span>' : `<button type="button" class="op-only face-ok" data-face="${i}" title="Right person: add this face to ${esc(f.name)}’s faces, so GAZE knows them better">✓ Right</button>`}<button type="button" class="op-only face-fix" data-face="${i}" title="Wrong person? Choose who it really is, or make a new person">✎ Wrong?</button>` : ''}
-      <select class="who op-only" data-face="${i}" ${f.name ? 'hidden' : ''}><option value="">${f.name ? `Not ${esc(f.name)}? Who is it?` : 'Who is this?'}</option>${knownPeople.filter(k => k.name !== f.name).map(k => `<option value="${esc(k.id)}">${esc(k.name)}</option>`).join('')}<option value="+">New person…</option>${f.name ? '<option value="none">Not anyone I know</option>' : ''}<option value="discard">? Unknown — discard this face</option></select></div>`).join('')}</div>` : ''}
+      ${f.name ? `<b>${esc(f.name)}</b>${f.confirmed ? '<span class="muted small" title="Added to this person’s faces">✓ confirmed</span>' : `<button type="button" class="face-only face-ok" data-face="${i}" title="Right person: add this face to ${esc(f.name)}’s faces, so GAZE knows them better">✓ Right</button>`}<button type="button" class="face-only face-fix" data-face="${i}" title="Wrong person? Choose who it really is, or make a new person">✎ Wrong?</button>` : ''}
+      <select class="who face-only" data-face="${i}" ${f.name ? 'hidden' : ''}><option value="">${f.name ? `Not ${esc(f.name)}? Who is it?` : 'Who is this?'}</option>${knownPeople.filter(k => k.name !== f.name).map(k => `<option value="${esc(k.id)}">${esc(k.name)}</option>`).join('')}<option value="+">New person…</option>${f.name ? '<option value="none">Not anyone I know</option>' : ''}<option value="discard">? Unknown — discard this face</option></select></div>`).join('')}</div>` : ''}
     ${e && e.items && e.items.length ? `<div class="items">${e.items.map(x => `<div class="item"><div class="muted small">${esc(x.zone)}: before → after</div><div class="row"><img src="media/${enc(it.camera)}/events/${enc(x.before)}" alt=""><span>→</span><img src="media/${enc(it.camera)}/events/${enc(x.after)}" alt=""></div></div>`).join('')}</div>` : ''}
     ${e && e.plates && e.plates.length ? `<div class="plates">${e.plates.map(p => `<span class="plate">${esc(p)}</span>`).join('')}</div>` : ''}
     <dl><dt>Camera</dt><dd>${esc(it.camera_name)}</dd><dt>Time</dt><dd>${fmtDate(it.start)}</dd><dt>Length</dt><dd>${fmtDur(dur)}</dd>
@@ -12394,6 +12394,7 @@ async function boot() {
   document.body.classList.remove('signed-out');
   document.body.classList.remove('role-admin', 'role-operator', 'role-viewer');
   document.body.classList.add('role-' + me.role);
+  document.body.classList.toggle('may-faces', me.faces !== false);
   $('user-menu').hidden = false;
   $('um-name').textContent = me.username; twoStepLabel();
   $('um-restart').hidden = me.role !== 'admin';  // restarting stops recording: administrators only (the server checks too)
@@ -13856,11 +13857,13 @@ async function renderUsers(body) {
   const users = await api('api/users').catch(() => []);
   const cams = (status && status.cameras) || [];
   const roleSel = (cur) => `<select class="u-role">${[['admin', 'Admin — everything'], ['operator', 'Operator — watch, PTZ, alerts'], ['viewer', 'Viewer — watch only']].map(([k, t]) => `<option value="${k}" ${k === cur ? 'selected' : ''}>${t}</option>`).join('')}</select>`;
+  // May confirm who faces are (✓ Right / ✎ Wrong? on an alert): on for everyone unless switched off; admins always.
+  const facePick = (on, role) => `<label class="check small u-faces-l" title="✓ Right, ✎ Wrong? and “Who is this?” on an alert’s faces: teaching GAZE who people are. Admins always can."><input type="checkbox" class="u-faces" ${on || role === 'admin' ? 'checked' : ''} ${role === 'admin' ? 'disabled' : ''}> May confirm faces</label>`;
   const camPick = (sel) => `<div class="chips u-cams">${cams.map(c => `<label><input type="checkbox" value="${esc(c.id)}" ${sel.includes(c.id) ? 'checked' : ''}>${esc(c.name)}</label>`).join('')}</div>`;
   body.innerHTML = `<div class="card"><h2>Users</h2>
-    <p class="muted" style="margin-top:0">Who can open GAZE and what they can do. <b>Admin</b>: everything. <b>Operator</b>: watch, move PTZ cameras, pause recording, manage alerts. <b>Viewer</b>: watch live view, alerts and recordings only. Tick cameras to limit someone to those (none ticked = all cameras).</p>
+    <p class="muted" style="margin-top:0">Who can open GAZE and what they can do. <b>Admin</b>: everything. <b>Operator</b>: watch, move PTZ cameras, pause recording, manage alerts. <b>Viewer</b>: watch live view, alerts and recordings only. <b>May confirm faces</b> (on unless you untick it): say who a face on an alert is, so GAZE learns. Tick cameras to limit someone to those (none ticked = all cameras).</p>
     <table class="users"><thead><tr><th>User</th><th>Access</th><th>Cameras</th><th>Two-step sign-in${tip('After the password, GAZE also asks for a 6-digit code from an authenticator app on the person’s phone, so a stolen password alone isn’t enough. Each person turns it on for themselves (it needs their phone): from the 👤 menu at the top right, or here on their own row. An admin can turn it off for someone who lost their phone and their recovery codes.')}</th><th></th></tr></thead><tbody>
-    ${users.map(u => `<tr data-u="${esc(u.username)}"><td><b>${esc(u.username)}</b>${me && u.username === me.username ? ' <span class="muted">(you)</span>' : ''}</td><td>${roleSel(u.role)}</td><td>${camPick(u.cameras)}</td>
+    ${users.map(u => `<tr data-u="${esc(u.username)}"><td><b>${esc(u.username)}</b>${me && u.username === me.username ? ' <span class="muted">(you)</span>' : ''}</td><td>${roleSel(u.role)}${facePick(u.faces !== false, u.role)}</td><td>${camPick(u.cameras)}</td>
       <td class="u-tf">${me && u.username === me.username
         ? `${u.two_step ? '<span class="tf-on">🔐 On</span>' : '<span class="muted">Off</span>'} <button type="button" class="small u-mine">${u.two_step ? 'Turn off…' : 'Turn on…'}</button>`
         : u.two_step ? '<span class="tf-on">🔐 On</span> <button type="button" class="small u-2fa" title="Turn it off for someone who lost their phone and recovery codes">Turn off</button>'
@@ -13870,7 +13873,7 @@ async function renderUsers(body) {
     <form class="card" id="u-new"><h2>Add a user</h2><div class="form">
       <label for="un-name">User name</label><div><input type="text" id="un-name" required autocomplete="off"></div>
       <label for="un-pass">Password</label><div><input type="password" id="un-pass" required minlength="8" autocomplete="new-password"><div class="hint">At least 8 characters. They can change it later from the 👤 menu.</div></div>
-      <label>Access</label><div id="un-role">${roleSel('viewer')}</div>
+      <label>Access</label><div id="un-role">${roleSel('viewer')}${facePick(true, 'viewer')}</div>
       <label>Cameras</label><div id="un-cams">${camPick([])}</div>
     </div><div class="actions"><button class="primary">Add user</button></div></form>
     <form class="card" id="u-signin"><h2>Signing in</h2><div class="form">
@@ -13881,7 +13884,9 @@ async function renderUsers(body) {
       <label for="si-aidle">Administrators${tip('Administrators can change every setting, so their sign-in ends sooner: after this long with no activity (or sooner, if the setting above is shorter).')}</label>
         <div class="row"><select id="si-aidle">${idleOpts(settings.server.admin_idle_minutes ?? 5)}</select><span class="muted">with no activity</span></div>
     </div><div class="actions"><button class="primary">Save</button></div></form>`;
-  const rowData = (tr) => ({role: tr.querySelector('.u-role').value, cameras: [...tr.querySelectorAll('.u-cams input:checked')].map(i => i.value)});
+  const rowData = (tr) => ({role: tr.querySelector('.u-role').value, faces: tr.querySelector('.u-faces').checked, cameras: [...tr.querySelectorAll('.u-cams input:checked')].map(i => i.value)});
+  // Admins always may: the box follows the role.
+  body.querySelectorAll('.u-role').forEach(sel => sel.addEventListener('change', () => { const b = sel.parentElement.querySelector('.u-faces'); if (!b) return; b.disabled = sel.value === 'admin'; if (b.disabled) b.checked = true; }));
   body.querySelectorAll('tr[data-u]').forEach(tr => {
     const name = tr.dataset.u;
     tr.querySelector('.u-save').onclick = async () => { try { await api(`api/users/${enc(name)}`, {method: 'PUT', json: rowData(tr)}); toast(`Saved ${name}`); } catch (e) { toast(e.message, true); } };
@@ -13910,7 +13915,7 @@ async function renderUsers(body) {
     e.preventDefault();
     try {
       await api('api/users', {method: 'POST', json: {username: val('un-name'), password: $('un-pass').value,
-        role: $('un-role').querySelector('select').value, cameras: [...$('un-cams').querySelectorAll('input:checked')].map(i => i.value)}});
+        role: $('un-role').querySelector('select').value, faces: $('un-role').querySelector('.u-faces').checked, cameras: [...$('un-cams').querySelectorAll('input:checked')].map(i => i.value)}});
       toast('User added'); renderUsers(body);
     } catch (err) { toast(err.message, true); }
   };

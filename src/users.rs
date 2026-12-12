@@ -64,6 +64,15 @@ pub struct User {
     /// this user). Only their SHA-256 is kept.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     tokens: Vec<ApiToken>,
+    /// May confirm and correct who a face is (✓ Right / ✎ Wrong? / Who is
+    /// this?), whatever the role. On for every account unless an admin
+    /// switches it off (accounts saved before it existed: on).
+    #[serde(default = "yes")]
+    pub faces: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -76,6 +85,11 @@ pub struct ApiToken {
 }
 
 impl User {
+    /// May confirm and correct who faces are: admins always, others unless switched off.
+    pub fn may_confirm_faces(&self) -> bool {
+        self.role == Role::Admin || self.faces
+    }
+
     pub fn two_step(&self) -> bool {
         self.totp.is_some()
     }
@@ -92,6 +106,8 @@ pub struct Me {
     pub cameras: Vec<String>,
     /// Two-step sign-in is on.
     pub two_step: bool,
+    /// May confirm who faces are (`User::faces`; admins always may).
+    pub faces: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -399,6 +415,7 @@ impl Users {
                 totp: None,
                 recovery: Vec::new(),
                 tokens: Vec::new(),
+                faces: true,
             });
             let _ = self.save();
             tracing::info!("the login from the settings is now the admin account \"{}\"", username.trim());
@@ -438,13 +455,14 @@ impl Users {
                 totp: None,
                 recovery: Vec::new(),
                 tokens: Vec::new(),
+                faces: true,
             });
         }
         self.save()?;
         Ok(name)
     }
 
-    pub fn update(&self, username: &str, role: Option<Role>, cameras: Option<Vec<String>>, password: Option<&str>) -> Result<()> {
+    pub fn update(&self, username: &str, role: Option<Role>, cameras: Option<Vec<String>>, password: Option<&str>, faces: Option<bool>) -> Result<()> {
         if let Some(p) = password {
             check_password(p)?;
         }
@@ -460,6 +478,9 @@ impl Users {
             }
             if let Some(c) = cameras {
                 u.cameras = c;
+            }
+            if let Some(f) = faces {
+                u.faces = f;
             }
             if let Some(p) = password {
                 u.hash = hash(p)?;
@@ -489,7 +510,11 @@ impl Users {
     }
 
     pub fn list(&self) -> Vec<Me> {
-        self.users.reader().iter().map(|u| Me { username: u.username.clone(), role: u.role, cameras: u.cameras.clone(), two_step: u.totp.is_some() }).collect()
+        self.users
+            .reader()
+            .iter()
+            .map(|u| Me { username: u.username.clone(), role: u.role, cameras: u.cameras.clone(), two_step: u.totp.is_some(), faces: u.may_confirm_faces() })
+            .collect()
     }
 
     /// Sign in from address `from`. Slow on purpose (Argon2): call from a
@@ -796,6 +821,25 @@ mod tests {
     }
 
     #[test]
+    fn everyone_may_confirm_faces_unless_switched_off() {
+        // Accounts saved before the permission existed: on.
+        let old: User = serde_json::from_str(r#"{"username":"kid","hash":"x","role":"viewer"}"#).unwrap();
+        assert!(old.faces && old.may_confirm_faces());
+        let dir = std::env::temp_dir().join(format!("nvr-users-faces-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let u = Users::open(&dir);
+        u.setup("boss", "password-1").unwrap();
+        u.create("kid", "password-2", Role::Viewer, vec![]).unwrap();
+        let me = |n: &str| u.list().into_iter().find(|m| m.username == n).unwrap();
+        assert!(me("kid").faces, "new accounts: on");
+        u.update("kid", None, None, None, Some(false)).unwrap();
+        assert!(!me("kid").faces);
+        u.update("boss", None, None, None, Some(false)).unwrap();
+        assert!(me("boss").faces, "admins always may");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn accounts_and_sessions() {
         let dir = std::env::temp_dir().join(format!("nvr-users-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -816,7 +860,7 @@ mod tests {
         assert!(!file.contains(&t2), "only token digests are stored");
         let u2 = Users::open(&dir);
         assert_eq!(u2.session_user(&t2).unwrap().username, "kid");
-        u2.update("kid", None, None, Some("newpass1")).unwrap();
+        u2.update("kid", None, None, Some("newpass1"), None).unwrap();
         assert!(u2.session_user(&t2).is_none(), "password change signs out");
         std::fs::remove_dir_all(&dir).unwrap();
     }

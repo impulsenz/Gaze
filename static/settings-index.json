@@ -181,6 +181,7 @@
 ["backup","Import setup","",""],
 ["backup","Keep this NVR's login and web address","",""],
 ["users","Users","",""],
+["users","May confirm faces","","admin everything operator watch ptz alerts viewer"],
 ["users","Add a user","",""],
 ["users","User name","",""],
 ["users","Password","","least characters change later menu"],

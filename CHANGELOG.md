@@ -1,5 +1,9 @@
 # What's new in GAZE
 
+## Next version
+- **Every account can confirm faces, not just admins and operators.** ✓ Right, ✎ Wrong? and "Who is this?" on an alert now work for viewers too. It's a tick box per user in Settings → Users (**May confirm faces**): on for every existing and new account, untick it to take it away. It only covers saying who a face is (and naming a new person for it), on cameras the account can see.
+- **Clearer phone notification errors.** "ntfy 401 Unauthorized" now says the access token isn't accepted and how to remove it; "403" says the topic is reserved by someone else.
+
 ## 1.0.27 — December 2026
 - **Backup: step-by-step setup for Google Drive and OneDrive on the page.** Choosing either now shows the one-time registration as numbered steps with links straight to each Google / Microsoft page, and only the boxes that service needs. It stays open until it's done.
 - **Notifications: the phone access token can be removed.** An empty box keeps the saved token, so a wrong token (ntfy answers "unauthorized") couldn't be taken out; a **Remove** button next to it now does that. The tip explains when a token is needed at all (not with the public ntfy.sh server).

@@ -317,7 +317,17 @@ async fn send_ntfy(cfg: &NotifyConfig, m: &Message<'_>) -> Result<()> {
     if !resp.status().is_success() {
         let status = resp.status();
         let v: Value = resp.json().await.unwrap_or(Value::Null);
-        bail!("ntfy {status}: {}", v["error"].as_str().unwrap_or("request refused"));
+        let said = v["error"].as_str().unwrap_or("request refused");
+        // Say what to do: these two are the usual ones and ntfy's words don't explain them.
+        let what = match (status.as_u16(), cfg.token.trim().is_empty()) {
+            (401, false) => {
+                " — the server doesn't accept the access token. With the public ntfy.sh server no token is needed: Settings → Notifications → Access token → Remove. Otherwise make a new token on that server"
+            }
+            (401, true) => " — this server needs a login: add an access token from that server in Settings → Notifications",
+            (403, _) => " — this topic is reserved by another ntfy account: choose a different topic name (and subscribe to it in the ntfy app)",
+            _ => "",
+        };
+        bail!("ntfy {status}: {said}{what}");
     }
     Ok(())
 }
