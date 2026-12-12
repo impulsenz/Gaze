@@ -295,6 +295,45 @@ pub struct CameraTimeline {
     /// already has isn't sent again with a `since`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub settling: bool,
+    /// The camera's learned states changing in the window (always sent
+    /// whole: a few lines), drawn as coloured marks on its line.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub states: Vec<StateMark>,
+}
+
+/// A learned state changing, for the timeline: which state, from what to
+/// what, and the colour the page gives that label (its place in the list).
+#[derive(Debug, Clone, Serialize)]
+pub struct StateMark {
+    pub at: DateTime<Local>,
+    pub id: String,
+    pub name: String,
+    pub from: Option<String>,
+    pub to: String,
+    pub colour: Option<usize>,
+    pub from_colour: Option<usize>,
+}
+
+/// A camera's learned-state changes between `from` and `to`, oldest first.
+pub fn state_marks(store: &crate::states::StateStore, camera: &str, from: DateTime<Local>, to: DateTime<Local>) -> Vec<StateMark> {
+    let mut out: Vec<StateMark> = store
+        .all()
+        .into_iter()
+        .filter(|s| s.camera == camera)
+        .flat_map(|s| {
+            store.history(&s.id).into_iter().filter(|c| c.at >= from && c.at <= to).map(move |c| StateMark {
+                at: c.at,
+                id: s.id.clone(),
+                name: s.name.clone(),
+                colour: s.labels.iter().position(|l| l.name == c.to),
+                from_colour: c.from.as_ref().and_then(|f| s.labels.iter().position(|l| l.name == *f)),
+                from: c.from,
+                to: c.to,
+            })
+        })
+        .collect();
+    out.sort_by_key(|m| m.at);
+    out
 }
 
 pub fn timeline(mgr: &Manager, cameras: &[String], from: DateTime<Local>, to: DateTime<Local>) -> Vec<CameraTimeline> {
@@ -371,6 +410,7 @@ pub fn timeline(mgr: &Manager, cameras: &[String], from: DateTime<Local>, to: Da
             since: None,
             now: Local::now().timestamp_millis(),
             settling,
+            states: state_marks(&mgr.states, id, from, to),
         });
     }
     out

@@ -971,6 +971,10 @@ function legendHtml(kind, data) {
   const cats = new Set(evs.map(evCat));
   for (const [k, t] of [['person', 'People'], ['vehicle', 'Vehicles'], ['animal', 'Animals'], ['package', 'Packages'], ['other', 'Other'], ['motion', 'Motion only']])
     if (cats.has(k)) bars.push([`<i class="lg-bar ev cat-${k}"></i>`, t]);
+  // Learned states on it: each state's labels in their colours.
+  const sts = new Map();
+  for (const m of rows.flatMap(c => c.states || [])) { const o = sts.get(m.id) || {name: m.name, l: new Map()}; o.l.set(m.to, m.colour); if (m.from != null) o.l.set(m.from, m.from_colour); sts.set(m.id, o); }
+  for (const o of sts.values()) bars.push([`<i class="lg-bar stl"></i>`, `${esc(o.name)}: ${[...o.l].map(([l, i]) => `<b class="lg-st" style="--stc:var(${ST_COLOURS[i == null ? ST_COLOURS.length - 1 : i % ST_COLOURS.length]})">${esc(l)}</b>`).join(' ')}`]);
   if (TIMELAPSE) bars.push(['<i class="lg-bar tlr"></i>', 'Time-lapse in memory (instant)'], ['<i class="lg-bar tls"></i>', 'Time-lapse on the server (pulsing: loading from the drive or deep storage)'], ['<i class="lg-bar tlg"></i>', 'Time-lapse being generated (striped)']);
   // (The strip under the footage: what's in the browser already.)
   bars.push(['<i class="lg-bar loaded" title="Footage already loaded into this browser: ahead of the playhead it plays without waiting; behind it, what was just played"></i>', 'Loaded']);
@@ -2062,6 +2066,8 @@ function route() {
     return;
   }
   const [h, q] = (location.hash.slice(1) || 'live').split('?');
+  // "← Back to Learned states" lasts while you stay in Recordings.
+  if (!h.startsWith('recordings') && rec.backPage && location.hash !== rec.backPage.hash) rec.backPage = null;
   const want = q && new URLSearchParams(q).get('open');
   if (want) { openAlertId = want.split('~').pop(); history.replaceState(null, '', '#' + h); }
   // The logs are under Settings now.
@@ -4258,6 +4264,26 @@ function evMarks(events, pct, attrs = '', cam = '', lanePx = 800, groups = [], t
   }
   return out;
 }
+// Learned states on a timeline line: a thin band along the bottom in the
+// colour of each state's label (one band per state), and a mark where it
+// changed — click it to watch from just before the change.
+function stateMarks(marks, pct, cam = '') {
+  if (!marks || !marks.length) return '';
+  const col = (i) => `var(${ST_COLOURS[i == null ? ST_COLOURS.length - 1 : i % ST_COLOURS.length]})`;
+  const ids = [...new Set(marks.map(m => (m._cam || cam) + '/' + m.id))], h = Math.max(2, Math.floor(6 / ids.length));
+  let out = '';
+  ids.forEach((key, k) => {
+    const ms = marks.filter(m => (m._cam || cam) + '/' + m.id === key), y = `bottom:${1 + k * (h + 1)}px;height:${h}px`;
+    // Before the first change in view: what it changed from.
+    if (ms[0].from != null) { const b = Math.min(100, pct(Date.parse(ms[0].at))); if (b > 0) out += `<i class="stb" style="left:0;width:${b}%;${y};--stc:${col(ms[0].from_colour)}" title="${esc(ms[0].name)}: ${esc(ms[0].from)}"></i>`; }
+    ms.forEach((m, i) => {
+      const t = Date.parse(m.at), x = pct(t), a = Math.max(0, x), b = Math.min(100, pct(i + 1 < ms.length ? Date.parse(ms[i + 1].at) : Date.now()));
+      if (b > a && a < 100) out += `<i class="stb" style="left:${a}%;width:${b - a}%;${y};--stc:${col(m.colour)}" title="${esc(m.name)}: ${esc(m.to)}"></i>`;
+      if (x >= 0 && x <= 100) out += `<div class="stm" style="left:${x}%;--stc:${col(m.colour)}" data-t="${t}" data-cam="${esc(m._cam || cam)}" title="${esc(m.name)}: ${esc(m.from || '?')} → ${esc(m.to)} · ${fmtTime(m.at)} — click to watch"><b></b></div>`;
+    });
+  });
+  return out;
+}
 // One card's pictures: one alert's picture and its kind, or the thumbnails of up to four with how many there are.
 function alertTileHtml(evs, cam) {
   const src = (e) => `media/${enc(e._cam || cam)}/events/${enc(e.thumb)}`, e0 = evs[0], n = evs.length;
@@ -5732,6 +5758,9 @@ async function playItem(it, card) {
   if (!recPlayer) recPlayer = new Player($('rp-video'), $('rp-controls'), $('rp-msg'));
   recPlayer.setHidden(false);
   recPlayer.load({...it.play, camera: it.camera, marks: alertMarks(it.event)});
+  // Another alert starts with the whole picture (the same one stays zoomed in).
+  const dzKey = it.camera + '|' + it.start;
+  if (dlg._dzKey !== dzKey) { dlg._dzKey = dzKey; if (window.dzReset) dzReset(recPlayer.surface); }
   // In an alert: the whole alert, or (once Clip start and Clip end are
   // set) just the clip marked, side by side.
   if (recPlayer.dl) { recPlayer.dl.textContent = '⇩ Full alert'; recPlayer.dl.title = 'Download the whole alert'; }
@@ -7336,6 +7365,8 @@ function tlOnlyCamera(camId) {
   });
 })();
 async function tlBackToAll() {
+  // Opened from a settings page (a learned state's or the parcels' history): back there.
+  if (rec.backPage) { const to = rec.backPage.hash; rec.backPage = null; location.hash = to; return; }
   const b = rec.backView;
   if (b) {
     // Back to the view the alert was opened from, as it was.
@@ -7495,7 +7526,7 @@ function drawTimeline() {
       const st = cam(c.camera); if (st && st.recorder && st.recorder.state === 'recording') recOn = true;
     }
     const nEv = evs.filter(e => { const t = new Date(e.start).getTime(); return t >= W0 && t <= W0 + span; }).length;
-    const lane = solidBars(pieces, 15000 / span * 100, 'div', 'seg') + evMarks(evs, pct, '', '', lanePx, tl.groups, 184);
+    const lane = solidBars(pieces, 15000 / span * 100, 'div', 'seg') + stateMarks(shownCams.flatMap(c => (c.states || []).map(m => ({...m, _cam: c.camera}))), pct) + evMarks(evs, pct, '', '', lanePx, tl.groups, 184);
     rows = `<div class="tl-row merged"><span class="label"><i class="dot ${recOn ? 'on' : ''}" title="${recOn ? 'Recording' : 'Not recording'}"></i><span class="nm">All cameras</span>${nEv ? `<span class="n" title="Alerts in view">${nEv}</span>` : ''}</span><div class="lanes"><div class="lane"><div class="tl-grid">${grid}</div>${lane}<div class="tl-buf"></div></div><div class="tlp" data-cam="*" title="Time-lapse previews of the cameras shown — blue: ready to scrub · striped: loading · grey: not loaded yet"></div></div></div>`;
   }
   for (const c of mergedNow ? [] : shownCams) {
@@ -7514,6 +7545,7 @@ function drawTimeline() {
       const a = pct(new Date(shown[0].start).getTime());
       if (a >= -2 && a < 100) lane += `<div class="prune" style="left:${Math.max(0, a)}%" title="The oldest footage is being deleted to keep room free on the disk"><span>🗑</span></div>`;
     }
+    lane += stateMarks(c.states, pct, c.camera);
     lane += evMarks(c.events, pct, `data-cam="${esc(c.camera)}"`, c.camera, lanePx, tl.groups);
     const st = cam(c.camera), recOn = !!(st && st.recorder && st.recorder.state === 'recording');
     const nEv = c.events.filter(e => { const t = new Date(e.start).getTime(); return t >= W0 && t <= W0 + span; }).length;
@@ -7540,8 +7572,9 @@ function drawTimeline() {
   $('tl-case-clip').hidden = !has;
   // ← Back: to the cameras (or the view) you came from; ▦ All cameras:
   // every camera again, whenever only some are shown.
-  $('tl-back').hidden = !rec.prevCameras && !rec.backView;
-  $('tl-back').title = rec.backView ? 'Back to where you were before opening the alert (same cameras, filters, time and zoom)' : 'Back to the cameras you were looking at';
+  $('tl-back').hidden = !rec.prevCameras && !rec.backView && !rec.backPage;
+  $('tl-back').textContent = rec.backPage ? `← Back to ${rec.backPage.label}` : '← Back';
+  $('tl-back').title = rec.backPage ? `Back to ${rec.backPage.label}, where you opened this recording` : rec.backView ? 'Back to where you were before opening the alert (same cameras, filters, time and zoom)' : 'Back to the cameras you were looking at';
   $('tl-allcams').hidden = !rec.cameras.size;
   $('tl-sel-info').textContent = has ? `Clip ${fmtTime(new Date(tl.inT))} – ${fmtTime(new Date(tl.outT))} (${fmtClock((tl.outT - tl.inT) / 1000)})` : '';
   // Download the clip: one camera shown, one Download button next to Clip
@@ -8093,6 +8126,9 @@ function tlMenu(e, t, on = recMenuTarget()) {
       else openAlertPicker(pic, g, (ev) => tlOpenAlert(g.cam, new Date(ev.start).getTime(), ev.id));
       return;
     }
+    // A learned state's change: watch from just before it.
+    const sm = e.target.closest('.stm');
+    if (sm) { e.preventDefault(); jumpTo(+sm.dataset.t - 3000); return; }
     // An alert marker or symbol (the nearest to the pointer, see below):
     // watch that alert on that camera.
     const mark = markAt(e);
@@ -12772,7 +12808,10 @@ function histDraw(box, o) {
       <div style="flex:1"><b>${head}</b><div class="muted small">${fmtDate(c.at)}${c.to ? ` · ${nextC ? 'lasted' : 'for'} ${fmtDur((next - t) / 1000)}` : ''}</div>${c.extra || ''}</div>
       <div class="st-acts">${c.alert ? `<a class="btn small" href="${c.alert}" title="The alert of this visit: its video, what the AI saw and where">Alert</a>` : ''}<a class="btn small" href="#recordings/${enc(o.camera)}/timeline" data-jump="${esc(new Date(t - 10000).toISOString())}" title="The recording from just before">▶ Recording</a></div></div>`;
   }).join('');
-  box.querySelectorAll('[data-jump]').forEach(a => a.onclick = () => { tl.jump = a.dataset.jump; });
+  box.querySelectorAll('[data-jump]').forEach(a => a.onclick = () => {
+    tl.jump = a.dataset.jump;
+    rec.backPage = {hash: location.hash, label: o.noun === 'decision' ? 'Parcels' : 'Learned states'};
+  });
 }
 // The same box's markup (learned states, parcels).
 const histBox = (help) => `<div class="st-hist"><div class="row"><b class="small">History${tip(help)}</b>
@@ -14064,16 +14103,34 @@ applyDataSaver();
     // must stay fixed under the brush.)
     return s && s.querySelector(':scope > img, :scope > video') && !t.closest('.ov, .ptz-ov, button, input, select, #cam-dialog') ? s : null;
   };
+  // How far in, with a button back out (shown while zoomed in).
+  const badge = (s, z) => {
+    let b = s.querySelector(':scope > .dz-badge');
+    if (!z) { if (b) b.remove(); return; }
+    if (!b) {
+      b = document.createElement('div'); b.className = 'dz-badge';
+      b.innerHTML = '<span></span><button type="button" title="Back to the whole picture (or double-click the picture)">Reset</button>';
+      b.querySelector('button').onclick = (e) => { e.stopPropagation(); s._zoom = null; apply(s); };
+      b.addEventListener('pointerdown', (e) => e.stopPropagation());
+      s.appendChild(b);
+    }
+    b.querySelector('span').textContent = `🔍 ${z.s.toFixed(1)}×` + (s.clientWidth > 520 ? ' · wheel to zoom, drag to move' : '');
+  };
   const apply = (s) => {
     const z = s._zoom;
-    if (!z || z.s <= 1.001) { s._zoom = null; s.classList.remove('dz'); s.style.removeProperty('--dz'); return; }
+    if (!z || z.s <= 1.001) { s._zoom = null; s.classList.remove('dz'); s.style.removeProperty('--dz'); badge(s, null); return; }
     const W = s.clientWidth, H = s.clientHeight;
     z.x = Math.min(0, Math.max(W - W * z.s, z.x)); z.y = Math.min(0, Math.max(H - H * z.s, z.y));
     s.classList.add('dz');
     s.style.setProperty('--dz', `translate(${z.x}px, ${z.y}px) scale(${z.s})`);
+    badge(s, z);
   };
+  // Back to the whole picture (an alert dialog moving to another alert).
+  window.dzReset = (s) => { if (s && s._zoom) { s._zoom = null; apply(s); } };
   document.addEventListener('wheel', (e) => {
-    if (e.defaultPrevented || e.ctrlKey) return;
+    // (Ctrl + wheel, which a trackpad pinch also sends, zooms the page —
+    // except over an alert's video, where it zooms the picture.)
+    if (e.defaultPrevented || (e.ctrlKey && !e.target.closest('#alert-dialog'))) return;
     const s = surfaceOf(e.target); if (!s) return;
     // Not zoomed and scrolling down: the page scrolls as usual.
     if (!s._zoom && e.deltaY > 0) return;
@@ -14091,6 +14148,7 @@ applyDataSaver();
   let drag = null;
   document.addEventListener('pointerdown', (e) => {
     if (e.button !== 0) return;
+    if (e.target.closest('.dz-badge')) return;
     const s = surfaceOf(e.target); if (!s || !s._zoom) return;
     drag = {s, x: e.clientX, y: e.clientY, zx: s._zoom.x, zy: s._zoom.y, moved: false};
   }, true);

@@ -1120,6 +1120,26 @@ mod tests {
     }
 
     #[test]
+    fn the_timeline_gets_a_cameras_changes_in_its_window() {
+        let d = std::env::temp_dir().join(format!("gaze-stmarks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let st = StateStore::open(&d);
+        let door = st.create("front", "Garage door", None, 10, false, &["open".into(), "closed".into()]).unwrap();
+        let other = st.create("back", "Gate", None, 10, false, &["open".into()]).unwrap();
+        let now = Local::now();
+        let ch = |h: i64, to: &str| Change { at: now - chrono::Duration::hours(h), from: Some("x".into()), to: to.into(), pic: String::new() };
+        st.record_change(&door, ch(30, "open"), None).unwrap();
+        st.record_change(&door, ch(2, "closed"), None).unwrap();
+        st.record_change(&door, ch(1, "ajar"), None).unwrap();
+        st.record_change(&other, ch(1, "open"), None).unwrap();
+        let m = crate::library::state_marks(&st, "front", now - chrono::Duration::hours(24), now);
+        assert_eq!(m.iter().map(|x| (x.to.as_str(), x.colour)).collect::<Vec<_>>(), [("closed", Some(1)), ("ajar", None)], "only this camera's, in the window, coloured by label");
+        assert_eq!(m[0].name, "Garage door");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn a_change_is_sent_with_the_picture_and_the_area_marked() {
         let f = crate::imgutil::Frame { width: 1920, height: 1080, rgb: Arc::new(vec![90; 1920 * 1080 * 3]) };
         let s = State {
