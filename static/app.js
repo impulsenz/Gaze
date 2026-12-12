@@ -4340,25 +4340,16 @@ function evMarks(events, pct, attrs = '', cam = '', lanePx = 800, groups = [], t
   }
   return out;
 }
-// Learned states on a timeline line: a thin band along the bottom in the
-// colour of each state's label (one band per state), and a mark where it
-// changed — click it to watch from just before the change.
+// Learned states on a timeline line: a mark where one changed (a line with a
+// diamond on top, in the colour of its new label). Click it to watch just that
+// camera from before the change (see tlOpenState).
 function stateMarks(marks, pct, cam = '') {
   if (!marks || !marks.length) return '';
   const col = (i) => `var(${ST_COLOURS[i == null ? ST_COLOURS.length - 1 : i % ST_COLOURS.length]})`;
-  const ids = [...new Set(marks.map(m => (m._cam || cam) + '/' + m.id))], h = Math.max(2, Math.floor(6 / ids.length));
-  let out = '';
-  ids.forEach((key, k) => {
-    const ms = marks.filter(m => (m._cam || cam) + '/' + m.id === key), y = `bottom:${1 + k * (h + 1)}px;height:${h}px`;
-    // Before the first change in view: what it changed from.
-    if (ms[0].from != null) { const b = Math.min(100, pct(Date.parse(ms[0].at))); if (b > 0) out += `<i class="stb" style="left:0;width:${b}%;${y};--stc:${col(ms[0].from_colour)}" title="${esc(ms[0].name)}: ${esc(ms[0].from)}"></i>`; }
-    ms.forEach((m, i) => {
-      const t = Date.parse(m.at), x = pct(t), a = Math.max(0, x), b = Math.min(100, pct(i + 1 < ms.length ? Date.parse(ms[i + 1].at) : Date.now()));
-      if (b > a && a < 100) out += `<i class="stb" style="left:${a}%;width:${b - a}%;${y};--stc:${col(m.colour)}" title="${esc(m.name)}: ${esc(m.to)}"></i>`;
-      if (x >= 0 && x <= 100) out += `<div class="stm" style="left:${x}%;--stc:${col(m.colour)}" data-t="${t}" data-cam="${esc(m._cam || cam)}" title="${esc(m.name)}: ${esc(m.from || '?')} → ${esc(m.to)} · ${fmtTime(m.at)} — click to watch"><b></b></div>`;
-    });
-  });
-  return out;
+  return marks.map(m => {
+    const t = Date.parse(m.at), x = pct(t);
+    return x >= 0 && x <= 100 ? `<div class="stm" style="left:${x}%;--stc:${col(m.colour)}" data-t="${t}" data-every="${m.every || 10}" data-cam="${esc(m._cam || cam)}" title="${esc(m.name)}: ${esc(m.from || '?')} → ${esc(m.to)} · ${fmtTime(m.at)} — click to watch it change"><b></b></div>` : '';
+  }).join('');
 }
 // One card's pictures: one alert's picture and its kind, or the thumbnails of up to four with how many there are.
 function alertTileHtml(evs, cam) {
@@ -7390,15 +7381,16 @@ async function tlOpenAlert(camId, T, id) {
   rec.items = items;
   playItem(it, null);
 }
-async function tlShowEvent(camId, T) {
-  tl.hd = {camera: camId, from: T - 3000, until: tlHdUntil(camId, T)};
+// Just that camera, playing in full quality from 3 s before T (or from `from`) until `until`.
+async function tlShowEvent(camId, T, from = T - 3000, until = tlHdUntil(camId, T)) {
+  tl.hd = {camera: camId, from, until};
   // In full screen: stay there and play the alert in full quality on the
   // same picture (rebuilding the page would end full screen).
   const fe = document.fullscreenElement;
   if (fe && fe.closest('#tl-videos')) {
     if (fe.dataset.cam !== camId) return;
     if (tl.playing) tlPlay(false);
-    jumpTo(T - 3000);
+    jumpTo(from);
     tlPlay(true);
     return;
   }
@@ -7411,9 +7403,16 @@ async function tlShowEvent(camId, T) {
     rec.cameras = new Set([camId]);
     renderFilters();
   }
-  tl.jump = T;
+  tl.jump = from + 3000;  // (played from 3 s before it)
   await loadTimeline();
   tlPlay(true);
+}
+// A learned state's mark on the timeline: just that camera, playing from before it changed, to
+// watch it change. A state looks every `every` seconds and a change counts when seen twice in a
+// row (2 s apart), so it changed up to every + 2 s before `at`: play from a little before that.
+function tlOpenState(camId, at, every) {
+  const lead = Math.min(60, (every || 10) + 5) * 1000;
+  return tlShowEvent(camId, at, at - lead, at + 15000);
 }
 // Click a camera's name on the timeline: show just that camera, at the same
 // moment ("← Back" goes back).
@@ -8202,9 +8201,9 @@ function tlMenu(e, t, on = recMenuTarget()) {
       else openAlertPicker(pic, g, (ev) => tlOpenAlert(g.cam, new Date(ev.start).getTime(), ev.id));
       return;
     }
-    // A learned state's change: watch from just before it.
+    // A learned state's change: just that camera, from before it changed.
     const sm = e.target.closest('.stm');
-    if (sm) { e.preventDefault(); jumpTo(+sm.dataset.t - 3000); return; }
+    if (sm) { e.preventDefault(); tlOpenState(sm.dataset.cam, +sm.dataset.t, +sm.dataset.every); return; }
     // An alert marker or symbol (the nearest to the pointer, see below):
     // watch that alert on that camera.
     const mark = markAt(e);
@@ -12888,13 +12887,13 @@ async function stHistory(el, st, days) {
   box.dataset.days = days;
   let h; try { h = await api(`api/states/${enc(st.id)}/history?days=${days}`); } catch (e) { box.querySelector('.st-tl').innerHTML = `<span class="muted small">${esc(e.message)}</span>`; return; }
   if (+box.dataset.days !== days) return;
-  histDraw(box, {from: h.from, days, camera: st.camera, names: st.labels.map(l => l.name), before: h.before ? h.before.to : null,
+  histDraw(box, {from: h.from, days, camera: st.camera, names: st.labels.map(l => l.name), before: h.before ? h.before.to : null, lead: Math.min(60, (st.interval_secs || 10) + 5) * 1000,
     items: h.changes.map(c => ({at: c.at, to: c.to, from: c.from, pic: c.pic ? `api/states/${enc(st.id)}/history/${enc(c.pic)}` : ''}))});
   box.dataset.label = (st.current && st.current.label) || '';
 }
 // A history bar (learned states, parcels): coloured stretches of what it was, a mark at each item, an axis,
 // the time spent in each, and a list. items: {at, to (a name, or null: a visit that changed nothing known),
-// from?, text?, pic?}. Grey where nothing is known yet.
+// from?, text?, pic?}. Grey where nothing is known yet. lead: how long before an item its recording starts.
 function histDraw(box, o) {
   const from = new Date(o.from).getTime(), now = Date.now(), span = now - from, days = o.days;
   const colour = (l) => { const i = o.names.indexOf(l); return `var(${ST_COLOURS[i < 0 ? ST_COLOURS.length - 1 : i % ST_COLOURS.length]})`; };
@@ -12919,7 +12918,7 @@ function histDraw(box, o) {
     const head = c.text ? `<span${c.to ? ` style="color:${colour(c.to)}"` : ''}>${esc(c.text)}</span>` : `${c.from ? `${esc(c.from)} → ` : ''}<span style="color:${colour(c.to)}">${esc(c.to)}</span>`;
     return `<div class="st-chg">${c.pic ? `<img src="${c.pic}" alt="" loading="lazy">` : '<span class="st-nopic"></span>'}
       <div style="flex:1"><b>${head}</b><div class="muted small">${fmtDate(c.at)}${c.to ? ` · ${nextC ? 'lasted' : 'for'} ${fmtDur((next - t) / 1000)}` : ''}</div>${c.extra || ''}</div>
-      <div class="st-acts">${c.alert ? `<a class="btn small" href="${c.alert}" title="The alert of this visit: its video, what the AI saw and where">Alert</a>` : ''}<a class="btn small" href="#recordings/${enc(o.camera)}/timeline" data-jump="${esc(new Date(t - 10000).toISOString())}" title="The recording from just before">▶ Recording</a></div></div>`;
+      <div class="st-acts">${c.alert ? `<a class="btn small" href="${c.alert}" title="The alert of this visit: its video, what the AI saw and where">Alert</a>` : ''}<a class="btn small" href="#recordings/${enc(o.camera)}/timeline" data-jump="${esc(new Date(t - (o.lead || 13000) + 3000).toISOString())}" title="The recording from just before">▶ Recording</a></div></div>`;
   }).join('');
   box.querySelectorAll('[data-jump]').forEach(a => a.onclick = () => {
     tl.jump = a.dataset.jump;

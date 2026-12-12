@@ -312,6 +312,9 @@ pub struct StateMark {
     pub to: String,
     pub colour: Option<usize>,
     pub from_colour: Option<usize>,
+    /// Seconds between the state's looks: it changed up to this long
+    /// before the change was confirmed (the page plays from before then).
+    pub every: u32,
 }
 
 /// A camera's learned-state changes between `from` and `to`, oldest first.
@@ -329,6 +332,7 @@ pub fn state_marks(store: &crate::states::StateStore, camera: &str, from: DateTi
                 from_colour: c.from.as_ref().and_then(|f| s.labels.iter().position(|l| l.name == *f)),
                 from: c.from,
                 to: c.to,
+                every: s.interval_secs,
             })
         })
         .collect();
@@ -694,17 +698,21 @@ pub fn unseen_count(mgr: &Manager, cameras: Option<&[String]>) -> usize {
 
 /// Which stream a recording is ("main" or "sub"): told by its picture size
 /// (the recording mode may have changed since); a file still being written
-/// (no header yet) is of the stream recorded now.
+/// (no header yet) by the size of the stream recorded now, so it's told
+/// apart the same way as the files before it (a camera with one small
+/// stream: "sub" for all of them, not "main" for the newest).
 pub fn recording_stream(rt: &CameraRuntime, name: &str) -> &'static str {
     recording_stream_in(rt, &rt.dir, name)
 }
 
 /// The same for a recording in another folder (deep storage).
 pub fn recording_stream_in(rt: &CameraRuntime, dir: &std::path::Path, name: &str) -> &'static str {
-    let now_stream = if rt.cfg.record_mode.continuous_stream() == Some(true) { "sub" } else { "main" };
+    let rec_sub = rt.cfg.record_mode.continuous_stream() == Some(true);
+    let now_stream = if rec_sub { "sub" } else { "main" };
     let h = |r: &crate::relay::Relay| r.info().and_then(|i| i.height);
     let (main_h, sub_h) = (h(&rt.relay_main), h(&rt.relay_sub));
-    match mp4_height_cached(&dir.join(name)) {
+    let file_h = mp4_height_cached(&dir.join(name)).or_else(|| if dir == rt.dir.as_path() { if rec_sub { sub_h } else { main_h } } else { None });
+    match file_h {
         Some(fh) => match (main_h, sub_h) {
             (Some(m), Some(s)) if s < m => {
                 if fh * 2 <= s + m {
