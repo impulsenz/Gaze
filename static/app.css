@@ -1327,6 +1327,16 @@ dialog.wn-dlg ul { margin: 0; padding-left: 20px; display: grid; gap: 8px; line-
 .evt-pop { position: fixed; z-index: 1000; max-width: min(560px, calc(100vw - 16px)); max-height: 60vh; overflow-y: auto; padding: 8px;
   display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px;
   background: var(--panel, #151922); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 10px 30px rgba(0,0,0,.6); }
+/* The controls, listed (controlsPanel): what the mouse and the keys do here. */
+.ctl-help { position: fixed; z-index: 1000; width: min(600px, calc(100vw - 16px)); max-height: 72vh; overflow-y: auto; padding: 10px 12px 12px;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 10px 30px var(--tl-shadow); font-size: 13px; }
+.ctl-help .ch-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 2px; }
+.ctl-help .ch-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 2px 20px; }
+.ctl-help h4 { margin: 8px 0 5px; font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+.ctl-help dl { display: grid; grid-template-columns: max-content 1fr; gap: 5px 10px; margin: 0; align-items: baseline; }
+.ctl-help dt { white-space: nowrap; color: var(--muted); }
+.ctl-help dd { margin: 0; text-align: left; }
+.ctl-help kbd { display: inline-block; padding: 0 6px; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 5px; background: var(--panel2); color: var(--text); font: inherit; font-size: 12px; line-height: 1.6; }
 .tl-ctx { position: fixed; z-index: 1000; min-width: 190px; padding: 4px; display: flex; flex-direction: column;
   background: var(--panel); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 10px 30px rgba(0,0,0,.45); }
 .tl-ctx .t { padding: 4px 10px 6px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; border-bottom: 1px solid var(--border); margin-bottom: 4px; }

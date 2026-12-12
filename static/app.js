@@ -4,6 +4,9 @@
 // ======================================================================
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+// The key that turns the wheel into zooming, on timelines and pictures alike (Ctrl; ⌘ on a Mac; a
+// touchpad pinch sends it too).
+const zoomKey = (e) => e.ctrlKey || e.metaKey;
 // Copy text, with a toast. The clipboard API only exists on secure (https or
 // localhost) pages: on http://<address> the old way is used instead.
 async function copyText(t, done = 'Copied') {
@@ -4228,8 +4231,8 @@ document.addEventListener('fullscreenchange', () => setTimeout(replacePtzPad, 10
   // Mouse wheel: a short zoom burst per notch.
   let zt = null;
   surf.addEventListener('wheel', (e) => {
-    // (Shift + wheel: digital zoom of the picture instead.)
-    if (!ptzCam || focusPlayback || !ptzMove || e.shiftKey) return;
+    // (Ctrl + wheel zooms the picture instead, as on every picture: digitalZoom.)
+    if (!ptzCam || focusPlayback || !ptzMove || zoomKey(e)) return;
     e.preventDefault();
     ptzMove([0, 0, e.deltaY < 0 ? 0.6 : -0.6]);
     clearTimeout(zt); zt = setTimeout(() => ptzStop && ptzStop(), 350);
@@ -4551,6 +4554,25 @@ $('ctl-now').onclick = () => { camTl.end = null; camTl.load(); };
     const m = markAt(e);
     if (m) camTl.playAt(+m.dataset.t - 3000);
   });
+  // The wheel: earlier / later; Ctrl + wheel zooms about the pointer (wheelTimeline, as on Recordings).
+  const wheel = (e) => {
+    if (!camTl.id || camTl.dragging) return;
+    const r = lane.getBoundingClientRect(), frac = Math.min(Math.max((e.clientX - r.left) / r.width, 0), 1), [a, b] = camTl.win(), at = a + frac * (b - a);
+    const endAt = (end) => end >= Date.now() - 1000 ? null : end;
+    wheelTimeline(e, (d) => {
+      camTl.end = endAt(b + Math.max(-1, Math.min(1, d / 300)) * camTl.zoom * 1000 * 0.12);
+      camTl.draw(); clearTimeout(camTl.wheelT); camTl.wheelT = setTimeout(() => camTl.load(), 200);
+    }, (step) => {
+      // (The list runs from 5 minutes up: zooming in is a step back along it.)
+      const z = $('ctl-zoom'), i = Math.min(z.options.length - 1, Math.max(0, z.selectedIndex - step));
+      if (i === z.selectedIndex) return;
+      z.selectedIndex = i; camTl.zoom = +z.value;
+      const pz = document.querySelector('.fs-panel .p-zoom'); if (pz && [...pz.options].some(o => o.value === z.value)) pz.value = z.value;
+      camTl.end = endAt(at + (1 - frac) * camTl.zoom * 1000);
+      camTl.load();
+    });
+  };
+  for (const x of [lane, strip, $('ctl-axis')]) x.addEventListener('wheel', wheel, {passive: false});
 })();
 // While open: new footage and its time-lapse keep coming in (up to now),
 // and the line follows what's playing.
@@ -7304,32 +7326,85 @@ $('tl-quality').onchange = (e) => { tl.quality = e.target.value; store.set('tl-q
 const tlZoomStep = (d) => { const z = $('tl-zoom'), i = Math.min(z.options.length - 1, Math.max(0, z.selectedIndex + d)); if (i === z.selectedIndex) return; z.selectedIndex = i; z.dispatchEvent(new Event('change')); paintTlZoomBtns(); };
 function paintTlZoomBtns() { const z = $('tl-zoom'); $('tl-zout').disabled = z.selectedIndex <= 0; $('tl-zin').disabled = z.selectedIndex >= z.options.length - 1; }
 $('tl-zin').onclick = () => tlZoomStep(1); $('tl-zout').onclick = () => tlZoomStep(-1);
-// The mouse wheel over a timeline moves it (earlier / later: left / right
-// across, up / down when vertical). Ctrl + wheel, or a touchpad pinch, zooms
-// about the moment under the pointer (`at`, which stays where it is; `frac`:
-// how far along the timeline it is): a notch is one step; a touchpad's many
-// small events add up to one.
-function tlWheel(e, at, frac, move) {
+// The wheel on every timeline, the same everywhere (Recordings across and down the side, the camera
+// view's): the wheel or a two-finger swipe moves it, earlier / later; Ctrl + wheel, or a touchpad
+// pinch, zooms in or out about the moment under the pointer, which stays where it is. move(d): d in
+// pixels (+ later); zoom(step): +1 in (less time), −1 out. A notch is one step; a touchpad's many
+// small events add up to one. (The controls are listed by the ⌨ buttons: controlsPanel.)
+function wheelTimeline(e, move, zoom) {
   e.preventDefault();
-  const dx = e.deltaMode === 1 ? e.deltaX * 33 : e.deltaX, dy = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY;
-  // The wheel (or a swipe) moves along the timeline; Ctrl + wheel (or a pinch) zooms.
-  if (!e.ctrlKey) return move(Math.abs(dx) > Math.abs(dy) ? dx : dy);
-  if (at == null) return;
-  const now = performance.now();
-  if (now - (tlWheel.t || 0) > 300) tlWheel.acc = 0;
-  tlWheel.t = now; tlWheel.acc = (tlWheel.acc || 0) + dy;
-  if (Math.abs(tlWheel.acc) < 60) return;
-  const step = tlWheel.acc < 0 ? 1 : -1; tlWheel.acc = 0;
-  const z = $('tl-zoom'), i = Math.min(z.options.length - 1, Math.max(0, z.selectedIndex + step));
-  if (i === z.selectedIndex) return;
-  z.selectedIndex = i; paintTlZoomBtns();
-  tl.zoom = +z.value;
-  const span = tl.zoom * 1000;
-  // (No further back than is loaded, nor past now: as when moving along; older days load as needed.)
-  const lo = Math.min(tl.winStart, tlMinStart()), hi = Date.now() - span * 0.95;
-  tl.winStart = Math.min(hi, Math.max(lo, at - frac * span));
-  drawTimeline(); prefetchSprites(); tlExtendBack();
+  const px = (d) => e.deltaMode === 1 ? d * 33 : e.deltaMode === 2 ? d * 400 : d;
+  const dx = px(e.deltaX), dy = px(e.deltaY);
+  if (!zoomKey(e)) return move(Math.abs(dx) > Math.abs(dy) ? dx : dy);
+  const now = performance.now(), w = wheelTimeline;
+  if (now - (w.t || 0) > 300) w.acc = 0;
+  w.t = now; w.acc = (w.acc || 0) + dy;
+  if (Math.abs(w.acc) < 60) return;
+  const step = w.acc < 0 ? 1 : -1; w.acc = 0;
+  zoom(step);
 }
+// The Recordings timeline's: `at` is the moment under the pointer, `frac` how far along it is.
+function tlWheel(e, at, frac, move) {
+  wheelTimeline(e, move, (step) => {
+    if (at == null) return;
+    const z = $('tl-zoom'), i = Math.min(z.options.length - 1, Math.max(0, z.selectedIndex + step));
+    if (i === z.selectedIndex) return;
+    z.selectedIndex = i; paintTlZoomBtns();
+    tl.zoom = +z.value;
+    const span = tl.zoom * 1000;
+    // (No further back than is loaded, nor past now: as when moving along; older days load as needed.)
+    const lo = Math.min(tl.winStart, tlMinStart()), hi = Date.now() - span * 0.95;
+    tl.winStart = Math.min(hi, Math.max(lo, at - frac * span));
+    drawTimeline(); prefetchSprites(); tlExtendBack();
+  });
+}
+// ---------- The controls, listed ----------
+// The mouse and the keys do the same on every page: the wheel moves along a timeline, Ctrl + wheel
+// (or a pinch) zooms — the timeline, or the picture under the pointer (wheelTimeline, digitalZoom);
+// a double-click on a timeline opens that camera there (tlDblOpen), on a picture full screen. The ⌨
+// button by each timeline, and on Live, lists what works there.
+const CTRL = /Mac|iPhone|iPad/.test(navigator.platform || '') ? '⌘' : 'Ctrl';
+const CONTROLS = {
+  timeline: ['Timeline', [['Wheel', 'Earlier / later (or swipe with two fingers)'], [`${CTRL} + wheel`, 'Zoom in / out about the pointer (or pinch)'],
+    ['Click, drag', 'Go to that moment; drag to run through the time-lapse'], ['Double-click', 'Open that camera there'],
+    ['Click an alert', 'Watch it'], ['Click a ◆', 'Watch a learned state change'], ['Right-click', 'Clip, download, play from here']]],
+  camTimeline: ['Timeline', [['Wheel', 'Earlier / later (or swipe with two fingers)'], [`${CTRL} + wheel`, 'Zoom in / out about the pointer (or pinch)'],
+    ['Click, drag', 'Play from that moment; drag to run through the time-lapse'], ['Click an alert', 'Watch it'], ['Right-click', 'Clip, download']]],
+  recPictures: ['Pictures', [['Click', 'Just that camera (← Back returns)'], ['Double-click', 'Full screen (again: back)'],
+    [`${CTRL} + wheel`, 'Zoom into the picture (or pinch)'], ['Drag, wheel', 'Move around a zoomed-in picture'], ['Double-click', 'Zoomed in: the whole picture again']]],
+  livePictures: ['Pictures', [['Click', 'Open that camera (in full screen: it fills the screen)'], ['Double-click', 'Open it in full screen'],
+    [`${CTRL} + wheel`, 'Zoom into the picture (or pinch)'], ['Drag, wheel', 'Move around a zoomed-in picture'], ['Double-click', 'Zoomed in: the whole picture again']]],
+  camPicture: ['Picture', [['Double-click', 'Full screen (again: back)'], [`${CTRL} + wheel`, 'Zoom into the picture (or pinch)'],
+    ['Drag, wheel', 'Move around a zoomed-in picture'], ['Double-click', 'Zoomed in: the whole picture again']]],
+  ptz: ['Pan / tilt / zoom camera', [['Wheel', 'Zoom the camera'], ['Drag on the picture', 'Turn the camera'], ['← ↑ → ↓ + −', 'Turn, zoom'], ['1 … 9, 0', 'Go to a preset']]],
+  recKeys: ['Keys', [['Space', 'Play / pause'], ['← →', 'Ten seconds back / forward'], [', .', 'One frame back / forward'], ['+ −', 'Zoom the timeline'], ['Esc', 'Leave full screen']]],
+  wallKeys: ['Keys in full screen', [['← →', 'Previous / next group'], ['Esc', 'Back from one camera, then leave full screen']]],
+};
+function controlsPanel(anchor, where) {
+  const open = document.querySelector('.ctl-help');
+  if (open) { open._close(); if (open._anchor === anchor) return; }
+  const parts = where === 'recordings' ? ['timeline', 'recPictures', 'recKeys']
+    : where === 'camera' ? ['camTimeline', 'camPicture', ...(ptzCam && ptzCam === focusId ? ['ptz'] : [])]
+    : ['livePictures', 'wallKeys'];
+  const keys = (k) => k.split(' + ').map(x => `<kbd>${esc(x)}</kbd>`).join(' + ');
+  const box = document.createElement('div');
+  box.className = 'ctl-help'; box.setAttribute('role', 'dialog'); box.setAttribute('aria-label', 'Controls');
+  box.innerHTML = `<div class="ch-head"><b>Controls</b><button type="button" class="small ch-x" title="Close (Esc)">✕</button></div><div class="ch-cols">`
+    + parts.map(p => { const [title, rows] = CONTROLS[p]; return `<section><h4>${esc(title)}</h4><dl>${rows.map(([k, d]) => `<dt>${keys(k)}</dt><dd>${esc(d)}</dd>`).join('')}</dl></section>`; }).join('') + '</div>';
+  (document.fullscreenElement || document.body).appendChild(box);
+  const r = anchor.getBoundingClientRect(), b = box.getBoundingClientRect();
+  box.style.left = Math.max(8, Math.min(innerWidth - b.width - 8, r.right - b.width)) + 'px';
+  box.style.top = (r.bottom + b.height + 8 > innerHeight ? Math.max(8, r.top - b.height - 6) : r.bottom + 6) + 'px';
+  const close = (ev) => {
+    if (ev && ev.type === 'pointerdown' && (box.contains(ev.target) || anchor.contains(ev.target))) return;
+    box.remove(); document.removeEventListener('pointerdown', close, true); document.removeEventListener('keydown', key, true);
+  };
+  const key = (ev) => { if (ev.key === 'Escape') { ev.stopPropagation(); close(); } };
+  box._close = close; box._anchor = anchor;
+  box.querySelector('.ch-x').onclick = () => close();
+  setTimeout(() => { document.addEventListener('pointerdown', close, true); document.addEventListener('keydown', key, true); });
+}
+document.addEventListener('click', (e) => { const b = e.target.closest('.ctl-help-btn'); if (b) controlsPanel(b, b.dataset.where); });
 $('tl-zoom').onchange = (e) => { paintTlZoomBtns(); tl.zoom = +e.target.value; centerWindow(); drawTimeline(); prefetchSprites(); tlExtendBack(); };
 $('tl-left').onclick = () => { tl.winStart = Math.max(tlMinStart(), tl.winStart - tl.zoom * 500); drawTimeline(); prefetchSprites(); tlExtendBack(); };
 $('tl-right').onclick = () => { tl.winStart += tl.zoom * 500; drawTimeline(); prefetchSprites(); };
@@ -7343,6 +7418,22 @@ const tlStep = (n) => {
 };
 $('tl-back10').onclick = () => tlStep(-1);
 $('tl-fwd10').onclick = () => tlStep(1);
+// Keys on Recordings (listed by the ⌨ Controls button): Space play / pause, ← → ten seconds back /
+// forward, , . one frame, + − zoom. Not while typing, in a dialog or on a list; Space on a button
+// presses the button.
+document.addEventListener('keydown', (e) => {
+  if (page !== 'recordings' || $('rec-timeline').hidden || e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented
+    || document.querySelector('dialog[open]') || e.target.closest('input, select, textarea, [contenteditable]') || tl.T == null) return;
+  const k = e.key;
+  if (k === ' ') { if (e.target.closest('button, a')) return; e.preventDefault(); tlPlay(!tl.playing); }
+  else if (k === 'ArrowLeft' || k === 'ArrowRight') {
+    e.preventDefault();
+    jumpTo(Math.min(Date.now(), tl.T + (k === 'ArrowLeft' ? -10000 : 10000)));
+    if (tlAtNow()) tlGoLive();
+  }
+  else if (k === ',' || k === '.') { e.preventDefault(); tlStep(k === ',' ? -1 : 1); }
+  else if (k === '+' || k === '=' || k === '-' || k === '_') { e.preventDefault(); tlZoomStep(k === '-' || k === '_' ? -1 : 1); }
+});
 // Previous / next alert: played like clicking it — in full quality (main
 // stream) from just before it, the other cameras carrying on as they are.
 function allAlerts() { return tl.data.flatMap(c => c.events.map(e => ({cam: c.camera, t: new Date(e.start).getTime()}))).sort((a, b) => a.t - b.t); }
@@ -7421,23 +7512,21 @@ function tlOnlyCamera(camId) {
   if (!rec.prevCameras) rec.prevCameras = new Set(rec.cameras);
   rec.cameras = new Set([camId]);
   if (tl.T != null) tl.jump = tl.T + 3000;
-  renderFilters(); loadTimeline();
+  renderFilters(); return loadTimeline();
 }
 // Click a camera's picture on the Recordings page: the same as choosing just
 // that camera in the list ("← Back" goes back to what you were doing).
-// A double-click (full screen) is left alone.
+// A double-click (full screen, or back to the whole of a zoomed-in picture)
+// is left alone: told by the second click (singleClick), which comes
+// however the double-click itself is handled.
 (function wireQuickSelect() {
-  let t = null;
-  const box = $('tl-videos');
-  box.addEventListener('dblclick', () => clearTimeout(t));
-  box.addEventListener('click', (e) => {
+  $('tl-videos').addEventListener('click', singleClick((e) => {
     const el = e.target.closest('.surface');
     if (!el || e.target.closest('button, a, input, select, .rz, .tl-livebox') || document.fullscreenElement || tl.dragging) return;
     const id = el.dataset.cam;
     if (!id || (rec.cameras.size === 1 && rec.cameras.has(id)) || tl.solo === id) return;
-    clearTimeout(t);
-    t = setTimeout(() => tlOnlyCamera(id), 260);
-  });
+    tlOnlyCamera(id);
+  }));
 })();
 async function tlBackToAll() {
   // Opened from a settings page (a learned state's or the parcels' history): back there.
@@ -7838,6 +7927,7 @@ function tlFsBar(el) {
       <a class="btn p-clip" hidden>⇩ Download clip</a>
       <select class="p-zoom" title="Zoom">${[...$('tl-zoom').options].map(o => `<option value="${o.value}" ${o.value === $('tl-zoom').value ? 'selected' : ''}>${o.textContent}</option>`).join('')}</select>
       <button type="button" class="p-left" title="Earlier">◀</button><button type="button" class="p-right" title="Later">▶</button>
+      <button type="button" class="ctl-help-btn" data-where="recordings" title="The mouse and keyboard controls">⌨</button>
     </div>`;
   el.appendChild(bar); el.classList.add('has-pov');
   // The Recordings timeline itself (every camera, alert pictures, the
@@ -7931,7 +8021,8 @@ function liveFsBar(el, camId, inline = false) {
       <a class="btn p-file play-only" title="Download the whole recording file">⇩ File</a>
       ${inView ? `<button type="button" class="p-golive play-only" title="Back to the live picture">● Back to live</button>
       <select class="p-zoom" title="Zoom">${[...$('ctl-zoom').options].map(o => `<option value="${o.value}" ${o.value === $('ctl-zoom').value ? 'selected' : ''}>${o.textContent}</option>`).join('')}</select>
-      <button type="button" class="p-left" title="Earlier">◀</button><button type="button" class="p-right" title="Later">▶</button>` : ''}
+      <button type="button" class="p-left" title="Earlier">◀</button><button type="button" class="p-right" title="Later">▶</button>
+      <button type="button" class="ctl-help-btn" data-where="camera" title="The mouse and keyboard controls">⌨</button>` : ''}
     </div>`;
   el.appendChild(bar); el.classList.add('has-pov');
   const q = (x) => bar.querySelector(x);
@@ -8103,13 +8194,27 @@ const recMenuTarget = () => ({
   cams: () => (tl.data || []).map(c => ({id: c.camera, name: c.name})),
   play: (t) => { tlLeaveLive(); tl.T = t; drawTimeline(); tlSync(true); tlPlay(true); },
 });
+// A small menu at the pointer (the timeline's right-click menu, the camera to open on a double-click):
+// items [key, label]; pick(key) when one is chosen. Esc, a click elsewhere or leaving the window closes it.
+function popMenu(e, title, items, pick) {
+  document.querySelectorAll('.tl-ctx').forEach(x => x.remove());
+  const m = document.createElement('div');
+  m.className = 'tl-ctx'; m.setAttribute('role', 'menu');
+  m.innerHTML = `<div class="t">${esc(title)}</div>` + items.map(([k, l]) => `<button type="button" role="menuitem" data-k="${esc(k)}">${esc(l)}</button>`).join('');
+  (document.fullscreenElement || document.body).appendChild(m);
+  const r = m.getBoundingClientRect();
+  m.style.left = Math.max(8, Math.min(innerWidth - r.width - 8, e.clientX)) + 'px';
+  m.style.top = Math.max(8, e.clientY + r.height + 8 > innerHeight ? e.clientY - r.height : e.clientY) + 'px';
+  const close = (ev) => { if (ev && ev.type === 'pointerdown' && m.contains(ev.target)) return; m.remove(); document.removeEventListener('pointerdown', close, true); document.removeEventListener('keydown', key, true); removeEventListener('blur', close); };
+  const key = (ev) => { if (ev.key === 'Escape') { ev.stopPropagation(); close(); } };
+  setTimeout(() => { document.addEventListener('pointerdown', close, true); document.addEventListener('keydown', key, true); addEventListener('blur', close); });
+  m.querySelectorAll('button').forEach(b => b.onclick = () => { close(); pick(b.dataset.k); });
+  m.querySelector('button').focus();
+}
 function tlMenu(e, t, on = recMenuTarget()) {
   if (t == null) return;
   e.preventDefault();
   t = Math.min(t, Date.now());
-  document.querySelectorAll('.tl-ctx').forEach(x => x.remove());
-  const m = document.createElement('div');
-  m.className = 'tl-ctx'; m.setAttribute('role', 'menu');
   const items = [];
   // Inside the clip: download it (each camera on the timeline its own).
   const [inT, outT] = on.clip();
@@ -8120,24 +8225,36 @@ function tlMenu(e, t, on = recMenuTarget()) {
   }
   items.push(['in', `${CLIP_IN} here`], ['out', `${CLIP_OUT} here`], ['go', '▶ Play from here']);
   if (inT != null || outT != null) items.push(['clear', '✕ Clear clip']);
-  m.innerHTML = `<div class="t">${esc(fmtDate(new Date(t)))}</div>` + items.map(([k, l]) => `<button type="button" role="menuitem" data-k="${k}">${esc(l)}</button>`).join('');
-  (document.fullscreenElement || document.body).appendChild(m);
-  const r = m.getBoundingClientRect();
-  m.style.left = Math.max(8, Math.min(innerWidth - r.width - 8, e.clientX)) + 'px';
-  m.style.top = Math.max(8, e.clientY + r.height + 8 > innerHeight ? e.clientY - r.height : e.clientY) + 'px';
-  const close = (ev) => { if (ev && ev.type === 'pointerdown' && m.contains(ev.target)) return; m.remove(); document.removeEventListener('pointerdown', close, true); document.removeEventListener('keydown', key, true); removeEventListener('blur', close); };
-  const key = (ev) => { if (ev.key === 'Escape') { ev.stopPropagation(); close(); } };
-  setTimeout(() => { document.addEventListener('pointerdown', close, true); document.addEventListener('keydown', key, true); addEventListener('blur', close); });
-  m.querySelectorAll('button').forEach(b => b.onclick = () => {
-    close();
-    const k = b.dataset.k;
+  popMenu(e, fmtDate(new Date(t)), items, (k) => {
     if (k.startsWith('dl:')) return exportVideo(k.slice(3), inT, outT);
     if (k === 'in') on.set(t, outT != null && outT <= t ? null : outT);
     else if (k === 'out') on.set(inT == null || inT >= t ? t - 30000 : inT, t);
     else if (k === 'clear') on.set(null, null);
     else on.play(t);
   });
-  m.querySelector('button').focus();
+}
+// Double-click on the Recordings timeline: open a camera there — just that camera, playing from that
+// moment ("← Back" returns). Its own line says which; on the line of every camera, the one with
+// footage then, or a choice of those that have (of all shown, if none has).
+function tlDblOpen(e, t, camId) {
+  if (t == null) return;
+  t = Math.min(t, Date.now() - 1000);
+  if (camId) return tlOpenAt(camId, t);
+  const shown = tl.data.filter(c => !tl.onlyCam || c.camera === tl.onlyCam);
+  const has = shown.filter(c => c.segments.some(s => tlShows(s, c.camera) && new Date(s.start).getTime() <= t && t < new Date(s.end).getTime() + 1000));
+  const pick = has.length ? has : shown;
+  if (pick.length === 1) return tlOpenAt(pick[0].camera, t);
+  if (pick.length) popMenu(e, `Open a camera at ${fmtTime(new Date(t))}`, pick.map(c => [c.camera, `📷 ${c.name}`]), (id) => tlOpenAt(id, t));
+}
+// Just that camera, playing from T.
+async function tlOpenAt(camId, T) {
+  tlLeaveLive();
+  if (tl.playing) tlPlay(false);
+  // (Already just that camera: from there.)
+  if ((rec.cameras.size === 1 && rec.cameras.has(camId)) || (tl.data.length === 1 && tl.data[0].camera === camId) || tl.onlyCam === camId) { jumpTo(T); tlPlay(true); return; }
+  tl.T = T;
+  await tlOnlyCamera(camId);
+  tlPlay(true);
 }
 (function wireTimeline() {
   const box = $('tl');
@@ -8187,15 +8304,25 @@ function tlMenu(e, t, on = recMenuTarget()) {
   const edgeWatch = (e) => { lastX = e.clientX; if (drag && !edgeRaf) edgeRaf = requestAnimationFrame(edgeStep); };
   // (The right button opens the menu instead of moving the playhead.)
   box.addEventListener('contextmenu', (e) => { const lane = box.querySelector('.lane'); if (lane && e.clientX >= lane.getBoundingClientRect().left) tlMenu(e, tAt(e)); });
+  // Double-click a line: open its camera there (tlDblOpen). (Not when the click was on an alert, a
+  // learned state or a clip handle: those did their own thing. The line is found by where the pointer
+  // is: the timeline holds the pointer while it's pressed, so the click lands on the timeline.)
+  let special = 0;
+  box.addEventListener('dblclick', (e) => {
+    if (performance.now() - special < 800 || document.querySelector('dialog[open]')) return;
+    const lane = [...box.querySelectorAll('.lane')].find(l => { const r = l.getBoundingClientRect(); return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom; });
+    if (!lane) return;
+    e.preventDefault(); tlDblOpen(e, tAt(e), lane.dataset.cam);
+  });
   box.addEventListener('pointerdown', (e) => {
     if (e.button === 2) return;
     // Clip start / end handles: drag to change the clip.
     const hd = e.target.closest('.tl-h');
-    if (hd) { e.preventDefault(); handle = hd.classList.contains('in') ? 'in' : 'out'; box.setPointerCapture(e.pointerId); return; }
+    if (hd) { e.preventDefault(); special = performance.now(); handle = hd.classList.contains('in') ? 'in' : 'out'; box.setPointerCapture(e.pointerId); return; }
     // An alert picture: watch it, or choose among a stack of them.
     const pic = e.target.closest('.evt');
     if (pic) {
-      e.preventDefault();
+      e.preventDefault(); special = performance.now();
       const g = tl.groups[+pic.dataset.g];
       if (g.evs.length === 1) tlOpenAlert(g.cam, new Date(g.evs[0].start).getTime(), g.evs[0].id);
       else openAlertPicker(pic, g, (ev) => tlOpenAlert(g.cam, new Date(ev.start).getTime(), ev.id));
@@ -8203,11 +8330,11 @@ function tlMenu(e, t, on = recMenuTarget()) {
     }
     // A learned state's change: just that camera, from before it changed.
     const sm = e.target.closest('.stm');
-    if (sm) { e.preventDefault(); tlOpenState(sm.dataset.cam, +sm.dataset.t, +sm.dataset.every); return; }
+    if (sm) { e.preventDefault(); special = performance.now(); tlOpenState(sm.dataset.cam, +sm.dataset.t, +sm.dataset.every); return; }
     // An alert marker or symbol (the nearest to the pointer, see below):
     // watch that alert on that camera.
     const mark = markAt(e);
-    if (mark) { e.preventDefault(); tlOpenAlert(mark.dataset.cam, +mark.dataset.t); return; }
+    if (mark) { e.preventDefault(); special = performance.now(); tlOpenAlert(mark.dataset.cam, +mark.dataset.t); return; }
     const t = tAt(e); if (t == null || e.clientX < box.querySelector('.lane').getBoundingClientRect().left) return;
     tlLeaveLive();
     drag = true; tl.dragging = true; was = tl.playing; if (was) tlPlay(false);
@@ -8451,14 +8578,20 @@ function drawVHead() {
     raf = requestAnimationFrame(edgeStep);
   };
   box.addEventListener('contextmenu', (e) => tlMenu(e, tAt(e)));
+  // Double-click: open a camera there (tlDblOpen; as across, not after an alert or a clip handle).
+  let special = 0;
+  box.addEventListener('dblclick', (e) => {
+    if (performance.now() - special < 800 || document.querySelector('dialog[open]') || !box.querySelector('.vbar')) return;
+    e.preventDefault(); tlDblOpen(e, tAt(e), null);
+  });
   box.addEventListener('pointerdown', (e) => {
     if (e.button === 2) return;
     // Clip start / end handles: drag to change the clip.
     const hd = e.target.closest('.vh');
-    if (hd) { e.preventDefault(); handle = hd.classList.contains('in') ? 'in' : 'out'; box.setPointerCapture(e.pointerId); return; }
+    if (hd) { e.preventDefault(); special = performance.now(); handle = hd.classList.contains('in') ? 'in' : 'out'; box.setPointerCapture(e.pointerId); return; }
     const ev = e.target.closest('.vevt');
     if (ev) {
-      e.preventDefault();
+      e.preventDefault(); special = performance.now();
       const g = tl.vgroups[+ev.dataset.g]; if (!g) return;
       if (g.evs.length === 1) tlOpenAlert(g.evs[0]._cam, new Date(g.evs[0].start).getTime(), g.evs[0].id);
       else openAlertPicker(ev, g, (x) => tlOpenAlert(x._cam || g.cam, new Date(x.start).getTime(), x.id));
@@ -8466,7 +8599,7 @@ function drawVHead() {
     }
     // An alert bar: watch that alert.
     const bar = e.target.closest('.vev');
-    if (bar) { e.preventDefault(); tlOpenAlert(bar.dataset.cam, +bar.dataset.t); return; }
+    if (bar) { e.preventDefault(); special = performance.now(); tlOpenAlert(bar.dataset.cam, +bar.dataset.t); return; }
     const t = tAt(e); if (t == null) return;
     tlLeaveLive();
     drag = true; tl.dragging = true; was = tl.playing; if (was) tlPlay(false);
@@ -14261,12 +14394,13 @@ window.addEventListener('resize', applyDataSaver);
 applyDataSaver();
 
 // ======================================================================
-// Digital zoom: the mouse wheel zooms into any camera picture (live, an
-// alert, a recording) around the pointer; drag to move around while
-// zoomed in, zoom all the way out (or double-click) to go back. Only the
-// picture is enlarged: names, clocks and buttons stay where they are.
-// Pan / tilt / zoom cameras zoom the camera itself on the wheel (Shift +
-// wheel zooms the picture).
+// Digital zoom: Ctrl + wheel (or a touchpad pinch) zooms into any camera
+// picture (live, an alert, a recording) around the pointer, as Ctrl + wheel
+// zooms a timeline; drag, or the wheel alone, to move around while zoomed
+// in; zoom all the way out (or double-click) to go back. Only the picture
+// is enlarged: names, clocks and buttons stay where they are. Not zoomed
+// in, the wheel scrolls the page as usual. Pan / tilt / zoom cameras zoom
+// the camera itself on the wheel alone.
 // ======================================================================
 (function digitalZoom() {
   const MAX = 8;
@@ -14287,7 +14421,7 @@ applyDataSaver();
       b.addEventListener('pointerdown', (e) => e.stopPropagation());
       s.appendChild(b);
     }
-    b.querySelector('span').textContent = `🔍 ${z.s.toFixed(1)}×` + (s.clientWidth > 520 ? ' · wheel to zoom, drag to move' : '');
+    b.querySelector('span').textContent = `🔍 ${z.s.toFixed(1)}×` + (s.clientWidth > 520 ? ' · Ctrl + wheel to zoom, drag to move' : '');
   };
   const apply = (s) => {
     const z = s._zoom;
@@ -14301,12 +14435,16 @@ applyDataSaver();
   // Back to the whole picture (an alert dialog moving to another alert).
   window.dzReset = (s) => { if (s && s._zoom) { s._zoom = null; apply(s); } };
   document.addEventListener('wheel', (e) => {
-    // (Ctrl + wheel, which a trackpad pinch also sends, zooms the page —
-    // except over an alert's video, where it zooms the picture.)
-    if (e.defaultPrevented || (e.ctrlKey && !e.target.closest('#alert-dialog'))) return;
+    if (e.defaultPrevented) return;
     const s = surfaceOf(e.target); if (!s) return;
-    // Not zoomed and scrolling down: the page scrolls as usual.
-    if (!s._zoom && e.deltaY > 0) return;
+    if (!zoomKey(e)) {
+      // The wheel alone: moves around a zoomed-in picture; otherwise the page scrolls as usual.
+      if (!s._zoom) return;
+      e.preventDefault();
+      const px = (d) => e.deltaMode === 1 ? d * 33 : d;
+      s._zoom.x -= px(e.deltaX); s._zoom.y -= px(e.deltaY); apply(s);
+      return;
+    }
     e.preventDefault();
     const r = s.getBoundingClientRect(), cx = e.clientX - r.left, cy = e.clientY - r.top;
     const z = s._zoom || {s: 1, x: 0, y: 0};

@@ -113,6 +113,7 @@
         <button id="dash-save" class="primary" hidden>Save layout</button>
         <div class="dropdown pop-main-only"><button type="button" id="pop-btn" title="Open cameras in a window of their own (for a second screen), each with its own cameras and layout">⧉ Pop out</button><div class="popover pop-menu" id="pop-menu" hidden></div></div>
         <button id="wall-btn" class="primary" title="Fill the whole screen with cameras">⛶ Full screen</button>
+        <button type="button" class="ctl-help-btn" data-where="live" title="The mouse and keyboard controls: click opens a camera, double-click full screen, Ctrl + wheel zooms the picture…">⌨</button>
       </div>
       <div id="dash"></div>
       <div id="remotes" hidden></div>
@@ -186,12 +187,13 @@
               <button type="button" class="small" id="ctl-left" title="Earlier">◀</button>
               <select id="ctl-zoom"><option value="300">5 min</option><option value="900">15 min</option><option value="3600">1 h</option><option value="21600" selected>6 h</option><option value="86400">24 h</option><option value="604800">7 days</option></select>
               <button type="button" class="small" id="ctl-right" title="Later">▶</button>
-              <button type="button" class="small" id="ctl-now">Now</button></div>
+              <button type="button" class="small" id="ctl-now">Now</button>
+              <button type="button" class="small ctl-help-btn" data-where="camera" title="The mouse and keyboard controls: the wheel moves along the timeline, Ctrl + wheel zooms…">⌨</button></div>
             <div class="ctl-axis" id="ctl-axis"></div>
             <div class="ctl-lane" id="ctl-lane"><div class="preview" hidden><div class="img"></div><div class="t"></div></div></div>
             <div class="tlp ctl-tlp" id="ctl-tlp" title="Time-lapse previews — blue: ready to scrub · striped: loading · grey: not loaded yet · red: couldn't be made"></div>
             <div class="legend" data-legend="cam"></div>
-            <div class="hint">Drag along the timeline and let go to play from there. Click an alert picture to watch it (a stack shows them all).</div>
+            <div class="hint">Drag along the timeline and let go to play from there; the wheel moves it, Ctrl + wheel zooms. Click an alert picture to watch it (a stack shows them all).</div>
           </div>
         </div>
         <div>
@@ -257,7 +259,7 @@
            app.js moves it into #vtl-col): what is shown (app.js moves the page's title and filters into its left) and moving
            through time (zoom, earlier / later). -->
       <div class="tl-top" id="tl-top"><div class="tl-top-l" id="tl-top-l"></div><span class="spacer"></span>
-        <div class="tl-top-r"><span class="tl-zoom-btns"><button type="button" id="tl-zout" title="Zoom out: see more time (or Ctrl + mouse wheel on the timeline)">−</button><button type="button" id="tl-zin" title="Zoom in: see less time, in more detail (or Ctrl + mouse wheel on the timeline)">+</button></span>
+        <div class="tl-top-r"><button type="button" class="ctl-help-btn" data-where="recordings" title="The mouse and keyboard controls: the wheel moves along the timeline, Ctrl + wheel zooms, double-click opens a camera…">⌨</button><span class="tl-zoom-btns"><button type="button" id="tl-zout" title="Zoom out: see more time (or Ctrl + mouse wheel on the timeline)">−</button><button type="button" id="tl-zin" title="Zoom in: see less time, in more detail (or Ctrl + mouse wheel on the timeline)">+</button></span>
           <select id="tl-zoom" hidden><option value="604800">7 days</option><option value="172800">48 h</option><option value="86400">24 h</option><option value="21600">6 h</option><option value="3600" selected>1 h</option><option value="900">15 min</option><option value="300">5 min</option></select>
           <button id="tl-left" title="Earlier">◀</button><button id="tl-right" title="Later">▶</button></div></div>
       <div class="tl-videos" id="tl-videos"></div>
