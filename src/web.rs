@@ -7037,15 +7037,90 @@ fn faces_path(method: &axum::http::Method, path: &str) -> bool {
     method == axum::http::Method::POST && ((path.starts_with("/api/known/") && path.ends_with("/learn") && path.matches('/').count() == 4) || path == "/api/known")
 }
 
-/// What a role may change (everything else that isn't a read needs admin).
-fn allowed(role: crate::users::Role, method: &axum::http::Method, path: &str) -> bool {
-    use crate::users::Role::*;
-    if role == Admin {
-        return true;
+/// What accounts that aren't administrators may read: everything else read
+/// is for administrators, so a new route is admin-only until it's listed
+/// here. Each was checked to show a restricted account only its own
+/// cameras: the address names the camera (`camera_in_path`), the handler
+/// filters (`visible`), or it carries no camera data. `*` stands for one
+/// part of the address; `/**` at the end for the address itself and
+/// anything below it. (The page's own files and the sign-in are open.)
+const READS: &[&str] = &[
+    "/settings-index.json",
+    // The account itself, its tokens and the Windows notifier.
+    "/api/auth/**",
+    "/api/desktop/**",
+    // Filtered to the account's cameras by their handlers.
+    "/api/status",
+    "/api/monitor/**",
+    "/api/usage/**",
+    "/api/activity",
+    "/api/recordings",
+    "/api/timeline",
+    "/api/calendar",
+    "/api/search/**",
+    "/api/stats",
+    "/api/heatmaps",
+    "/api/summaries",
+    "/api/plan/**",
+    "/api/states/**",
+    "/api/archive/**",
+    "/api/jobs",
+    "/api/sound",
+    "/api/live/**",
+    "/api/export/**",
+    "/api/downloads/**",
+    "/api/cases/**",
+    "/api/timelapse-export",
+    "/api/longlapse/**",
+    "/overview.jpg",
+    "/overview.mjpeg",
+    // Other servers' cameras: refused to restricted accounts.
+    "/api/remotes",
+    "/remote/**",
+    // People and vehicles GAZE knows (naming faces in alerts).
+    "/api/known/**",
+    "/api/known-inbox",
+    "/api/faces",
+    "/api/whatsnew",
+    // One camera, named in the address (`camera_in_path` checks it).
+    "/api/cameras/*/synopsis/**",
+    "/api/cameras/*/package-status",
+    "/api/cameras/*/parcel-history",
+    "/api/cameras/*/motion",
+    "/api/cameras/*/ptz/presets",
+    "/api/cameras/*/ptz/patrol",
+    "/api/cameras/*/talk",
+    "/api/scrub/**",
+    "/api/hls/**",
+    "/api/hls-file/**",
+    "/media/**",
+    "/live/**",
+    "/snapshot/**",
+];
+
+/// Whether `path` is one of the addresses a `READS` entry stands for.
+fn route_matches(pattern: &str, path: &str) -> bool {
+    let (pattern, below) = match pattern.strip_suffix("/**") {
+        Some(p) => (p, true),
+        None => (pattern, false),
+    };
+    let mut want = pattern.split('/');
+    let mut have = path.split('/');
+    loop {
+        match (want.next(), have.next()) {
+            (None, None) => return true,
+            (None, Some(_)) => return below,
+            (Some(_), None) => return false,
+            (Some(w), Some(h)) if w == "*" && !h.is_empty() || w == h => {}
+            _ => return false,
+        }
     }
-    let read = method == axum::http::Method::GET || method == axum::http::Method::HEAD;
-    // Settings, camera connection details and accounts: admin only.
-    let admin_only = [
+}
+
+/// Settings, camera connection details and accounts: admin only (read or
+/// changed).
+fn admin_path(path: &str) -> bool {
+    const ADMIN_ONLY: &[&str] = &[
         "/api/settings",
         "/api/config/",
         "/api/users",
@@ -7075,13 +7150,22 @@ fn allowed(role: crate::users::Role, method: &axum::http::Method, path: &str) ->
         "/api/overview",
         "/api/smart",
     ];
-    if admin_only.iter().any(|p| path.starts_with(p))
+    ADMIN_ONLY.iter().any(|p| path.starts_with(p))
         || path == "/api/cameras"
         || path.ends_with("/device")
         || path.contains("/device/")
         || path.contains("/package-empty")
         || (path.starts_with("/api/cameras/") && path.ends_with("/log"))
-    {
+}
+
+/// What a role may change (everything else that isn't a read needs admin).
+fn allowed(role: crate::users::Role, method: &axum::http::Method, path: &str) -> bool {
+    use crate::users::Role::*;
+    if role == Admin {
+        return true;
+    }
+    let read = method == axum::http::Method::GET || method == axum::http::Method::HEAD;
+    if admin_path(path) {
         return false;
     }
     // A browser telling how playing recordings went (logged): anyone.
@@ -7102,7 +7186,7 @@ fn allowed(role: crate::users::Role, method: &axum::http::Method, path: &str) ->
         return role != Viewer;
     }
     if read {
-        return true;
+        return READS.iter().any(|r| route_matches(r, path));
     }
     // Changes anyone signed in may make.
     if path.starts_with("/api/alerts/") || path == "/api/dashboard" || path.starts_with("/api/auth/") || path == "/api/export" {
@@ -7817,6 +7901,110 @@ mod tests {
             assert!(covered || reviewed, "route {path} takes a parameter but is neither covered by camera_in_path nor reviewed");
         }
         assert!(seen > 20, "the route scan found only {seen} routes: has the source layout changed?");
+    }
+
+    /// Every route a browser can read, with `{…}` made a sample value.
+    fn get_routes() -> Vec<(String, String)> {
+        let src = include_str!("web.rs");
+        let mut out = Vec::new();
+        for chunk in src.split(".route(").skip(1) {
+            let Some(path) = chunk.split('"').nth(1).filter(|p| p.starts_with('/')) else { continue };
+            // The handlers given for this route (up to the route's closing bracket).
+            let mut depth = 1;
+            let end = chunk.char_indices().find_map(|(i, c)| {
+                depth += match c {
+                    '(' => 1,
+                    ')' => -1,
+                    _ => 0,
+                };
+                (depth == 0).then_some(i)
+            });
+            let methods = &chunk[..end.unwrap_or(chunk.len())];
+            let reads = methods.match_indices("get(").any(|(i, _)| !methods[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_'));
+            if !reads {
+                continue;
+            }
+            let mut sample = String::new();
+            let mut rest = path;
+            while let Some(a) = rest.find('{') {
+                sample.push_str(&rest[..a]);
+                sample.push('x');
+                rest = &rest[rest.find('}').unwrap() + 1..];
+            }
+            sample.push_str(rest);
+            out.push((path.to_string(), sample));
+        }
+        out
+    }
+
+    /// Reads are deny-by-default for accounts that aren't administrators:
+    /// every route that can be read is decided — admin only, or listed in
+    /// READS (and checked to show a restricted account only its cameras).
+    #[test]
+    fn every_read_route_is_admin_only_or_listed() {
+        let routes = get_routes();
+        assert!(routes.len() > 100, "the route scan found only {} routes: has the source layout changed?", routes.len());
+        let open = [
+            "/",
+            "/app.js",
+            "/hls.min.js",
+            "/app.css",
+            "/logo.png",
+            "/icon.png",
+            "/favicon.png",
+            "/manifest.webmanifest",
+            "/sw.js",
+            "/icon-192.png",
+            "/icon-512.png",
+            "/icon-maskable.png",
+        ];
+        for (path, sample) in &routes {
+            let listed = READS.iter().any(|r| route_matches(r, sample));
+            let admin = admin_path(sample);
+            assert!(open.contains(&path.as_str()) || listed || admin, "GET {path} is neither admin only (admin_path) nor listed in READS: decide which");
+            assert!(!(listed && admin), "GET {path} is listed in READS but admin only too");
+        }
+        // An entry that no route answers is left over.
+        for r in READS {
+            assert!(routes.iter().any(|(_, s)| route_matches(r, s)), "READS has {r}, which no route answers");
+        }
+    }
+
+    #[test]
+    fn other_roles_read_only_what_is_listed() {
+        use crate::users::Role::*;
+        let get = axum::http::Method::GET;
+        for p in [
+            "/api/status",
+            "/api/recordings",
+            "/api/cameras/c1/motion",
+            "/api/cameras/c1/synopsis/video",
+            "/media/c1/rec/a.mp4",
+            "/live/c1/frame.jpg",
+            "/api/states/s1/history",
+            "/api/auth/tokens",
+            "/api/known-inbox",
+        ] {
+            assert!(allowed(Viewer, &get, p) && allowed(Operator, &get, p), "{p}");
+        }
+        for p in [
+            "/api/settings",
+            "/api/users",
+            "/api/logs",
+            "/api/system",
+            "/api/cameras",
+            "/api/cameras/c1/device",
+            "/api/cameras/c1/log",
+            "/api/cameras/c1/anything-new",
+            "/api/anything-new",
+            "/api/statusx",
+            "/api/known-inboxes",
+            "/api/cameras//motion",
+        ] {
+            assert!(!allowed(Viewer, &get, p) && !allowed(Operator, &get, p), "{p}");
+            assert!(allowed(Admin, &get, p), "{p}");
+        }
+        assert!(route_matches("/api/plan/**", "/api/plan") && route_matches("/api/plan/**", "/api/plan/live") && !route_matches("/api/plan/**", "/api/planx"));
     }
 
     #[test]
