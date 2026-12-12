@@ -5152,8 +5152,13 @@ $('focus-back').onclick = () => location.hash = '#live';
 // Live AI boxes: a box around each person, vehicle or animal the AI sees now, on
 // every Live tile and on one camera's view (button "AI boxes", remembered per
 // browser). Asked for 4 times a second while shown; asking also makes the AI
-// follow those cameras closely (/api/live/boxes, Detector::live_boxes).
+// follow those cameras closely (/api/live/boxes, Detector::live_boxes). Each
+// box has the number of the thing it follows (boxes.rs), so two people never
+// swap boxes, and its speed: the AI looks at pictures about a second old, so
+// each box is moved on to where its thing is in the picture being shown.
 let liveBoxesOn = !!store.get('live-boxes', false), liveBoxTimer = 0;
+// Seconds a box takes to glide to its next place (the CSS transition of .live-boxes .lb; one ask apart).
+const BOX_GLIDE = 0.25;
 function liveBoxSurfaces() {
   if (page !== 'live' || document.hidden) return [];
   if (focusId) return focusPlayback ? [] : [[$('focus-surface'), focusId]];
@@ -5163,36 +5168,76 @@ async function liveBoxesTick() {
   clearTimeout(liveBoxTimer);
   const list = liveBoxesOn ? liveBoxSurfaces() : [];
   const keep = new Set(list.map(x => x[0]));
-  document.querySelectorAll('.live-boxes').forEach(b => { if (!keep.has(b.parentElement)) b.remove(); });
+  document.querySelectorAll('.live-boxes:not(.rec)').forEach(b => { if (!keep.has(b.parentElement)) b.remove(); });
   if (!liveBoxesOn) return;
   if (list.length) {
     const r = await api('api/live/boxes?cameras=' + enc(list.map(x => x[1]).join(','))).catch(() => null);
-    if (r && liveBoxesOn) for (const [el, id] of list) if (el.isConnected) drawLiveBoxes(el, r[id] || []);
+    const got = performance.now();
+    if (r && liveBoxesOn) for (const [el, id] of list) if (el.isConnected) drawLiveBoxes(el, r[id] || [], got);
   }
-  liveBoxTimer = setTimeout(liveBoxesTick, list.length ? 250 : 1000);
+  liveBoxTimer = setTimeout(liveBoxesTick, list.length ? BOX_GLIDE * 1000 : 1000);
 }
-// The boxes over the picture as it is shown (letterboxed, cropped or stretched,
-// as the picture's object-fit has it), each a percentage of the picture.
-function drawLiveBoxes(el, boxes) {
-  const media = [...el.querySelectorAll(':scope > img, :scope > video')].find(m => !m.hidden && m.clientWidth);
-  if (!media) return;
+// The layer for boxes over a picture as it is shown (letterboxed, cropped or
+// stretched, as the picture's object-fit has it), each box a percentage of the
+// picture. `rec`: boxes from a recording, drawn afresh every frame (no gliding).
+function boxLayer(el, media, rec) {
   let lay = el.querySelector(':scope > .live-boxes');
-  if (!lay) { lay = document.createElement('div'); lay.className = 'live-boxes'; el.appendChild(lay); }
-  const W = media.clientWidth, H = media.clientHeight, fit = getComputedStyle(media).objectFit;
+  if (!lay) { lay = document.createElement('div'); lay.className = 'live-boxes' + (rec ? ' rec' : ''); el.appendChild(lay); }
+  // (How the picture fits its frame, read again every 2 s: asked every frame it costs time.)
+  if (!media._fitAt || performance.now() - media._fitAt > 2000) { media._fit = getComputedStyle(media).objectFit; media._fitAt = performance.now(); }
+  const W = media.clientWidth, H = media.clientHeight, fit = media._fit;
   const iw = media.naturalWidth || media.videoWidth || 16, ih = media.naturalHeight || media.videoHeight || 9;
   let w = W, h = H;
   if (fit === 'contain' || fit === 'scale-down') { const k = Math.min(W / iw, H / ih); w = iw * k; h = ih * k; }
   else if (fit === 'cover') { const k = Math.max(W / iw, H / ih); w = iw * k; h = ih * k; }
-  Object.assign(lay.style, {left: media.offsetLeft + (W - w) / 2 + 'px', top: media.offsetTop + (H - h) / 2 + 'px', width: w + 'px', height: h + 'px'});
-  // The same element per place in the list, so a box glides to where the person went.
-  while (lay.children.length > boxes.length) lay.lastChild.remove();
-  while (lay.children.length < boxes.length) { const d = document.createElement('div'); d.innerHTML = '<span></span>'; lay.appendChild(d); }
-  boxes.forEach((b, i) => {
-    const d = lay.children[i], kind = canonKind(b.label);
-    d.className = 'lb lb-' + (['person', 'vehicle'].includes(kind) ? kind : ['dog', 'cat', 'bird', 'horse', 'sheep', 'cow', 'bear'].includes(kind) ? 'animal' : 'other');
+  const left = media.offsetLeft + (W - w) / 2, top = media.offsetTop + (H - h) / 2;
+  // (Zoomed in, the layer is moved and scaled with the picture: about the picture's corner, see .surface.dz.)
+  Object.assign(lay.style, {left: left + 'px', top: top + 'px', width: w + 'px', height: h + 'px', transformOrigin: `${media.offsetLeft - left}px ${media.offsetTop - top}px`});
+  return lay;
+}
+// Boxes ({id, label, score, x, y, w, h}; fractions of the picture) in a layer:
+// the same element for the same thing (its number), so a box glides after its
+// own thing and two of a kind never swap; a new thing's box starts where it is.
+function paintBoxes(lay, boxes) {
+  const els = lay._els || (lay._els = new Map()), keep = new Set();
+  for (const b of boxes) {
+    keep.add(b.id);
+    let d = els.get(b.id);
+    if (!d) {
+      d = document.createElement('div'); d.innerHTML = '<span></span>'; d.className = 'new';
+      lay.appendChild(d); els.set(b.id, d);
+      requestAnimationFrame(() => requestAnimationFrame(() => d.classList.remove('new')));
+    }
+    const kind = canonKind(b.label);
+    d.className = 'lb lb-' + (['person', 'vehicle'].includes(kind) ? kind : ['dog', 'cat', 'bird', 'horse', 'sheep', 'cow', 'bear'].includes(kind) ? 'animal' : 'other') + (d.classList.contains('new') ? ' new' : '');
     Object.assign(d.style, {left: b.x * 100 + '%', top: b.y * 100 + '%', width: b.w * 100 + '%', height: b.h * 100 + '%'});
-    d.firstChild.textContent = `${labelIcon(b.label)} ${b.label} ${Math.round(b.score * 100)}%`;
-  });
+    const text = `${labelIcon(b.label)} ${b.label} ${Math.round(b.score * 100)}%`;
+    if (d.firstChild.textContent !== text) d.firstChild.textContent = text;
+  }
+  for (const [id, d] of els) if (!keep.has(id)) { d.remove(); els.delete(id); }
+}
+// How far behind the moment it is shown a live picture is (seconds). Smooth
+// video plays what it has in hand (about half a second) a moment after it
+// comes; pictures are shown as they come (they are the AI's own pictures,
+// JPEG-encoded: live.rs).
+function liveDelay(el) {
+  const v = el.classList.contains('mse') && el.querySelector(':scope > video.live-v');
+  if (!v) return 0.15;
+  const b = v.buffered;
+  return 0.25 + (b.length ? Math.max(0, b.end(b.length - 1) - v.currentTime) : 0.5);
+}
+// Each box moved on, at its speed, to where its thing is in the picture being
+// shown by the time the box gets there (it glides for BOX_GLIDE): its picture
+// was `age` ms old when sent. At most 1.5 s ahead, and kept on the picture.
+function drawLiveBoxes(el, boxes, got) {
+  const media = [...el.querySelectorAll(':scope > img, :scope > video')].find(m => !m.hidden && m.clientWidth);
+  if (!media) return;
+  const late = (performance.now() - got) / 1000 + BOX_GLIDE - liveDelay(el);
+  paintBoxes(boxLayer(el, media), boxes.map((b, i) => {
+    const lead = Math.max(0, Math.min(1.5, (b.age || 0) / 1000 + late));
+    const at = (v, speed, size) => Math.max(0, Math.min(1 - size, v + (speed || 0) * lead));
+    return {...b, id: b.id ?? 'i' + i, x: at(b.x, b.vx, b.w), y: at(b.y, b.vy, b.h)};
+  }));
 }
 function setLiveBoxes(on) {
   liveBoxesOn = on; store.set('live-boxes', on);
@@ -5252,7 +5297,7 @@ function setRecMode(mode) {
   document.querySelectorAll('#page-recordings .list-only').forEach(e => e.hidden = mode !== 'list');
   document.querySelectorAll('#page-recordings .tl-only').forEach(e => e.hidden = mode === 'list' || !TIMELAPSE);
   if (mode === 'list') { tlStop(); loadRecordings(); wireDescribeSearch(); }
-  else { closeAlert(); if (!resumeTimeline()) loadTimeline(); }
+  else { closeAlert(); if (!resumeTimeline()) loadTimeline(); recBoxesStart(); }
 }
 // What the timeline shows (cameras and days): coming back to the same, it
 // carries on as it was — players, pictures and time-lapse kept — instead of
@@ -7240,6 +7285,98 @@ function tlSync(force) {
   drawHead();
 }
 
+// ---------- AI boxes on recorded video ----------
+// "▢ AI boxes" on Recordings (remembered per browser): the boxes the AI drew on
+// Live, drawn over the recording as it plays, from the log of every look
+// (/api/cameras/{id}/boxes, boxes.rs). Each thing glides from one look that
+// found it to the next; a look or two that missed it leave its box. Footage
+// from before GAZE 1.0.30, or from while the AI wasn't looking (nothing
+// moving, nobody watching Live), has none.
+let recBoxesOn = !!store.get('rec-boxes', false), recBoxesRaf = 0;
+// Camera → the looks asked for: {from, to, upTo (what had been logged when asked), looks, busy, at}.
+const recBoxCache = new Map();
+function setRecBoxes(on) {
+  recBoxesOn = on; store.set('rec-boxes', on);
+  document.querySelectorAll('.rec-boxes-btn').forEach(b => { b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
+  if (!on) { document.querySelectorAll('.live-boxes.rec').forEach(l => l.remove()); recBoxCache.clear(); }
+  recBoxesStart();
+}
+const recBoxesStart = () => { if (recBoxesOn && !recBoxesRaf && page === 'recordings') recBoxesRaf = requestAnimationFrame(recBoxesFrame); };
+document.addEventListener('click', (e) => { if (e.target.closest && e.target.closest('.rec-boxes-btn')) setRecBoxes(!recBoxesOn); });
+setRecBoxes(recBoxesOn);
+// The moment (ms) of the picture a Recordings camera shows, read from its
+// video (the shared clock tl.T can be up to tlTol() away from it); null
+// while it shows none.
+function shownAt(el) {
+  const v = activeVideo(el);
+  if (!v || v.style.visibility === 'hidden' || !(v.readyState >= 2)) return null;
+  if (el._mode === 'hls') {
+    const f = el._h && el._h.frags, m = v.currentTime;
+    let lo = 0, hi = f ? f.length - 1 : -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (f[mid].m + f[mid].d / 1000 <= m) lo = mid + 1; else if (f[mid].m > m) hi = mid - 1; else return f[mid].w + (m - f[mid].m) * 1000;
+    }
+    return null;
+  }
+  const c = tl.data.find(x => x.camera === el.dataset.cam), url = v.dataset.url || '', tc = url.endsWith('#tc');
+  const s = c && c.segments.find(x => x.url === (tc ? url.slice(0, -3) : url));
+  return s ? new Date(s.start).getTime() + ((tc ? v._base || 0 : 0) + v.currentTime) * 1000 : null;
+}
+// The boxes at moment T from a camera's looks ([ms, [[number, kind, score, x,
+// y, w, h], …]], oldest first, in thousandths): a thing found before and
+// after T (at most 1.5 s apart) where it was in between; one found only
+// before, where it was last, for 0.4 s.
+function boxesAt(looks, T) {
+  let lo = 0, hi = looks.length - 1, i = -1;
+  while (lo <= hi) { const mid = (lo + hi) >> 1; if (looks[mid][0] <= T) { i = mid; lo = mid + 1; } else hi = mid - 1; }
+  const before = new Map(), after = new Map();
+  for (let k = i; k >= 0 && T - looks[k][0] <= 1500; k--) for (const b of looks[k][1]) if (!before.has(b[0])) before.set(b[0], [looks[k][0], b]);
+  for (let k = i + 1; k < looks.length && looks[k][0] - T <= 1500; k++) for (const b of looks[k][1]) if (!after.has(b[0])) after.set(b[0], [looks[k][0], b]);
+  const out = [];
+  for (const [id, [t0, a]] of before) {
+    const n = after.get(id), f = n && n[0] - t0 <= 1500 ? (T - t0) / (n[0] - t0) : null;
+    if (f === null && T - t0 > 400) continue;
+    const at = (j) => (f === null ? a[j] : a[j] + (n[1][j] - a[j]) * f) / 1000;
+    out.push({id, label: a[1], score: a[2] / 1000, x: at(3), y: at(4), w: at(5), h: at(6)});
+  }
+  return out;
+}
+// A camera's looks around T: two minutes of them (more at higher speeds), asked
+// for again as T nears either end, and every couple of seconds near now (new
+// looks are being logged).
+function recBoxLooks(camId, T) {
+  const c = recBoxCache.get(camId), speed = Math.max(1, tl.speed), now = performance.now();
+  const outside = !c || T < c.from || T > c.to;
+  const fresh = !outside && T >= c.from + 5000 && T <= c.to - 10000 * speed && T <= c.upTo - 2000;
+  if (!fresh && !(c && c.busy) && (outside || now - c.at > 1500)) {
+    const span = Math.min(900000, 120000 * speed), from = Math.round(T - span / 4), to = Math.round(T + span * 3 / 4);
+    const n = {from, to, upTo: Math.min(to, Date.now()), looks: c ? c.looks : [], busy: true, at: now};
+    recBoxCache.set(camId, n);
+    api(`api/cameras/${enc(camId)}/boxes?from=${from}&to=${to}`).then(r => { n.looks = (r && r.looks) || []; }, () => {})
+      .finally(() => { n.busy = false; n.at = performance.now(); });
+  }
+  return recBoxCache.get(camId).looks;
+}
+// Every frame while on: each camera's boxes at the moment its picture shows
+// (redrawn only when that moment or the looks change).
+function recBoxesFrame() {
+  recBoxesRaf = 0;
+  if (!recBoxesOn || page !== 'recordings') return;
+  const on = rec.mode === 'timeline' && !tl.dragging && !tl.live && !document.hidden;
+  for (const el of document.querySelectorAll('#tl-videos .surface')) {
+    const T = on && !(tl.solo && el.dataset.cam !== tl.solo) ? shownAt(el) : null;
+    let lay = el.querySelector(':scope > .live-boxes.rec');
+    if (T == null) { if (lay) lay.remove(); continue; }
+    const looks = recBoxLooks(el.dataset.cam, T);
+    if (lay && lay._T === T && lay._looks === looks && lay._w === el.clientWidth && lay._h === el.clientHeight) continue;
+    lay = boxLayer(el, activeVideo(el), true);
+    Object.assign(lay, {_T: T, _looks: looks, _w: el.clientWidth, _h: el.clientHeight});
+    paintBoxes(lay, boxesAt(looks, T));
+  }
+  recBoxesRaf = requestAnimationFrame(recBoxesFrame);
+}
+
 function tlLoop(ts) {
   if (!tl.playing) return;
   if (tl.last) tl.T += (ts - tl.last) * tl.speed;
@@ -7920,6 +8057,7 @@ function tlFsBar(el) {
       <button type="button" class="p-back" title="Back one frame">−1 frame</button><button type="button" class="p-fwd" title="Forward one frame">+1 frame</button>
       <button type="button" class="p-pev" title="Previous alert">⏮ Alert</button><button type="button" class="p-nev" title="Next alert">Alert ⏭</button>
       <button type="button" class="p-live" title="Watch this camera live now (Play or the timeline goes back to the recording)">● Live</button>
+      <button type="button" class="rec-boxes-btn${recBoxesOn ? ' on' : ''}" aria-pressed="${recBoxesOn}" title="Draw a box around each person, vehicle or animal the AI saw">▢ AI boxes</button>
       ${c.talk && me && me.role !== 'viewer' ? '<button type="button" class="p-talk" hidden title="Hold to talk through the camera (tap to keep talking)"><span>Push to talk</span></button><button type="button" class="p-say" hidden title="Type words for the camera to say">💬 Say…</button><button type="button" class="p-siren siren-btn" hidden title="Sound the siren">🚨 Siren</button>' : ''}
       <select class="p-speed">${[...$('tl-speed').options].map(o => `<option value="${o.value}" ${+o.value === tl.speed ? 'selected' : ''}>${o.textContent}</option>`).join('')}</select>
       <span class="timecode p-time"></span><span class="spacer"></span>
@@ -9172,7 +9310,7 @@ async function loadWhere() {
 
 // Header: delete all saved footage (for testing), after typing DELETE.
 $('wipe-btn').onclick = async () => {
-  const typed = await askText('Delete ALL saved data?\n\nEvery recording (also in deep storage), timeline copy, alert, clip and picture, the time-lapse (scrubbing and long-term), heat maps, floor-plan walks and daily summaries are removed on every camera. This cannot be undone.\n\nStays: settings, cameras, known people and vehicles, taught states, and anything locked in an Evidence Locker case. Recording carries on.\n\nType DELETE to confirm:', '', {ok: 'Delete everything'});
+  const typed = await askText('Delete ALL saved data?\n\nEvery recording (also in deep storage), timeline copy, alert, clip and picture, the time-lapse (scrubbing and long-term), heat maps, AI boxes, floor-plan walks and daily summaries are removed on every camera. This cannot be undone.\n\nStays: settings, cameras, known people and vehicles, taught states, and anything locked in an Evidence Locker case. Recording carries on.\n\nType DELETE to confirm:', '', {ok: 'Delete everything'});
   if (typed === null) return;
   if (typed.trim().toUpperCase() !== 'DELETE') { toast('Not deleted (type DELETE to confirm)'); return; }
   try {

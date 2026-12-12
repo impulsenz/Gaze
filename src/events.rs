@@ -466,6 +466,11 @@ impl EventStore {
         self.events.reader().clone()
     }
 
+    /// When the oldest alert began (nothing copied).
+    pub fn oldest_start(&self) -> Option<DateTime<Local>> {
+        self.events.reader().iter().map(|e| e.start).min()
+    }
+
     /// Delete events (and their files) that match `remove`, then compact the file.
     pub fn remove_where(&self, remove: impl Fn(&Event) -> bool) -> usize {
         let mut gone: Vec<String> = Vec::new();

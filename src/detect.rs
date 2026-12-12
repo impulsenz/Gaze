@@ -310,6 +310,10 @@ pub struct Detector {
     /// do, the AI also looks when nothing moves, so the boxes stay on people
     /// standing still.
     watched: Mutex<Option<Instant>>,
+    /// The AI's boxes followed from look to look (stable numbers, speed: boxes.rs).
+    tracker: Mutex<crate::boxes::Tracker>,
+    /// The boxes of the last look as Live draws them (`live_boxes`).
+    live: Mutex<Vec<crate::boxes::Tracked>>,
 }
 
 /// How long a sighting keeps the AI looking at every analysed frame
@@ -542,6 +546,8 @@ impl Detector {
             rejected: Mutex::new(Vec::new()),
             external: Mutex::new(Vec::new()),
             watched: Mutex::new(None),
+            tracker: Mutex::new(crate::boxes::Tracker::default()),
+            live: Mutex::new(Vec::new()),
         })
     }
 
@@ -556,12 +562,17 @@ impl Detector {
     }
 
     /// What the AI sees on the picture right now (the boxes of its last look,
-    /// if recent), for drawing on the live picture. Marks the camera as
-    /// watched (see `watched`).
-    pub fn live_boxes(&self) -> Vec<SeenBox> {
+    /// if recent), for drawing on the live picture: each with its number and
+    /// speed (boxes.rs) and how old its picture is, so the page can move it
+    /// on to where the thing is now. Marks the camera as watched (see
+    /// `watched`).
+    pub fn live_boxes(&self) -> Vec<crate::boxes::Aged> {
         *self.watched.locked() = Some(Instant::now());
-        let s = self.status.locked();
-        if s.seen_at.is_some_and(|t| t.elapsed() < Duration::from_millis(2500)) { s.seen_now.clone() } else { Vec::new() }
+        if !self.status.locked().seen_at.is_some_and(|t| t.elapsed() < Duration::from_millis(2500)) {
+            return Vec::new();
+        }
+        let now = Local::now().timestamp_millis();
+        self.live.locked().iter().map(|b| crate::boxes::Aged { age: (now - b.t).max(0), b: b.clone() }).collect()
     }
 
     pub fn status(&self) -> DetectStatus {
@@ -706,7 +717,8 @@ impl Detector {
         let frame_len = (w * h * 3) as usize;
         let mut motion = MotionDetector::new(w, h, MotionSettings::from(d));
         let mut peak_at = Instant::now();
-        let (ai_tx, mut ai_rx) = mpsc::channel::<(Frame, Result<Vec<Detection>, AiError>, bool)>(4);
+        // (The frame, the moment it shows (ms), what the AI found, a look for the boxes only.)
+        let (ai_tx, mut ai_rx) = mpsc::channel::<(Frame, i64, Result<Vec<Detection>, AiError>, bool)>(4);
         let (hd_tx, mut hd_rx) = mpsc::channel::<HdResult>(8);
         let mut ai_busy = false;
         let mut last_ai = Instant::now() - Duration::from_secs(3600);
@@ -731,9 +743,9 @@ impl Detector {
                     }
                     frame_started = Instant::now();
                 }
-                Some((frame, res, boxes_only)) = ai_rx.recv() => {
+                Some((frame, shot_ms, res, boxes_only)) = ai_rx.recv() => {
                     ai_busy = false;
-                    self.handle_ai(frame, res, boxes_only, active, &hd_tx);
+                    self.handle_ai(frame, shot_ms, res, boxes_only, active, &hd_tx);
                     continue;
                 }
                 Some(r) = hd_rx.recv() => {
@@ -929,6 +941,7 @@ impl Detector {
                     // picture shows nothing (small or far-away objects).
                     let near = m.as_ref().and_then(|m| m.objects.first()).map(|o| (o.x, o.y, o.w, o.h));
                     let (want, min_conf) = (d.objects.clone(), d.min_confidence);
+                    let shot_ms = shot.timestamp_millis();
                     tokio::spawn(async move {
                         let mut res = ai.detect(&f).await;
                         if let Ok(dets) = &mut res
@@ -938,7 +951,7 @@ impl Detector {
                         {
                             dets.extend(more.into_iter().map(|x| Detection { x: ox + x.x * sw, y: oy + x.y * sh, w: x.w * sw, h: x.h * sh, ..x }));
                         }
-                        let _ = tx.send((f, res, boxes_only)).await;
+                        let _ = tx.send((f, shot_ms, res, boxes_only)).await;
                     });
                 }
             }
@@ -1019,9 +1032,10 @@ impl Detector {
         }
     }
 
-    /// One AI look's results. `boxes_only`: a look taken with nothing moving,
-    /// only for the live boxes (see `live_boxes`): it changes no alert.
-    fn handle_ai(&self, frame: Frame, res: Result<Vec<Detection>, AiError>, boxes_only: bool, active: &mut Option<Active>, hd_tx: &mpsc::Sender<HdResult>) {
+    /// One AI look's results, for the picture of moment `shot_ms` (ms).
+    /// `boxes_only`: a look taken with nothing moving, only for the live
+    /// boxes (see `live_boxes`): it changes no alert.
+    fn handle_ai(&self, frame: Frame, shot_ms: i64, res: Result<Vec<Detection>, AiError>, boxes_only: bool, active: &mut Option<Active>, hd_tx: &mpsc::Sender<HdResult>) {
         let d = &self.cam.detect;
         let dets = match res {
             Ok(d) if boxes_only => {
@@ -1071,6 +1085,11 @@ impl Detector {
             s.seen_now = hits.iter().map(|x| SeenBox { label: x.label.clone(), score: x.score, x: x.x, y: x.y, w: x.w, h: x.h }).collect();
             s.seen_at = Some(Instant::now());
         }
+        // The same boxes, followed from look to look (each thing keeps its
+        // number) for Live, and logged for recorded video (boxes.rs).
+        let shown = self.tracker.locked().update(shot_ms, &hits);
+        crate::boxes::log(&self.cam.id, shot_ms, &shown);
+        *self.live.locked() = shown;
         // The parcel watch: a person or animal on the package spot (any look, boxes-only ones too).
         if let Some(z) = self.watched_areas().first() {
             let on: Vec<&Detection> = best.iter().filter(|x| x.score >= 0.4 && is_living(&x.label) && z.reaches(x.x, x.y, x.w, x.h)).collect();

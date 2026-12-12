@@ -181,6 +181,8 @@ dt { color: var(--muted); } dd { margin: 0; text-align: right; word-break: break
 /* Live AI boxes (drawLiveBoxes): over the picture, gliding between looks. */
 .live-boxes { position: absolute; pointer-events: none; z-index: 1; }
 .live-boxes .lb { position: absolute; border: 2px solid var(--green); border-radius: 3px; transition: left .25s linear, top .25s linear, width .25s linear, height .25s linear; }
+/* A new thing's box starts where it is; boxes from a recording are drawn afresh every frame (app.js: paintBoxes). */
+.live-boxes .lb.new, .live-boxes.rec .lb { transition: none; }
 .live-boxes .lb span { position: absolute; left: -2px; bottom: 100%; background: var(--green); color: var(--box-text); font-size: 11px; font-weight: 700; padding: 0 5px; border-radius: 3px 3px 3px 0; white-space: nowrap; line-height: 16px; }
 .live-boxes .lb-person { border-color: var(--cat-person); }
 .live-boxes .lb-person span { background: var(--cat-person); }
@@ -188,7 +190,7 @@ dt { color: var(--muted); } dd { margin: 0; text-align: right; word-break: break
 .live-boxes .lb-vehicle span { background: var(--accent); }
 .live-boxes .lb-animal { border-color: var(--amber); }
 .live-boxes .lb-animal span { background: var(--amber); }
-.live-boxes-btn.on { background: var(--accent2); border-color: var(--accent); }
+.live-boxes-btn.on, .rec-boxes-btn.on { background: var(--accent2); border-color: var(--accent); }
 /* Learned states on the live pictures (statesHtml): one tag per state. */
 .ov-states { display: inline-flex; gap: 4px; flex-wrap: wrap; justify-content: center; }
 .ov-state b { font-weight: 700; }
@@ -1011,6 +1013,7 @@ table.where td:first-child { width: 44px; }
 .surface.has-pov .pov button:hover, .surface.has-pov .pov .btn:hover { background: rgba(255,255,255,.22); }
 .surface.has-pov .pov .p-play { background: var(--accent); border-color: var(--accent); }
 .surface.has-pov .pov .p-clip { background: var(--amber); border-color: var(--amber); color: #111; }
+.surface.has-pov .pov .live-boxes-btn.on, .surface.has-pov .pov .rec-boxes-btn.on { background: var(--accent2); border-color: var(--accent); }
 .surface.has-pov .pov .timecode { color: #e5e7eb; font-size: 12.5px; text-shadow: 0 1px 2px #000; }
 .surface.pov-idle .pov { opacity: 0; pointer-events: none; }
 .surface.pov-idle { cursor: none; }
@@ -1759,7 +1762,7 @@ select option, select optgroup { background-color: var(--panel); color: var(--te
 .cam-pick-menu .cp-foot { gap: 6px; padding: 6px; }
 
 /* Digital zoom (mouse wheel): the picture only, overlays stay put. */
-.surface.dz > img, .surface.dz > video, .surface.dz > .sprite { transform-origin: 0 0; transform: var(--dz); }
+.surface.dz > img, .surface.dz > video, .surface.dz > .sprite, .surface.dz > .live-boxes { transform-origin: 0 0; transform: var(--dz); }
 .surface.dz { cursor: grab; }
 .surface.dz.dz-drag { cursor: grabbing; }
 .dz-badge { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); z-index: 6; display: flex; align-items: center; gap: 8px; padding: 3px 4px 3px 10px;

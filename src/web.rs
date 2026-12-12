@@ -246,6 +246,7 @@ pub fn router(mgr: Arc<Manager>) -> Router {
         .route("/api/ai/models", get(ai_models))
         .route("/api/cameras/{id}/motion", get(camera_motion))
         .route("/api/live/boxes", get(live_boxes))
+        .route("/api/cameras/{id}/boxes", get(camera_boxes))
         .route("/api/cameras/{id}/log", get(camera_log))
         .route("/api/cloud/test", post(cloud_test))
         .route("/api/cloud/connect", get(cloud_connect_state).post(cloud_connect))
@@ -2788,6 +2789,30 @@ async fn live_boxes(State(m): App, user: Option<axum::Extension<CurrentUser>>, Q
         }
     }
     Json(serde_json::Value::Object(out)).into_response()
+}
+
+#[derive(Deserialize)]
+struct BoxesQuery {
+    /// From and to (ms since 1970); at most a quarter of an hour (`boxes::MAX_SPAN_MS`).
+    from: i64,
+    to: i64,
+}
+
+/// The AI's boxes logged for one camera over a stretch of time, for drawing
+/// on its recorded video (Recordings → ▢ AI boxes): `{"looks": [[ms,
+/// [[number, kind, score, x, y, w, h], …]], …]}`, in thousandths (boxes.rs).
+/// A camera brought in from another server: its log on that server.
+async fn camera_boxes(State(m): App, Path(id): Path<String>, headers: axum::http::HeaderMap, Query(q): Query<BoxesQuery>) -> Response {
+    if let Some(imp) = imported_asked(&m, std::slice::from_ref(&id)).into_iter().find(|i| i.id == id) {
+        let p = format!("api/cameras/{}/boxes?from={}&to={}", library::enc(&imp.remote_id), q.from, q.to);
+        // (A server without the log, GAZE 1.0.29 or older: no boxes.)
+        let looks = crate::remote::json(&imp, &p).await.ok().and_then(|v| v.get("looks").cloned()).unwrap_or_else(|| json!([]));
+        return Json(json!({ "looks": looks })).into_response();
+    }
+    let _ = camera!(m, id);
+    let data = m.data_dir.clone();
+    let looks = tokio::task::spawn_blocking(move || crate::boxes::read(&data, &id, q.from, q.to)).await.unwrap_or_default();
+    json_maybe_gz(&headers, json!({ "looks": looks })).await
 }
 
 /// Run object recognition once on a camera's current picture.
@@ -5558,7 +5583,7 @@ async fn delete_all_footage(State(m): App) -> Response {
         }
         crate::storage::forget_index();
         // Everything made from the footage: the time-lapse pictures for scrubbing, the long-term time-lapse,
-        // heat maps, floor-plan walks, daily summaries and the caches of what was indexed. Settings, cameras, people,
+        // heat maps, AI boxes, floor-plan walks, daily summaries and the caches of what was indexed. Settings, cameras, people,
         // taught states and Evidence Locker cases stay.
         let mut data = 0usize;
         // (Every camera in the settings, also ones that are switched off, and folders of removed cameras.)
@@ -5584,6 +5609,7 @@ async fn delete_all_footage(State(m): App) -> Response {
         crate::scrub::forget();
         let d = &m.data_dir;
         data += crate::heatmap::clear_all(d);
+        data += crate::boxes::clear_all(d);
         data += m.tracks.delete_all();
         crate::tracks::reset();
         for sub in ["longlapse", "synopsis", "hlsidx", "heights"] {
@@ -7087,6 +7113,7 @@ const READS: &[&str] = &[
     "/api/cameras/*/package-status",
     "/api/cameras/*/parcel-history",
     "/api/cameras/*/motion",
+    "/api/cameras/*/boxes",
     "/api/cameras/*/ptz/presets",
     "/api/cameras/*/ptz/patrol",
     "/api/cameras/*/talk",

@@ -96,6 +96,7 @@ See the S-entries in `TECH-DEBT.md`.
 ## Live AI boxes
 
 * `/api/live/boxes` takes camera ids from the query: each is checked against the account's cameras (`visible`) and skipped if not allowed, at most 64; it returns only boxes (label, score, position), no pictures.
+* `/api/cameras/{id}/boxes` (the AI boxes logged for recorded video) names the camera in its address: the camera-in-path rule checks it for restricted accounts (listed in `READS`). It returns only boxes and times, at most a quarter of an hour per question; the camera id must be one safe folder name (`storage::valid_folder`) before it names a folder under `nvr-data/boxes`. **Delete all footage** removes the whole log.
 
 ## Floor plan and following people
 
