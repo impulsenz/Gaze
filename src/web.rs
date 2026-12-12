@@ -535,6 +535,8 @@ async fn status_value(m: &Arc<Manager>, user: &Option<axum::Extension<CurrentUse
         "sirens": crate::siren::running(),
         "timelapse": crate::picturelog::enabled(),
         "timelapse_seconds": crate::picturelog::seconds(),
+        // Learned states: changes when an answer does (the page then asks for them at once).
+        "states_v": m.states.changes(),
         "safe_mode": Config::safe_mode(),
         "has_remotes": !cfg.remotes.is_empty(),
         "safe_mode_good_copy": Config::safe_mode().is_some() && m.cfg_path.with_extension("toml.good").is_file(),

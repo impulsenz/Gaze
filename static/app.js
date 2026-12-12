@@ -428,6 +428,8 @@ const Live = {
     this.statusAt = Date.now();
     const st = this.statusRaw;
     if (typeof hwPaint === 'function') hwPaint(st);
+    // A learned state's answer changed: shown now, not at the next 5–10 s look.
+    if (st.states_v !== undefined && st.states_v !== statesV) { const first = statesV === null; statesV = st.states_v; if (!first) statesChanged(); }
     // The rest of the page follows at most every 2 s (as when it asked), at once when something that matters changed.
     const big = m.status || (m.patch && ['alerts_unseen', 'sirens', 'boot', 'update', 'downloads', 'safe_mode', 'storage_unreachable', 'cameras', 'dashboard', 'display'].some(k => k in m.patch && k !== 'cameras')) || Date.now() - this.statusUiAt > 1900;
     if (big) { this.statusUiAt = Date.now(); refreshStatus(structuredClone(st)); }
@@ -1271,6 +1273,13 @@ function updateOverlay(surface, c, q) {
 // display settings put them (bottom centre unless moved; "Learned states").
 const liveStates = new Map();
 let liveStatesTimer = 0, liveStatesSig = '';
+// The status's learned-state counter (states_v) and who wants to know when it moves:
+// the Live overlays and the Settings → Learned states cards (stRefresh, while open).
+let statesV = null, stRefresh = null;
+function statesChanged() {
+  if (page === 'live') loadLiveStates();
+  if (stRefresh) stRefresh();
+}
 async function loadLiveStates() {
   clearTimeout(liveStatesTimer);
   if (page === 'live' && !document.hidden) {
@@ -12800,9 +12809,12 @@ async function renderStates(body) {
     const labels = val('st-ls').split(',').map(x => x.trim()).filter(Boolean);
     try { await api('api/states', {method: 'POST', json: {camera: val('st-cam'), name: val('st-nm'), labels}}); toast('Created — now add an example of each state'); again(); } catch (e) { toast(e.message, true); }
   };
-  // Keep the answers and "checked … ago" up to date while the page is open.
+  // Keep the answers and "checked … ago" up to date while the page is open
+  // (every 5 s, and at once when the status says an answer changed).
+  let liveTimer = 0;
   const live = async () => {
-    if (!body.isConnected || !body.querySelector('.st-card')) return;
+    clearTimeout(liveTimer);
+    if (!body.isConnected || !body.querySelector('.st-card')) { if (stRefresh === live) stRefresh = null; return; }
     if (!document.hidden) {
       const now = await api('api/states').catch(() => null);
       (now || []).forEach(st => {
@@ -12812,9 +12824,10 @@ async function renderStates(body) {
         if (hb && hb.dataset.label !== undefined && (hb.dataset.label !== ((st.current && st.current.label) || '') || Date.now() - (hb._drawn || 0) > 60000)) { hb._drawn = Date.now(); stHistory(card, st, +hb.dataset.days || 1); }
       });
     }
-    setTimeout(live, 5000);
+    liveTimer = setTimeout(live, 5000);
   };
-  setTimeout(live, 5000);
+  stRefresh = live;
+  liveTimer = setTimeout(live, 5000);
   body.querySelectorAll('.st-card').forEach(el => {
     const id = el.dataset.id, st = list.find(x => x.id === id);
     const span = el.querySelector('.st-span');

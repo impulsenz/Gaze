@@ -176,6 +176,9 @@ pub struct StateStore {
     /// States someone asked to check now (page, Home Assistant).
     asked: Mutex<std::collections::HashSet<String>>,
     wake: tokio::sync::Notify,
+    /// Goes up whenever a state's answer changes: sent with the page's
+    /// status, so the page asks for the states again at once.
+    changes: std::sync::atomic::AtomicU64,
 }
 
 pub fn pack(v: &[f32]) -> String {
@@ -381,6 +384,7 @@ impl StateStore {
             current: Mutex::new(HashMap::new()),
             asked: Mutex::new(Default::default()),
             wake: tokio::sync::Notify::new(),
+            changes: Default::default(),
         }
     }
 
@@ -808,7 +812,15 @@ impl StateStore {
     }
 
     fn set_current(&self, id: &str, c: Current) {
-        self.current.locked().insert(id.to_string(), c);
+        let old = self.current.locked().insert(id.to_string(), c.clone());
+        if old.is_none_or(|o| o.label != c.label || o.note != c.note) {
+            self.changes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// How many times an answer has changed (see `changes`).
+    pub fn changes(&self) -> u64 {
+        self.changes.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Look at this state now, without waiting for its interval; a clear
@@ -1009,11 +1021,15 @@ pub async fn run(mgr: Arc<crate::manager::Manager>) {
                         }
                     }
                 }
+                // Shown first (the page, Home Assistant), told after: sending
+                // a notification with its picture can take seconds.
+                mgr.states.set_current(&s.id, cur.clone());
                 if let Some(old) = prev.label.clone()
                     && channels_for(&mgr.config().notify, &s) != crate::config::Channels::default()
                 {
                     tracing::info!("learned states: {} / {}: {old} → {new}", rt.cfg.name, s.name);
-                    notify_change(&mgr, &rt.cfg.name, &s, &old, &new, shot).await;
+                    let (m2, cam, s2) = (mgr.clone(), rt.cfg.name.clone(), s.clone());
+                    tokio::spawn(async move { notify_change(&m2, &cam, &s2, &old, &new, shot).await });
                 }
             }
             mgr.states.set_current(&s.id, cur);
