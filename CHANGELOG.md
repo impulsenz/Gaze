@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## Next version
+## 1.0.25 — December 2026
 - **Learned states on the live pictures.** A camera with learned states shows them at the bottom centre of its live picture: "Garage door: **open**", "Window: **closed**". Switch it off, or move it, under Settings → Live view (on-screen display, **Learned states**) or per camera.
 - **A person next to a car no longer becomes a car.** When the full-quality check didn't find the person but found a car beside them, the alert called the person a car and drew a 🚗 on every person's box. Now a find is only renamed when the other object is in the same place (about the same box), and only that box changes.
 - **Live streaming: each service keeps its own key.** YouTube, Facebook, Twitch and Other each remember the key typed for them, so switching between them no longer shows (or streams with) the same key.
