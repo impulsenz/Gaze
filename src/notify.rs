@@ -103,7 +103,8 @@ fn key(data_dir: &std::path::Path) -> Vec<u8> {
     use rand_core::RngCore;
     let mut k = vec![0u8; 32];
     rand_core::OsRng.fill_bytes(&mut k);
-    let _ = std::fs::write(&p, &k);
+    // Only the owner may read it (anyone with it could make snooze links).
+    let _ = crate::sync::write_atomic_private(&p, &k);
     k
 }
 

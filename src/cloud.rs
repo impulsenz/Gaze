@@ -158,18 +158,14 @@ pub const SHARED_FOLDER: &str = "GAZE shared";
 /// `SHARED_FOLDER`, deleted again after `SHARE_HOURS` (`sweep_shared`). Returns where it went and, with rclone (Google Drive,
 /// OneDrive, Dropbox…), a link anyone who has it can open (`rclone link`).
 /// Recording never depends on this.
-pub async fn share_file(mgr: &Manager, cfg: &CloudConfig, name: &str, bytes: &[u8]) -> Result<(String, Option<String>)> {
+pub async fn share_file(mgr: &Manager, cfg: &CloudConfig, name: &str, src: &Path) -> Result<(String, Option<String>)> {
     let name: String = name.chars().map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() { ' ' } else { c }).collect();
     let name = name.trim().trim_start_matches('.').to_string();
     if name.is_empty() || !name.ends_with(".mp4") {
         bail!("not a video file name");
     }
     if let Some(s) = crate::cloudlink::Service::of(&cfg.service) {
-        let tmp = std::env::temp_dir().join(format!("gaze-share-{}.mp4", std::process::id()));
-        std::fs::write(&tmp, bytes).context("can't write a temporary copy")?;
-        let r = crate::cloudlink::share(mgr, cfg, s, &tmp, &format!("{SHARED_FOLDER}/{name}")).await;
-        let _ = std::fs::remove_file(&tmp);
-        let (place, link, id) = r?;
+        let (place, link, id) = crate::cloudlink::share(mgr, cfg, s, src, &format!("{SHARED_FOLDER}/{name}")).await?;
         remember_share(&shared_file(mgr), s.key(), &id, chrono::Utc::now());
         return Ok((place, link));
     }
@@ -185,17 +181,12 @@ pub async fn share_file(mgr: &Manager, cfg: &CloudConfig, name: &str, bytes: &[u
         let dir = PathBuf::from(remote).join(SHARED_FOLDER);
         std::fs::create_dir_all(&dir).with_context(|| format!("can't use {}", dir.display()))?;
         let path = dir.join(&name);
-        std::fs::write(&path, bytes).with_context(|| format!("can't write {}", path.display()))?;
+        std::fs::copy(src, &path).with_context(|| format!("can't write {}", path.display()))?;
         remember_share(&shared_file(mgr), "local", &path.display().to_string(), chrono::Utc::now());
         return Ok((path.display().to_string(), None));
     }
-    let tmp = std::env::temp_dir().join(format!("gaze-share-{}.mp4", std::process::id()));
-    std::fs::write(&tmp, bytes).context("can't write a temporary copy")?;
     let dest = if remote.ends_with(':') || remote.ends_with('/') { format!("{remote}{SHARED_FOLDER}/{name}") } else { format!("{remote}/{SHARED_FOLDER}/{name}") };
-    let tmp_s = tmp.to_string_lossy().to_string();
-    let copied = rclone(cfg, &["copyto", &tmp_s, &dest], 1800).await;
-    let _ = std::fs::remove_file(&tmp);
-    copied?;
+    rclone(cfg, &["copyto", &src.to_string_lossy(), &dest], 1800).await?;
     remember_share(&shared_file(mgr), "rclone", &dest, chrono::Utc::now());
     let link = rclone(cfg, &["link", &dest], 60).await.ok().map(|l| l.trim().to_string()).filter(|l| l.starts_with("http"));
     info!("shared {name} to {dest}");

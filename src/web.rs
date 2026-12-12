@@ -134,7 +134,7 @@ pub fn router(mgr: Arc<Manager>) -> Router {
         .route("/api/watchdog/uninstall", post(watchdog_uninstall))
         .route("/api/uninstall", get(uninstall_plan).post(uninstall_start))
         .route("/api/share/email", post(share_email).layer(DefaultBodyLimit::max(SHARE_EMAIL_MAX)))
-        .route("/api/share/cloud", post(share_cloud).layer(DefaultBodyLimit::max(1024 * 1024 * 1024)))
+        .route("/api/share/cloud", post(share_cloud).layer(DefaultBodyLimit::disable()))
         .route("/api/watchdog/start", post(watchdog_start))
         .route("/api/watchdog/dont-ask", post(watchdog_dont_ask))
         .route("/api/watchdog/command", post(watchdog_command))
@@ -192,7 +192,7 @@ pub fn router(mgr: Arc<Manager>) -> Router {
         .route("/api/remotes/record", post(remotes_record))
         .route("/api/safe-mode/config", get(safe_config_get).post(safe_config_save))
         .route("/api/safe-mode/restore", post(safe_config_restore))
-        .route("/api/snooze", get(snooze_link).post(snooze_link))
+        .route("/api/snooze", post(snooze_link))
         .route("/api/cameras/{id}/snooze", post(snooze_camera))
         .route("/api/webhooks/test", post(webhook_test))
         .route("/api/modes", put(put_modes))
@@ -2129,7 +2129,7 @@ fn import_locker(zip_path: &std::path::Path) -> anyhow::Result<Option<(usize, us
         };
         for name in wanted {
             // Only the files the case's items name, never a path.
-            if name.contains(['/', '\\']) || name.contains("..") {
+            if !crate::cases::plain_file_name(&name) {
                 continue;
             }
             if let Ok(mut f) = z.by_name(&format!("locker/{id}/{name}")) {
@@ -2142,17 +2142,7 @@ fn import_locker(zip_path: &std::path::Path) -> anyhow::Result<Option<(usize, us
 }
 
 async fn import_config_inner(m: &Arc<Manager>, q: ImportQuery, body: Body, tmp: &std::path::Path) -> anyhow::Result<(usize, bool, String)> {
-    {
-        use futures_util::StreamExt;
-        use tokio::io::AsyncWriteExt;
-        let _ = std::fs::create_dir_all(tmp.parent().unwrap_or(std::path::Path::new(".")));
-        let mut out = tokio::fs::File::create(tmp).await?;
-        let mut s = body.into_data_stream();
-        while let Some(chunk) = s.next().await {
-            out.write_all(&chunk.map_err(|e| anyhow::anyhow!("the upload stopped: {e}"))?).await?;
-        }
-        out.flush().await?;
-    }
+    save_upload(body, tmp, u64::MAX).await?;
 
     async {
         // Every file in the backup except the locker's (at most 500 MB unpacked).
@@ -3953,21 +3943,57 @@ struct ShareCloudQuery {
 
 /// Share → a video too big for email: into the backup destination's "GAZE
 /// shared" folder, with a link where rclone can make one.
-async fn share_cloud(State(m): App, user: Option<axum::Extension<CurrentUser>>, Query(q): Query<ShareCloudQuery>, body: axum::body::Bytes) -> Response {
+/// Largest video shared to the cloud from the page.
+const SHARE_CLOUD_MAX: u64 = 1024 * 1024 * 1024;
+
+async fn share_cloud(State(m): App, user: Option<axum::Extension<CurrentUser>>, Query(q): Query<ShareCloudQuery>, body: Body) -> Response {
     if let Some(denied) = camera_denied(&user, &q.camera) {
         return denied;
     }
+    // Into a file as it arrives, not memory: up to 1 GB, and a few at once
+    // mustn't take the memory recording needs.
+    let tmp = m.data_dir.join("tmp").join(format!("share-{}.mp4", Local::now().format("%Y%m%d%H%M%S%3f")));
+    let size = match save_upload(body, &tmp, SHARE_CLOUD_MAX).await {
+        Ok(n) => n,
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            return err(StatusCode::BAD_REQUEST, format!("{e:#}"));
+        }
+    };
     let cfg = m.config();
     // System → Tasks: the upload (and the web-playable copy) can take minutes.
-    let job = crate::jobs::start("cloud", format!("Sharing a video ({} MB): {}", body.len() / 1_000_000, q.name));
+    let job = crate::jobs::start("cloud", format!("Sharing a video ({} MB): {}", size / 1_000_000, q.name));
     job.step("making a copy any browser plays, then uploading");
-    match crate::cloud::share_file(&m, &cfg.cloud, &q.name, &body).await {
+    let res = crate::cloud::share_file(&m, &cfg.cloud, &q.name, &tmp).await;
+    let _ = std::fs::remove_file(&tmp);
+    match res {
         Ok((place, link)) => Json(json!({"place": place, "link": link})).into_response(),
         Err(e) => {
             job.fail(format!("{e:#}"));
             err(StatusCode::BAD_GATEWAY, format!("{e:#}"))
         }
     }
+}
+
+/// An upload written to `path` as it arrives (not held in memory); at most
+/// `max` bytes. Returns its size.
+async fn save_upload(body: Body, path: &std::path::Path, max: u64) -> anyhow::Result<u64> {
+    use futures_util::StreamExt;
+    use tokio::io::AsyncWriteExt;
+    let _ = std::fs::create_dir_all(path.parent().unwrap_or(std::path::Path::new(".")));
+    let mut out = tokio::fs::File::create(path).await?;
+    let mut s = body.into_data_stream();
+    let mut size = 0u64;
+    while let Some(chunk) = s.next().await {
+        let chunk = chunk.map_err(|e| anyhow::anyhow!("the upload stopped: {e}"))?;
+        size += chunk.len() as u64;
+        if size > max {
+            anyhow::bail!("that file is too big (at most {} MB)", max / 1_000_000);
+        }
+        out.write_all(&chunk).await?;
+    }
+    out.flush().await?;
+    Ok(size)
 }
 
 async fn watchdog_uninstall(State(m): App) -> Response {
@@ -4683,7 +4709,7 @@ async fn cases_file(user: Option<axum::Extension<CurrentUser>>, Path((id, name))
     let Some(dir) = crate::cases::case_dir(&id) else {
         return err(StatusCode::NOT_FOUND, "no such case");
     };
-    if !ok || name.contains('/') || name.contains('\\') || name.contains("..") {
+    if !ok || !crate::cases::plain_file_name(&name) {
         return err(StatusCode::NOT_FOUND, "no such file in this case");
     }
     let dl = name.clone();
@@ -5332,20 +5358,22 @@ async fn where_work_runs(State(m): App) -> Response {
     .into_response()
 }
 
-async fn jobs_list(State(m): App) -> Response {
+async fn jobs_list(State(m): App, user: Option<axum::Extension<CurrentUser>>) -> Response {
+    // Task titles name cameras, cases and shared files: an account limited to
+    // some cameras sees no tasks (its own downloads are under Downloads).
+    if visible(&user).is_some() {
+        return Json(json!({"jobs": [], "waiting": {"identify": 0}, "paused": []})).into_response();
+    }
     // Alerts still waiting for the background AI.
     let cfg = m.config();
     let now = Local::now();
     let mut identify = 0;
-    for c in m.cameras() {
-        for e in c.events.between(now - chrono::Duration::days(7), now) {
-            if (cfg.ai.faces || cfg.ai.plates)
-                && !e.identified
-                && e.start > now - chrono::Duration::days(7)
-                && e.boxes.iter().any(|b| ["person", "vehicle", "car", "truck", "bus", "motorcycle"].contains(&b.label.as_str()))
-            {
-                identify += 1;
-            }
+    if cfg.ai.faces || cfg.ai.plates {
+        let week = now - chrono::Duration::days(7);
+        for c in m.cameras() {
+            identify += c.events.count_between(week, now, |e| {
+                !e.identified && e.start > week && e.boxes.iter().any(|b| ["person", "vehicle", "car", "truck", "bus", "motorcycle"].contains(&b.label.as_str()))
+            });
         }
     }
     Json(json!({
@@ -6191,19 +6219,26 @@ async fn remotes_list(State(m): App, user: Option<axum::Extension<CurrentUser>>)
     if visible(&user).is_some() {
         return Json(json!([])).into_response();
     }
-    let mut out = Vec::new();
-    for (i, r) in m.config().remotes.iter().enumerate() {
-        let mut v = crate::remote::cameras(r).await;
-        // Cameras brought in are this server's own now (not shown twice).
-        let brought: Vec<String> = crate::remote::imported(&m.config()).into_iter().filter(|x| x.server.url == r.url).map(|x| x.remote_id).collect();
-        if let Some(a) = v["cameras"].as_array_mut() {
-            a.retain(|c| c["id"].as_str().is_none_or(|id| !brought.iter().any(|b| b == id)));
-        }
-        v["i"] = json!(i);
-        v["name"] = json!(r.name);
-        v["url"] = json!(r.url);
-        out.push(v);
-    }
+    let cfg = m.config();
+    let imported = crate::remote::imported(&cfg);
+    // All servers are asked at once: one that is off no longer holds up the rest.
+    let answers = futures_util::future::join_all(cfg.remotes.iter().map(crate::remote::cameras)).await;
+    let out: Vec<_> = cfg
+        .remotes
+        .iter()
+        .zip(answers)
+        .enumerate()
+        .map(|(i, (r, mut v))| {
+            // Cameras brought in are this server's own now (not shown twice).
+            if let Some(a) = v["cameras"].as_array_mut() {
+                a.retain(|c| c["id"].as_str().is_none_or(|id| !imported.iter().any(|x| x.server.url == r.url && x.remote_id == id)));
+            }
+            v["i"] = json!(i);
+            v["name"] = json!(r.name);
+            v["url"] = json!(r.url);
+            v
+        })
+        .collect();
     Json(out).into_response()
 }
 
@@ -6555,9 +6590,12 @@ async fn describe_status(State(m): App) -> Response {
 }
 
 /// What can be listened for, and what each camera is hearing now.
-async fn sound_status() -> Response {
+async fn sound_status(user: Option<axum::Extension<CurrentUser>>) -> Response {
     let kinds: Vec<_> = crate::sound::KINDS.iter().map(|k| json!({"id": k.0, "name": k.1})).collect();
-    let status = crate::sound::STATUS.locked().clone();
+    // What a camera hears is that camera's data: only the account's cameras.
+    let vis = visible(&user);
+    let mut status = crate::sound::STATUS.locked().clone();
+    status.retain(|cam, _| vis.as_ref().is_none_or(|v| v.contains(cam)));
     Json(json!({ "kinds": kinds, "cameras": status })).into_response()
 }
 
@@ -7275,7 +7313,7 @@ fn visible(user: &Option<axum::Extension<CurrentUser>>) -> Option<Vec<String>> {
     user.as_ref().map(|u| u.0.0.cameras.clone()).filter(|c| !c.is_empty())
 }
 
-async fn auth_state(State(m): App, headers: axum::http::HeaderMap) -> Response {
+async fn auth_state(State(m): App, axum::extract::ConnectInfo(addr): axum::extract::ConnectInfo<std::net::SocketAddr>, headers: axum::http::HeaderMap) -> Response {
     let me = session_token(&headers).and_then(|t| m.users.session_user(&t)).map(|u| crate::users::Me {
         two_step: u.two_step(),
         faces: u.may_confirm_faces(),
@@ -7283,7 +7321,11 @@ async fn auth_state(State(m): App, headers: axum::http::HeaderMap) -> Response {
         role: u.role,
         cameras: u.cameras,
     });
-    Json(json!({ "setup_needed": m.users.setup_needed(), "user": me, "name": m.config().server.name, "idle_minutes": me.as_ref().map_or_else(crate::users::idle_minutes, |u| crate::users::idle_minutes_for(u.role)) })).into_response()
+    // A damaged accounts file (no good copy): a new admin account may only be
+    // made on the computer GAZE runs on; everyone else sees why nobody can sign in.
+    let damaged = m.users.damaged();
+    let setup = m.users.setup_needed() || (damaged && client_ip(addr, &headers).is_loopback());
+    Json(json!({ "setup_needed": setup, "accounts_damaged": damaged, "user": me, "name": m.config().server.name, "idle_minutes": me.as_ref().map_or_else(crate::users::idle_minutes, |u| crate::users::idle_minutes_for(u.role)) })).into_response()
 }
 
 #[derive(Deserialize)]
@@ -7297,12 +7339,22 @@ struct LoginReq {
     remember: bool,
 }
 
-async fn auth_setup(State(m): App, headers: axum::http::HeaderMap, Json(r): Json<LoginReq>) -> Response {
+async fn auth_setup(
+    State(m): App,
+    axum::extract::ConnectInfo(addr): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    headers: axum::http::HeaderMap,
+    Json(r): Json<LoginReq>,
+) -> Response {
     let m2 = m.clone();
     let (u, p) = (r.username.clone(), r.password.clone());
-    let res = check_password_blocking(move || m2.users.setup(&u, &p)).await;
+    let here = client_ip(addr, &headers).is_loopback();
+    let after_damage = m.users.damaged();
+    let res = check_password_blocking(move || if here { m2.users.setup_on_this_computer(&u, &p) } else { m2.users.setup(&u, &p) }).await;
     match res.unwrap_or_else(|| Err(anyhow::anyhow!("busy, try again"))) {
         Ok(t) => {
+            if after_damage {
+                tracing::warn!(target: "access", "admin account {:?} made on this computer after the accounts file was found damaged", r.username.trim());
+            }
             tracing::info!(target: "access", "admin account {:?} created", r.username.trim());
             ([(header::SET_COOKIE, session_cookie(&t, true, https(&headers)))], Json(json!({ "ok": true }))).into_response()
         }

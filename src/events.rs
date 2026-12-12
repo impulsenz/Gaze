@@ -457,6 +457,11 @@ impl EventStore {
         self.events.reader().iter().filter(|e| e.end >= from && e.start <= to).cloned().collect()
     }
 
+    /// How many events in this time match `f` (nothing copied).
+    pub fn count_between(&self, from: DateTime<Local>, to: DateTime<Local>, f: impl Fn(&Event) -> bool) -> usize {
+        self.events.reader().iter().filter(|e| e.end >= from && e.start <= to && f(e)).count()
+    }
+
     pub fn all(&self) -> Vec<Event> {
         self.events.reader().clone()
     }

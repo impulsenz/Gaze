@@ -672,6 +672,11 @@ pub fn timeline_dir(camera_dir: &Path) -> PathBuf {
 }
 
 pub fn cleanup(cfg: &Config, stores: &HashMap<String, Arc<EventStore>>) -> usize {
+    // One pass at a time (saving the storage settings starts one while the
+    // regular one may be running): each pass counts only what it deleted
+    // itself, so two together could delete up to twice what a limit needs.
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.locked();
     let removed = cleanup_inner(cfg, stores);
     flush_pending_thumbs();
     removed

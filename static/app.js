@@ -12534,13 +12534,18 @@ function mdLite(md) {
 
 // ---------- signing in ----------
 let me = null, started = false;
-function showAuth(mode) {
+function showAuth(mode, damaged) {
   $('auth').hidden = false;
   document.body.classList.add('signed-out');
   const setup = mode === 'setup';
-  $('auth-sub').textContent = setup ? 'Welcome! Create the admin account' : 'Sign in to watch your cameras';
-  $('auth-intro').hidden = !setup;
-  $('auth-intro').textContent = 'This account can change every setting and add other users (for example family members who may only watch). Keep the password safe.';
+  $('auth-sub').textContent = setup ? (damaged ? 'Make a new admin account' : 'Welcome! Create the admin account') : 'Sign in to watch your cameras';
+  // A damaged accounts file (the server kept a copy): nobody can sign in, and
+  // a new admin account can only be made on the computer GAZE runs on.
+  $('auth-intro').hidden = !setup && !damaged;
+  $('auth-intro').textContent = damaged
+    ? (setup ? 'The accounts file couldn\u2019t be read (a copy was kept next to it, and nothing else was changed). Make a new admin account here, then put the other accounts back from a backup in Settings.'
+      : 'The accounts file couldn\u2019t be read, so nobody can sign in. Open GAZE on the computer it runs on to make a new admin account, or put back users.json from a backup.')
+    : 'This account can change every setting and add other users (for example family members who may only watch). Keep the password safe.';
   $('auth-pass2-row').hidden = !setup;
   $('auth-pass2').required = setup;
   $('auth-pass').autocomplete = setup ? 'new-password' : 'current-password';
@@ -12573,8 +12578,8 @@ async function boot() {
   let st;
   try { st = await (await fetch('api/auth/state')).json(); } catch (e) { setTimeout(boot, 3000); return; }
   $('auth-name').textContent = st.name || 'GAZE';
-  if (st.setup_needed) return showAuth('setup');
-  if (!st.user) return showAuth('login');
+  if (st.setup_needed) return showAuth('setup', st.accounts_damaged);
+  if (!st.user) return showAuth('login', st.accounts_damaged);
   me = st.user;
   watchIdle(st.idle_minutes || 0);
   $('auth').hidden = true;

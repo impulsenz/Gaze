@@ -159,6 +159,10 @@ pub struct Users {
     sessions: Mutex<HashMap<String, Session>>,
     /// Failed sign-ins per user name and per address (slows down guessing).
     failures: Mutex<HashMap<String, (u32, DateTime<Utc>)>>,
+    /// The accounts file couldn't be read and there was no good copy: nobody
+    /// can sign in, and a new admin account may only be made on the computer
+    /// GAZE runs on (`setup_on_this_computer`), never by any visitor.
+    damaged: std::sync::atomic::AtomicBool,
 }
 
 /// Signing in needs the code from the authenticator app (the page asks for it).
@@ -249,6 +253,51 @@ fn lockout(n: u32) -> Duration {
     Duration::seconds((30i64 << (n - FREE_TRIES).min(5)).min(900))
 }
 
+/// Where the last good copy of the accounts is kept (written with each save).
+fn good_copy(file: &Path) -> PathBuf {
+    file.with_extension("json.good")
+}
+
+/// The accounts on disk, and whether they are `damaged` (there but
+/// unreadable, with no good copy). A file that can't be read is never taken
+/// for "no accounts yet": the next visitor would make themselves admin, and
+/// the next save would write over everyone's accounts.
+fn read_accounts(file: &Path) -> (Vec<User>, bool) {
+    match std::fs::read(file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Vec::new(), false),
+        Err(e) => tracing::error!("the accounts file {} can't be read: {e}", file.display()),
+        Ok(b) => match serde_json::from_slice::<Vec<User>>(&b) {
+            Ok(users) => {
+                // The good copy is made on each save; this one also covers an
+                // install that hasn't saved since it was updated.
+                let good = good_copy(file);
+                if !users.is_empty() && std::fs::read(&good).ok().as_deref() != Some(&b[..]) {
+                    let _ = crate::sync::write_atomic_private(&good, &b);
+                }
+                return (users, false);
+            }
+            Err(e) => {
+                let aside = crate::sync::keep_aside(file);
+                tracing::error!("the accounts file {} can't be understood ({e}); it was kept as {}", file.display(), aside.display());
+            }
+        },
+    }
+    let good = good_copy(file);
+    match std::fs::read(&good).ok().and_then(|b| serde_json::from_slice::<Vec<User>>(&b).ok().filter(|u| !u.is_empty()).map(|u| (u, b))) {
+        Some((users, bytes)) => {
+            tracing::warn!("accounts: using the last good copy ({} account(s)), and putting it back", users.len());
+            let _ = crate::sync::write_atomic_private(file, &bytes);
+            (users, false)
+        }
+        None => {
+            tracing::error!(
+                "accounts: there is no good copy either, so nobody can sign in. Make a new admin account on the computer GAZE runs on (the page there asks for one), or put back users.json from a backup"
+            );
+            (Vec::new(), true)
+        }
+    }
+}
+
 fn digest(token: &str) -> String {
     use sha2::{Digest, Sha256};
     Sha256::digest(token.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
@@ -314,19 +363,23 @@ impl Users {
         let sessions_file = data_dir.join("sessions.json");
         private(&file);
         private(&sessions_file);
-        let users: Vec<User> = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        let mut sessions: HashMap<String, Session> = std::fs::read(&sessions_file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let (users, damaged) = read_accounts(&file);
+        let mut sessions: HashMap<String, Session> = crate::sync::read_json(&sessions_file).unwrap_or_default();
         sessions.retain(|_, s| s.expires > Utc::now() && users.iter().any(|u| u.username == s.user));
-        Self { file, sessions_file, users: RwLock::new(users), sessions: Mutex::new(sessions), failures: Mutex::default() }
+        Self { file, sessions_file, users: RwLock::new(users), sessions: Mutex::new(sessions), failures: Mutex::default(), damaged: std::sync::atomic::AtomicBool::new(damaged) }
     }
 
     fn save(&self) -> Result<()> {
         let b = serde_json::to_vec_pretty(&*self.users.reader())?;
-        let tmp = self.file.with_extension("json.tmp");
-        std::fs::write(&tmp, b)?;
-        private(&tmp);
-        std::fs::rename(&tmp, &self.file)?;
+        crate::sync::write_atomic_private(&self.file, &b)?;
+        // The last good copy, read if this file is ever damaged.
+        let _ = crate::sync::write_atomic_private(&good_copy(&self.file), &b);
         Ok(())
+    }
+
+    /// The accounts file couldn't be read (and had no good copy): see `damaged`.
+    pub fn damaged(&self) -> bool {
+        self.damaged.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// For a backup: every account with its role, cameras and layouts;
@@ -385,17 +438,14 @@ impl Users {
     fn save_sessions(&self) {
         let s = self.sessions.locked();
         if let Ok(b) = serde_json::to_vec(&*s) {
-            let tmp = self.sessions_file.with_extension("json.tmp");
-            if std::fs::write(&tmp, b).is_ok() {
-                private(&tmp);
-                let _ = std::fs::rename(&tmp, &self.sessions_file);
-            }
+            let _ = crate::sync::write_atomic_private(&self.sessions_file, &b);
         }
     }
 
-    /// No accounts yet: the first visitor sets up the admin account.
+    /// No accounts yet: the first visitor sets up the admin account. Not
+    /// when the accounts file was there but couldn't be read (`damaged`).
     pub fn setup_needed(&self) -> bool {
-        self.users.reader().is_empty()
+        self.users.reader().is_empty() && !self.damaged()
     }
 
     /// Earlier versions had one optional login in the settings: it becomes
@@ -423,7 +473,21 @@ impl Users {
     }
 
     pub fn setup(&self, username: &str, password: &str) -> Result<String> {
+        self.first_admin(username, password, false)
+    }
+
+    /// The first admin account, asked for on the computer GAZE runs on: the
+    /// only way in once the accounts file was found damaged with no good copy.
+    pub fn setup_on_this_computer(&self, username: &str, password: &str) -> Result<String> {
+        self.first_admin(username, password, true)
+    }
+
+    fn first_admin(&self, username: &str, password: &str, on_this_computer: bool) -> Result<String> {
+        if self.damaged() && !on_this_computer {
+            bail!("the accounts file can't be read: make a new admin account on the computer GAZE runs on, or put back users.json from a backup");
+        }
         let name = self.add(username, password, Role::Admin, vec![], true)?;
+        self.damaged.store(false, std::sync::atomic::Ordering::Relaxed);
         Ok(self.new_session(&name, true))
     }
 
@@ -522,12 +586,18 @@ impl Users {
     pub fn login(&self, username: &str, password: &str, code: Option<&str>, remember: bool, from: &str) -> Result<String> {
         let name = self.check(username, password, from)?;
         if self.has_two_step(&name) {
+            // Wrong codes are counted on their own: the right password clears
+            // the password counters, and must not clear these (or someone who
+            // knows the password could try codes for ever).
+            let key = format!("code:{}", name.to_lowercase());
+            self.wait_for(std::slice::from_ref(&key))?;
             let code = code.map(str::trim).filter(|c| !c.is_empty());
             let Some(code) = code else { bail!(NEED_CODE) };
             if !self.check_code(&name, code) {
-                self.failed(&[format!("user:{}", name.to_lowercase()), format!("ip:{from}")]);
+                self.failed(&[key, format!("ip:{}", ip_bucket(from))]);
                 bail!("that code isn't right — use the 6-digit code from your authenticator app now (or a recovery code)");
             }
+            self.failures.locked().remove(&key);
         }
         Ok(self.new_session(&name, remember))
     }
@@ -539,6 +609,20 @@ impl Users {
             e.0 += 1;
             e.1 = Utc::now();
         }
+    }
+
+    /// Refused while any of these keys is locked out (too many failures lately).
+    fn wait_for(&self, keys: &[String]) -> Result<()> {
+        let f = self.failures.locked();
+        for k in keys {
+            if let Some((n, at)) = f.get(k) {
+                let wait = lockout(*n) - (Utc::now() - *at);
+                if wait > Duration::zero() {
+                    bail!("too many failed attempts — wait {} seconds and try again", wait.num_seconds().max(1));
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn has_two_step(&self, name: &str) -> bool {
@@ -594,9 +678,11 @@ impl Users {
         let key = base32_decode(&secret).unwrap_or_default();
         let step = Utc::now().timestamp() / 30;
         let digits: String = code.chars().filter(|c| c.is_ascii_digit()).collect();
-        if ![step - 1, step, step + 1].iter().any(|s| format!("{:06}", totp(&key, *s as u64)) == digits) {
+        let Some(used) = [step - 1, step, step + 1].into_iter().find(|s| format!("{:06}", totp(&key, *s as u64)) == digits) else {
             bail!("that code isn't right — check the phone's clock is set automatically, and type the code the app shows now");
-        }
+        };
+        // This code is used up: it doesn't sign in as well.
+        LAST_STEP.locked().insert(name.to_string(), used);
         use rand_core::RngCore;
         let codes: Vec<String> = (0..8)
             .map(|_| {
@@ -632,17 +718,7 @@ impl Users {
     /// passwords against the user name and the address.
     pub fn check(&self, username: &str, password: &str, from: &str) -> Result<String> {
         let keys = [format!("user:{}", username.trim().to_lowercase()), format!("ip:{}", ip_bucket(from))];
-        {
-            let f = self.failures.locked();
-            for k in &keys {
-                if let Some((n, at)) = f.get(k) {
-                    let wait = lockout(*n) - (Utc::now() - *at);
-                    if wait > Duration::zero() {
-                        bail!("too many failed attempts — wait {} seconds and try again", wait.num_seconds().max(1));
-                    }
-                }
-            }
-        }
+        self.wait_for(&keys)?;
         let user = self.users.reader().iter().find(|u| u.username.eq_ignore_ascii_case(username.trim())).map(|u| (u.username.clone(), u.hash.clone()));
         // Always check a hash, so unknown names aren't faster.
         let ok = match &user {
@@ -803,20 +879,90 @@ mod tests {
         let (secret, uri) = u.start_two_step("sam");
         assert!(uri.starts_with("otpauth://totp/GAZE:sam?secret="));
         let key = base32_decode(&secret).unwrap();
-        let now = || format!("{:06}", totp(&key, (Utc::now().timestamp() / 30) as u64));
-        let codes = u.finish_two_step("sam", &now()).unwrap();
+        let step = Utc::now().timestamp() / 30;
+        let code = |s: i64| format!("{:06}", totp(&key, s as u64));
+        let codes = u.finish_two_step("sam", &code(step)).unwrap();
         assert_eq!(codes.len(), 8);
         // The password alone isn't enough any more.
         assert_eq!(u.login("sam", "a good password", None, false, "1.2.3.4").unwrap_err().to_string(), NEED_CODE);
-        assert!(u.login("sam", "a good password", Some("000000"), false, "1.2.3.4").is_err() || now() == "000000");
-        assert!(u.login("sam", "a good password", Some(&now()), false, "1.2.3.5").is_ok());
+        // The code that turned it on is used up.
+        assert!(u.login("sam", "a good password", Some(&code(step)), false, "1.2.3.4").is_err());
+        assert!(u.login("sam", "a good password", Some("000000"), false, "1.2.3.4").is_err() || [code(step + 1), code(step + 2)].contains(&"000000".to_string()));
+        assert!(u.login("sam", "a good password", Some(&code(step + 1)), false, "1.2.3.5").is_ok());
         // The same code doesn't work twice.
-        assert!(u.login("sam", "a good password", Some(&now()), false, "1.2.3.6").is_err());
+        assert!(u.login("sam", "a good password", Some(&code(step + 1)), false, "1.2.3.6").is_err());
         // A recovery code works once.
         assert!(u.login("sam", "a good password", Some(&codes[0]), false, "1.2.3.7").is_ok());
         assert!(u.login("sam", "a good password", Some(&codes[0]), false, "1.2.3.8").is_err());
         u.stop_two_step("sam").unwrap();
         assert!(u.login("sam", "a good password", None, false, "1.2.3.9").is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wrong_two_step_codes_are_locked_out_even_with_the_right_password() {
+        let dir = std::env::temp_dir().join(format!("nvr-2s-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let u = Users::open(&dir);
+        u.setup("sam", "a good password").unwrap();
+        let (secret, _) = u.start_two_step("sam");
+        let key = base32_decode(&secret).unwrap();
+        let step = Utc::now().timestamp() / 30;
+        let code = |s: i64| format!("{:06}", totp(&key, s as u64));
+        u.finish_two_step("sam", &code(step)).unwrap();
+        let good: Vec<String> = (step - 1..=step + 3).map(code).collect();
+        let wrong = (0..1_000_000).map(|i| format!("{i:06}")).find(|c| !good.contains(c)).unwrap();
+        // Each try has the right password (which clears the password counters).
+        for _ in 0..FREE_TRIES {
+            let e = u.login("sam", "a good password", Some(&wrong), false, "198.51.100.7").unwrap_err().to_string();
+            assert!(e.contains("isn't right"), "{e}");
+        }
+        // Locked now: even the right code, from another address, has to wait.
+        let e = u.login("sam", "a good password", Some(&code(step + 1)), false, "203.0.113.9").unwrap_err().to_string();
+        assert!(e.contains("wait"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_damaged_accounts_file_never_opens_setup_to_everyone() {
+        let dir = std::env::temp_dir().join(format!("nvr-users-damaged-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("users.json");
+        let u = Users::open(&dir);
+        u.setup("boss", "password-1").unwrap();
+        u.create("kid", "password-2", Role::Viewer, vec![]).unwrap();
+        drop(u);
+        let whole = std::fs::read(&file).unwrap();
+        // Cut short, as after a power cut: the last good copy is used and put back.
+        std::fs::write(&file, &whole[..whole.len() / 2]).unwrap();
+        let u = Users::open(&dir);
+        assert!(!u.setup_needed() && !u.damaged());
+        assert_eq!(u.list().len(), 2);
+        assert_eq!(std::fs::read(&file).unwrap(), whole, "put back");
+        let kept = || std::fs::read_dir(&dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("users.json.unreadable-")).count();
+        assert_eq!(kept(), 1, "the damaged file is kept aside");
+        drop(u);
+        // No good copy either: nobody can sign in, nobody may set up from
+        // elsewhere, and nothing is written over.
+        std::fs::write(&file, b"{").unwrap();
+        std::fs::write(dir.join("users.json.good"), b"").unwrap();
+        let u = Users::open(&dir);
+        assert!(u.damaged() && !u.setup_needed());
+        assert!(u.login("boss", "password-1", None, false, "1.2.3.4").is_err());
+        assert!(u.setup("stranger", "password-3").is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), b"{", "not written over");
+        assert_eq!(kept(), 2);
+        // On the computer GAZE runs on, a new admin account can be made.
+        let t = u.setup_on_this_computer("owner", "password-4").unwrap();
+        assert_eq!(u.session_user(&t).unwrap().role, Role::Admin);
+        assert!(!u.damaged() && u.setup("stranger", "password-3").is_err());
+        drop(u);
+        // A missing file is still a first start.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::remove_file(dir.join("users.json.good")).unwrap();
+        assert!(Users::open(&dir).setup_needed());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

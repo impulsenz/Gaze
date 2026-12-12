@@ -272,7 +272,9 @@ pub fn remove_item(case: &str, item: &str) -> Result<()> {
         }
         let it = c.items.remove(i);
         save(l)?;
-        for f in [it.video, it.picture].into_iter().flatten() {
+        // (Only plain names: a case imported before names were checked could
+        // name a file elsewhere.)
+        for f in [it.video, it.picture].into_iter().flatten().filter(|f| plain_file_name(f)) {
             let _ = std::fs::remove_file(dir.join(f));
         }
         Ok(())
@@ -299,6 +301,12 @@ pub fn locked_message(case: &str) -> String {
     format!("This is locked in the Evidence Locker case “{case}”. To delete it, open that case (Evidence) and unprotect it first.")
 }
 
+/// A file name as `file_name` makes them (letters, digits, space, `-_.`;
+/// not starting with a dot).
+pub fn plain_file_name(n: &str) -> bool {
+    !n.is_empty() && !n.starts_with('.') && n.chars().all(|c| c.is_alphanumeric() || " -_.".contains(c))
+}
+
 pub fn safe_part(s: &str) -> String {
     let t: String = s.chars().map(|c| if c.is_alphanumeric() || " -_.".contains(c) { c } else { '_' }).collect();
     let t = t.trim().trim_matches('.').to_string();
@@ -313,7 +321,7 @@ pub fn backup_files() -> (Vec<Case>, Vec<(String, PathBuf)>, u64) {
     let Some(l) = g.as_ref() else { return (Vec::new(), Vec::new(), 0) };
     let (mut files, mut bytes) = (Vec::new(), 0u64);
     for c in &l.cases {
-        for f in c.items.iter().flat_map(|i| [i.video.as_ref(), i.picture.as_ref()]).flatten() {
+        for f in c.items.iter().flat_map(|i| [i.video.as_ref(), i.picture.as_ref()]).flatten().filter(|f| plain_file_name(f)) {
             let path = l.dir.join(&c.id).join(f);
             if let Ok(md) = std::fs::metadata(&path)
                 && md.is_file()
@@ -338,6 +346,13 @@ pub fn stats() -> (usize, usize, u64) {
 pub fn import_case(c: Case) -> Result<Option<PathBuf>> {
     if c.id != safe_part(&c.id) || c.id.is_empty() {
         bail!("a case in the backup has an unusable id");
+    }
+    // The items' file names come from the backup: plain names, as
+    // `file_name` makes them. Never a folder, ".." or a drive ("C:x" is
+    // another place on Windows): the files are copied in, served and
+    // deleted by these names.
+    if c.items.iter().flat_map(|i| [&i.video, &i.picture]).flatten().any(|n| !plain_file_name(n)) {
+        bail!("a case in the backup names a file outside its folder");
     }
     with(|l| {
         if l.cases.iter().any(|x| x.id == c.id) {
