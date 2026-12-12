@@ -12684,6 +12684,26 @@ const histBox = (help) => `<div class="st-hist"><div class="row"><b class="small
   <details class="st-changes"><summary class="small">Changes</summary><div class="st-list"></div></details></div>`;
 
 // ---------- Settings → Learned states (admin) ----------
+// A state's examples: the first few on the card, the rest in a library (stLibrary).
+const ST_SHOWN = 6;
+const stThumb = (st, admin) => (f) => `<span class="st-thumb"><img src="api/states/${enc(st.id)}/examples/${enc(f)}" alt="" loading="lazy">${admin ? `<button type="button" class="st-x" data-f="${esc(f)}" title="Remove this example">×</button>` : ''}</span>`;
+// Every example of one state, in a dialog that scrolls; removing one keeps it open.
+function stLibrary(st, label, admin, changed) {
+  const l = st.labels.find(x => x.name === label); if (!l) return;
+  const dlg = document.createElement('dialog'); dlg.className = 'wn-dlg st-lib';
+  const paint = () => {
+    dlg.innerHTML = `<div class="row" style="justify-content:space-between;margin-bottom:10px"><b>${esc(st.name)}: ${esc(label)} <span class="muted small">· ${l.examples.length} example${l.examples.length === 1 ? '' : 's'}</span></b><button type="button" class="small st-lib-x" title="Close">✕</button></div>
+      <div class="st-lib-grid">${l.examples.map(stThumb(st, admin)).join('') || '<span class="muted">None left</span>'}</div>`;
+    dlg.querySelector('.st-lib-x').onclick = () => dlg.close();
+    dlg.querySelectorAll('.st-x').forEach(b => b.onclick = async () => {
+      try { await api(`api/states/${enc(st.id)}/examples/${enc(b.dataset.f)}`, {method: 'DELETE'}); l.examples = l.examples.filter(x => x !== b.dataset.f); dlg.dataset.changed = '1'; paint(); } catch (e) { toast(e.message, true); }
+    });
+  };
+  paint();
+  dlg.onclick = (e) => { if (e.target === dlg) dlg.close(); };
+  dlg.onclose = () => { dlg.remove(); if (dlg.dataset.changed) changed(); };
+  document.body.appendChild(dlg); dlg.showModal();
+}
 // Teach GAZE what a camera sees: "Garage door: open / closed". See states.rs.
 async function renderStates(body) {
   const list = await api('api/states').catch(() => []);
@@ -12715,7 +12735,7 @@ async function renderStates(body) {
         ${st.ready ? histBox('Each time the state changed, as GAZE saw it (two looks agreeing). Kept 90 days, with a picture of the area at the change. Hover the bar for how long each lasted; while GAZE was off it shows what was last seen.') : ''}
         <b class="small st-sub">Examples${tip('Pictures of the area in each state. Three or four per state, in different light (day, night, sun, rain), is plenty.')}</b>
         <div class="st-labels">${st.labels.map(l => `<div class="st-label"><div class="st-lhead"><i style="background:${stColour(st, l.name)}"></i><b>${esc(l.name)}</b><span class="muted small">${l.examples.length} example${l.examples.length === 1 ? '' : 's'}</span></div>
-          <div class="st-ex">${l.examples.map(f => `<span class="st-thumb"><img src="api/states/${enc(st.id)}/examples/${enc(f)}" alt="">${admin ? `<button type="button" class="st-x" data-f="${esc(f)}" title="Remove this example">×</button>` : ''}</span>`).join('') || '<span class="muted small">None yet</span>'}</div>
+          <div class="st-ex">${l.examples.slice(0, ST_SHOWN).map(stThumb(st, admin)).join('') || '<span class="muted small">None yet</span>'}${l.examples.length > ST_SHOWN ? `<button type="button" class="st-more" data-l="${esc(l.name)}" title="See all ${l.examples.length} examples">+${l.examples.length - ST_SHOWN}<small>more</small></button>` : ''}</div>
           ${admin ? `<button type="button" class="small st-add" data-l="${esc(l.name)}">＋ Add example now</button>` : ''}</div>`).join('')}
           ${admin ? `<div class="st-label st-label-new"><div class="st-lhead"><b>Another state</b></div><input type="text" class="st-newl" maxlength="40" placeholder="e.g. “ajar”"><button type="button" class="small st-addnew">＋ Add example now</button></div>` : ''}</div>
       </div>
@@ -12781,6 +12801,7 @@ async function renderStates(body) {
     el.querySelectorAll('.st-add').forEach(b => b.onclick = () => addEx(b.dataset.l));
     const an = el.querySelector('.st-addnew'); if (an) an.onclick = () => addEx(el.querySelector('.st-newl').value);
     el.querySelectorAll('.st-x').forEach(b => b.onclick = async () => { try { await api(`api/states/${enc(id)}/examples/${enc(b.dataset.f)}`, {method: 'DELETE'}); again(); } catch (e) { toast(e.message, true); } });
+    el.querySelectorAll('.st-more').forEach(b => b.onclick = () => stLibrary(st, b.dataset.l, admin, again));
     const del = el.querySelector('.st-del'); if (!del) return;
     del.onclick = async () => { if (await askOk(`Forget “${st.name}” and all its examples?`)) { try { await api(`api/states/${enc(id)}`, {method: 'DELETE'}); again(); } catch (e) { toast(e.message, true); } } };
     // The area: painted on the live picture with the brush, as motion areas
