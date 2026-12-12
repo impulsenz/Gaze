@@ -74,6 +74,7 @@ mod smart;
 mod sound;
 mod states;
 mod stationary;
+mod stats;
 mod storage;
 mod sync;
 mod synopsis;

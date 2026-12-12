@@ -2054,7 +2054,7 @@ function planMapPicker() {
 // ======================================================================
 // Routing & status
 // ======================================================================
-const PAGES = ['live', 'recordings', 'summaries', 'heat', 'plan', 'evidence', 'system', 'settings'];
+const PAGES = ['live', 'recordings', 'summaries', 'stats', 'heat', 'plan', 'evidence', 'system', 'settings'];
 // A notification link: #alerts?open=<camera>~<alert id> opens that alert.
 let openAlertId = null, lastNavPage = null, keepAlertFilters = false;
 function route() {
@@ -2089,6 +2089,7 @@ function route() {
   $('ins-pop').hidden = true;
   for (const s of PAGES) $('page-' + s).hidden = s !== page;
   if (page !== 'heat') stopHeat();
+  if (page !== 'stats') clearTimeout(statsUI.timer);
   if (page !== 'plan') { stopPlanPoll(); planUI.edit = false; planUI.tool = null; planUI.scalePts = []; }
   if (page !== 'live' || sub) dropGrid();
   if (page !== 'live' && typeof livePlayers !== 'undefined' && livePlayers.size) stopSound();
@@ -2109,6 +2110,7 @@ function route() {
   else if (page === 'system') showSystem();
   else if (page === 'plan') showPlan();
   else if (page === 'heat') showHeat(sub ? decodeURIComponent(sub) : null);
+  else if (page === 'stats') showStats();
   else if (page === 'evidence') showEvidence();
   else if (page === 'summaries') loadSummaries();
   // Phones: Settings opens on the list of sections; each opens on its own screen (‹ Settings goes back).
@@ -13223,6 +13225,67 @@ const heat = {days: +store.get('heat-days', 7) || 7, kind: HEAT_KIND_OK(store.ge
   size: store.get('heat-size', 'm'), op: +store.get('heat-op', 85) || 85,
   off: new Set(store.get('heat-off', []))};            // cameras switched off on this page
 function stopHeat() { clearTimeout(heat.timer); heat.timer = null; }
+// ======================================================================
+// Insights → Statistics: alerts across every camera this account may see,
+// in numbers (GET /api/stats, counted on the server each time).
+// ======================================================================
+const STAT_KINDS = {person: 'People', vehicle: 'Vehicles', animal: 'Animals', package: 'Packages', other: 'Other objects', motion: 'Motion only'};
+const statsUI = {days: store.get('stats-days', 7), data: null, timer: null};
+async function showStats() {
+  clearTimeout(statsUI.timer);
+  const root = $('stats-root');
+  if (!statsUI.data) root.innerHTML = '<div class="card muted">Counting…</div>';
+  try { statsUI.data = await api(`api/stats?days=${statsUI.days}`); }
+  catch (e) { root.innerHTML = `<div class="card errc">${esc(e.message)}</div>`; return; }
+  if (page !== 'stats') return;
+  renderStats();
+  statsUI.timer = setTimeout(showStats, 120000);
+}
+function renderStats() {
+  const d = statsUI.data, K = d.kinds, root = $('stats-root');
+  const n = (x) => x.toLocaleString();
+  const dayName = (iso, long) => new Date(iso + 'T12:00:00').toLocaleDateString(undefined, long ? {weekday: 'short', day: 'numeric', month: 'short'} : {day: 'numeric', month: 'short'});
+  const kindIdx = (k) => K.indexOf(k);
+  // Busiest camera, day and hour.
+  const cams = [...d.cameras].sort((a, b) => b.total - a.total);
+  const dayTot = d.per_day.map(r => r.reduce((a, b) => a + b, 0)), maxDay = Math.max(1, ...dayTot);
+  const busyDay = dayTot.indexOf(Math.max(...dayTot));
+  const hourTot = Array.from({length: 24}, (_, h) => d.week_hour.reduce((a, r) => a + r[h], 0)), busyHour = hourTot.indexOf(Math.max(...hourTot));
+  const hh = (h) => String(h).padStart(2, '0') + ':00';
+  const range = [[1, 'Today'], [7, '7 days'], [30, '30 days'], [90, '90 days']];
+  const head = `<div class="sx-head"><h2>Statistics</h2><span class="muted small">${d.days.length > 1 ? `${dayName(d.days[0], true)} – ${dayName(d.days[d.days.length - 1], true)}` : dayName(d.days[0], true)} · ${d.cameras.length} camera${d.cameras.length === 1 ? '' : 's'}</span><span class="spacer" style="flex:1"></span>
+    <span class="sx-range" role="group" aria-label="How many days">${range.map(([v, t]) => `<button type="button" data-days="${v}" class="${v === statsUI.days ? 'on' : ''}">${t}</button>`).join('')}</span></div>`;
+  const tile = (cls, big, label, small) => `<div class="sx-tile ${cls}"><b>${big}</b><span>${label}</span>${small ? `<small title="${esc(small)}">${esc(small)}</small>` : ''}</div>`;
+  const tiles = `<div class="sx-tiles">${tile('', n(d.total), 'Alerts', d.total ? `${n(Math.round(d.total / d.days.length))} a day on average` : 'None in this time')}
+    ${K.filter(k => k === 'person' || k === 'vehicle' || d.by_kind[kindIdx(k)]).map(k => tile('sx-k-' + k, n(d.by_kind[kindIdx(k)]), STAT_KINDS[k], d.total ? Math.round(100 * d.by_kind[kindIdx(k)] / d.total) + '% of alerts' : '')).join('')}
+    ${d.total ? tile('', esc(cams[0].name), 'Busiest camera', `${n(cams[0].total)} alerts`) : ''}
+    ${d.total ? tile('', hh(busyHour), 'Busiest hour', `${n(hourTot[busyHour])} alerts at ${hh(busyHour)}–${hh((busyHour + 1) % 24)}`) : ''}
+    ${d.total && d.days.length > 1 ? tile('', dayName(d.days[busyDay]), 'Busiest day', `${n(dayTot[busyDay])} alerts`) : ''}</div>`;
+  const legend = `<div class="sx-legend">${K.filter(k => d.by_kind[kindIdx(k)]).map(k => `<span class="sx-k-${k}"><i></i>${STAT_KINDS[k]}</span>`).join('')}</div>`;
+  // Alerts per day, stacked by kind.
+  const bars = d.per_day.map((r, i) => `<div class="sx-day" title="${esc(dayName(d.days[i], true))}: ${n(dayTot[i])} alert${dayTot[i] === 1 ? '' : 's'}${dayTot[i] ? ' — ' + K.map((k, j) => r[j] ? `${STAT_KINDS[k]} ${r[j]}` : '').filter(Boolean).join(', ') : ''}">${K.map((k, j) => r[j] ? `<i class="sx-k-${k}" style="height:${(r[j] / maxDay * 100).toFixed(2)}%"></i>` : '').join('')}</div>`).join('');
+  const mid = d.days.length > 2 ? dayName(d.days[Math.floor(d.days.length / 2)]) : '';
+  const perDay = `<div class="sx-card"><h3>Alerts per day <span class="muted">most: ${n(Math.max(...dayTot))}</span></h3>${legend}<div class="sx-days">${bars}</div>
+    <div class="sx-axis"><span>${dayName(d.days[0])}</span><span>${mid}</span><span>${dayName(d.days[d.days.length - 1])}</span></div></div>`;
+  // When: weekday × hour.
+  const wmax = Math.max(1, ...d.week_hour.flat()), wd = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  const week = `<div class="sx-card"><h3>When alerts happen <span class="muted">by weekday and hour</span></h3><div class="sx-week"><span></span>${Array.from({length: 24}, (_, h) => `<span class="hr">${h % 3 ? '' : h}</span>`).join('')}
+    ${d.week_hour.map((r, w) => `<span>${wd[w]}</span>${r.map((v, h) => `<i style="--v:${v ? (0.12 + 0.88 * v / wmax).toFixed(3) : 0}" title="${wd[w]} ${hh(h)}–${hh((h + 1) % 24)}: ${n(v)} alert${v === 1 ? '' : 's'}"></i>`).join('')}`).join('')}</div></div>`;
+  // Each camera: its alerts by kind, and per day.
+  const cmax = Math.max(1, ...cams.map(c => c.total));
+  const camRows = cams.map(c => { const pm = Math.max(1, ...c.per_day); return `<tr><td>${esc(c.name)}</td>
+    <td style="width:45%"><div class="sx-bar" style="width:${Math.max(4, c.total / cmax * 100).toFixed(1)}%" title="${esc(K.map((k, j) => c.kinds[j] ? `${STAT_KINDS[k]} ${c.kinds[j]}` : '').filter(Boolean).join(', ') || 'No alerts')}">${K.map((k, j) => c.kinds[j] ? `<i class="sx-k-${k}" style="width:${(c.kinds[j] / Math.max(1, c.total) * 100).toFixed(2)}%"></i>` : '').join('')}</div></td>
+    <td class="n"><b>${n(c.total)}</b></td>${d.days.length > 1 ? `<td><div class="sx-spark" title="Alerts per day">${c.per_day.map((v, i) => `<i style="height:${(v / pm * 100).toFixed(1)}%" title="${esc(dayName(d.days[i]))}: ${v}"></i>`).join('')}</div></td>` : ''}</tr>`; }).join('');
+  const camCard = `<div class="sx-card"><h3>Cameras</h3>${legend}<table class="sx-cams"><tbody>${camRows || '<tr><td class="muted">No cameras</td></tr>'}</tbody></table></div>`;
+  const list = (title, items, empty, icon) => { const m = Math.max(1, ...items.map(x => x.n)); return `<div class="sx-card"><h3>${title}</h3>${items.length ? `<div class="sx-list">${items.map(x => `<div class="it"><span>${icon} ${esc(x.name)}</span><div class="sx-bar"><i style="width:${(x.n / m * 100).toFixed(1)}%;background:var(--accent)"></i></div><small>${n(x.n)} · last ${fmtDate(x.last)}</small></div>`).join('')}</div>` : `<div class="muted small">${empty}</div>`}</div>`; };
+  const people = list('Known people seen', d.people, 'No known faces in this time. Faces are named on an alert (Who is this?).', '🙂');
+  const plates = d.plates.length ? list('Number plates read', d.plates, '', '🚗') : '';
+  const stName = (id) => (cam(id) || {}).name || id;
+  const states = d.states.length ? `<div class="sx-card"><h3>Learned states <span class="muted">changes</span></h3><div class="sx-list">${d.states.map(s => `<div class="it"><span>${esc(s.name)} <small>${esc(stName(s.camera))}</small></span><div>${Object.entries(s.to).map(([l, v]) => { const i = s.labels.indexOf(l); return `<span class="sx-chip" style="--stc:var(${ST_COLOURS[i < 0 ? ST_COLOURS.length - 1 : i % ST_COLOURS.length]})">${esc(l)} ${v}×</span>`; }).join('') || '<span class="muted small">no change</span>'}</div><small><b>${n(s.changes)}</b> change${s.changes === 1 ? '' : 's'}</small></div>`).join('')}</div></div>` : '';
+  root.innerHTML = head + tiles + `<div class="sx-grid">${perDay}${week}${camCard}${people}${plates}${states}</div>`;
+  root.querySelectorAll('.sx-range button').forEach(b => b.onclick = () => { statsUI.days = +b.dataset.days; store.set('stats-days', statsUI.days); showStats(); });
+}
+
 async function showHeat(camId) {
   heat.cam = camId;
   stopHeat();

@@ -78,6 +78,7 @@ See the S-entries in `TECH-DEBT.md`.
 
 ## Heat map
 
+- [ ] `GET /api/stats` counts only the cameras in `visible(&user)` and only learned states on those cameras (known people and plates come from those cameras' alerts).
 - [ ] `GET /api/heatmaps` filters cameras by `visible(&user)`; the `camera=` filter can only narrow. The log holds boxes and counts only (no pictures) in `nvr-data/heat/<camera id>/<day>.json`; the camera id is checked by `valid_folder`.
 
 ## Daily summary

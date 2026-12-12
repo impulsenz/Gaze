@@ -25,7 +25,7 @@
     <a href="#live" data-page="live"><i class="ni">📹</i><span>Live</span></a>
     <a href="#alerts" data-page="alerts"><i class="ni">🔔</i><span>Alerts</span> <span class="badge" id="alert-badge" hidden></span></a>
     <a href="#recordings" data-page="recordings"><i class="ni">🎞️</i><span>Recordings</span></a>
-    <a href="#summaries" id="ins-btn" class="ins-btn" data-pages="summaries heat plan" aria-haspopup="true" title="Daily summaries, heat map and floor plan"><i class="ni">📈</i><span>Insights ▾</span></a>
+    <a href="#summaries" id="ins-btn" class="ins-btn" data-pages="summaries stats heat plan" aria-haspopup="true" title="Daily summaries, statistics, heat map and floor plan"><i class="ni">📈</i><span>Insights ▾</span></a>
     <a href="#evidence" data-page="evidence"><i class="ni">🗄️</i><span>Evidence</span></a>
     <a href="#system" data-page="system"><i class="ni">📊</i><span>System</span></a>
     <a href="#settings" data-page="settings" class="admin-only"><i class="ni">⚙️</i><span>Settings</span> <span class="badge" id="log-badge" hidden></span></a>
@@ -33,6 +33,7 @@
   <!-- Insights ▾ (outside the nav, which scrolls sideways and would cut it off). -->
   <div class="popover ins-pop" id="ins-pop" hidden>
     <a href="#summaries" data-page="summaries">🎬 Summaries<small class="muted">A short video of each day</small></a>
+    <a href="#stats" data-page="stats">📈 Statistics<small class="muted">Alerts across all cameras, in numbers</small></a>
     <a href="#heat" data-page="heat">🔥 Heat map<small class="muted">Where things move and are seen</small></a>
     <a href="#plan" data-page="plan">🗺️ Plan<small class="muted">Cameras on a floor plan</small></a>
   </div>
@@ -55,6 +56,7 @@
       <div class="phone-only um-more">
         <div class="um-grid">
           <a href="#summaries" class="um-tile"><i>🎬</i>Summaries</a>
+          <a href="#stats" class="um-tile"><i>📈</i>Statistics</a>
           <a href="#heat" class="um-tile"><i>🔥</i>Heat map</a>
           <a href="#plan" class="um-tile"><i>🗺️</i>Plan</a>
           <a href="#evidence" class="um-tile"><i>🗄️</i>Evidence</a>
@@ -289,6 +291,8 @@
 
   <!-- ============ SYSTEM ============ -->
   <section id="page-heat" hidden><div id="heat-root"></div></section>
+  <!-- Insights → Statistics (app.js showStats, GET /api/stats). -->
+  <section id="page-stats" hidden><div id="stats-root"></div></section>
   <section id="page-plan" hidden><div id="plan-root"></div></section>
   <!-- Daily summaries (app.js loadSummaries): each camera's day in a short video. -->
   <section id="page-summaries" hidden>

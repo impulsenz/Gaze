@@ -102,6 +102,7 @@ pub fn router(mgr: Arc<Manager>) -> Router {
         .route("/api/known/{id}/photo/{name}", get(known_photo_get))
         .route("/api/known/{id}/learn", post(known_learn))
         .route("/api/heatmaps", get(heatmaps))
+        .route("/api/stats", get(stats))
         .route("/api/cameras/{id}/synopsis", get(synopsis_get).post(synopsis_start).delete(synopsis_delete))
         .route("/api/cameras/{id}/synopsis/video", get(synopsis_video))
         .route("/api/cameras/{id}/synopsis/poster", get(synopsis_poster))
@@ -1031,6 +1032,39 @@ struct HeatQuery {
 }
 
 /// Each camera's heat map for the period and kind, with its ignore areas.
+#[derive(Deserialize)]
+struct StatsQuery {
+    days: Option<i64>,
+}
+
+/// Insights → Statistics: alerts counted over the cameras this account may see (`stats::count`).
+async fn stats(State(m): App, user: Option<axum::Extension<CurrentUser>>, Query(q): Query<StatsQuery>) -> Response {
+    let days = q.days.unwrap_or(7).clamp(1, crate::stats::MAX_DAYS);
+    let vis = visible(&user);
+    let shown = |id: &str| vis.as_ref().is_none_or(|v| v.iter().any(|x| x == id));
+    let now = Local::now();
+    let from = now - chrono::Duration::days(days);
+    let cams: Vec<_> = m.cameras().into_iter().filter(|rt| shown(&rt.cfg.id)).collect();
+    let states: Vec<_> = m.states.all().into_iter().filter(|s| shown(&s.camera)).collect();
+    let m2 = m.clone();
+    let out = tokio::task::spawn_blocking(move || {
+        let cams: Vec<(String, String, Vec<crate::events::Event>)> = cams.iter().map(|rt| (rt.cfg.id.clone(), rt.cfg.name.clone(), rt.events.between(from, now))).collect();
+        let states: Vec<_> = states
+            .into_iter()
+            .map(|s| {
+                let h = m2.states.history(&s.id);
+                (s, h)
+            })
+            .collect();
+        crate::stats::count(&cams, &states, days, now)
+    })
+    .await;
+    match out {
+        Ok(s) => Json(s).into_response(),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e}")),
+    }
+}
+
 async fn heatmaps(State(m): App, user: Option<axum::Extension<CurrentUser>>, Query(q): Query<HeatQuery>) -> Response {
     let Some(kind) = crate::heatmap::Kind::parse(&q.kind) else {
         return err(StatusCode::BAD_REQUEST, "kind: motion, objects, people, vehicles, animals, other, unexplained or label:<name>");
