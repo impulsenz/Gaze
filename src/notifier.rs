@@ -1,9 +1,10 @@
-//! GAZE Notifier downloads (Settings → Windows app): the small Windows
-//! program (`src/notifier/`, `GAZE-Notifier.exe`) that shows GAZE's
+//! GAZE Windows Notifier downloads (Settings → GAZE Windows Notifier): the
+//! small Windows program (`src/notifier/`, `GAZE-Windows-Notifier.exe`;
+//! "GAZE Notifier" before GAZE 1.0.30) that shows GAZE's
 //! Windows notifications on another computer, handed to the browser with
 //! this GAZE's address and a new access token of the account added to it
-//! (`notifier/pack.rs`). The token is an ordinary API token ("Windows
-//! notifier …", listed and removable under the account's access tokens);
+//! (`notifier/pack.rs`). The token is an ordinary API token ("GAZE Windows
+//! Notifier …", listed and removable under the account's access tokens);
 //! the notifier only reads `GET /api/desktop/alerts` and the pictures.
 //!
 //! The program comes from, in turn: next to GAZE's own program (a release
@@ -19,9 +20,13 @@ use std::time::Duration;
 #[path = "notifier/pack.rs"]
 pub mod pack;
 
-pub const ASSET: &str = "GAZE-Notifier.exe";
-/// Names of the tokens made for notifiers start with this.
-pub const TOKEN_NAME: &str = "Windows notifier";
+pub const ASSET: &str = "GAZE-Windows-Notifier.exe";
+/// Its name, as the page and the program show it.
+pub const NAME: &str = "GAZE Windows Notifier";
+/// Names of the tokens made for notifiers start with this…
+pub const TOKEN_NAME: &str = NAME;
+/// … or this, for those made before the new name (still listed).
+pub const OLD_TOKEN_NAME: &str = "Windows notifier";
 
 fn cache_dir(data: &Path) -> PathBuf {
     data.join("notifier")
@@ -61,6 +66,8 @@ async fn program(mgr: &Manager) -> Result<Vec<u8>> {
     std::fs::create_dir_all(&cache)?;
     std::fs::write(&exe, &bytes)?;
     std::fs::write(&ver, env!("CARGO_PKG_VERSION"))?;
+    // The copy under the name before (GAZE 1.0.29 and older).
+    let _ = std::fs::remove_file(cache.join("GAZE-Notifier.exe"));
     Ok(bytes)
 }
 

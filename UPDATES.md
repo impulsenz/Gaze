@@ -164,7 +164,7 @@ A checksum only catches a damaged download: anyone who could change a
 release could change its checksum too. With a **release key**, the release
 workflow also signs each checksum file (`<file>.sha256.sig`), and GAZE
 builds made with the key's public half install only releases signed with
-it. This covers GAZE itself, the watchdog and the Windows notifier. Until
+it. This covers GAZE itself, the watchdog and GAZE Windows Notifier. Until
 a key is set up, nothing changes: releases aren't signed and GAZE checks
 the checksum alone.
 

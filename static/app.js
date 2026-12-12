@@ -12652,26 +12652,29 @@ $('um-restart').onclick = async () => {
 };
 $('um-out').onclick = async () => { await fetch('api/auth/logout', {method: 'POST'}); location.hash = '#live'; location.reload(); };
 // API tokens: keys for scripts, Home Assistant or another GAZE.
-// ---------- GAZE Notifier: notifications on another Windows computer (notifier.rs) ----------
-// Settings → Windows app, and the same from the 👤 menu for every account:
-// download GAZE-Notifier.exe with this GAZE's address and a new access token
-// of the account built in; the computers it's on are its tokens.
+// ---------- GAZE Windows Notifier: notifications on another Windows computer (notifier.rs) ----------
+// Its Settings tab, and the same from the 👤 menu for every account:
+// download GAZE-Windows-Notifier.exe with this GAZE's address and a new
+// access token of the account built in; the computers it's on are its
+// tokens (also those named before its new name).
+const NOTIFIER = 'GAZE Windows Notifier', NOTIFIER_FILE = 'GAZE-Windows-Notifier.exe';
 async function notifierPanel(box) {
-  const [info, toks] = await Promise.all([api('api/auth/notifier').catch(() => ({on: true, token_name: 'Windows notifier'})), api('api/auth/tokens').catch(() => [])]);
-  const mine = toks.filter(t => (t.name || '').startsWith(info.token_name));
+  const [info, toks] = await Promise.all([api('api/auth/notifier').catch(() => ({on: true, token_names: [NOTIFIER, 'Windows notifier']})), api('api/auth/tokens').catch(() => [])]);
+  const prefixes = info.token_names || [info.token_name];
+  const mine = toks.filter(t => prefixes.some(p => (t.name || '').startsWith(p)));
   const admin = me && me.role === 'admin';
   const here = location.href.replace(/[#?].*$/, '').replace(/[^/]*$/, '');
-  box.innerHTML = `<div class="card nf-card" data-own><h2>🔔 GAZE Notifier for Windows</h2>
+  box.innerHTML = `<div class="card nf-card" data-own><h2>🔔 ${NOTIFIER}</h2>
     <p style="margin-top:0">GAZE's Windows notifications (“Front Door — Person detected”, with the picture) on <b>this computer</b> — the one you watch from — even when GAZE runs on another computer. A small program sits next to the clock; clicking a notification opens that alert here.</p>
     ${info.on ? '' : `<div class="warnc" style="margin:0 0 8px">⚠ Windows notifications are switched off in GAZE, so there's nothing to show yet. ${admin ? '<a href="#settings/notify">Switch them on in Settings → Notifications</a> (the Windows column).' : 'Ask an administrator to switch them on (Settings → Notifications).'}</div>`}
     <ol class="nf-steps">
       <li><b>Download</b> it below, on the Windows computer that should get the notifications.</li>
-      <li><b>Open</b> the downloaded <code>GAZE-Notifier.exe</code>. It installs itself for you (no administrator needed) and starts with Windows. If Windows says it protected your computer, choose <i>More info → Run anyway</i>.</li>
+      <li><b>Open</b> the downloaded <code>${NOTIFIER_FILE}</code>. It installs itself for you (no administrator needed), replaces any copy installed before, and starts with Windows. If Windows says it protected your computer, choose <i>More info → Run anyway</i>.</li>
       <li>Done: its icon is next to the clock. Which alerts it tells is the Windows column of ${admin ? '<a href="#settings/notify">Settings → Notifications</a>' : 'Settings → Notifications'}.</li>
     </ol>
-    <div class="actions"><button type="button" class="primary" id="nf-dl">⇩ Download GAZE Notifier</button><span id="nf-msg" class="small muted"></span></div>
+    <div class="actions"><button type="button" class="primary" id="nf-dl">⇩ Download ${NOTIFIER}</button><span id="nf-msg" class="small muted"></span></div>
     <div class="hint">It connects to <b>${esc(here)}</b> as <b>${esc(me ? me.username : '')}</b> and only sees the cameras this account may see. It can't change anything in GAZE. Each download makes its own access key; remove a computer below to switch it off.</div>
-    <h3>Computers with GAZE Notifier</h3>
+    <h3>Computers with ${NOTIFIER}</h3>
     ${mine.length ? `<table class="nf-list"><tbody>${mine.map(t => `<tr><td>💻 Downloaded ${t.created ? esc(fmtDate(t.created)) : ''}</td><td style="text-align:right"><button type="button" class="small danger" data-del="${esc(t.id)}">Remove</button></td></tr>`).join('')}</tbody></table>` : '<p class="muted">None yet.</p>'}
   </div>`;
   box.querySelector('#nf-dl').onclick = async (ev) => {
@@ -12681,15 +12684,15 @@ async function notifierPanel(box) {
       const r = await fetch('api/auth/notifier', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({url: here}), credentials: 'same-origin'});
       if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `GAZE answered ${r.status}`);
       const url = URL.createObjectURL(await r.blob());
-      const a = document.createElement('a'); a.href = url; a.download = 'GAZE-Notifier.exe'; document.body.appendChild(a); a.click(); a.remove();
+      const a = document.createElement('a'); a.href = url; a.download = NOTIFIER_FILE; document.body.appendChild(a); a.click(); a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 60000);
-      msg.textContent = 'Downloaded — now open GAZE-Notifier.exe.';
+      msg.textContent = `Downloaded — now open ${NOTIFIER_FILE}.`;
       setTimeout(() => notifierPanel(box), 1500);
     } catch (e) { msg.textContent = ''; toast(`Couldn't download it: ${e.message}`, true); }
     finally { b.disabled = false; }
   };
   box.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
-    if (!await askOk('Remove this computer? Its GAZE Notifier stops getting notifications (uninstall it there from its icon’s menu).', 'Remove')) return;
+    if (!await askOk(`Remove this computer? Its ${NOTIFIER} stops getting notifications (uninstall it there from its icon’s menu).`, 'Remove')) return;
     try { await api('api/auth/tokens/' + enc(b.dataset.del), {method: 'DELETE'}); notifierPanel(box); } catch (e) { toast(e.message, true); }
   });
 }
@@ -12697,7 +12700,7 @@ function renderNotifier(body) { return notifierPanel(body); }
 $('um-notifier').onclick = () => {
   $('um-pop').hidden = true;
   const dlg = document.createElement('dialog'); dlg.className = 'wn-dlg nf-dlg';
-  dlg.innerHTML = '<div class="head"><h2>Windows notifications app</h2><span class="spacer"></span><button type="button" class="small" data-x>✕</button></div><div class="body"></div>';
+  dlg.innerHTML = `<div class="head"><h2>${NOTIFIER}</h2><span class="spacer"></span><button type="button" class="small" data-x>✕</button></div><div class="body"></div>`;
   document.body.appendChild(dlg);
   dlg.querySelector('[data-x]').onclick = () => { dlg.close(); dlg.remove(); };
   notifierPanel(dlg.querySelector('.body')); dlg.showModal();

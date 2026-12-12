@@ -1,5 +1,6 @@
-//! How a GAZE Notifier download carries its connection: the program
-//! (`GAZE-Notifier.exe`) with the connection's details added at its end.
+//! How a GAZE Windows Notifier download carries its connection: the
+//! program (`GAZE-Windows-Notifier.exe`) with the connection's details
+//! added at its end.
 //! Windows runs the program as usual and ignores what follows it; the
 //! notifier reads it back on its first start. Shared by GAZE, which makes
 //! the download (`notifier.rs`), and the notifier itself (`notifier/main.rs`).

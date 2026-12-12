@@ -7046,7 +7046,7 @@ fn faces_path(method: &axum::http::Method, path: &str) -> bool {
 /// anything below it. (The page's own files and the sign-in are open.)
 const READS: &[&str] = &[
     "/settings-index.json",
-    // The account itself, its tokens and the Windows notifier.
+    // The account itself, its tokens and GAZE Windows Notifier.
     "/api/auth/**",
     "/api/desktop/**",
     // Filtered to the account's cameras by their handlers.
@@ -7474,11 +7474,11 @@ async fn auth_login(
     }
 }
 
-// ---------- GAZE Notifier on other computers (notifier.rs) ----------
+// ---------- GAZE Windows Notifier on other computers (notifier.rs) ----------
 
-/// Settings → Windows app: whether GAZE makes Windows notifications at all.
+/// Settings → GAZE Windows Notifier: whether GAZE makes Windows notifications at all.
 async fn notifier_info(State(m): App) -> Response {
-    Json(json!({"on": m.config().notify.desktop, "token_name": crate::notifier::TOKEN_NAME})).into_response()
+    Json(json!({"on": m.config().notify.desktop, "token_name": crate::notifier::TOKEN_NAME, "token_names": [crate::notifier::TOKEN_NAME, crate::notifier::OLD_TOKEN_NAME], "name": crate::notifier::NAME, "file": crate::notifier::ASSET})).into_response()
 }
 
 #[derive(Deserialize)]
@@ -7492,7 +7492,7 @@ async fn notifier_download(State(m): App, user: axum::Extension<CurrentUser>, Js
     let who = user.0.0.username.clone();
     match crate::notifier::package(&m, &who, r.url.trim()).await {
         Ok((bytes, _)) => {
-            tracing::info!(target: "access", "{who:?} downloaded GAZE Notifier (a new access token for it)");
+            tracing::info!(target: "access", "{who:?} downloaded {} (a new access token for it)", crate::notifier::NAME);
             let mut res = Response::builder().header(header::CONTENT_TYPE, "application/octet-stream").header(header::CACHE_CONTROL, "no-store").body(Body::from(bytes)).unwrap();
             if let Ok(v) = HeaderValue::from_str(&attachment(crate::notifier::ASSET)) {
                 res.headers_mut().insert(header::CONTENT_DISPOSITION, v);
@@ -7508,7 +7508,7 @@ struct DesktopQuery {
     after: Option<u64>,
 }
 
-/// New Windows notifications for GAZE Notifier: only the cameras this account may see.
+/// New Windows notifications for GAZE Windows Notifier: only the cameras this account may see.
 async fn desktop_alerts(State(m): App, user: Option<axum::Extension<CurrentUser>>, Query(q): Query<DesktopQuery>) -> Response {
     let vis = visible(&user);
     let (top, items) = crate::desktop::for_viewer(&m.data_dir, q.after, vis.as_deref());

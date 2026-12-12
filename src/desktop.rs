@@ -36,7 +36,7 @@ pub struct Item {
     pub open: String,
     /// The picture file in the same folder (may be missing).
     pub picture: String,
-    /// The camera's ID ("" for none): GAZE Notifier on another computer
+    /// The camera's ID ("" for none): GAZE Windows Notifier on another computer
     /// only gets the cameras its account may see (`for_viewer`).
     #[serde(default)]
     pub camera: String,
@@ -67,7 +67,7 @@ pub fn newer(data_dir: &Path, seq: Option<u64>) -> (u64, Vec<Item>) {
     }
 }
 
-/// `newer` for GAZE Notifier on another computer (`GET /api/desktop/alerts`):
+/// `newer` for GAZE Windows Notifier on another computer (`GET /api/desktop/alerts`):
 /// only the cameras the account may see (`visible`: None = all; a
 /// notification of no camera only for those who see all).
 pub fn for_viewer(data_dir: &Path, seq: Option<u64>, visible: Option<&[String]>) -> (u64, Vec<Item>) {
@@ -79,7 +79,7 @@ fn sees(visible: Option<&[String]>, i: &Item) -> bool {
     visible.is_none_or(|v| !i.camera.is_empty() && v.contains(&i.camera))
 }
 
-/// A notification's picture for GAZE Notifier: only one that is listed and
+/// A notification's picture for GAZE Windows Notifier: only one that is listed and
 /// of a camera the account may see.
 pub fn picture_for_viewer(data_dir: &Path, name: &str, visible: Option<&[String]>) -> Option<PathBuf> {
     read(data_dir).into_iter().find(|i| i.picture == name && !name.is_empty() && sees(visible, i)).map(|i| dir(data_dir).join(i.picture))

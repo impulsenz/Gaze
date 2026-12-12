@@ -2500,6 +2500,6 @@ body.has-hw-bar #save-bar { bottom: 44px; }
 .vax span.hr { font-size: 12.5px; font-weight: 700; }
 .vax i.vmj.hr { width: 11px; height: 2px; opacity: 1; }
 #tl-videos:not(.solo) .surface { cursor: pointer; }
-/* GAZE Notifier (Settings → Windows app, and its dialog from the 👤 menu) */
+/* GAZE Windows Notifier (its Settings tab, and its dialog from the 👤 menu) */
 dialog.wn-dlg.nf-dlg { width: min(680px, 94vw); }
 .nf-steps { margin: 6px 0 10px; padding-left: 22px; line-height: 1.6; }

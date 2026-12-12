@@ -1,12 +1,14 @@
-//! GAZE Notifier (`GAZE-Notifier.exe`): GAZE's Windows notifications on
+//! GAZE Windows Notifier (`GAZE-Windows-Notifier.exe`; "GAZE Notifier"
+//! before 1.1.0): GAZE's Windows notifications on
 //! another computer — the one you watch from, when GAZE itself runs on a
 //! computer somewhere else.
 //!
-//! It is downloaded from GAZE (Settings → Windows app), which adds the
+//! It is downloaded from GAZE (Settings → GAZE Windows Notifier), which adds the
 //! connection to the end of the program (`pack.rs`: GAZE's address and an
 //! access token of the account that downloaded it). Started from the
 //! download it installs itself for this Windows user
-//! (`%LOCALAPPDATA%\GAZE Notifier`, starting with Windows), then runs as an
+//! (`%LOCALAPPDATA%\GAZE Windows Notifier`, starting with Windows; an
+//! install from before the new name is removed), then runs as an
 //! icon next to the clock. Every few seconds it asks GAZE for new
 //! notifications (`GET /api/desktop/alerts`, the same ones GAZE's own icon
 //! shows: Settings → Notifications, the Windows column) and shows them with
@@ -30,7 +32,12 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// The notifier's own version (shown in its menu).
-const VERSION: &str = "1.0.0";
+const VERSION: &str = "1.1.0";
+/// Its name: shown on its icon, its messages and its notifications, and
+/// the folder and start-up entry it installs as.
+const NAME: &str = "GAZE Windows Notifier";
+/// The name versions before 1.1.0 installed as ("GAZE Notifier").
+const OLD_NAME: &str = "GAZE Notifier";
 /// How often GAZE is asked for new notifications.
 const EVERY: Duration = Duration::from_secs(3);
 
@@ -84,13 +91,27 @@ fn shared() -> std::sync::MutexGuard<'static, Shared> {
     SHARED.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Where it's installed: `%LOCALAPPDATA%\GAZE Notifier`.
+fn local_app_data() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir)
+}
+
+/// Where it's installed: `%LOCALAPPDATA%\GAZE Windows Notifier`.
 fn home() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("GAZE Notifier")
+    local_app_data().join(NAME)
 }
 
 fn installed_exe() -> PathBuf {
-    home().join("GAZE-Notifier.exe")
+    home().join("GAZE-Windows-Notifier.exe")
+}
+
+/// Where versions before 1.1.0 were installed (`%LOCALAPPDATA%\GAZE Notifier`).
+fn old_home() -> PathBuf {
+    local_app_data().join(OLD_NAME)
+}
+
+/// The connection of an install from before the new name, if any.
+fn load_old_conn() -> Option<Conn> {
+    std::fs::read(old_home().join("connection.json")).ok().and_then(|b| serde_json::from_slice(&b).ok())
 }
 
 fn conn_file() -> PathBuf {
@@ -106,8 +127,10 @@ fn host_of(url: &str) -> &str {
 }
 
 fn client(conn: &Conn) -> reqwest::Result<reqwest::Client> {
-    let mut b =
-        reqwest::Client::builder().user_agent(concat!("GAZE-Notifier/", env!("CARGO_PKG_VERSION"))).connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(30));
+    let mut b = reqwest::Client::builder()
+        .user_agent(concat!("GAZE-Windows-Notifier/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(30));
     if !conn.cert.trim().is_empty()
         && let Ok(c) = reqwest::Certificate::from_pem(conn.cert.as_bytes())
     {
@@ -148,10 +171,10 @@ fn short(e: &reqwest::Error) -> String {
 /// The status line for an answer (or a failure).
 fn status_line(conn: &Conn, r: &Result<bool, Failed>) -> String {
     match r {
-        Ok(true) => format!("GAZE Notifier — connected to {}", host_of(&conn.url)),
-        Ok(false) => "GAZE Notifier — Windows notifications are off in GAZE (Settings → Notifications)".into(),
-        Err(Failed::Denied) => "GAZE Notifier — GAZE no longer accepts this notifier: download it again".into(),
-        Err(Failed::Other(e)) => format!("GAZE Notifier — can't reach GAZE ({e})"),
+        Ok(true) => format!("{NAME} — connected to {}", host_of(&conn.url)),
+        Ok(false) => format!("{NAME} — Windows notifications are off in GAZE (Settings → Notifications)"),
+        Err(Failed::Denied) => format!("{NAME} — GAZE no longer accepts this notifier: download it again"),
+        Err(Failed::Other(e)) => format!("{NAME} — can't reach GAZE ({e})"),
     }
 }
 
@@ -160,7 +183,7 @@ async fn watch(conn: Conn, wake: impl Fn()) {
     let c = match client(&conn) {
         Ok(c) => c,
         Err(e) => {
-            shared().status = format!("GAZE Notifier — {e}");
+            shared().status = format!("{NAME} — {e}");
             return wake();
         }
     };
@@ -231,7 +254,7 @@ fn main() {
     #[cfg(windows)]
     win::main();
     #[cfg(not(windows))]
-    eprintln!("GAZE Notifier is a Windows program");
+    eprintln!("{NAME} is a Windows program");
 }
 
 #[cfg(windows)]
@@ -260,7 +283,7 @@ mod win {
     const ID_REMOVE: usize = 4;
     const ID_QUIT: usize = 5;
     const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-    const RUN_NAME: &str = "GAZE Notifier";
+    const RUN_NAME: &str = NAME;
 
     static HWND_: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
     static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
@@ -281,14 +304,14 @@ mod win {
     }
 
     fn tell(text: &str) {
-        let (t, c) = (w(text), w("GAZE Notifier"));
+        let (t, c) = (w(text), w(NAME));
         unsafe {
             MessageBoxW(null_mut(), t.as_ptr(), c.as_ptr(), MB_OK | MB_ICONINFORMATION);
         }
     }
 
     fn ask(text: &str) -> bool {
-        let (t, c) = (w(text), w("GAZE Notifier"));
+        let (t, c) = (w(text), w(NAME));
         unsafe { MessageBoxW(null_mut(), t.as_ptr(), c.as_ptr(), MB_YESNO | MB_ICONQUESTION) == IDYES }
     }
 
@@ -340,16 +363,54 @@ mod win {
         }
     }
 
+    /// Give an access token back to GAZE now (at most 10 seconds).
+    fn give_back_now(c: &Conn) {
+        if let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
+            rt.block_on(async { tokio::time::timeout(Duration::from_secs(10), give_back(c)).await.ok() });
+        }
+    }
+
+    /// An install from before the new name ("GAZE Notifier", closed by
+    /// `close_running` with this one): its start-up entry, program and
+    /// connection removed, so the two never run side by side. Its access
+    /// token is given back unless `keep` is that connection (carried over).
+    fn remove_old_install(keep: &Conn) {
+        let (k, v) = (w(RUN_KEY), w(OLD_NAME));
+        unsafe {
+            RegDeleteKeyValueW(HKEY_CURRENT_USER, k.as_ptr(), v.as_ptr());
+        }
+        let old = old_home();
+        if !old.exists() {
+            return;
+        }
+        if let Some(c) = load_old_conn()
+            && c.token != keep.token
+        {
+            give_back_now(&c);
+        }
+        let _ = std::fs::remove_file(old.join("connection.json"));
+        for (i, f) in ["GAZE-Notifier.exe", "GAZE-Notifier.old.exe"].iter().enumerate() {
+            let p = old.join(f);
+            // One still closing can't be deleted, but it can be moved out of the way.
+            if p.exists() && std::fs::remove_file(&p).is_err() {
+                let _ = std::fs::rename(&p, std::env::temp_dir().join(format!("GAZE-Notifier-removed-{}-{i}.exe", std::process::id())));
+            }
+        }
+        let _ = std::fs::remove_dir(&old);
+    }
+
     /// Started from a download: copy itself and its connection to
-    /// `%LOCALAPPDATA%\GAZE Notifier`, start with Windows, start that copy.
+    /// `%LOCALAPPDATA%\GAZE Windows Notifier`, start with Windows, start that copy.
     fn install(me: &std::path::Path, conn: &Conn) -> Result<(), String> {
         let bytes = std::fs::read(me).map_err(|e| format!("can't read this program: {e}"))?;
         std::fs::create_dir_all(home()).map_err(|e| format!("can't make {}: {e}", home().display()))?;
+        // Any notifier running (this one's older copy, or one from before the new name).
         close_running();
+        remove_old_install(conn);
         let exe = installed_exe();
         // A copy that won't close (still starting): moved aside, which Windows allows.
         if exe.exists() && std::fs::remove_file(&exe).is_err() {
-            let _ = std::fs::rename(&exe, home().join("GAZE-Notifier.old.exe"));
+            let _ = std::fs::rename(&exe, home().join("GAZE-Windows-Notifier.old.exe"));
         }
         std::fs::write(&exe, pack::strip(&bytes)).map_err(|e| format!("can't install: {e}"))?;
         std::fs::write(conn_file(), serde_json::to_vec_pretty(conn).unwrap_or_default()).map_err(|e| format!("can't save the connection: {e}"))?;
@@ -361,16 +422,13 @@ mod win {
     /// "Remove from this computer".
     fn uninstall() {
         if let Some(c) = conn() {
-            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build();
-            if let Ok(rt) = rt {
-                rt.block_on(async { tokio::time::timeout(Duration::from_secs(10), give_back(&c)).await.ok() });
-            }
+            give_back_now(&c);
         }
         set_autostart(false);
         let _ = std::fs::remove_file(conn_file());
-        let _ = std::fs::remove_file(home().join("GAZE-Notifier.old.exe"));
+        let _ = std::fs::remove_file(home().join("GAZE-Windows-Notifier.old.exe"));
         // The running program can't be deleted, but it can be moved out of the way (into the temporary folder).
-        let _ = std::fs::rename(installed_exe(), std::env::temp_dir().join(format!("GAZE-Notifier-removed-{}.exe", std::process::id())));
+        let _ = std::fs::rename(installed_exe(), std::env::temp_dir().join(format!("GAZE-Windows-Notifier-removed-{}.exe", std::process::id())));
         let _ = std::fs::remove_dir(home());
     }
 
@@ -380,25 +438,26 @@ mod win {
         let from_home = me.parent().is_some_and(|p| p.as_os_str().eq_ignore_ascii_case(home().as_os_str()));
         let carried = std::fs::read(&me).ok().and_then(|b| pack::unpack(&b));
         if !from_home {
-            match carried.or_else(load_conn) {
+            // (A copy without a connection takes over an older install's.)
+            match carried.or_else(load_conn).or_else(load_old_conn) {
                 Some(c) => match install(&me, &c) {
                     Ok(()) => tell(&format!(
-                        "GAZE Notifier is installed.\n\nIts icon is next to the clock (perhaps under the ^ arrow). GAZE's notifications from {} show on this computer from now on, and it starts with Windows.\n\nWhich alerts are told is chosen in GAZE: Settings → Notifications, the Windows column. You can delete the downloaded file.",
+                        "{NAME} is installed.\n\nIts icon is next to the clock (perhaps under the ^ arrow). GAZE's notifications from {} show on this computer from now on, and it starts with Windows.\n\nWhich alerts are told is chosen in GAZE: Settings → Notifications, the Windows column. You can delete the downloaded file.",
                         host_of(&c.url)
                     )),
-                    Err(e) => tell(&format!("GAZE Notifier couldn't be installed: {e}")),
+                    Err(e) => tell(&format!("{NAME} couldn't be installed: {e}")),
                 },
-                None => tell("This copy of GAZE Notifier doesn't know which GAZE to connect to.\n\nDownload it from GAZE itself: Settings → Windows app → Download."),
+                None => tell(&format!("This copy of {NAME} doesn't know which GAZE to connect to.\n\nDownload it from GAZE itself: Settings → {NAME} → Download.")),
             }
             return;
         }
         let Some(c) = load_conn().or(carried) else {
-            tell("GAZE Notifier has no connection to GAZE. Download it again from GAZE: Settings → Windows app.");
+            tell(&format!("{NAME} has no connection to GAZE. Download it again from GAZE: Settings → {NAME}."));
             return;
         };
-        let _ = std::fs::remove_file(home().join("GAZE-Notifier.old.exe"));
+        let _ = std::fs::remove_file(home().join("GAZE-Windows-Notifier.old.exe"));
         *CONN.lock().unwrap_or_else(|e| e.into_inner()) = Some(c.clone());
-        shared().status = format!("GAZE Notifier — connecting to {}", host_of(&c.url));
+        shared().status = format!("{NAME} — connecting to {}", host_of(&c.url));
         std::thread::spawn(move || {
             let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
             rt.block_on(watch(c, || {
@@ -515,9 +574,9 @@ mod win {
                 }
                 ID_AUTOSTART => set_autostart(!autostart_on()),
                 ID_REMOVE => {
-                    if ask(
-                        "Remove GAZE Notifier from this computer?\n\nNotifications stop here, its access to GAZE is taken back, and it no longer starts with Windows. GAZE itself isn't changed.",
-                    ) {
+                    if ask(&format!(
+                        "Remove {NAME} from this computer?\n\nNotifications stop here, its access to GAZE is taken back, and it no longer starts with Windows. GAZE itself isn't changed."
+                    )) {
                         uninstall();
                         DestroyWindow(hwnd);
                     }
@@ -591,7 +650,7 @@ mod win {
             RegisterClassW(&wc);
             let tc = w("TaskbarCreated");
             TASKBAR_CREATED.store(RegisterWindowMessageW(tc.as_ptr()), Ordering::SeqCst);
-            let title = w("GAZE Notifier");
+            let title = w(NAME);
             let hwnd = CreateWindowExW(0, class.as_ptr(), title.as_ptr(), 0, 0, 0, 0, 0, null_mut(), null_mut(), inst, null());
             if hwnd.is_null() {
                 return;
@@ -618,7 +677,7 @@ mod tests {
     #[test]
     fn status_lines_say_what_to_do() {
         let c = Conn { url: "http://192.168.1.20:8080/".into(), ..Default::default() };
-        assert_eq!(status_line(&c, &Ok(true)), "GAZE Notifier — connected to 192.168.1.20:8080");
+        assert_eq!(status_line(&c, &Ok(true)), "GAZE Windows Notifier — connected to 192.168.1.20:8080");
         assert!(status_line(&c, &Ok(false)).contains("off in GAZE"));
         assert!(status_line(&c, &Err(Failed::Denied)).contains("download it again"));
         // Windows cuts the icon's tip at 127 characters.
