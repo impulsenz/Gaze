@@ -266,9 +266,7 @@ pub fn record_parcel(camera_dir: &std::path::Path, e: ParcelEntry) -> Result<()>
     let mut all: Vec<ParcelEntry> = parcel_history(camera_dir).into_iter().filter(|x| x.at >= cutoff).collect();
     all.push(e);
     let text: String = all.iter().filter_map(|x| serde_json::to_string(x).ok()).map(|l| l + "\n").collect();
-    let tmp = camera_dir.join(format!("{PARCEL_LOG}.tmp"));
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(tmp, camera_dir.join(PARCEL_LOG))?;
+    crate::sync::write_atomic(&camera_dir.join(PARCEL_LOG), text.as_bytes())?;
     Ok(())
 }
 

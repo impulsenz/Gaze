@@ -80,7 +80,7 @@ impl Stationary {
     fn save(&self) {
         if let Some(f) = &self.file {
             let parked: Vec<&Item> = self.items.iter().filter(|i| i.parked).collect();
-            let _ = std::fs::write(f, serde_json::to_vec(&parked).unwrap_or_default());
+            let _ = crate::sync::write_atomic(f, &serde_json::to_vec(&parked).unwrap_or_default());
         }
     }
 

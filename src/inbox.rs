@@ -54,11 +54,11 @@ fn file(data_dir: &Path) -> PathBuf {
 }
 
 pub fn dismissed(data_dir: &Path) -> Dismissed {
-    std::fs::read(file(data_dir)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    crate::sync::read_json(&file(data_dir)).unwrap_or_default()
 }
 
 pub fn save_dismissed(data_dir: &Path, d: &Dismissed) -> anyhow::Result<()> {
-    std::fs::write(file(data_dir), serde_json::to_vec_pretty(d)?)?;
+    crate::sync::write_atomic(&file(data_dir), &serde_json::to_vec_pretty(d)?)?;
     Ok(())
 }
 

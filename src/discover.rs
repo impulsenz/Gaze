@@ -239,7 +239,7 @@ pub async fn daily(mgr: Arc<Manager>) {
         *mgr.new_cameras.locked() = found.iter().filter(|f| !f.added).filter(|&f| new.iter().any(|n| n.ip == f.ip) || !seen.contains(&f.ip)).cloned().collect();
         let all: HashSet<String> = seen.into_iter().chain(found.iter().map(|f| f.ip.clone())).collect();
         if let Ok(b) = serde_json::to_vec(&all) {
-            let _ = std::fs::write(&file, b);
+            let _ = crate::sync::write_atomic(&file, &b);
         }
         info!("network scan: {} camera(s) found, {} not added", found.len(), found.iter().filter(|f| !f.added).count());
         tokio::time::sleep(Duration::from_secs(86_400)).await;

@@ -134,9 +134,7 @@ fn read_settings(data: &Path, mgr: &Manager) -> Map<String, Value> {
 fn write_settings(data: &Path, m: &Map<String, Value>) -> Result<()> {
     std::fs::create_dir_all(dir(data))?;
     let table: toml::Table = serde_json::from_value(Value::Object(m.clone())).context("the settings can't be saved")?;
-    let tmp = dir(data).join("settings.toml.tmp");
-    std::fs::write(&tmp, toml::to_string_pretty(&table)?)?;
-    std::fs::rename(&tmp, dir(data).join("settings.toml"))?;
+    crate::sync::write_atomic(&dir(data).join("settings.toml"), toml::to_string_pretty(&table)?.as_bytes())?;
     Ok(())
 }
 

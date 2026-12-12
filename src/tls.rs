@@ -58,7 +58,8 @@ pub fn certificate(data_dir: &Path, cfg: &crate::config::ServerConfig) -> Result
     let cert = params.self_signed(&key)?;
     std::fs::create_dir_all(&dir)?;
     std::fs::write(&cp, cert.pem())?;
-    std::fs::write(&kp, key.serialize_pem())?;
+    // The private key: only the owner reads it.
+    crate::sync::write_atomic_private(&kp, key.serialize_pem().as_bytes())?;
     std::fs::write(&np, &want)?;
     info!("made a certificate for https: {}", names().join(", "));
     Ok((cert.pem().into_bytes(), key.serialize_pem().into_bytes(), "GAZE's own certificate".into()))

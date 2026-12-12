@@ -62,7 +62,7 @@ static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
 pub fn init(data_dir: &Path) {
     let dir = data_dir.join("downloads");
     let _ = std::fs::create_dir_all(&dir);
-    let mut list: Vec<Download> = std::fs::read(dir.join(INDEX)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let mut list: Vec<Download> = crate::sync::read_json(&dir.join(INDEX)).unwrap_or_default();
     for d in list.iter_mut().filter(|d| d.state == "making") {
         d.state = "failed".into();
         d.error = "GAZE stopped while this was being made: make it again".into();
@@ -74,11 +74,8 @@ pub fn init(data_dir: &Path) {
 }
 
 fn save(s: &Store) {
-    let tmp = s.dir.join("downloads.json.tmp");
-    if let Ok(b) = serde_json::to_vec_pretty(&s.list)
-        && std::fs::write(&tmp, b).is_ok()
-    {
-        let _ = std::fs::rename(&tmp, s.dir.join(INDEX));
+    if let Ok(b) = serde_json::to_vec_pretty(&s.list) {
+        let _ = crate::sync::write_atomic(&s.dir.join(INDEX), &b);
     }
 }
 

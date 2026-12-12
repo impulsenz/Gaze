@@ -73,10 +73,7 @@ pub fn add(cam: &str, kind: &str, topic: Option<&str>, message: &str) {
         }
         if let Some(p) = file(cam) {
             let text: String = list.iter().filter_map(|e| serde_json::to_string(e).ok()).map(|l| l + "\n").collect();
-            let tmp = p.with_extension("jsonl.tmp");
-            if std::fs::write(&tmp, text).is_ok() {
-                let _ = std::fs::rename(&tmp, &p);
-            }
+            let _ = crate::sync::write_atomic(&p, text.as_bytes());
         }
     }
 }

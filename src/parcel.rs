@@ -137,10 +137,7 @@ impl Spot {
         if let Some(f) = &self.file
             && let Ok(j) = serde_json::to_vec(&self.present)
         {
-            let tmp = f.with_extension("tmp");
-            if std::fs::write(&tmp, j).is_ok() {
-                let _ = std::fs::rename(tmp, f);
-            }
+            let _ = crate::sync::write_atomic(f, &j);
         }
     }
 

@@ -307,7 +307,7 @@ pub const MAX_IMAGE_BYTES: usize = 12 * 1024 * 1024;
 impl PlanStore {
     pub fn open(data_dir: &Path) -> Self {
         let file = data_dir.join("plan.json");
-        let mut plan: Plan = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let mut plan: Plan = crate::sync::read_json(&file).unwrap_or_default();
         let image = data_dir.join("plan.jpg");
         plan.has_image = image.exists() && plan.image_w > 0;
         Self { file, image, plan: RwLock::new(plan) }
@@ -327,9 +327,7 @@ impl PlanStore {
 
     fn save(&self, p: &Plan) -> Result<()> {
         let b = serde_json::to_vec_pretty(p)?;
-        let tmp = self.file.with_extension("json.tmp");
-        std::fs::write(&tmp, b)?;
-        std::fs::rename(&tmp, &self.file)?;
+        crate::sync::write_atomic(&self.file, &b)?;
         Ok(())
     }
 
@@ -361,9 +359,7 @@ impl PlanStore {
         if w < 64 || h < 64 || w > 8000 || h > 8000 {
             bail!("the picture must be between 64 and 8000 pixels on each side");
         }
-        let tmp = self.image.with_extension("jpg.tmp");
-        std::fs::write(&tmp, jpeg)?;
-        std::fs::rename(&tmp, &self.image)?;
+        crate::sync::write_atomic(&self.image, jpeg)?;
         let mut cur = self.plan.writer();
         // A different picture has a different shape and scale.
         let reshaped = cur.image_w != w || cur.image_h != h;

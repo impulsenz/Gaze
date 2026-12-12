@@ -292,15 +292,12 @@ fn shared_file(mgr: &Manager) -> PathBuf {
 }
 
 fn shared_load(path: &Path) -> Vec<Shared> {
-    std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    crate::sync::read_json(&path).unwrap_or_default()
 }
 
 fn shared_save(path: &Path, list: &[Shared]) {
     if let Ok(b) = serde_json::to_vec_pretty(list) {
-        let tmp = path.with_extension("json.tmp");
-        if std::fs::write(&tmp, b).is_ok() {
-            let _ = std::fs::rename(&tmp, path);
-        }
+        let _ = crate::sync::write_atomic(path, &b);
     }
 }
 

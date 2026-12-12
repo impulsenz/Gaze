@@ -51,7 +51,7 @@ fn file(data_dir: &Path) -> PathBuf {
 }
 
 fn read(data_dir: &Path) -> Vec<Item> {
-    std::fs::read(file(data_dir)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    crate::sync::read_json(&file(data_dir)).unwrap_or_default()
 }
 
 /// Notifications after `seq` (oldest first). `None` the first time: just
@@ -99,9 +99,7 @@ fn add(data_dir: &Path, mut item: Item, picture: Option<Vec<u8>>) -> anyhow::Res
         let gone = items.remove(0);
         let _ = std::fs::remove_file(d.join(gone.picture));
     }
-    let tmp = d.join("alerts.json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec(&items)?)?;
-    std::fs::rename(tmp, file(data_dir))?;
+    crate::sync::write_atomic(&file(data_dir), &serde_json::to_vec(&items)?)?;
     Ok(())
 }
 

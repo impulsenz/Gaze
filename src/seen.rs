@@ -22,7 +22,7 @@ pub struct Seen {
 impl Seen {
     pub fn open(data_dir: &std::path::Path) -> Self {
         let file = data_dir.join("alerts-seen.json");
-        let st = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_else(|| State {
+        let st = crate::sync::read_json(&file).unwrap_or_else(|| State {
             // First start: earlier alerts count as viewed.
             before: Some(Local::now()),
             ids: HashSet::new(),
@@ -35,10 +35,7 @@ impl Seen {
     fn save(&self) {
         let st = self.st.locked();
         if let Ok(b) = serde_json::to_vec(&*st) {
-            let tmp = self.file.with_extension("json.tmp");
-            if std::fs::write(&tmp, b).is_ok() {
-                let _ = std::fs::rename(&tmp, &self.file);
-            }
+            let _ = crate::sync::write_atomic(&self.file, &b);
         }
     }
 

@@ -136,7 +136,7 @@ fn sparse(g: &Grid) -> Vec<[u32; 2]> {
 }
 
 fn read_day(path: &Path) -> DayFile {
-    std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    crate::sync::read_json(&path).unwrap_or_default()
 }
 
 /// Write what has been seen since last time into the day files.
@@ -169,11 +169,8 @@ pub fn flush(data: &Path) {
                 slot.insert(label, sparse(&cur));
             }
         }
-        let tmp = path.with_extension("json.tmp");
-        if let Ok(b) = serde_json::to_vec(&file)
-            && std::fs::write(&tmp, b).is_ok()
-        {
-            let _ = std::fs::rename(&tmp, &path);
+        if let Ok(b) = serde_json::to_vec(&file) {
+            let _ = crate::sync::write_atomic(&path, &b);
         }
     }
 }

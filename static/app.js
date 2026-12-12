@@ -2330,7 +2330,7 @@ async function refreshStatus(pushed) {
     gb.hidden = false; gb.classList.add('safe');
     if (gb.dataset.safe !== status.safe_mode) {
       gb.dataset.safe = status.safe_mode;
-      gb.innerHTML = `<b>⚠ Safe mode: GAZE couldn't read its settings file</b>, so it started without your cameras (nothing is recorded or changed). ${me && me.role === 'admin'
+      gb.innerHTML = `<b>⚠ Safe mode: GAZE couldn't read its settings file</b>, ${status.safe_mode_recording ? 'so it is recording with the last good copy of your settings (changes can\u2019t be saved until the file is fixed).' : 'so it started without your cameras (nothing is recorded or changed).'} ${me && me.role === 'admin'
         ? `<button type="button" class="small" id="sm-fix">Fix the settings file…</button>${status.safe_mode_good_copy ? ' <button type="button" class="small primary" id="sm-restore">Restore the last good settings</button>' : ''}<div class="muted small" style="margin-top:4px">${esc(status.safe_mode)}</div>` : 'Ask the admin to fix it.'}`;
       if ($('sm-fix')) $('sm-fix').onclick = openSafeEditor;
       if ($('sm-restore')) $('sm-restore').onclick = async () => {

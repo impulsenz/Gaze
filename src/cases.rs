@@ -92,19 +92,8 @@ static LOCKER: LazyLock<Mutex<Option<Locker>>> = LazyLock::new(|| Mutex::new(Non
 pub fn init(data_dir: &Path) {
     let dir = data_dir.join("cases");
     let file = dir.join("cases.json");
-    let mut cases = match std::fs::read_to_string(&file) {
-        Err(_) => Vec::new(),
-        Ok(t) => match serde_json::from_str::<Vec<Case>>(&t) {
-            Ok(c) => c,
-            Err(e) => {
-                // Kept aside (never overwritten), so nothing is lost.
-                let aside = dir.join(format!("cases.json.unreadable-{}", Local::now().format("%Y%m%d-%H%M%S")));
-                let _ = std::fs::rename(&file, &aside);
-                tracing::error!("Evidence Locker: cases.json can't be read ({e}); it was kept as {}", aside.display());
-                Vec::new()
-            }
-        },
-    };
+    // One that can't be read is kept aside (never overwritten), so nothing is lost.
+    let mut cases: Vec<Case> = crate::sync::read_json(&file).unwrap_or_default();
     if !cases.is_empty() {
         let n: usize = cases.iter().map(|c| c.items.iter().filter(|i| i.protected).count()).sum();
         tracing::info!("Evidence Locker: {} case(s), {n} protected item(s)", cases.len());
@@ -129,12 +118,10 @@ fn with<R>(f: impl FnOnce(&mut Locker) -> Result<R>) -> Result<R> {
     f(l)
 }
 
-/// Write the list safely (a new file, then renamed over the old one).
+/// Write the list safely (whole, even after a power cut).
 fn save(l: &Locker) -> Result<()> {
     std::fs::create_dir_all(&l.dir)?;
-    let tmp = l.dir.join("cases.json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(&l.cases)?)?;
-    std::fs::rename(&tmp, l.dir.join("cases.json"))?;
+    crate::sync::write_atomic(&l.dir.join("cases.json"), &serde_json::to_vec_pretty(&l.cases)?)?;
     Ok(())
 }
 

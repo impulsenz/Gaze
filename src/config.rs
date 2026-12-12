@@ -262,6 +262,7 @@ impl DewarpConfig {
 }
 
 static SAFE_MODE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+static SAFE_ON_GOOD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Places on the picture: top/middle/bottom × left/centre/right.
 pub const CORNERS: &[&str] = &["tl", "tc", "tr", "ml", "mc", "mr", "bl", "bc", "br"];
@@ -1960,6 +1961,14 @@ impl Config {
     pub fn set_safe_mode(problem: String) {
         *SAFE_MODE.locked() = Some(problem);
     }
+    /// Safe mode started from the last good copy (`<settings>.good`), so the
+    /// cameras record as they did; nothing is saved until it's fixed.
+    pub fn safe_mode_on_good_copy() -> bool {
+        SAFE_ON_GOOD.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    pub fn set_safe_mode_on_good_copy() {
+        SAFE_ON_GOOD.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
 
     /// For safe mode: the settings that can still be read from a broken
     /// file (where the web interface listens), the rest left at defaults.
@@ -2231,7 +2240,7 @@ impl Config {
         Ok(())
     }
 
-    /// Write the config atomically.
+    /// Write the config whole (a power cut leaves the old or the new file).
     pub fn save(&self, path: &Path) -> Result<()> {
         // Safe mode: the settings file couldn't be read. It's never written
         // over (that would lose everything in it) until it's fixed.
@@ -2241,10 +2250,9 @@ impl Config {
         // Camera passwords and API keys are in here: only the owner reads it.
         // (Sealed on Windows: see secrets.rs.)
         let text = crate::secrets::seal(&self.to_toml()?);
-        let tmp = path.with_extension("toml.tmp");
-        std::fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
-        private_file(&tmp);
-        std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))?;
+        crate::sync::write_atomic_private(path, text.as_bytes()).with_context(|| format!("replacing {}", path.display()))?;
+        // What was just saved is good: the copy safe mode starts from.
+        let _ = crate::sync::write_atomic_private(&path.with_extension("toml.good"), text.as_bytes());
         Ok(())
     }
 
@@ -2655,6 +2663,19 @@ mod tests {
         r.save(&path).unwrap();
         *SAFE_MODE.locked() = None;
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        assert!(!path.with_extension("toml.good").exists(), "a broken file is never the good copy");
+        // Out of safe mode a save replaces the file whole and keeps it as
+        // the good copy (what safe mode records with), both private.
+        r.save(&path).unwrap();
+        let saved = std::fs::read(&path).unwrap();
+        assert!(Config::from_toml(std::str::from_utf8(&saved).unwrap()).is_ok());
+        assert_eq!(std::fs::read(path.with_extension("toml.good")).unwrap(), saved);
+        assert!(!path.with_extension("toml.tmp").exists());
+        #[cfg(unix)]
+        for f in [path.clone(), path.with_extension("toml.good")] {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o600, "{}", f.display());
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

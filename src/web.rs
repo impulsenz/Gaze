@@ -544,6 +544,7 @@ async fn status_value(m: &Arc<Manager>, user: &Option<axum::Extension<CurrentUse
         "safe_mode": Config::safe_mode(),
         "has_remotes": !cfg.remotes.is_empty(),
         "safe_mode_good_copy": Config::safe_mode().is_some() && m.cfg_path.with_extension("toml.good").is_file(),
+        "safe_mode_recording": Config::safe_mode_on_good_copy(),
         "new_cameras": if user.as_ref().is_some_and(|u| u.0.0.role == crate::users::Role::Admin) { m.new_cameras.locked().len() } else { 0 },
         "problems": { "warnings": warnings, "errors": errors, "error_ids": logs::buffer().error_ids_since(Local::now() - chrono::Duration::days(1)) },
         "monitor": m.monitor.current(),
@@ -6115,7 +6116,7 @@ async fn safe_config_save(State(m): App, Json(r): Json<SafeText>) -> Response {
         return err(StatusCode::BAD_REQUEST, format!("still not right: {e:#}"));
     }
     let _ = std::fs::copy(&m.cfg_path, m.cfg_path.with_extension("toml.broken"));
-    if let Err(e) = std::fs::write(&m.cfg_path, &r.text) {
+    if let Err(e) = crate::sync::write_atomic_private(&m.cfg_path, r.text.as_bytes()) {
         return err(StatusCode::INTERNAL_SERVER_ERROR, e);
     }
     tracing::info!("settings file fixed from the web page; restarting");
@@ -6133,7 +6134,7 @@ async fn safe_config_restore(State(m): App) -> Response {
         return err(StatusCode::BAD_REQUEST, format!("the last good copy can't be read either: {e:#}"));
     }
     let _ = std::fs::copy(&m.cfg_path, m.cfg_path.with_extension("toml.broken"));
-    if let Err(e) = std::fs::write(&m.cfg_path, text) {
+    if let Err(e) = crate::sync::write_atomic_private(&m.cfg_path, text.as_bytes()) {
         return err(StatusCode::INTERNAL_SERVER_ERROR, e);
     }
     tracing::info!("settings restored from the last good copy; restarting");

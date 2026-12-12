@@ -75,15 +75,13 @@ pub fn cosine(a: &[f32], b: &[f32]) -> f32 {
 impl KnownStore {
     pub fn open(data_dir: &Path) -> Self {
         let file = data_dir.join("known.json");
-        let items = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let items = crate::sync::read_json(&file).unwrap_or_default();
         Self { file, dir: data_dir.join("known"), items: RwLock::new(items) }
     }
 
     fn save(&self) -> Result<()> {
         let b = serde_json::to_vec_pretty(&*self.items.reader())?;
-        let tmp = self.file.with_extension("json.tmp");
-        std::fs::write(&tmp, b)?;
-        std::fs::rename(&tmp, &self.file)?;
+        crate::sync::write_atomic(&self.file, &b)?;
         Ok(())
     }
 

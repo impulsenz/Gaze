@@ -302,21 +302,34 @@ async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
     let _ = rustls::crypto::ring::default_provider().install_default();
 
     // A settings file that can't be read: start in safe mode (nothing is
-    // saved over it) so it can be fixed from the web page; a good one is
-    // kept as the last good copy.
+    // saved over it) so it can be fixed from the web page. The cameras keep
+    // recording with the last good copy (refreshed at every good start and
+    // save); only without one does GAZE start without cameras.
     let first_install = !path.exists();
+    let good = path.with_extension("toml.good");
     let (mut cfg, needs_save) = match config::Config::load_or_create(&path) {
         Ok(x) => {
-            if path.exists() {
-                let _ = std::fs::copy(&path, path.with_extension("toml.good"));
+            if path.exists()
+                && let Ok(b) = std::fs::read(&path)
+            {
+                let _ = crate::sync::write_atomic_private(&good, &b);
             }
             x
         }
         Err(e) => {
             let problem = format!("{e:#}");
-            error!("the settings file can't be used: {problem} — starting in safe mode (fix it on the web page)");
-            config::Config::set_safe_mode(problem);
-            (config::Config::rescue(&std::fs::read_to_string(&path).unwrap_or_default()), false)
+            config::Config::set_safe_mode(problem.clone());
+            match std::fs::read_to_string(&good).ok().and_then(|t| config::Config::from_toml(&t).ok()) {
+                Some((c, _)) => {
+                    error!("the settings file can't be used: {problem} — recording with the last good copy ({}) in safe mode (fix it on the web page)", good.display());
+                    config::Config::set_safe_mode_on_good_copy();
+                    (c, false)
+                }
+                None => {
+                    error!("the settings file can't be used: {problem} — starting in safe mode without cameras (fix it on the web page)");
+                    (config::Config::rescue(&std::fs::read_to_string(&path).unwrap_or_default()), false)
+                }
+            }
         }
     };
     config::private_file(&path);
