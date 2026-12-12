@@ -715,6 +715,10 @@ pub struct NotifyConfig {
     pub topic: String,
     /// Access token for a protected topic / own server (optional).
     pub token: String,
+    /// Sent by the page only: remove the saved `token` (an empty `token`
+    /// otherwise means "keep the saved one"). Never stored.
+    #[serde(skip_serializing)]
+    pub forget_token: bool,
     /// Objects that notify.
     pub objects: Vec<String>,
     /// Known people and vehicles (ids from People & vehicles) that notify
@@ -998,6 +1002,7 @@ impl Default for NotifyConfig {
             server: "https://ntfy.sh".into(),
             topic: String::new(),
             token: String::new(),
+            forget_token: false,
             objects: vec!["person".into(), "vehicle".into(), "package".into()],
             known: Vec::new(),
             cameras: Vec::new(),

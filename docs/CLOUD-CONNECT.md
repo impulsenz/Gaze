@@ -5,6 +5,10 @@ account (`src/cloudlink.rs`): the person presses **Connect**, GAZE shows a
 short code, and they enter it at google.com/device or
 microsoft.com/devicelogin on any phone or computer. Nothing to install.
 
+The same steps are shown on the page (Settings → Backup → choose the
+service → *First time: set up …*), with links straight to each console
+page; keep the two in step.
+
 Google and Microsoft only let a *registered app* do this. Whoever ships GAZE
 registers it once (about 15 minutes each, free) and either:
 
@@ -29,7 +33,8 @@ apps installed on people's computers): it may ship inside GAZE.
      anyone connect; `drive.file` is not a restricted scope, so publishing
      needs only Google's brand check, not a security review. Until then
      people see "Google hasn't verified this app" and must press
-     *Continue*.
+     *Continue*. **Publish it**: while an External app is in *Testing*,
+     Google ends its sign-ins after 7 days and backups would stop.
 4. **APIs & Services → Credentials → Create credentials → OAuth client ID**,
    application type **TVs and Limited Input devices**, name "GAZE".
 5. Copy the **Client ID** and **Client secret**.

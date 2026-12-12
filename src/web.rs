@@ -5123,7 +5123,7 @@ async fn update_install() -> Response {
 /// the settings in the request (so they can be tried before saving).
 async fn notify_test(State(m): App, Json(mut n): Json<crate::config::NotifyConfig>) -> Response {
     let saved = m.config().notify;
-    if n.token.is_empty() {
+    if n.token.is_empty() && !n.forget_token {
         n.token = saved.token;
     }
     if n.email.password.is_empty() {
@@ -5156,7 +5156,7 @@ struct TestKindQuery {
 /// Settings → Notifications → Test for one kind, with the page's (maybe unsaved) choices.
 async fn notify_test_kind(State(m): App, Query(q): Query<TestKindQuery>, Json(mut n): Json<crate::config::NotifyConfig>) -> Response {
     let saved = m.config().notify;
-    if n.token.is_empty() {
+    if n.token.is_empty() && !n.forget_token {
         n.token = saved.token;
     }
     if n.email.password.is_empty() {

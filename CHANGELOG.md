@@ -1,5 +1,9 @@
 # What's new in GAZE
 
+## Next version
+- **Backup: step-by-step setup for Google Drive and OneDrive on the page.** Choosing either now shows the one-time registration as numbered steps with links straight to each Google / Microsoft page, and only the boxes that service needs. It stays open until it's done.
+- **Notifications: the phone access token can be removed.** An empty box keeps the saved token, so a wrong token (ntfy answers "unauthorized") couldn't be taken out; a **Remove** button next to it now does that. The tip explains when a token is needed at all (not with the public ntfy.sh server).
+
 ## 1.0.26 — December 2026
 - **Settings → Learned states: a new layout for each state.** Its settings (name, how often it looks, the area) are always shown beside the answer and history, instead of folded away under "Settings". The answer is a coloured badge in the same colour as the history bar, and the examples sit in one tile per state, with "Another state" as the last tile. On narrow screens the settings go under the history.
 - **Notifications: a Test button for each kind.** Under the table on Settings → Notifications, each kind (people, vehicles, sounds, known people…) and each learned state has a **Test** button, and Parcels has **Send a test**: a pretend notification of that kind, with the newest picture of it, goes to the channels ticked for it, using what's on the page even before you save.

@@ -11872,12 +11872,29 @@ function renderCloud(body) {
     </div>
     <div class="form" id="cl-link">
       <label>Account</label><div id="cl-acct"></div>
-      <span></span><details class="cl-ids"><summary class="small muted">App IDs (only needed once, by whoever set up this copy of GAZE)</summary>
-        <div class="hint">Google Drive and OneDrive only let registered apps connect. If Connect says the app ID is missing, register GAZE once (see docs/CLOUD-CONNECT.md) and paste the IDs here.</div>
+      <span></span><details class="cl-ids"><summary class="small"></summary>
+        <p class="hint" style="margin-top:6px">Google and Microsoft only let a <b>registered app</b> sign in to an account, so GAZE has to be registered once: free, about 15 minutes, done in the browser. It's done once for this copy of GAZE (or once by whoever makes GAZE's releases, and then nobody has to). After that, connecting is just a code.</p>
+        <ol class="cl-guide" data-for="google">
+          <li>Go to <a href="https://console.cloud.google.com/projectcreate" target="_blank" rel="noopener">Google Cloud → New project</a>, sign in with any Google account, name the project <b>GAZE</b> and press <b>Create</b>. (No payment details are needed.)</li>
+          <li>Open <a href="https://console.cloud.google.com/apis/library/drive.googleapis.com" target="_blank" rel="noopener">Google Drive API</a> (check the GAZE project is chosen at the top) and press <b>Enable</b>.</li>
+          <li>Open <a href="https://console.cloud.google.com/auth/overview" target="_blank" rel="noopener">Google Auth Platform</a> and press <b>Get started</b>: app name <b>GAZE</b>, your email as support email → Next; Audience <b>External</b> → Next; your email as contact → Next; agree → <b>Create</b>.</li>
+          <li>Open <a href="https://console.cloud.google.com/auth/audience" target="_blank" rel="noopener">Audience</a> and press <b>Publish app</b> → Confirm. <span class="muted">(While it says “Testing”, Google stops the connection after 7 days.)</span></li>
+          <li>Open <a href="https://console.cloud.google.com/auth/clients/create" target="_blank" rel="noopener">Clients → Create client</a>: Application type <b>TVs and Limited Input devices</b>, name <b>GAZE</b> → <b>Create</b>.</li>
+          <li>Copy the <b>Client ID</b> and <b>Client secret</b> it shows into the two boxes below, press <b>Save</b>, then <b>Connect Google Drive</b> above.</li>
+          <li class="muted">When you sign in, Google may say “Google hasn't verified this app”: it's your own app, so press <b>Advanced → Go to GAZE</b>. GAZE can only see the files it makes itself.</li>
+        </ol>
+        <ol class="cl-guide" data-for="onedrive">
+          <li>Go to <a href="https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/CreateApplicationBlade" target="_blank" rel="noopener">Microsoft Entra → App registrations → New registration</a> and sign in with your Microsoft account. (If it asks you to make a free Azure account first, do that once; no charges.)</li>
+          <li>Name <b>GAZE</b>. Supported account types: <b>Accounts in any organizational directory and personal Microsoft accounts</b>. Leave Redirect URI empty → <b>Register</b>.</li>
+          <li>In the left menu, open <b>Authentication</b>, set <b>Allow public client flows</b> to <b>Yes</b> → <b>Save</b>.</li>
+          <li>Open <b>API permissions → Add a permission → Microsoft Graph → Delegated permissions</b>, tick <b>Files.ReadWrite.AppFolder</b>, <b>User.Read</b> and <b>offline_access</b> → <b>Add permissions</b>.</li>
+          <li>Open <b>Overview</b>, copy the <b>Application (client) ID</b> into the box below, press <b>Save</b>, then <b>Connect OneDrive</b> above.</li>
+          <li class="muted">Backups go to <b>OneDrive › Apps › GAZE</b>; GAZE can't see anything else in your OneDrive.</li>
+        </ol>
         <div class="form" style="margin-top:6px">
-          <label for="cl-gid">Google client ID</label><div><input type="text" id="cl-gid" value="${esc(c.google_app_id || '')}" placeholder="…apps.googleusercontent.com" autocomplete="off"></div>
-          <label for="cl-gsec">Google client secret</label><div><input type="text" id="cl-gsec" value="${esc(c.google_app_secret || '')}" autocomplete="off"></div>
-          <label for="cl-oid">OneDrive application ID</label><div><input type="text" id="cl-oid" value="${esc(c.onedrive_app_id || '')}" placeholder="00000000-0000-0000-0000-000000000000" autocomplete="off"></div>
+          <label for="cl-gid" class="cl-for-g">Google client ID</label><div class="cl-for-g"><input type="text" id="cl-gid" value="${esc(c.google_app_id || '')}" placeholder="…apps.googleusercontent.com" autocomplete="off"></div>
+          <label for="cl-gsec" class="cl-for-g">Google client secret</label><div class="cl-for-g"><input type="text" id="cl-gsec" value="${esc(c.google_app_secret || '')}" placeholder="GOCSPX-…" autocomplete="off"></div>
+          <label for="cl-oid" class="cl-for-o">OneDrive application ID</label><div class="cl-for-o"><input type="text" id="cl-oid" value="${esc(c.onedrive_app_id || '')}" placeholder="00000000-0000-0000-0000-000000000000" autocomplete="off"></div>
         </div></details>
     </div>
     <div class="form" id="cl-folder">
@@ -11921,9 +11938,15 @@ function renderCloud(body) {
   function paintAcct() {
     const box = $('cl-acct'), on = c.connected && c.service === method;
     const ready = method === 'google' ? (c.google_ready || (val('cl-gid').trim() && val('cl-gsec').trim())) : (c.onedrive_ready || val('cl-oid').trim());
-    if (!ready) $('f-cloud').querySelector('.cl-ids').open = true;
+    // The one-time setup: only this service's steps and boxes; open until it's done.
+    const ids = $('f-cloud').querySelector('.cl-ids');
+    ids.querySelectorAll('.cl-guide').forEach(g => { g.hidden = g.dataset.for !== method; });
+    ids.querySelectorAll('.cl-for-g').forEach(e => { e.hidden = method !== 'google'; });
+    ids.querySelectorAll('.cl-for-o').forEach(e => { e.hidden = method !== 'onedrive'; });
+    ids.querySelector('summary').textContent = ready ? `${svcName()} is set up (app ID saved) — show the setup` : `First time: set up ${svcName()} (once, about 15 minutes) — follow these steps`;
+    if (!ready) ids.open = true;
     box.innerHTML = on ? `<span class="ok">✓</span> Connected${c.account ? ' as <b>' + esc(c.account) + '</b>' : ''} <button type="button" class="small" id="cl-disc">Disconnect</button>`
-      : `<button type="button" class="primary" id="cl-conn">Connect ${svcName()}</button> <span class="muted small">${ready ? '' : 'needs the app IDs below first'}</span>`;
+      : `<button type="button" class="primary" id="cl-conn">Connect ${svcName()}</button> <span class="muted small">${ready ? '' : 'do the one-time setup below first'}</span>`;
     if (on) $('cl-disc').onclick = async () => {
       if (!await askOk(`Disconnect ${svcName()}? Backups there stop until you connect again; what was uploaded stays.`, 'Disconnect')) return;
       try { await api('api/cloud/disconnect', {method: 'POST'}); c.connected = false; c.account = ''; paintAcct(); paintCloudStatus(); } catch (e) { err(e); }
@@ -13746,7 +13769,7 @@ async function renderNotify(body) {
         <div class="hint">On the public ntfy.sh server anyone who knows the topic name can read it, so keep this long random name.</div></div>
       <label for="n-server">ntfy server${tip('The service that passes notifications to your phone. Leave empty for the free public one (ntfy.sh). For full privacy you can run your own and put its address here.')}</label><div><input type="text" id="n-server" value="${esc(n.server)}" placeholder="https://ntfy.sh">
         <div class="hint">Pictures pass through this server. For full privacy run your own ntfy server and enter its address (and an access token below).</div></div>
-      <label for="n-token">Access token${tip('A password for a protected topic, or for your own ntfy server. Not needed with the public server.')}</label><div><input type="password" id="n-token" autocomplete="new-password" placeholder="${n.has_token ? 'Saved – leave empty to keep' : 'Only for a protected topic or your own server'}"></div>
+      <label for="n-token">Access token${tip('Leave this empty with the public ntfy.sh server: anyone who knows the topic can send to it, so no token is needed. A token is only for a topic you have reserved and protected with an ntfy account, or your own ntfy server with logins switched on. It must come from that server (ntfy.sh → Account → Access tokens) and belong to a user allowed to write to the topic, otherwise ntfy answers “unauthorized”.')}</label><div class="row"><input type="password" id="n-token" autocomplete="new-password" style="flex:1" placeholder="${n.has_token ? 'Saved – leave empty to keep' : 'Leave empty for the public ntfy.sh server'}">${n.has_token ? '<button type="button" class="small" id="n-token-rm" title="Remove the saved token (send without one)">Remove</button>' : ''}</div>
     </div></div>
     <div class="card"><h2>Windows${tip('A Windows notification on the computer GAZE runs on, from the GAZE icon next to the clock: the camera, \u201cPerson detected\u201d (or who it was) and the picture. It comes once the AI has confirmed the alert, for the cameras and kinds ticked 🖥 in the table above. Clicking it opens that alert in the browser. Windows\u2019 own Focus / Do not disturb settings apply.')}</h2>
       <div class="form"><span></span><div><label class="check"><input type="checkbox" id="n-desk" ${n.desktop !== false ? 'checked' : ''}> Show Windows notifications on this computer</label>
@@ -13778,6 +13801,12 @@ async function renderNotify(body) {
       <span class="muted" style="margin-left:auto">${st.sent ? `${st.sent} sent since GAZE started${st.last_sent ? ', last ' + fmtDate(st.last_sent) : ''}` : ''}${st.last_error ? ` <span class="errc">· ${esc(st.last_error)}</span>` : ''}</span></div></div>`;
   const upd = () => { $('n-sub').textContent = sub(); };
   upd(); $('n-topic').oninput = upd; $('n-server').oninput = upd;
+  // Remove the saved ntfy token: an empty field means "keep it", so this saves at once with forget_token.
+  const tokRm = $('n-token-rm');
+  if (tokRm) tokRm.onclick = async () => {
+    if (!await askOk('Remove the saved access token? Phone notifications are then sent without one, which is right for the public ntfy.sh server. This also saves the rest of this page.', 'Remove')) return;
+    $('n-token').value = ''; $('n-token').dataset.forget = '1'; $('n-save').click();
+  };
   $('n-new').onclick = () => { $('n-topic').value = randomTopic(); upd(); };
   $('n-copy').onclick = () => copyText(sub());
   const nts = [...body.querySelectorAll('.nt-t[data-c]')];
@@ -13793,7 +13822,7 @@ async function renderNotify(body) {
     const per_camera = Object.fromEntries(status.cameras.map(c => [c.id, Object.fromEntries(NT_CH.map(([ch]) => [ch, ticked(c.id, ch)]))]));
     // A camera added later: the kinds ticked anywhere (Config::kinds_for).
     const any = new Set(Object.values(per_camera).flatMap(r => [...r.phone, ...r.email, ...r.windows]));
-    return {enabled: chk('n-on'), server: val('n-server').trim() || 'https://ntfy.sh', topic: val('n-topic').trim(), token: val('n-token'),
+    return {enabled: chk('n-on'), server: val('n-server').trim() || 'https://ntfy.sh', topic: val('n-topic').trim(), token: val('n-token'), forget_token: !!($('n-token') && $('n-token').dataset.forget),
       // (Parcels are switched on the Parcels tab: kept as they are.)
       objects: NOTIFY_OBJECTS.map(([k]) => k).filter(k => k !== 'package' && any.has(k)).concat(n.objects.includes('package') ? ['package'] : []), known: [...body.querySelectorAll('.n-known:checked')].map(c => c.value), cameras: [], per_camera,
       gap_minutes: Math.max(0, num('n-gap') | 0), night_from: val('n-nfrom') || '22:00', night_to: val('n-nto') || '06:00',

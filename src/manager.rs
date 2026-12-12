@@ -777,9 +777,10 @@ impl Manager {
         }
         if let Some(mut n) = up.notify {
             // Empty secrets: keep the saved ones.
-            if n.token.is_empty() {
+            if n.token.is_empty() && !n.forget_token {
                 n.token = old.notify.token.clone();
             }
+            n.forget_token = false;
             if n.email.password.is_empty() {
                 n.email.password = old.notify.email.password.clone();
             }
