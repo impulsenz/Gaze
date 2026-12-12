@@ -13356,7 +13356,7 @@ function parcelNotifyCard() {
         <label class="check"><input type="checkbox" id="pn-unsure" ${p.unsure ? 'checked' : ''}> Something is left or taken${tip('Without a picture of the spot empty, GAZE sees that the spot changed but can\u2019t always tell whether something came or went.')}</label></div>
       <label>Send to</label><div class="checks pn-where">${ch.map(([k, t, ready, why]) => `<label class="check"><input type="checkbox" id="pn-${k}" ${p[k] ? 'checked' : ''}> ${t}${ready ? '' : ` <span class="muted small">— ${why}: <a href="#settings/notify">set it up</a></span>`}</label>`).join('')}</div>
     </div>
-    <div class="actions"><button type="button" class="primary" id="pn-save">Save</button></div></div>`;
+    <div class="actions"><button type="button" id="pn-test" title="Send a test parcel notification to the channels ticked above">Send a test</button><button type="button" class="primary" id="pn-save">Save</button></div></div>`;
 }
 function wireParcelNotify() {
   const sync = () => { const off = !chk('pn-on'); document.querySelectorAll('.pn-what input, .pn-where input').forEach(i => { i.disabled = off; }); };
@@ -13365,6 +13365,10 @@ function wireParcelNotify() {
     const n = settings.notify, objects = n.objects.filter(o => o !== 'package').concat(chk('pn-on') ? ['package'] : []);
     const parcels = {left: chk('pn-left'), taken: chk('pn-taken'), unsure: chk('pn-unsure'), phone: chk('pn-phone'), email: chk('pn-email'), windows: chk('pn-windows')};
     await saveSettings({notify: {...n, objects, parcels}}, 'Parcel notifications saved');
+  };
+  $('pn-test').onclick = async () => {
+    const parcels = {left: true, taken: true, unsure: true, phone: chk('pn-phone'), email: chk('pn-email'), windows: chk('pn-windows')};
+    try { toast((await api('api/notify/test-kind?kind=package', {method: 'POST', json: {...settings.notify, parcels}})).message); } catch (e) { toast(e.message, true); }
   };
 }
 function randomTopic() {
@@ -13701,7 +13705,7 @@ async function renderNotify(body) {
     <div class="nt-wrap"><table class="users small nt"><thead><tr><th>Camera</th>${NT_KINDS.map(([, t]) => `<th>${t}</th>`).join('')}</tr></thead><tbody>
       <tr class="nt-all"><td>All cameras${tip('Sets the whole column: press a channel to tick it for every camera, again to untick it.')}</td>${NT_KINDS.map(([k, t]) => `<td>${NT_CH.map(([ch, ic, cn]) => `<button type="button" class="nt-t" data-k="${k}" data-ch="${ch}" title="${t} → ${cn}, every camera" aria-label="${t} to ${cn}, every camera">${ic}</button>`).join('')}</td>`).join('')}</tr>
       ${status.cameras.map(c => { const r = ntRow(n, c.id); return `<tr><td>${esc(c.name)}</td>${NT_KINDS.map(([k, t]) => `<td>${NT_CH.map(([ch, ic, cn]) => `<button type="button" class="nt-t" data-field data-c="${esc(c.id)}" data-k="${k}" data-ch="${ch}" aria-pressed="${(r[ch] || []).includes(k)}" title="${esc(c.name)}: ${t} → ${cn}" aria-label="${esc(c.name)}: ${t} to ${cn}">${ic}</button>`).join('')}</td>`).join('')}</tr>`; }).join('')}
-    </tbody></table></div>
+    </tbody><tfoot><tr class="nt-test"><td>Try it${tip('Sends a sample of that notification, marked as a test, to each channel ticked for it (and switched on further down), with the newest alert picture of that kind. Unsaved ticks count.')}</td>${NT_KINDS.map(([k, t]) => `<td><button type="button" class="small nt-try" data-k="${k}" title="Send a test ${esc(t)} notification">Test</button></td>`).join('')}</tr></tfoot></table></div>
     <p class="hint">A camera with nothing ticked sends nothing, parcels included. <b>Known people</b>: the people and vehicles chosen below, when recognised, even when their kind isn't ticked. <b>Unknown people</b>: a person whose face isn't one you've named (untick People and tick this to hear only about strangers; it waits for the face check, and with faces off every person counts). Parcels left or taken: <a href="#settings/parcels">on the Parcels tab</a> (${n.objects.includes('package') ? 'on' : 'off'}). Home / Away / Night and snoozing still apply. A camera added later starts with the kinds ticked anywhere here.</p>
     <div class="form">
       <label>Known people and vehicles${tip('Also tell me when one of these is recognised (by face, or a vehicle by its number plate), on the cameras and channels where Known people is ticked above, even when its kind is not. Example: untick People, tick Mum: only Mum\u2019s visits are sent. Add people and vehicles on the People & vehicles page.')}</label><div>${known.length ? `<div class="row" style="gap:8px;flex-wrap:wrap">${knownPick('person', 'People', known, kn)}${knownPick('vehicle', 'Vehicles', known, kn)}</div>` : '<span class="muted small">None yet: name someone on an alert, or add them on the People & vehicles page.</span>'}</div>
@@ -13715,7 +13719,7 @@ async function renderNotify(body) {
         <div class="hint">Tapping a notification opens that alert here. Empty: your home network address.</div></div>
     </div></div>
     <div class="card"><h2>Learned states${tip('A message when one of your learned states changes (\u201cGarage door is now open\u201d), with a picture of it. Choose for each state where it goes; the channels are switched on further down. Make learned states under Settings \u2192 Learned states.')}</h2>
-      ${states.length ? `<table class="users small nt nt-st"><thead><tr><th>State</th><th>Camera</th><th>Tell</th></tr></thead><tbody>${states.map(x => { const c = stCh(x), cn = (status.cameras.find(k => k.id === x.camera) || {}).name || ''; return `<tr><td>${esc(x.name)}</td><td class="muted">${esc(cn)}</td><td>${NT_CH.map(([ch, ic, cname]) => `<button type="button" class="nt-t nt-s" data-field data-s="${esc(x.id)}" data-ch="${ch}" aria-pressed="${!!c[ch]}" title="${esc(x.name)} → ${cname}" aria-label="${esc(x.name)} to ${cname}">${ic}</button>`).join('')}</td></tr>`; }).join('')}</tbody></table>` : '<p class="muted">No learned states yet: teach one under <a href="#settings/states">Settings → Learned states</a>.</p>'}
+      ${states.length ? `<table class="users small nt nt-st"><thead><tr><th>State</th><th>Camera</th><th>Tell</th><th></th></tr></thead><tbody>${states.map(x => { const c = stCh(x), cn = (status.cameras.find(k => k.id === x.camera) || {}).name || ''; return `<tr><td>${esc(x.name)}</td><td class="muted">${esc(cn)}</td><td>${NT_CH.map(([ch, ic, cname]) => `<button type="button" class="nt-t nt-s" data-field data-s="${esc(x.id)}" data-ch="${ch}" aria-pressed="${!!c[ch]}" title="${esc(x.name)} → ${cname}" aria-label="${esc(x.name)} to ${cname}">${ic}</button>`).join('')}</td><td><button type="button" class="small nt-try" data-k="state:${esc(x.id)}" title="Send a test of this notification">Test</button></td></tr>`; }).join('')}</tbody></table>` : '<p class="muted">No learned states yet: teach one under <a href="#settings/states">Settings → Learned states</a>.</p>'}
     </div>
     <div class="card"><h2>Phone</h2>
     <p class="muted" style="margin-top:0">Notifications on your phone through <b>ntfy</b>, a free notification app (Android and iPhone).</p>
@@ -13797,6 +13801,12 @@ async function renderNotify(body) {
   $('n-test').onclick = async () => {
     try { toast((await api('api/notify/test', {method: 'POST', json: form()})).message); } catch (e) { toast(e.message, true); }
   };
+  // One kind's Test (the table's last row, a learned state's row).
+  body.querySelectorAll('.nt-try').forEach(b => b.onclick = async () => {
+    b.disabled = true;
+    try { toast((await api(`api/notify/test-kind?kind=${enc(b.dataset.k)}`, {method: 'POST', json: form()})).message); } catch (e) { toast(e.message, true); }
+    finally { b.disabled = false; }
+  });
 }
 
 // ---------- Settings → Users (admin) ----------

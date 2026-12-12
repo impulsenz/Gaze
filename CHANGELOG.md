@@ -1,6 +1,8 @@
 # What's new in GAZE
 
 ## Next version
+- **Notifications: a Test button for each kind.** Under the table on Settings → Notifications, each kind (people, vehicles, sounds, known people…) and each learned state has a **Test** button, and Parcels has **Send a test**: a pretend notification of that kind, with the newest picture of it, goes to the channels ticked for it, using what's on the page even before you save.
+- **Phone notification pictures show without a tap.** The ntfy app only downloads pictures up to 1 MB by itself (otherwise "not downloaded"); HD snapshots were often bigger. GAZE now makes the phone's picture smaller to fit.
 - **Recordings: moving the timeline to now shows the live pictures**, instead of "No sub-stream recording at this time". Letting go at (or within a few seconds of) now, or playing up to it, switches to live; click or drag back to watch the recording again.
 - **Backup to Google Drive or OneDrive without rclone.** Settings → Backup → Google Drive (or OneDrive) → **Connect**: GAZE shows a short code, you enter it at google.com/device (microsoft.com/devicelogin) on your phone, press Allow, done. Nothing to install and no password typed into GAZE; it only sees its own GAZE folder. Uploads go in pieces and only count once the service has the whole file (same size, and on Google Drive the same checksum). Share → "too big for email" gives a link there too. Needs the app registered with Google / Microsoft once (docs/CLOUD-CONNECT.md).
 - **Alert videos too large to email are sent anyway.** An HD clip over the email limit is replaced by the sub-stream recording, and if that's still too big, GAZE makes the video smaller (720p, a bitrate that fits) instead of sending none.

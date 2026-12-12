@@ -198,6 +198,7 @@ pub fn router(mgr: Arc<Manager>) -> Router {
         .route("/api/update/check", post(update_check))
         .route("/api/update/install", post(update_install))
         .route("/api/notify/test", post(notify_test))
+        .route("/api/notify/test-kind", post(notify_test_kind))
         .route("/api/notify/status", get(notify_status))
         .route("/api/notify/digest-test", post(notify_digest_test))
         .route("/api/maintenance/previews", post(rebuild_previews))
@@ -5143,6 +5144,26 @@ async fn notify_test(State(m): App, Json(mut n): Json<crate::config::NotifyConfi
     };
     match crate::notify::send(&n, msg).await {
         Ok(()) => Json(json!({"ok": true, "message": "Sent — check your phone"})).into_response(),
+        Err(e) => bad(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct TestKindQuery {
+    kind: String,
+}
+
+/// Settings → Notifications → Test for one kind, with the page's (maybe unsaved) choices.
+async fn notify_test_kind(State(m): App, Query(q): Query<TestKindQuery>, Json(mut n): Json<crate::config::NotifyConfig>) -> Response {
+    let saved = m.config().notify;
+    if n.token.is_empty() {
+        n.token = saved.token;
+    }
+    if n.email.password.is_empty() {
+        n.email.password = saved.email.password;
+    }
+    match crate::notify::test_kind(&m, &n, &q.kind).await {
+        Ok(msg) => Json(json!({"ok": true, "message": msg})).into_response(),
         Err(e) => bad(e),
     }
 }

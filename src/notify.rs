@@ -181,9 +181,118 @@ async fn send_to(cfg: &NotifyConfig, m: Message<'_>, phone: bool, mail: bool, al
     if errors.is_empty() { Ok(()) } else { bail!("{}", errors.join("; ")) }
 }
 
+/// Settings → Notifications → **Test** for one kind ("person", "sound",
+/// "known", "unknown", "package", "state:<id>"): a sample of that
+/// notification, marked as a test, to each channel it is ticked for (with
+/// the newest alert picture of that kind, if any). Says where it went.
+pub async fn test_kind(mgr: &Manager, n: &NotifyConfig, kind: &str) -> Result<String> {
+    let cfg = mgr.config();
+    let cams: Vec<_> = mgr.cameras();
+    let ticked = |ch: Channel| cams.iter().find(|c| n.kinds_for(&c.cfg.id, ch).iter().any(|k| k == kind)).cloned();
+    // (phone, email, windows), and the camera the sample is about.
+    let (phone, email, windows, cam, title) = if let Some(id) = kind.strip_prefix("state:") {
+        let st = mgr.states.all().into_iter().find(|s| s.id == id).context("that learned state is gone")?;
+        let ch = n.states.get(id).cloned().unwrap_or_default();
+        let cam = cams.iter().find(|c| c.cfg.id == st.camera).cloned();
+        let now = mgr.states.current(id).label.or_else(|| st.labels.first().map(|l| l.name.clone())).unwrap_or_else(|| "changed".into());
+        (ch.phone, ch.email, ch.windows, cam, format!("{} is now {now}", st.name))
+    } else if kind == "package" {
+        let p = &n.parcels;
+        let cam = cams.iter().find(|c| c.cfg.detect.packages).or(cams.first()).cloned();
+        (p.phone, p.email, p.windows, cam, "Parcel left".to_string())
+    } else {
+        let (ph, em, wi) = (ticked(Channel::Phone), ticked(Channel::Email), ticked(Channel::Windows));
+        let cam = ph.clone().or(em.clone()).or(wi.clone());
+        let title = match kind {
+            "known" => chosen_names(&mgr.known, n).first().map(|k| format!("Recognised {k}")).unwrap_or_else(|| "Recognised someone you know".into()),
+            "unknown" => "Unknown person".into(),
+            "sound" => "Sound heard".into(),
+            k => format!("{} detected", cap(k)),
+        };
+        (ph.is_some(), em.is_some(), wi.is_some(), cam, title)
+    };
+    if !phone && !email && !windows {
+        bail!("nothing is ticked for this yet: tick 📱, ✉ or 🖥 for it first");
+    }
+    let cam_name = cam.as_ref().map(|c| c.cfg.name.clone()).unwrap_or_else(|| cfg.server.name.clone());
+    // The newest alert picture of this kind (any picture if none).
+    let want = match kind {
+        "known" | "unknown" => "person",
+        k => k,
+    };
+    let pic_of = |only: bool| {
+        cams.iter()
+            .flat_map(|c| c.events.all().into_iter().filter(|e| e.thumb.is_some() && (!only || e.labels.iter().any(|l| l.label == want))).map(move |e| (c.clone(), e)))
+            .max_by_key(|(_, e)| e.start)
+            .and_then(|(c, e)| std::fs::read(c.events.dir().join(e.thumb.as_ref()?)).ok())
+    };
+    let picture = pic_of(true).or_else(|| pic_of(false));
+    let title = format!("{cam_name}: {title} (test)");
+    let mut sent = Vec::new();
+    let mut errors = Vec::new();
+    if phone || email {
+        let msg = Message {
+            title: title.clone(),
+            body: "A test of this notification: real ones look like this.".into(),
+            tags: if kind == "package" { "package" } else { "white_check_mark" },
+            priority: 3,
+            click: (!n.link.trim().is_empty()).then(|| n.link.trim().to_string()),
+            picture: picture.clone(),
+            actions: None,
+            clip: None,
+        };
+        match send_to(n, msg, phone, email, None).await {
+            Ok(()) => {
+                if phone && n.phone() {
+                    sent.push("phone");
+                }
+                if email && n.email.ready() {
+                    sent.push("email");
+                }
+            }
+            Err(e) => errors.push(format!("{e:#}")),
+        }
+    }
+    if windows {
+        if n.desktop {
+            crate::desktop::tell(&mgr.data_dir, &cam_name, &format!("{} (test)", title.split_once(": ").map(|x| x.1).unwrap_or(&title)), "#settings/notify", picture.as_deref());
+            sent.push("Windows");
+        } else {
+            errors.push("Windows notifications are switched off below".into());
+        }
+    }
+    if !errors.is_empty() && sent.is_empty() {
+        bail!("{}", errors.join("; "));
+    }
+    let mut msg = if sent.is_empty() { "Nothing sent: switch the ticked channels on below first".to_string() } else { format!("Sent to {}", sent.join(", ")) };
+    if !errors.is_empty() {
+        msg += &format!(" — but: {}", errors.join("; "));
+    }
+    Ok(msg)
+}
+
 /// Every phone notification says it's from GAZE (as every email subject does).
 fn phone_title(t: &str) -> String {
     if t.starts_with("GAZE") { t.to_string() } else { format!("GAZE: {t}") }
+}
+
+/// The ntfy phone app downloads a picture by itself only up to 1 MB (its
+/// default "Auto download attachments" setting); bigger ones wait for a tap
+/// ("not downloaded"). HD snapshots are often bigger, so shrink until it fits.
+const PHONE_PICTURE_MAX: usize = 900 * 1024;
+
+fn phone_picture(p: &[u8]) -> Vec<u8> {
+    if p.len() <= PHONE_PICTURE_MAX {
+        return p.to_vec();
+    }
+    for (w, q) in [(1920, 80), (1280, 75), (960, 70), (640, 65)] {
+        if let Ok(s) = crate::imgutil::shrink_jpeg(p, w, q)
+            && s.len() <= PHONE_PICTURE_MAX
+        {
+            return s;
+        }
+    }
+    p.to_vec()
 }
 
 async fn send_ntfy(cfg: &NotifyConfig, m: &Message<'_>) -> Result<()> {
@@ -201,7 +310,7 @@ async fn send_ntfy(cfg: &NotifyConfig, m: &Message<'_>) -> Result<()> {
     }
     req = match &m.picture {
         // With a picture the text goes in a header; the picture is the body.
-        Some(p) => req.header("Message", header(&m.body)).header("Filename", "alert.jpg").body(p.clone()),
+        Some(p) => req.header("Message", header(&m.body)).header("Filename", "alert.jpg").body(phone_picture(p)),
         None => req.body(m.body.clone()),
     };
     let resp = req.send().await.with_context(|| format!("cannot reach {}", cfg.server))?;
@@ -779,6 +888,26 @@ pub async fn run(mgr: Arc<Manager>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn phone_pictures_fit_the_apps_auto_download() {
+        // A noisy 4K picture is several MB at high quality.
+        let (w, h) = (3840u32, 2160u32);
+        let mut x = 1u32;
+        let rgb: Vec<u8> = (0..w * h * 3)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                x as u8
+            })
+            .collect();
+        let big = crate::imgutil::encode_jpeg(&rgb, w, h, 95).unwrap();
+        assert!(big.len() > PHONE_PICTURE_MAX);
+        let small = phone_picture(&big);
+        assert!(small.len() <= PHONE_PICTURE_MAX, "{} bytes", small.len());
+        assert_eq!(phone_picture(&small), small, "small pictures are left alone");
+    }
 
     #[test]
     fn parcels_are_told_as_settings_parcels_says() {
