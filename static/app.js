@@ -5930,19 +5930,25 @@ $('f-tlx').onclick = () => {
       <label>Quick</label><div class="row tx-quick">${[24, 12, 6, 3, 1].map(h => `<button type="button" class="small" data-h="${h}">Last ${h} hour${h === 1 ? '' : 's'}</button>`).join('')}</div>
       <label for="tx-from">From</label><div><input type="datetime-local" id="tx-from" value="${local(day)}"></div>
       <label for="tx-to">To</label><div><input type="datetime-local" id="tx-to" value="${local(new Date(Math.min(Date.now(), day.getTime() + 86400000)))}"></div>
-      <label for="tx-src">Made from${tip('Time-lapse pictures: the pictures GAZE already keeps (one every ' + (status.timelapse_seconds || 10) + ' seconds) — ready in seconds. Recorded video: a frame taken from the sub-stream recording (the main stream where there is none) as often as you choose — smoother and often sharper, but the footage is read through, so a long stretch takes a few minutes.')}</label><div class="row"><select id="tx-src"><option value="pictures">Time-lapse pictures (quick)</option><option value="video">Recorded video (sub-stream)</option></select>
+      <label for="tx-src">Made from${tip('Time-lapse pictures: the pictures GAZE already keeps (one every ' + (status.timelapse_seconds || 10) + ' seconds) — ready in seconds. Recorded video: a frame taken from the sub-stream recording (the main stream where there is none) as often as you choose — smoother and often sharper, but the footage is read through, so a long stretch takes a few minutes. Recorded HD video: the same from the full-quality recording — the sharpest, but the slowest to make; only for cameras that record full quality 24/7. Progress shows in System → Tasks.')}</label><div class="row"><select id="tx-src"><option value="pictures">Time-lapse pictures (quick)</option><option value="video">Recorded video (sub-stream)</option><option value="hd">Recorded HD video (full quality)</option></select>
         <label class="tx-every-l" hidden>one frame every <select id="tx-every">${[[2, '2 seconds'], [5, '5 seconds'], [10, '10 seconds'], [30, '30 seconds'], [60, 'minute'], [300, '5 minutes']].map(([v, t]) => `<option value="${v}" ${v === 10 ? 'selected' : ''}>${t}</option>`).join('')}</select></label></div>
       <label for="tx-fps">Speed${tip('How many time-lapse pictures are shown each second. With one picture every 10 seconds (the standard), 30 per second turns a whole day into about 5 minutes; 60 into about 2½.')}</label><div><select id="tx-fps"><option value="10">Slow (10 pictures a second)</option><option value="30" selected>Normal (30 a second)</option><option value="60">Fast (60 a second)</option></select><div class="hint" id="tx-len"></div></div>
       <span></span><div class="actions" style="margin:0"><button type="button" data-x>Cancel</button><a class="btn primary" id="tx-go">⇩ Download video</a></div></div>`;
   document.body.appendChild(dlg); dlg.showModal();
   const close = () => { dlg.close(); dlg.remove(); };
   dlg.querySelectorAll('[data-x]').forEach(b => b.onclick = close);
+  // HD only where the camera records the full-quality stream 24/7.
+  const hdOk = (id) => { const c = status.cameras.find(x => x.id === id); return !!c && ['continuous', 'continuous_plus_events'].includes(c.record_mode); };
   const upd = () => {
-    const a = new Date(val('tx-from')), b = new Date(val('tx-to')), secs = (b - a) / 1000, video = val('tx-src') === 'video';
+    const ok = hdOk(val('tx-cam')), hdOpt = $('tx-src').querySelector('option[value=hd]');
+    hdOpt.disabled = !ok; hdOpt.textContent = ok ? 'Recorded HD video (full quality)' : 'Recorded HD video — not recorded 24/7 on this camera';
+    if (!ok && val('tx-src') === 'hd') $('tx-src').value = 'video';
+    const src = val('tx-src'), video = src !== 'pictures';
+    const a = new Date(val('tx-from')), b = new Date(val('tx-to')), secs = (b - a) / 1000;
     dlg.querySelector('.tx-every-l').hidden = !video;
     const pics = secs / (video ? +val('tx-every') : (status.timelapse_seconds || 10)), len = pics / (+val('tx-fps') || 30);
     $('tx-len').textContent = secs > 0 ? `About ${fmtDur(len)} of video${video && secs > 3 * 3600 ? ' — made from the recordings, so it can take a few minutes to start' : ''}` : 'The end must be after the start';
-    $('tx-go').href = `api/timelapse-export?camera=${enc(val('tx-cam'))}&from=${enc(a.toISOString())}&to=${enc(b.toISOString())}&fps=${val('tx-fps')}` + (video ? `&source=video&every=${val('tx-every')}` : '');
+    $('tx-go').href = `api/timelapse-export?camera=${enc(val('tx-cam'))}&from=${enc(a.toISOString())}&to=${enc(b.toISOString())}&fps=${val('tx-fps')}` + (video ? `&source=${src}&every=${val('tx-every')}` : '');
   };
   ['tx-cam', 'tx-from', 'tx-to', 'tx-fps', 'tx-src', 'tx-every'].forEach(i => $(i).oninput = upd); upd();
   // Last 24 / 12 / 6 / 3 / 1 hours, up to now.
@@ -5952,7 +5958,7 @@ $('f-tlx').onclick = () => {
     dlg.querySelectorAll('.tx-quick button').forEach(x => x.classList.toggle('primary', x === b));
     upd();
   });
-  $('tx-go').onclick = () => { toast('Making the video — it downloads in a moment'); setTimeout(close, 300); };
+  $('tx-go').onclick = () => { toast(val('tx-src') === 'pictures' ? 'Making the video — it downloads in a moment' : 'Making the video — it downloads as it is made; progress in System → Tasks'); setTimeout(close, 300); };
 };
 
 // ---------- daily summaries (synopsis.rs) ----------

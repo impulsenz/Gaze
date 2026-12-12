@@ -1536,7 +1536,27 @@ fn run_one(req: &Request, mgr: &Arc<Manager>, handle: &tokio::runtime::Handle, p
         let dets = handle.block_on(ai.detect(&frame)).map_err(|e| anyhow::anyhow!("{e}"))?;
         Ok(dets.into_iter().map(|d| Det { label: d.label, score: d.score, x: d.x * W as f32, y: d.y * H as f32, w: d.w * W as f32, h: d.h * H as f32 }).collect())
     };
-    make(req, &sources, &ffmpeg, &dir.join(format!("{}.mp4", req.id)), &mut classify, pr)?;
+    // Shown in System → Tasks too, with the same progress as the Summaries tab.
+    let job = crate::jobs::start("export", format!("Daily summary — {}", rt.cfg.name));
+    job.total(100);
+    let finished = AtomicBool::new(false);
+    let made = std::thread::scope(|sc| {
+        sc.spawn(|| {
+            let mut set = job.setter();
+            while !finished.load(Ordering::Relaxed) {
+                set(pr.pct.load(Ordering::Relaxed) as u64);
+                job.step(pr.phase.locked().clone());
+                std::thread::sleep(std::time::Duration::from_millis(700));
+            }
+        });
+        let r = make(req, &sources, &ffmpeg, &dir.join(format!("{}.mp4", req.id)), &mut classify, pr);
+        finished.store(true, Ordering::Relaxed);
+        r
+    });
+    if let Err(e) = &made {
+        job.fail(format!("{e:#}"));
+    }
+    made?;
     // The new one replaces the camera's earlier summary.
     keep_only(&dir, &req.id);
     JOBS.locked().retain(|_, j| j.req.camera != req.camera || j.req.id == req.id || !matches!(j.state, State::Done));

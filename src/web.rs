@@ -3919,9 +3919,15 @@ async fn share_cloud(State(m): App, user: Option<axum::Extension<CurrentUser>>, 
         return denied;
     }
     let cfg = m.config();
+    // System → Tasks: the upload (and the web-playable copy) can take minutes.
+    let job = crate::jobs::start("cloud", format!("Sharing a video ({} MB): {}", body.len() / 1_000_000, q.name));
+    job.step("making a copy any browser plays, then uploading");
     match crate::cloud::share_file(&m, &cfg.cloud, &q.name, &body).await {
         Ok((place, link)) => Json(json!({"place": place, "link": link})).into_response(),
-        Err(e) => err(StatusCode::BAD_GATEWAY, format!("{e:#}")),
+        Err(e) => {
+            job.fail(format!("{e:#}"));
+            err(StatusCode::BAD_GATEWAY, format!("{e:#}"))
+        }
     }
 }
 
@@ -4707,12 +4713,17 @@ async fn event_backup(State(m): App, Path((id, eid)): Path<(String, String)>) ->
     }
     let cfg = m.config();
     let Some(cam) = cfg.cameras.iter().find(|x| x.id == id) else { return err(StatusCode::NOT_FOUND, "camera not found") };
+    let job = crate::jobs::start("cloud", format!("Backing up an alert \u{2014} {}", cam.name));
+    job.step("clip and picture");
     match crate::cloud::backup_event(&m, &cfg, cam, &eid).await {
         Ok((sent, already, place)) => {
             let message = if sent == 0 { format!("Already backed up \u{2014} {place}") } else { format!("Backed up to {place}") };
             Json(json!({"ok": true, "sent": sent, "already": already, "message": message})).into_response()
         }
-        Err(e) => err(StatusCode::BAD_GATEWAY, format!("{e:#}")),
+        Err(e) => {
+            job.fail(format!("{e:#}"));
+            err(StatusCode::BAD_GATEWAY, format!("{e:#}"))
+        }
     }
 }
 
@@ -4932,7 +4943,8 @@ struct TimelapseQuery {
     fps: Option<u32>,
     /// "video": frames taken from the recorded video (the sub-stream, or
     /// the main stream where there's no sub-stream recording) instead of
-    /// the time-lapse pictures.
+    /// the time-lapse pictures; "hd": from the full-quality (main stream)
+    /// recording only.
     #[serde(default)]
     source: String,
     /// From the video: one frame every this many seconds.
@@ -4942,11 +4954,20 @@ struct TimelapseQuery {
 
 /// Recorded footage for a time-lapse made from the video: (file, from
 /// seconds into it, for seconds), in order, no stretch twice. The
-/// sub-stream where it was recorded; otherwise the main stream.
-fn timelapse_footage(segs: Vec<library::Segment>, dir: &std::path::Path, from: DateTime<Local>, to: DateTime<Local>) -> Vec<(PathBuf, f64, f64)> {
+/// sub-stream where it was recorded, otherwise the main stream; `hd`: the
+/// main stream only.
+fn timelapse_footage(segs: Vec<library::Segment>, dir: &std::path::Path, from: DateTime<Local>, to: DateTime<Local>, hd: bool) -> Vec<(PathBuf, f64, f64)> {
     let rec = |s: &library::Segment| s.kind != "clip";
-    let stream = if segs.iter().any(|s| rec(s) && s.stream == "sub") { "sub" } else { "main" };
-    let mut segs: Vec<_> = segs.into_iter().filter(|s| rec(s) && s.stream == stream).collect();
+    let mut segs: Vec<_> = if hd {
+        // The camera's own 24/7 recording (judged by its picture size; a
+        // low-resolution camera's is all there is).
+        let own = |s: &library::Segment| s.kind == "recording";
+        let any_main = segs.iter().any(|s| own(s) && s.stream == "main");
+        segs.into_iter().filter(|s| own(s) && (!any_main || s.stream == "main")).collect()
+    } else {
+        let stream = if segs.iter().any(|s| rec(s) && s.stream == "sub") { "sub" } else { "main" };
+        segs.into_iter().filter(|s| rec(s) && s.stream == stream).collect()
+    };
     segs.sort_by_key(|s| s.start);
     let mut out = Vec::new();
     let mut cursor = from;
@@ -4974,18 +4995,19 @@ async fn timelapse_export(State(m): App, user: Option<axum::Extension<CurrentUse
     if to <= from || (to - from).num_days() > 31 {
         return err(StatusCode::BAD_REQUEST, "choose up to 31 days");
     }
-    let from_video = q.source == "video";
+    let hd = q.source == "hd";
+    let from_video = q.source == "video" || hd;
     let every = q.every.unwrap_or(10).clamp(1, 3600);
     let (pics, footage) = if from_video {
         let (m2, id, dir) = (m.clone(), c.cfg.id.clone(), c.dir.clone());
         let footage = tokio::task::spawn_blocking(move || {
             let segs = library::timeline(&m2, std::slice::from_ref(&id), from, to).into_iter().flat_map(|x| x.segments).collect();
-            timelapse_footage(segs, &dir, from, to)
+            timelapse_footage(segs, &dir, from, to, hd)
         })
         .await
         .unwrap_or_default();
         if footage.is_empty() {
-            return err(StatusCode::NOT_FOUND, "no recorded video for that time");
+            return err(StatusCode::NOT_FOUND, if hd { "no full-quality (HD) 24/7 recording for that time" } else { "no recorded video for that time" });
         }
         (Vec::new(), footage)
     } else {
@@ -5016,18 +5038,37 @@ async fn timelapse_export(State(m): App, user: Option<axum::Extension<CurrentUse
     };
     let mut stdin = child.stdin.take().unwrap();
     let ffmpeg2 = ffmpeg_path.clone();
+    // Shown in System → Tasks while it's being made (the download itself
+    // is in the browser): one step per picture, or per recorded file.
+    let what = if hd {
+        "HD video"
+    } else if from_video {
+        "recorded video"
+    } else {
+        "pictures"
+    };
+    let job = crate::jobs::start("export", format!("Time-lapse — {} ({what})", c.cfg.name));
+    job.total(if from_video { footage.len() } else { pics.len() } as u64);
+    let width = if hd { 1920 } else { 1280 };
     tokio::spawn(async move {
         use tokio::io::AsyncWriteExt;
-        for p in pics {
+        let n_pics = pics.len();
+        for (i, p) in pics.into_iter().enumerate() {
             if let Ok(b) = tokio::fs::read(&p).await
                 && stdin.write_all(&b).await.is_err()
             {
-                break;
+                job.fail("the download was stopped");
+                return;
+            }
+            if i % 50 == 0 || i + 1 == n_pics {
+                job.setter()(i as u64 + 1);
             }
         }
+        let n_files = footage.len();
         // From the video: each file in turn gives one picture every
         // `every` seconds (a damaged file is skipped, not the end).
-        for (file, at, len) in footage {
+        for (i, (file, at, len)) in footage.into_iter().enumerate() {
+            job.step(format!("file {} of {n_files}", i + 1));
             let mut x = crate::load::cmd(&ffmpeg2);
             x.args(["-hide_banner", "-loglevel", "error"]);
             // Spaced out: only the key frames are decoded (a camera sends
@@ -5038,7 +5079,7 @@ async fn timelapse_export(State(m): App, user: Option<axum::Extension<CurrentUse
             x.args(["-ss", &format!("{at:.3}"), "-i"])
                 .arg(&file)
                 .args(["-t", &format!("{len:.3}"), "-map", "0:v:0", "-an"])
-                .args(["-vf", &format!("fps=1/{every},scale='min(1280,iw)':-2"), "-f", "image2pipe", "-c:v", "mjpeg", "-q:v", "3", "pipe:1"])
+                .args(["-vf", &format!("fps=1/{every},scale='min({width},iw)':-2"), "-f", "image2pipe", "-c:v", "mjpeg", "-q:v", "3", "pipe:1"])
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::null())
@@ -5046,10 +5087,11 @@ async fn timelapse_export(State(m): App, user: Option<axum::Extension<CurrentUse
             let Ok(mut ch) = x.spawn() else { break };
             let mut out = ch.stdout.take().unwrap();
             if tokio::io::copy(&mut out, &mut stdin).await.is_err() {
-                // The download was stopped.
-                break;
+                job.fail("the download was stopped");
+                return;
             }
             let _ = ch.wait().await;
+            job.done_one();
         }
         let _ = stdin.shutdown().await;
     });
@@ -5058,8 +5100,19 @@ async fn timelapse_export(State(m): App, user: Option<axum::Extension<CurrentUse
         use futures_util::StreamExt;
         r.next().await.map(|x| (x, (r, c, p)))
     });
-    let name =
-        format!("{} time-lapse{} {} to {}.mp4", file_safe(&c.cfg.name), if from_video { " (video)" } else { "" }, from.format("%Y-%m-%d %H-%M"), to.format("%Y-%m-%d %H-%M"));
+    let name = format!(
+        "{} time-lapse{} {} to {}.mp4",
+        file_safe(&c.cfg.name),
+        if hd {
+            " (HD)"
+        } else if from_video {
+            " (video)"
+        } else {
+            ""
+        },
+        from.format("%Y-%m-%d %H-%M"),
+        to.format("%Y-%m-%d %H-%M")
+    );
     let mut res = Response::builder().header(header::CONTENT_TYPE, "video/mp4").header(header::CACHE_CONTROL, "no-store").body(Body::from_stream(stream)).unwrap();
     if let Ok(v) = HeaderValue::from_str(&attachment(&name)) {
         res.headers_mut().insert(header::CONTENT_DISPOSITION, v);
@@ -7671,7 +7724,7 @@ mod tests {
             seg(20, 60, "recording", "sub", "s2.mp4"),
             seg(10, 12, "clip", "sub", "c.mp4"),
         ];
-        let f = timelapse_footage(segs, dir, at(5), at(50));
+        let f = timelapse_footage(segs.clone(), dir, at(5), at(50), false);
         let names: Vec<_> = f.iter().map(|(p, ..)| p.file_name().unwrap().to_string_lossy().to_string()).collect();
         assert_eq!(names, ["s1.mp4", "s2.mp4"]);
         // The sub-stream copy lives in the timeline folder.
@@ -7680,8 +7733,12 @@ mod tests {
         assert_eq!((f[0].1, f[0].2), (300.0, 1500.0));
         assert_eq!((f[1].1, f[1].2), (600.0, 1200.0));
         // No sub-stream at all: the main stream.
-        let f = timelapse_footage(vec![seg(0, 30, "recording", "main", "m1.mp4")], dir, at(0), at(30));
+        let f = timelapse_footage(vec![seg(0, 30, "recording", "main", "m1.mp4")], dir, at(0), at(30), false);
         assert_eq!(f.len(), 1);
+        // HD: the main stream only, even with a sub-stream there.
+        let f = timelapse_footage(segs, dir, at(5), at(50), true);
+        let names: Vec<_> = f.iter().map(|(p, ..)| p.file_name().unwrap().to_string_lossy().to_string()).collect();
+        assert_eq!(names, ["m1.mp4"]);
     }
 
     fn req(method: &str, origin: Option<&str>, host: &str) -> Request {
