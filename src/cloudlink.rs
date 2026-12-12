@@ -102,7 +102,20 @@ async fn failed(r: reqwest::Response, what: &str) -> anyhow::Error {
     let code = r.status();
     let body: Value = r.json().await.unwrap_or(Value::Null);
     let msg = body["error_description"].as_str().or(body["error"]["message"].as_str()).or(body["error"].as_str()).map(str::to_string).unwrap_or_else(|| code.to_string());
+    // Google: signed in, but the Drive permission wasn't given (its box left unticked).
+    if msg.to_ascii_lowercase().contains("insufficient authentication scopes") {
+        return anyhow::anyhow!("{what}: {NO_DRIVE}");
+    }
     anyhow::anyhow!("{what}: {msg}")
+}
+
+/// What to do when Google gave a sign-in without the Drive permission.
+const NO_DRIVE: &str = "Google didn't give GAZE permission to use Google Drive. Press Disconnect, then Connect again, and on Google's page tick the box \
+    \u{201c}See, edit, create, and delete only the specific Google Drive files you use with this app\u{201d} (or press Select all) before Continue";
+
+/// A Google sign-in that includes the Drive permission (Google lets people untick it).
+fn has_drive(scope: &str) -> bool {
+    scope.split_whitespace().any(|s| s == "https://www.googleapis.com/auth/drive.file")
 }
 
 // ---------- connecting ----------
@@ -201,6 +214,14 @@ pub async fn connect(mgr: std::sync::Arc<Manager>, s: Service, cfg: &CloudConfig
                     return;
                 }
                 None => {}
+            }
+            if s == Service::Google
+                && let Some(scope) = v["scope"].as_str()
+                && !has_drive(scope)
+            {
+                tracing::warn!("cloud backup: Google sign-in without the Drive permission (granted: {scope})");
+                set("failed", NO_DRIVE.into());
+                return;
             }
             let (Some(refresh), Some(access)) = (v["refresh_token"].as_str(), v["access_token"].as_str()) else {
                 set("failed", "the service gave no sign-in to keep".into());
@@ -546,6 +567,13 @@ pub async fn share(mgr: &Manager, cfg: &CloudConfig, s: Service, src: &Path, des
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_google_sign_in_without_drive_is_caught() {
+        assert!(has_drive("openid https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.email"));
+        assert!(!has_drive("openid https://www.googleapis.com/auth/userinfo.email"), "the Drive box left unticked");
+        assert!(!has_drive("https://www.googleapis.com/auth/drive.filex"));
+    }
 
     #[test]
     fn paths_and_names() {

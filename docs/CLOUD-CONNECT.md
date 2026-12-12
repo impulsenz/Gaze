@@ -35,6 +35,11 @@ apps installed on people's computers): it may ship inside GAZE.
      people see "Google hasn't verified this app" and must press
      *Continue*. **Publish it**: while an External app is in *Testing*,
      Google ends its sign-ins after 7 days and backups would stop.
+   * When connecting, Google may list the Drive permission as a **tick box**
+     on its consent page. Left unticked, the sign-in works but every Drive
+     call fails with "insufficient authentication scopes"; GAZE now refuses
+     such a sign-in (`cloudlink::has_drive`) and says to connect again with
+     the box ticked.
 4. **APIs & Services → Credentials → Create credentials → OAuth client ID**,
    application type **TVs and Limited Input devices**, name "GAZE".
 5. Copy the **Client ID** and **Client secret**.
