@@ -242,6 +242,8 @@ pub fn router(mgr: Arc<Manager>) -> Router {
         .route("/api/live/boxes", get(live_boxes))
         .route("/api/cameras/{id}/log", get(camera_log))
         .route("/api/cloud/test", post(cloud_test))
+        .route("/api/cloud/connect", get(cloud_connect_state).post(cloud_connect))
+        .route("/api/cloud/disconnect", post(cloud_disconnect))
         .route("/api/live/ws", get(live_ws))
         .route("/api/hls/{id}/{stream}", get(hls_playlist))
         .route("/api/hls-file/{id}/{kind}/{name}", get(hls_file_playlist))
@@ -788,7 +790,12 @@ async fn get_settings(State(m): App) -> Response {
     cfg.notify.token.clear();
     cfg.notify.email.password.clear();
     cfg.cloud.password.clear();
+    let cloud_connected = !cfg.cloud.token.is_empty();
+    cfg.cloud.token.clear();
     let mut v = serde_json::to_value(&cfg).unwrap();
+    v["cloud"]["connected"] = json!(cloud_connected);
+    v["cloud"]["google_ready"] = json!(crate::cloudlink::ready(&cfg.cloud, crate::cloudlink::Service::Google));
+    v["cloud"]["onedrive_ready"] = json!(crate::cloudlink::ready(&cfg.cloud, crate::cloudlink::Service::OneDrive));
     v["notify"]["has_token"] = json!(has_token);
     v["notify"]["email"]["has_password"] = json!(has_email_password);
     v["cloud"]["has_password"] = json!(has_cloud_password);
@@ -2836,9 +2843,70 @@ async fn cloud_test(State(m): App, Json(mut c): Json<crate::config::CloudConfig>
     if c.password.is_empty() && c.remote.trim() == saved.remote.trim() {
         c.password = saved.password;
     }
-    match crate::cloud::test(&c).await {
+    // (The cloud sign-in only goes with its own service.)
+    c.token = if c.service == saved.service { saved.token } else { String::new() };
+    c.account = saved.account;
+    match crate::cloud::test(&m, &c).await {
         Ok(msg) => Json(json!({ "ok": true, "message": msg })).into_response(),
         Err(e) => Json(json!({ "ok": false, "message": format!("{e:#}") })).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct CloudConnect {
+    service: String,
+    /// The App IDs as typed in the form (not yet saved).
+    #[serde(default)]
+    google_app_id: String,
+    #[serde(default)]
+    google_app_secret: String,
+    #[serde(default)]
+    onedrive_app_id: String,
+}
+
+/// Settings → Backup → Connect Google Drive / OneDrive: a sign-in code for
+/// the page to show; GAZE waits for it in the background (`cloudlink::connect`).
+async fn cloud_connect(State(m): App, Json(q): Json<CloudConnect>) -> Response {
+    let Some(s) = crate::cloudlink::Service::of(&q.service) else { return err(StatusCode::BAD_REQUEST, "unknown service") };
+    // App IDs typed in the form are saved first: the sign-in is renewed with them later.
+    let typed = [q.google_app_id, q.google_app_secret, q.onedrive_app_id].map(|t| t.trim().to_string());
+    if typed.iter().any(|t| !t.is_empty())
+        && let Err(e) = m
+            .edit_cloud(move |c| {
+                for (have, t) in [&mut c.google_app_id, &mut c.google_app_secret, &mut c.onedrive_app_id].into_iter().zip(typed) {
+                    if !t.is_empty() {
+                        *have = t;
+                    }
+                }
+            })
+            .await
+    {
+        return bad(e);
+    }
+    let c = m.config().cloud;
+    match crate::cloudlink::connect(m.clone(), s, &c).await {
+        Ok(p) => Json(p).into_response(),
+        Err(e) => err(StatusCode::BAD_GATEWAY, format!("{e:#}")),
+    }
+}
+
+/// How the sign-in is going (the page asks every few seconds).
+async fn cloud_connect_state() -> Response {
+    Json(crate::cloudlink::pending()).into_response()
+}
+
+/// Settings → Backup → Disconnect: the cloud sign-in is forgotten.
+async fn cloud_disconnect(State(m): App) -> Response {
+    crate::cloudlink::forget();
+    match m
+        .edit_cloud(|c| {
+            c.token.clear();
+            c.account.clear();
+        })
+        .await
+    {
+        Ok(()) => Json(json!({"ok": true})).into_response(),
+        Err(e) => bad(e),
     }
 }
 
@@ -3849,7 +3917,7 @@ async fn share_cloud(State(m): App, user: Option<axum::Extension<CurrentUser>>, 
         return denied;
     }
     let cfg = m.config();
-    match crate::cloud::share_file(&cfg.cloud, &q.name, &body).await {
+    match crate::cloud::share_file(&m, &cfg.cloud, &q.name, &body).await {
         Ok((place, link)) => Json(json!({"place": place, "link": link})).into_response(),
         Err(e) => err(StatusCode::BAD_GATEWAY, format!("{e:#}")),
     }

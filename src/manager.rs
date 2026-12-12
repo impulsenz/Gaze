@@ -434,6 +434,15 @@ impl Manager {
         self.commit(cfg)
     }
 
+    /// Change the backup settings from the server's side (Connect / Disconnect
+    /// a cloud account, a renewed sign-in), between page saves.
+    pub async fn edit_cloud(&self, f: impl FnOnce(&mut crate::config::CloudConfig)) -> Result<()> {
+        let _g = self.edit.lock().await;
+        let mut cfg = self.config();
+        f(&mut cfg.cloud);
+        self.commit(cfg)
+    }
+
     /// Validate and persist a new config, then make it current.
     fn commit(&self, new: Config) -> Result<()> {
         if Config::safe_mode().is_some() {
@@ -866,6 +875,9 @@ impl Manager {
             if c.password.is_empty() {
                 c.password = old.cloud.password.clone();
             }
+            // Nor the cloud sign-in: it stays with its service (Connect / Disconnect change it).
+            c.token = if c.service == old.cloud.service { old.cloud.token.clone() } else { String::new() };
+            c.account = if c.service == old.cloud.service { old.cloud.account.clone() } else { String::new() };
             cfg.cloud = c;
         }
         if cfg.storage.dir != old.storage.dir {

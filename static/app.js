@@ -6845,8 +6845,12 @@ $('tl-vol').oninput = (e) => setSoundVolume(+e.target.value);
 
 // ---------- Live on the Recordings tab ----------
 // Every camera's live picture over its player, the playhead kept at now;
-// Play, dragging or clicking the timeline goes back to the recordings.
+// Play, dragging or clicking the timeline goes back to the recordings; letting go
+// at now (or playing up to it) comes back here (`tlAtNow`).
 let tlLiveTimer = null;
+// Let go at (or within a few seconds of) now: there is no recording yet,
+// so the live pictures take over instead of "No recording at this time".
+const tlAtNow = () => tl.T != null && Date.now() - tl.T < 8000;
 function tlGoLive() {
   if (tl.playing) tlPlay(false);
   // (The recordings under the live pictures let go of their decoders.)
@@ -7097,7 +7101,8 @@ function tlLoop(ts) {
   if (!tl.playing) return;
   if (tl.last) tl.T += (ts - tl.last) * tl.speed;
   tl.last = ts;
-  if (tl.T > Date.now()) { tl.T = Date.now(); }
+  // Caught up with now: the live pictures take over.
+  if (tl.T >= Date.now() - 1000) { tl.T = Date.now(); tlPlay(false); tlGoLive(); return; }
   // Scroll the window along.
   // (Only while the playhead is in view: moved away with ◀ ▶, it stays put.)
   const winEnd = tl.winStart + tl.zoom * 1000;
@@ -8111,7 +8116,7 @@ function tlMenu(e, t, on = recMenuTarget()) {
     // videos waited for them. They're dropped, and loading the time-lapse
     // carries on once the videos show.
     cutSpriteDownloads();
-    tlSync(true); if (was) tlPlay(true);
+    if (tlAtNow()) tlGoLive(); else { tlSync(true); if (was) tlPlay(true); }
     hideSpritesWhenReady().then(() => { if (page === 'recordings' && !tl.dragging) prefetchSprites(); });
   };
   box.addEventListener('pointerup', end); box.addEventListener('pointercancel', end);
@@ -8357,7 +8362,7 @@ function drawVHead() {
     document.querySelectorAll('#tl-videos video').forEach(v => { v._want = null; });
     cutSpriteDownloads();
     drawTimeline(); tlExtendBack();
-    tlSync(true); if (was) tlPlay(true);
+    if (tlAtNow()) tlGoLive(); else { tlSync(true); if (was) tlPlay(true); }
     hideSpritesWhenReady().then(() => { if (page === 'recordings' && !tl.dragging) prefetchSprites(); });
   };
   box.addEventListener('pointerup', end); box.addEventListener('pointercancel', end);
@@ -11844,21 +11849,36 @@ async function renderHardware(body) {
 }
 
 // ---------- cloud ----------
+let cloudConnPoll = 0;
 function renderCloud(body) {
   const c = settings.cloud;
-  let method = !c.remote ? 'folder' : /^ftp:\/\//.test(c.remote.trim()) ? 'ftp' : (/^([a-zA-Z]:[\\/]|\\\\|\/)/.test(c.remote.trim()) ? 'folder' : 'rclone');
+  let method = c.service === 'google' || c.service === 'onedrive' ? c.service : !c.remote ? 'folder' : /^ftp:\/\//.test(c.remote.trim()) ? 'ftp' : (/^([a-zA-Z]:[\\/]|\\\\|\/)/.test(c.remote.trim()) ? 'folder' : 'rclone');
   const ftp = (() => { const m = /^ftp:\/\/([^/:]+)(?::(\d+))?\/?(.*)$/.exec(c.remote.trim()); return m ? {host: m[1], port: m[2] || '21', folder: m[3]} : {host: '', port: '21', folder: 'GAZE'}; })();
   body.innerHTML = `<form class="card" id="f-cloud"><h2>Backup — cloud or NAS</h2>
     <p class="muted" style="margin-top:0">Keeps a copy of your alerts (or all recordings) in the cloud or on a NAS, so they're safe even if this computer is stolen or breaks. Everything also stays on this computer.</p>
     <div class="cl-status" id="cl-status"></div>
     <h3>1. Where to back up</h3>
     <div class="radio-cards cl-methods">
-      <label><input type="radio" name="cl-m" value="folder" ${method === 'folder' ? 'checked' : ''}><b>A folder or NAS shared folder — easiest</b>
+      <label><input type="radio" name="cl-m" value="google" ${method === 'google' ? 'checked' : ''}><b>Google Drive — easiest</b>
+        <small>Press Connect, then enter the code GAZE shows at google.com/device on your phone or computer. Nothing to install; GAZE only sees its own “GAZE” folder.</small></label>
+      <label><input type="radio" name="cl-m" value="onedrive" ${method === 'onedrive' ? 'checked' : ''}><b>OneDrive</b>
+        <small>The same: press Connect and enter the code at microsoft.com/devicelogin. GAZE only sees its own folder (Apps › GAZE).</small></label>
+      <label><input type="radio" name="cl-m" value="folder" ${method === 'folder' ? 'checked' : ''}><b>A folder or NAS shared folder</b>
         <small>A NAS's shared folder (\\\\NAS\\cameras), another drive, or the folder of Google Drive for desktop, OneDrive or Dropbox (that app uploads what GAZE copies there). Nothing else to install.</small></label>
       <label><input type="radio" name="cl-m" value="ftp" ${method === 'ftp' ? 'checked' : ''}><b>A NAS over FTP</b>
         <small>Synology, QNAP, a router's USB drive… anything with an FTP server on your network. Built in, nothing to install.</small></label>
       <label><input type="radio" name="cl-m" value="rclone" ${method === 'rclone' ? 'checked' : ''}><b>A cloud account through rclone</b>
         <small>No sync app needed; works with Google Drive, OneDrive, Dropbox, Amazon S3, Backblaze B2 and 70+ more. Needs the free rclone program set up once.</small></label>
+    </div>
+    <div class="form" id="cl-link">
+      <label>Account</label><div id="cl-acct"></div>
+      <span></span><details class="cl-ids"><summary class="small muted">App IDs (only needed once, by whoever set up this copy of GAZE)</summary>
+        <div class="hint">Google Drive and OneDrive only let registered apps connect. If Connect says the app ID is missing, register GAZE once (see docs/CLOUD-CONNECT.md) and paste the IDs here.</div>
+        <div class="form" style="margin-top:6px">
+          <label for="cl-gid">Google client ID</label><div><input type="text" id="cl-gid" value="${esc(c.google_app_id || '')}" placeholder="…apps.googleusercontent.com" autocomplete="off"></div>
+          <label for="cl-gsec">Google client secret</label><div><input type="text" id="cl-gsec" value="${esc(c.google_app_secret || '')}" autocomplete="off"></div>
+          <label for="cl-oid">OneDrive application ID</label><div><input type="text" id="cl-oid" value="${esc(c.onedrive_app_id || '')}" placeholder="00000000-0000-0000-0000-000000000000" autocomplete="off"></div>
+        </div></details>
     </div>
     <div class="form" id="cl-folder">
       <label for="cl-dir">Folder</label><div class="row"><input type="text" id="cl-dir" value="${method === 'folder' ? esc(c.remote) : ''}" placeholder="e.g. \\\\NAS\\cameras or C:\\Users\\you\\Google Drive\\GAZE" style="flex:1"><button type="button" id="cl-pick">Browse…</button></div>
@@ -11889,16 +11909,55 @@ function renderCloud(body) {
   const sync = () => {
     method = document.querySelector('input[name=cl-m]:checked').value;
     $('cl-folder').hidden = method !== 'folder'; $('cl-rclone').hidden = method !== 'rclone'; $('cl-ftp').hidden = method !== 'ftp';
+    $('cl-link').hidden = !linked(); if (linked()) paintAcct();
     $('cl-share').hidden = !(method === 'folder' && /^\\\\/.test(val('cl-dir').trim()));
   };
   $('cl-dir').addEventListener('input', sync);
   document.querySelectorAll('input[name=cl-m]').forEach(r => r.onchange = sync); sync();
   if (method === 'rclone' && c.remote) { const [acc, ...rest] = c.remote.split(':'); $('cl-acc').innerHTML += `<option value="${esc(acc)}" selected>${esc(acc)}</option>`; $('cl-sub').value = rest.join(':'); }
-  const remote = () => method === 'folder' ? val('cl-dir').trim()
+  function linked() { return method === 'google' || method === 'onedrive'; }
+  function svcName() { return method === 'google' ? 'Google Drive' : 'OneDrive'; }
+  // The account: connected (with Disconnect), a code being entered, or Connect.
+  function paintAcct() {
+    const box = $('cl-acct'), on = c.connected && c.service === method;
+    const ready = method === 'google' ? (c.google_ready || (val('cl-gid').trim() && val('cl-gsec').trim())) : (c.onedrive_ready || val('cl-oid').trim());
+    if (!ready) $('f-cloud').querySelector('.cl-ids').open = true;
+    box.innerHTML = on ? `<span class="ok">✓</span> Connected${c.account ? ' as <b>' + esc(c.account) + '</b>' : ''} <button type="button" class="small" id="cl-disc">Disconnect</button>`
+      : `<button type="button" class="primary" id="cl-conn">Connect ${svcName()}</button> <span class="muted small">${ready ? '' : 'needs the app IDs below first'}</span>`;
+    if (on) $('cl-disc').onclick = async () => {
+      if (!await askOk(`Disconnect ${svcName()}? Backups there stop until you connect again; what was uploaded stays.`, 'Disconnect')) return;
+      try { await api('api/cloud/disconnect', {method: 'POST'}); c.connected = false; c.account = ''; paintAcct(); paintCloudStatus(); } catch (e) { err(e); }
+    };
+    else $('cl-conn').onclick = connect;
+  }
+  async function connect() {
+    const box = $('cl-acct');
+    box.innerHTML = '<span class="muted">Asking for a code…</span>';
+    let p; try { p = await api('api/cloud/connect', {method: 'POST', json: {service: method, google_app_id: val('cl-gid'), google_app_secret: val('cl-gsec'), onedrive_app_id: val('cl-oid')}}); }
+    catch (e) { box.innerHTML = `<span class="err">✗ ${esc(e.message)}</span> <button type="button" class="small" id="cl-conn">Try again</button>`; $('cl-conn').onclick = connect; return; }
+    box.innerHTML = `<div class="cl-code"><div>On your phone or computer, go to <a href="${esc(p.url)}" target="_blank" rel="noopener"><b>${esc(p.url.replace(/^https?:\/\//, ''))}</b></a> and enter:</div>
+      <div class="cl-code-big">${esc(p.code)}</div><div class="muted small" id="cl-wait">Waiting for you to sign in and allow GAZE… <button type="button" class="small" id="cl-copy">Copy code</button></div></div>`;
+    $('cl-copy').onclick = () => copyText(p.code);
+    clearInterval(cloudConnPoll);
+    cloudConnPoll = setInterval(async () => {
+      if (!$('cl-wait')) { clearInterval(cloudConnPoll); return; }
+      const st = await api('api/cloud/connect').catch(() => null);
+      if (!st || st.state === 'waiting') return;
+      clearInterval(cloudConnPoll);
+      if (st.state === 'connected') {
+        const fresh = await api('api/settings').catch(() => null);
+        if (fresh) { settings.cloud = fresh.cloud; Object.assign(c, fresh.cloud); }
+        paintAcct(); paintCloudStatus(); toast(st.message);
+      } else box.innerHTML = `<span class="err">✗ ${esc(st.message)}</span> <button type="button" class="small" id="cl-conn">Connect again</button>`, $('cl-conn').onclick = connect;
+    }, 3000);
+  }
+  ['cl-gid', 'cl-gsec', 'cl-oid'].forEach(id => $(id).addEventListener('input', () => { if (linked() && $('cl-conn')) paintAcct(); }));
+  const remote = () => linked() ? c.remote : method === 'folder' ? val('cl-dir').trim()
     : method === 'ftp' ? (val('cl-fhost').trim() ? `ftp://${val('cl-fhost').trim()}${val('cl-fport') && val('cl-fport') !== '21' ? ':' + val('cl-fport') : ''}/${val('cl-ffold').trim().replace(/^\/+/, '')}` : '')
     : (val('cl-acc') ? `${val('cl-acc')}:${val('cl-sub').trim()}` : '');
-  const login = () => method === 'ftp' ? {user: val('cl-fuser').trim(), password: val('cl-fpass')} : method === 'folder' ? {user: val('cl-suser').trim(), password: val('cl-spass')} : {user: '', password: ''};
-  const form = () => ({enabled: chk('cl-on'), remote: remote(), ...login(), upload: val('cl-what'), rclone_path: val('cl-path').trim() || 'rclone'});
+  const login = () => linked() ? {user: c.user || '', password: ''} : method === 'ftp' ? {user: val('cl-fuser').trim(), password: val('cl-fpass')} : method === 'folder' ? {user: val('cl-suser').trim(), password: val('cl-spass')} : {user: '', password: ''};
+  const form = () => ({enabled: chk('cl-on'), remote: remote(), ...login(), upload: val('cl-what'), rclone_path: val('cl-path').trim() || 'rclone',
+    service: linked() ? method : '', google_app_id: val('cl-gid').trim(), google_app_secret: val('cl-gsec').trim(), onedrive_app_id: val('cl-oid').trim()});
   const result = (ok, msg) => $('cl-result').innerHTML = `<span class="${ok ? 'ok' : 'err'}">${ok ? '✓' : '✗'} ${esc(msg)}</span>`;
   $('cl-pick').onclick = async () => { const p = await pickFolder(val('cl-dir'), 'Choose the synced folder'); if (p) $('cl-dir').value = p; };
   $('cl-check').onclick = async () => {
@@ -11908,7 +11967,7 @@ function renderCloud(body) {
     $('cl-acc').innerHTML = '<option value="">Choose the account…</option>' + r.remotes.map(x => `<option ${x === cur ? 'selected' : ''}>${esc(x)}</option>`).join('');
     result(true, r.remotes.length ? `rclone works — ${r.remotes.length} account${r.remotes.length === 1 ? '' : 's'} found. Choose one in step 3.` : 'rclone works, but no account is set up yet — do step 2, then Check again.');
   };
-  $('f-cloud').onsubmit = async (e) => { e.preventDefault(); if (chk('cl-on') && !remote()) return result(false, method === 'folder' ? 'Choose the folder first.' : method === 'ftp' ? 'Enter the NAS address first.' : 'Choose the rclone account first.'); await saveSettings({cloud: form()}); paintCloudStatus(); };
+  $('f-cloud').onsubmit = async (e) => { e.preventDefault(); if (chk('cl-on') && linked() && !(c.connected && c.service === method)) return result(false, `Press Connect ${svcName()} first.`); if (chk('cl-on') && !linked() && !remote()) return result(false, method === 'folder' ? 'Choose the folder first.' : method === 'ftp' ? 'Enter the NAS address first.' : 'Choose the rclone account first.'); await saveSettings({cloud: form()}); paintCloudStatus(); };
   $('cl-test').onclick = async () => {
     $('cl-result').innerHTML = '<span class="muted">Testing…</span>';
     const r = await api('api/cloud/test', {method: 'POST', json: form()}).catch(e => ({ok: false, message: e.message}));
@@ -11922,7 +11981,8 @@ async function paintCloudStatus() {
   const st = await api('api/cloud/status').catch(() => null);
   const c = settings.cloud;
   if (!c.enabled) { el.innerHTML = '<span class="muted">● Backup is off.</span>'; return; }
-  el.innerHTML = !st ? '' : `<span class="${st.last_error ? 'err' : 'ok'}">●</span> Backing up to <b>${esc(c.remote)}</b> · ${st.uploaded} file${st.uploaded === 1 ? '' : 's'} uploaded since GAZE started`
+  const where = c.service === 'google' ? 'Google Drive' + (c.account ? ` (${c.account})` : '') : c.service === 'onedrive' ? 'OneDrive' + (c.account ? ` (${c.account})` : '') : c.remote;
+  el.innerHTML = !st ? '' : `<span class="${st.last_error ? 'err' : 'ok'}">●</span> Backing up to <b>${esc(where)}</b> · ${st.uploaded} file${st.uploaded === 1 ? '' : 's'} uploaded since GAZE started`
     + (st.last_upload ? ` · last ${fmtDate(st.last_upload)}` : '') + (st.waiting ? ` · ${st.waiting} waiting` : ' · up to date')
     + (st.last_error ? `<div class="err">Problem: ${esc(st.last_error)}</div>` : '');
 }

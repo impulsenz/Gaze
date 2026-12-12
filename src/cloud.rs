@@ -3,6 +3,8 @@
 //!   Drive, OneDrive or Dropbox for desktop), another drive, or a NAS's
 //!   shared folder (`\\NAS\cameras`, with its login if it needs one);
 //! - **a NAS over FTP** (`ftp://nas.local/Cameras`), built in;
+//! - **Google Drive or OneDrive directly** (`cloudlink.rs`: "Connect", a
+//!   sign-in code entered on any phone), nothing to install;
 //! - **rclone** (Google Drive, OneDrive, Dropbox, S3, Backblaze B2, … — anything
 //!   rclone supports), no sync app needed.
 //!
@@ -121,7 +123,10 @@ async fn connect_share(_cfg: &CloudConfig) {}
 pub async fn connect_share_to(_remote: &str, _user: &str, _password: &str) {}
 
 /// Check that the destination is reachable.
-pub async fn test(cfg: &CloudConfig) -> Result<String> {
+pub async fn test(mgr: &Manager, cfg: &CloudConfig) -> Result<String> {
+    if let Some(s) = crate::cloudlink::Service::of(&cfg.service) {
+        return crate::cloudlink::test(mgr, cfg, s).await;
+    }
     if crate::ftp::is_ftp(&cfg.remote) {
         let t = crate::ftp::parse(&cfg.remote).ok_or_else(|| anyhow::anyhow!("enter the NAS like ftp://192.168.1.20/Cameras"))?;
         crate::ftp::test(&t, &cfg.user, &cfg.password).await?;
@@ -153,11 +158,18 @@ pub const SHARED_FOLDER: &str = "GAZE shared";
 /// `SHARED_FOLDER`. Returns where it went and, with rclone (Google Drive,
 /// OneDrive, Dropbox…), a link anyone who has it can open (`rclone link`).
 /// Recording never depends on this.
-pub async fn share_file(cfg: &CloudConfig, name: &str, bytes: &[u8]) -> Result<(String, Option<String>)> {
+pub async fn share_file(mgr: &Manager, cfg: &CloudConfig, name: &str, bytes: &[u8]) -> Result<(String, Option<String>)> {
     let name: String = name.chars().map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() { ' ' } else { c }).collect();
     let name = name.trim().trim_start_matches('.').to_string();
     if name.is_empty() || !name.ends_with(".mp4") {
         bail!("not a video file name");
+    }
+    if let Some(s) = crate::cloudlink::Service::of(&cfg.service) {
+        let tmp = std::env::temp_dir().join(format!("gaze-share-{}.mp4", std::process::id()));
+        std::fs::write(&tmp, bytes).context("can't write a temporary copy")?;
+        let r = crate::cloudlink::share(mgr, cfg, s, &tmp, &format!("{SHARED_FOLDER}/{name}")).await;
+        let _ = std::fs::remove_file(&tmp);
+        return r;
     }
     let remote = cfg.remote.trim();
     if remote.is_empty() {
@@ -251,7 +263,11 @@ pub async fn run(mgr: Arc<Manager>) {
             continue;
         }
         let remote = cfg.cloud.remote.trim().trim_end_matches('/').to_string();
-        if is_local(&remote) {
+        let linked = crate::cloudlink::Service::of(&cfg.cloud.service);
+        if linked.is_none() && remote.is_empty() {
+            continue;
+        }
+        if linked.is_none() && is_local(&remote) {
             connect_share(&cfg.cloud).await;
         }
         let stores = mgr.event_stores();
@@ -277,7 +293,9 @@ pub async fn run(mgr: Arc<Manager>) {
                     j.pause_point().await;
                     j.step(format!("{rel} (file {} of {n_files})", i + 1));
                 }
-                let res = if crate::ftp::is_ftp(&remote) {
+                let res = if let Some(s) = linked {
+                    crate::cloudlink::upload(&mgr, &cfg.cloud, s, &path, &format!("{}/{rel}", cam.id)).await
+                } else if crate::ftp::is_ftp(&remote) {
                     match crate::ftp::parse(&remote) {
                         Some(t) => crate::ftp::upload(&t, &cfg.cloud.user, &cfg.cloud.password, &path, &format!("{}/{rel}", cam.id)).await,
                         None => Err(anyhow::anyhow!("the FTP address isn't valid")),

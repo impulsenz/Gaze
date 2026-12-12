@@ -9,6 +9,7 @@ mod camlog;
 mod cases;
 mod clip;
 mod cloud;
+mod cloudlink;
 mod config;
 mod describe;
 mod desktop;

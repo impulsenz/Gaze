@@ -1036,11 +1036,35 @@ pub struct CloudConfig {
     /// "ai" (only alerts confirmed by object recognition), "events" (all alert
     /// clips and pictures, including motion-only) or "all" (every recording).
     pub upload: String,
+    /// Straight to a cloud account instead (`cloudlink.rs`): "google",
+    /// "onedrive", or empty (the folder, FTP or rclone `remote` above).
+    pub service: String,
+    /// The account's sign-in from "Connect" (a refresh token, sealed).
+    pub token: String,
+    /// Who signed in (shown in Settings).
+    pub account: String,
+    /// App IDs for Connect, when not built in (registered once by whoever ships GAZE).
+    pub google_app_id: String,
+    pub google_app_secret: String,
+    pub onedrive_app_id: String,
 }
 
 impl Default for CloudConfig {
     fn default() -> Self {
-        Self { enabled: false, rclone_path: "rclone".into(), remote: String::new(), user: String::new(), password: String::new(), upload: "events".into() }
+        Self {
+            enabled: false,
+            rclone_path: "rclone".into(),
+            remote: String::new(),
+            user: String::new(),
+            password: String::new(),
+            upload: "events".into(),
+            service: String::new(),
+            token: String::new(),
+            account: String::new(),
+            google_app_id: String::new(),
+            google_app_secret: String::new(),
+            onedrive_app_id: String::new(),
+        }
     }
 }
 
@@ -2365,6 +2389,7 @@ impl Config {
         self.server.username.clear();
         self.notify.token.clear();
         self.cloud.password.clear();
+        self.cloud.token.clear();
         self.mqtt.password.clear();
         for r in &mut self.remotes {
             r.token.clear();
@@ -2401,6 +2426,9 @@ impl Config {
         };
         keep(&mut self.notify.token, &old.notify.token);
         keep(&mut self.cloud.password, &old.cloud.password);
+        if self.cloud.service == old.cloud.service {
+            keep(&mut self.cloud.token, &old.cloud.token);
+        }
         keep(&mut self.mqtt.password, &old.mqtt.password);
         for r in &mut self.remotes {
             if let Some(o) = old.remotes.iter().find(|o| o.url.trim() == r.url.trim()) {
