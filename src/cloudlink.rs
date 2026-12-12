@@ -593,8 +593,9 @@ pub async fn test(mgr: &Manager, cfg: &CloudConfig, s: Service) -> Result<String
     }
 }
 
-/// Share → a video too big for email: upload it and make a link anyone who has it can open.
-pub async fn share(mgr: &Manager, cfg: &CloudConfig, s: Service, src: &Path, dest: &str) -> Result<(String, Option<String>)> {
+/// Share → a video too big for email: upload it and make a link anyone who
+/// has it can open. Returns (where, link, the file's ID for `delete`).
+pub async fn share(mgr: &Manager, cfg: &CloudConfig, s: Service, src: &Path, dest: &str) -> Result<(String, Option<String>, String)> {
     let tok = access(mgr, cfg, s).await?;
     let c = client()?;
     let web = WebCopy::make(mgr, src, true).await;
@@ -605,15 +606,32 @@ pub async fn share(mgr: &Manager, cfg: &CloudConfig, s: Service, src: &Path, des
             let r =
                 c.post(format!("https://www.googleapis.com/drive/v3/files/{id}/permissions")).bearer_auth(&tok).json(&json!({"role": "reader", "type": "anyone"})).send().await?;
             let link = if r.status().is_success() { Some(format!("https://drive.google.com/file/d/{id}/view")) } else { None };
-            Ok((format!("Google Drive \u{203a} {TOP}/{dest}"), link))
+            Ok((format!("Google Drive \u{203a} {TOP}/{dest}"), link, id))
         }
         Service::OneDrive => {
             let id = od_upload(&c, &tok, src, dest).await?.context("OneDrive gave no file ID")?;
             let r = c.post(format!("{GRAPH}/me/drive/items/{id}/createLink")).bearer_auth(&tok).json(&json!({"type": "view", "scope": "anonymous"})).send().await?;
             let link = if r.status().is_success() { r.json::<Value>().await.ok().and_then(|v| v["link"]["webUrl"].as_str().map(str::to_string)) } else { None };
-            Ok((format!("OneDrive \u{203a} Apps \u{203a} GAZE/{dest}"), link))
+            Ok((format!("OneDrive \u{203a} Apps \u{203a} GAZE/{dest}"), link, id))
         }
     }
+}
+
+/// Delete a file GAZE put there itself, by its ID (a shared copy whose time
+/// is up: `cloud::sweep_shared`). Already gone counts as done.
+pub async fn delete(mgr: &Manager, cfg: &CloudConfig, s: Service, id: &str) -> Result<()> {
+    anyhow::ensure!(!id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || "-_!.".contains(c)), "not a file ID");
+    let tok = access(mgr, cfg, s).await?;
+    let c = client()?;
+    let url = match s {
+        Service::Google => format!("https://www.googleapis.com/drive/v3/files/{id}"),
+        Service::OneDrive => format!("{GRAPH}/me/drive/items/{id}"),
+    };
+    let r = c.delete(url).bearer_auth(&tok).send().await?;
+    if r.status().is_success() || r.status().as_u16() == 404 {
+        return Ok(());
+    }
+    Err(failed(r, &format!("{}: deleting a shared copy", s.name())).await)
 }
 
 #[cfg(test)]

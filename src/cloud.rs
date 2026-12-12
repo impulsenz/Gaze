@@ -155,7 +155,7 @@ pub async fn test(mgr: &Manager, cfg: &CloudConfig) -> Result<String> {
 pub const SHARED_FOLDER: &str = "GAZE shared";
 
 /// Share → a video too big for email: put it in the backup destination's
-/// `SHARED_FOLDER`. Returns where it went and, with rclone (Google Drive,
+/// `SHARED_FOLDER`, deleted again after `SHARE_HOURS` (`sweep_shared`). Returns where it went and, with rclone (Google Drive,
 /// OneDrive, Dropbox…), a link anyone who has it can open (`rclone link`).
 /// Recording never depends on this.
 pub async fn share_file(mgr: &Manager, cfg: &CloudConfig, name: &str, bytes: &[u8]) -> Result<(String, Option<String>)> {
@@ -169,7 +169,9 @@ pub async fn share_file(mgr: &Manager, cfg: &CloudConfig, name: &str, bytes: &[u
         std::fs::write(&tmp, bytes).context("can't write a temporary copy")?;
         let r = crate::cloudlink::share(mgr, cfg, s, &tmp, &format!("{SHARED_FOLDER}/{name}")).await;
         let _ = std::fs::remove_file(&tmp);
-        return r;
+        let (place, link, id) = r?;
+        remember_share(&shared_file(mgr), s.key(), &id, chrono::Utc::now());
+        return Ok((place, link));
     }
     let remote = cfg.remote.trim();
     if remote.is_empty() {
@@ -184,6 +186,7 @@ pub async fn share_file(mgr: &Manager, cfg: &CloudConfig, name: &str, bytes: &[u
         std::fs::create_dir_all(&dir).with_context(|| format!("can't use {}", dir.display()))?;
         let path = dir.join(&name);
         std::fs::write(&path, bytes).with_context(|| format!("can't write {}", path.display()))?;
+        remember_share(&shared_file(mgr), "local", &path.display().to_string(), chrono::Utc::now());
         return Ok((path.display().to_string(), None));
     }
     let tmp = std::env::temp_dir().join(format!("gaze-share-{}.mp4", std::process::id()));
@@ -193,9 +196,195 @@ pub async fn share_file(mgr: &Manager, cfg: &CloudConfig, name: &str, bytes: &[u
     let copied = rclone(cfg, &["copyto", &tmp_s, &dest], 1800).await;
     let _ = std::fs::remove_file(&tmp);
     copied?;
+    remember_share(&shared_file(mgr), "rclone", &dest, chrono::Utc::now());
     let link = rclone(cfg, &["link", &dest], 60).await.ok().map(|l| l.trim().to_string()).filter(|l| l.starts_with("http"));
     info!("shared {name} to {dest}");
     Ok((dest, link))
+}
+
+/// A backup destination is set up (Google Drive / OneDrive connected, or a folder, NAS or rclone remote).
+fn has_destination(cfg: &CloudConfig) -> bool {
+    crate::cloudlink::Service::of(&cfg.service).is_some() || !cfg.remote.trim().is_empty()
+}
+
+/// One finished file to the backup destination, as `<camera id>/<rel>`.
+async fn send(mgr: &Manager, cfg: &CloudConfig, cam_id: &str, path: &Path, rel: &str) -> Result<()> {
+    let remote = cfg.remote.trim().trim_end_matches('/').to_string();
+    if let Some(s) = crate::cloudlink::Service::of(&cfg.service) {
+        crate::cloudlink::upload(mgr, cfg, s, path, &format!("{cam_id}/{rel}")).await
+    } else if crate::ftp::is_ftp(&remote) {
+        match crate::ftp::parse(&remote) {
+            Some(t) => crate::ftp::upload(&t, &cfg.user, &cfg.password, path, &format!("{cam_id}/{rel}")).await,
+            None => Err(anyhow::anyhow!("the FTP address isn't valid")),
+        }
+    } else if is_local(&remote) {
+        let dest = PathBuf::from(&remote).join(cam_id).join(rel);
+        let p = path.to_path_buf();
+        tokio::task::spawn_blocking(move || copy_local(&p, &dest)).await.map_err(anyhow::Error::from).and_then(|r| r)
+    } else {
+        let dest = format!("{remote}/{cam_id}/{rel}");
+        rclone(cfg, &["copyto", &path.display().to_string(), &dest], 3600).await.map(|_| ())
+    }
+}
+
+/// Where backups go, in words.
+fn destination_name(cfg: &CloudConfig) -> String {
+    match crate::cloudlink::Service::of(&cfg.service) {
+        Some(crate::cloudlink::Service::Google) => format!("Google Drive \u{203a} {}", crate::cloudlink::TOP),
+        Some(crate::cloudlink::Service::OneDrive) => "OneDrive \u{203a} Apps \u{203a} GAZE".into(),
+        None => cfg.remote.trim().to_string(),
+    }
+}
+
+/// An event ID as it is used in file names: nothing that could leave the events folder.
+fn event_id_ok(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 100 && !id.starts_with('.') && id.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+}
+
+/// An alert's "Back up" button: its clip and picture to the backup
+/// destination now, whatever the automatic backup is set to send (or if it
+/// is switched off). Files already copied are not sent again; what is sent
+/// is remembered like the automatic backup's. Returns (sent, already there,
+/// where).
+pub async fn backup_event(mgr: &Manager, cfg: &crate::config::Config, cam: &crate::config::CameraConfig, event_id: &str) -> Result<(usize, usize, String)> {
+    if !event_id_ok(event_id) {
+        bail!("not an alert");
+    }
+    if !has_destination(&cfg.cloud) {
+        bail!("no backup destination: set one up in Settings \u{2192} Backup (cloud / NAS)");
+    }
+    if crate::cloudlink::Service::of(&cfg.cloud.service).is_none() && is_local(cfg.cloud.remote.trim()) {
+        connect_share(&cfg.cloud).await;
+    }
+    let dir = cfg.camera_dir(cam);
+    let done = uploaded_list(&dir);
+    let (mut sent, mut already) = (0, 0);
+    for ext in ["mp4", "jpg"] {
+        let rel = format!("events/{event_id}.{ext}");
+        let path = dir.join(&rel);
+        if !path.is_file() {
+            continue;
+        }
+        if done.contains(&rel) {
+            already += 1;
+            continue;
+        }
+        send(mgr, &cfg.cloud, &cam.id, &path, &rel).await?;
+        mark_uploaded(&dir, &rel);
+        info!("[{}] cloud: backed up {rel} (Back up button)", cam.name);
+        sent += 1;
+    }
+    if sent + already == 0 {
+        bail!("this alert has no clip or picture saved");
+    }
+    Ok((sent, already, destination_name(&cfg.cloud)))
+}
+
+/// How long a shared copy stays in the backup destination's shared folder.
+pub const SHARE_HOURS: i64 = 24;
+
+/// A copy put in the shared folder (`share_file`), to delete after `SHARE_HOURS`.
+/// `how`: "google" / "onedrive" (`what` = the file's ID), "rclone" (the
+/// remote path) or "local" (the file's path). Only files listed here are
+/// ever deleted, so a backup is never touched.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Shared {
+    at: chrono::DateTime<chrono::Utc>,
+    how: String,
+    what: String,
+}
+
+static SHARED_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn shared_file(mgr: &Manager) -> PathBuf {
+    mgr.data_dir.join("cloud-shared.json")
+}
+
+fn shared_load(path: &Path) -> Vec<Shared> {
+    std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+fn shared_save(path: &Path, list: &[Shared]) {
+    if let Ok(b) = serde_json::to_vec_pretty(list) {
+        let tmp = path.with_extension("json.tmp");
+        if std::fs::write(&tmp, b).is_ok() {
+            let _ = std::fs::rename(&tmp, path);
+        }
+    }
+}
+
+/// Remember a shared copy; sharing the same file again starts its 24 hours anew.
+fn remember_share(path: &Path, how: &str, what: &str, now: chrono::DateTime<chrono::Utc>) {
+    let _g = SHARED_LOCK.locked();
+    let mut list = shared_load(path);
+    list.retain(|s| !(s.how == how && s.what == what));
+    list.push(Shared { at: now, how: how.into(), what: what.into() });
+    shared_save(path, &list);
+}
+
+/// Shared copies due to go: older than `SHARE_HOURS`.
+fn shared_due(list: &[Shared], now: chrono::DateTime<chrono::Utc>) -> Vec<Shared> {
+    list.iter().filter(|s| now - s.at >= chrono::Duration::hours(SHARE_HOURS)).cloned().collect()
+}
+
+async fn delete_shared(mgr: &Manager, cfg: &CloudConfig, s: &Shared) -> Result<()> {
+    match s.how.as_str() {
+        "google" | "onedrive" => {
+            let svc = crate::cloudlink::Service::of(&s.how).context("unknown service")?;
+            anyhow::ensure!(crate::cloudlink::Service::of(&cfg.service) == Some(svc), "{} is no longer connected", svc.name());
+            crate::cloudlink::delete(mgr, cfg, svc, &s.what).await
+        }
+        "rclone" => rclone(cfg, &["deletefile", &s.what], 120).await.map(|_| ()),
+        "local" => delete_local_shared(Path::new(&s.what)),
+        _ => Ok(()),
+    }
+}
+
+/// A shared copy in a folder: only ever one in the shared folder.
+fn delete_local_shared(p: &Path) -> Result<()> {
+    anyhow::ensure!(p.parent().and_then(|d| d.file_name()).is_some_and(|n| n == SHARED_FOLDER), "not in the shared folder");
+    match std::fs::remove_file(p) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+
+/// Every ten minutes: delete shared copies older than `SHARE_HOURS`. One that
+/// can't be deleted is tried again; after a week it is forgotten (and left).
+/// Recording never depends on this.
+pub async fn sweep_shared(mgr: Arc<Manager>) {
+    let mut tick = tokio::time::interval(Duration::from_secs(600));
+    loop {
+        tick.tick().await;
+        let path = shared_file(&mgr);
+        let now = chrono::Utc::now();
+        let due = {
+            let _g = SHARED_LOCK.locked();
+            shared_due(&shared_load(&path), now)
+        };
+        if due.is_empty() {
+            continue;
+        }
+        let cfg = mgr.config();
+        let mut gone = Vec::new();
+        for s in due {
+            match delete_shared(&mgr, &cfg.cloud, &s).await {
+                Ok(()) => {
+                    info!("cloud: deleted a shared copy after {SHARE_HOURS} hours ({} {})", s.how, s.what);
+                    gone.push(s);
+                }
+                Err(e) if now - s.at > chrono::Duration::days(7) => {
+                    warn!("cloud: couldn't delete a shared copy ({} {}): {e:#} — no longer trying; delete it by hand", s.how, s.what);
+                    gone.push(s);
+                }
+                Err(e) => warn!("cloud: couldn't delete a shared copy yet ({} {}): {e:#}", s.how, s.what),
+            }
+        }
+        let _g = SHARED_LOCK.locked();
+        let mut list = shared_load(&path);
+        list.retain(|s| !gone.contains(s));
+        shared_save(&path, &list);
+    }
 }
 
 fn uploaded_list(dir: &Path) -> HashSet<String> {
@@ -262,12 +451,10 @@ pub async fn run(mgr: Arc<Manager>) {
         if tokio::time::Instant::now() < next_try {
             continue;
         }
-        let remote = cfg.cloud.remote.trim().trim_end_matches('/').to_string();
-        let linked = crate::cloudlink::Service::of(&cfg.cloud.service);
-        if linked.is_none() && remote.is_empty() {
+        if !has_destination(&cfg.cloud) {
             continue;
         }
-        if linked.is_none() && is_local(&remote) {
+        if crate::cloudlink::Service::of(&cfg.cloud.service).is_none() && is_local(cfg.cloud.remote.trim()) {
             connect_share(&cfg.cloud).await;
         }
         let stores = mgr.event_stores();
@@ -293,21 +480,7 @@ pub async fn run(mgr: Arc<Manager>) {
                     j.pause_point().await;
                     j.step(format!("{rel} (file {} of {n_files})", i + 1));
                 }
-                let res = if let Some(s) = linked {
-                    crate::cloudlink::upload(&mgr, &cfg.cloud, s, &path, &format!("{}/{rel}", cam.id)).await
-                } else if crate::ftp::is_ftp(&remote) {
-                    match crate::ftp::parse(&remote) {
-                        Some(t) => crate::ftp::upload(&t, &cfg.cloud.user, &cfg.cloud.password, &path, &format!("{}/{rel}", cam.id)).await,
-                        None => Err(anyhow::anyhow!("the FTP address isn't valid")),
-                    }
-                } else if is_local(&remote) {
-                    let dest = PathBuf::from(&remote).join(&cam.id).join(&rel);
-                    let p = path.clone();
-                    tokio::task::spawn_blocking(move || copy_local(&p, &dest)).await.map_err(anyhow::Error::from).and_then(|r| r)
-                } else {
-                    let dest = format!("{remote}/{}/{rel}", cam.id);
-                    rclone(&cfg.cloud, &["copyto", &path.display().to_string(), &dest], 3600).await.map(|_| ())
-                };
+                let res = send(&mgr, &cfg.cloud, &cam.id, &path, &rel).await;
                 match res {
                     Ok(()) => {
                         fails = 0;
@@ -353,6 +526,51 @@ pub async fn run(mgr: Arc<Manager>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_copies_go_after_a_day_and_only_those() {
+        let path = std::env::temp_dir().join(format!("nvr-shared-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let now = chrono::Utc::now();
+        remember_share(&path, "google", "old", now - chrono::Duration::hours(25));
+        remember_share(&path, "google", "new", now - chrono::Duration::hours(2));
+        remember_share(&path, "local", "/x/GAZE shared/a.mp4", now - chrono::Duration::hours(30));
+        let due: Vec<String> = shared_due(&shared_load(&path), now).into_iter().map(|s| s.what).collect();
+        assert_eq!(due, ["old", "/x/GAZE shared/a.mp4"]);
+        // Shared again: its day starts anew, listed once.
+        remember_share(&path, "google", "old", now);
+        let list = shared_load(&path);
+        assert_eq!(list.iter().filter(|s| s.what == "old").count(), 1);
+        assert_eq!(shared_due(&list, now).len(), 1);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn only_the_shared_folder_is_cleared_locally() {
+        let dir = std::env::temp_dir().join(format!("nvr-shared-dir-{}", std::process::id()));
+        let backup = dir.join("cam").join("events");
+        let shared = dir.join(SHARED_FOLDER);
+        std::fs::create_dir_all(&backup).unwrap();
+        std::fs::create_dir_all(&shared).unwrap();
+        let kept = backup.join("ev.mp4");
+        let gone = shared.join("ev.mp4");
+        std::fs::write(&kept, b"x").unwrap();
+        std::fs::write(&gone, b"x").unwrap();
+        assert!(delete_local_shared(&kept).is_err());
+        assert!(kept.exists(), "a backup is never deleted");
+        delete_local_shared(&gone).unwrap();
+        assert!(!gone.exists());
+        delete_local_shared(&gone).unwrap(); // already gone: done
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn alert_ids_stay_in_the_events_folder() {
+        assert!(event_id_ok("ev-20261212-101500-ab12"));
+        for bad in ["", "../x", "a/b", "a\\b", ".hidden", "a b"] {
+            assert!(!event_id_ok(bad), "{bad}");
+        }
+    }
 
     #[test]
     fn local_or_rclone() {

@@ -214,6 +214,7 @@ pub fn router(mgr: Arc<Manager>) -> Router {
         .route("/api/cameras/{id}/recordings/{name}", axum::routing::delete(delete_recording))
         .route("/api/cameras/{id}/events/{eid}", axum::routing::delete(delete_event))
         .route("/api/cameras/{id}/events/{eid}/look-again", post(event_look_again))
+        .route("/api/cameras/{id}/events/{eid}/backup", post(event_backup))
         .route("/api/recordings", get(search))
         .route("/api/timeline", get(timeline))
         .route("/api/calendar", get(calendar))
@@ -4698,6 +4699,23 @@ async fn event_look_again(State(m): App, Path((id, eid)): Path<(String, String)>
     Json(json!({ "ok": true, "message": "Looking for faces and plates again — the alert updates in a minute or so" })).into_response()
 }
 
+/// An alert's "Back up" button: its clip and picture to the backup destination now.
+async fn event_backup(State(m): App, Path((id, eid)): Path<(String, String)>) -> Response {
+    let c = camera!(m, id);
+    if c.events.get(&eid).is_none() {
+        return err(StatusCode::NOT_FOUND, "event not found");
+    }
+    let cfg = m.config();
+    let Some(cam) = cfg.cameras.iter().find(|x| x.id == id) else { return err(StatusCode::NOT_FOUND, "camera not found") };
+    match crate::cloud::backup_event(&m, &cfg, cam, &eid).await {
+        Ok((sent, already, place)) => {
+            let message = if sent == 0 { format!("Already backed up \u{2014} {place}") } else { format!("Backed up to {place}") };
+            Json(json!({"ok": true, "sent": sent, "already": already, "message": message})).into_response()
+        }
+        Err(e) => err(StatusCode::BAD_GATEWAY, format!("{e:#}")),
+    }
+}
+
 /// Content-Disposition for a download: a plain-ASCII name for old browsers
 /// and the exact (UTF-8) name for the rest.
 fn attachment(name: &str) -> String {
@@ -6943,8 +6961,9 @@ fn allowed(role: crate::users::Role, method: &axum::http::Method, path: &str) ->
     if path.starts_with("/api/share/") {
         return role != Viewer;
     }
-    // Looking at an alert again for faces and plates: not for viewers.
-    if path.starts_with("/api/cameras/") && path.ends_with("/look-again") {
+    // Looking at an alert again for faces and plates, or backing it up to the
+    // cloud now: not for viewers.
+    if path.starts_with("/api/cameras/") && (path.ends_with("/look-again") || path.ends_with("/backup")) {
         return role != Viewer;
     }
     // Talking through a camera's speaker: not for viewers.

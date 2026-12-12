@@ -1,6 +1,9 @@
 # What's new in GAZE
 
 ## Next version
+- **Alerts: a ☁ Back up button.** In an opened alert, **Back up** copies its clip and picture to your cloud backup (Google Drive, OneDrive, NAS, folder or rclone — Settings → Backup) straight away, even if automatic backup is off or set to send other alerts only. Files already backed up aren't sent again. Not for viewer accounts.
+- **Shared videos are deleted from the cloud after 24 hours.** A video shared through Google Drive or OneDrive (too big for email) goes into the "GAZE shared" folder and is now deleted from there after 24 hours, so the link stops working and the space comes back. The same goes for shares into a backup folder or rclone. Only files GAZE put there as shares are deleted; backups are never touched.
+- **Alerts: the blue NEW badge is on the left**, first in the row of symbols at the top left of the card.
 - **Videos backed up to Google Drive or OneDrive play straight away.** Cameras often record H.265 picture and G.711 sound, which Google Drive "processes" for a long time or never plays. GAZE now uploads a copy made for web players (H.264, AAC sound, ready to stream from the start): alert clips and shared videos are converted (on the graphics card when one is set up), 24/7 recordings only get the quick fixes so backing up everything doesn't keep the processor busy. The recording on the computer is never changed.
 
 ## 1.0.28 — December 2026

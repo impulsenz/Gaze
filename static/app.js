@@ -5536,7 +5536,7 @@ function renderRecordings() {
     // Top left: a symbol for each thing found (how sure, in the tip).
     const icons = it.kind === 'event' ? (alertLabels(it.event).length ? [...new Map(alertLabels(it.event).map(l => [l.label, l])).values()].map(l => `<span class="sym ${LABEL_GROUP[l.label] || ''} ${hdClass(l)}" title="${esc(l.label)} ${Math.round(l.score * 100)}% — ${hdTip(l)}">${labelIcon(l.label)}</span>`).join('') : `<span class="sym motion" title="Motion">${labelIcon('motion')}</span>`) : '<span class="tag">recording</span>';
     card.innerHTML = `<div class="thumb">${it.thumb ? `<div class="zw"><img loading="lazy" src="${esc(it.thumb)}" alt="" data-err="drop">${boxesHtml(it.event, false)}</div>` : ''}
-        <div class="tags">${icons}</div>${isNew ? '<span class="newb">NEW</span>' : ''}${whoTag(it.event)}
+        <div class="tags">${isNew ? '<span class="newb">NEW</span>' : ''}${icons}</div>${whoTag(it.event)}
         <div class="tools"><button type="button" class="small rc-dl" title="${it.download ? 'Download the video' : 'Download the video of this alert from the recordings'}">⇩</button><button type="button" class="small admin-only" data-a="del" title="Delete this alert and its clip">✕</button></div>
         <div class="play">${it.play ? '▶' : it.pending ? '⏳' : ''}</div>
         <div class="cap"><span class="l">${hdAi(it.event)}<b>${esc(it.camera_name)}</b><span class="ago" data-t="${esc(it.start)}">${cardAgo(it.start)}</span></span><span class="t">${fmtDay(it.start)}<br>${fmtTime(it.start)} · ${fmtDur(dur)}</span></div></div>`;
@@ -5604,7 +5604,7 @@ function refreshCardWho(e) {
   document.querySelectorAll(`#rec-cards .rc[data-eid="${CSS.escape(e.id)}"] .thumb`).forEach(th => {
     const old = th.querySelector('.who-tag'); if (old) old.remove();
     const html = whoTag(e); if (!html) return;
-    const after = th.querySelector('.newb') || th.querySelector('.tags');
+    const after = th.querySelector('.tags');
     after.insertAdjacentHTML('afterend', html);
   });
 }
@@ -5681,7 +5681,7 @@ function renderRecKey() {
   const row = (k, d) => `<div><span class="k">${k}</span><span class="d">${d}</span></div>`;
   const ex = objs[0] || 'person';
   $('rec-key').innerHTML = [
-    row('<span class="tag newtag">NEW</span><span class="newk"></span>', '<b>New</b> (top right) — an alert you haven\u2019t opened yet. It has a blue outline until you play it.'),
+    row('<span class="tag newtag">NEW</span><span class="newk"></span>', '<b>New</b> (top left) — an alert you haven\u2019t opened yet. It has a blue outline until you play it.'),
     row(`<span class="sym">${labelIcon(ex)}</span>`, '<b>What the AI found</b> (top left). Hover over it for the name and how sure the AI is.'),
     objs.length ? row(`<span class="sym">${objs.map(labelIcon).join(' ')}</span>`, `<b>Objects</b> these cameras look for: ${objs.map(esc).join(', ')}.`) : '',
     row(`<span class="tag motion">${labelIcon('motion')}</span>`, '<b>Motion only</b> — something moved, but no object was recognised.'),
@@ -5735,6 +5735,7 @@ async function playItem(it, card) {
   $('ad-title').textContent = `${it.camera_name} — ${fmtDate(it.start)}`;
   $('ad-sharebox').hidden = true;
   $('ad-share').hidden = !it.thumb;
+  $('ad-backup').hidden = !e;
   $('ad-prev').disabled = alertIdx <= 0; $('ad-next').disabled = alertIdx < 0 || alertIdx >= rec.items.length - 1;
   $('rp-info').innerHTML = `
     ${e && e.suspicious ? `<div class="sus">⚠ ${esc(e.suspicious)}</div>` : ''}
@@ -6311,6 +6312,14 @@ function shareMailForm(it, subject, text) {
     } finally { btn.disabled = false; btn.textContent = '✉ Send'; }
   };
 }
+$('ad-backup').onclick = async () => {
+  const it = rec.items[alertIdx], b = $('ad-backup');
+  if (!it || !it.event) return;
+  b.disabled = true; toast('Backing up this alert…');
+  try { const r = await api(`api/cameras/${enc(it.camera)}/events/${enc(it.event.id)}/backup`, {method: 'POST'}); toast(r.message); }
+  catch (err) { toast(`Couldn't back up: ${err.message}`, true); }
+  finally { b.disabled = false; }
+};
 $('ad-share').onclick = () => { const b = $('ad-sharebox'); if (!b.hidden && shareIt === rec.items[alertIdx]) { b.hidden = true; return; } const it = rec.items[alertIdx]; if (it) openShare(it); };
 
 function closeAlert() {
