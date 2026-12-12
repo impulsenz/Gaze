@@ -1,6 +1,7 @@
 # What's new in GAZE
 
 ## Next version
+- **Alerts: a thinner blue outline on alerts not yet viewed** (the card's own 1 px border turns blue, instead of a thick ring around it).
 - **The mouse wheel moves the Recordings timeline**: left and right across, up and down when it's vertical. Hold **Ctrl** and turn the wheel (or pinch a touchpad) to zoom in and out.
 - **The live AI badge ("🧍 person, 🚗 vehicle") is at the top centre of each picture.** Cameras that still had it in another corner are moved there once; it can be moved again in the on-screen display settings.
 - **Learned states on the live pictures say why there's no answer yet**: "not sure yet", "still learning", "no picture" or "AI starting" instead of "…" (the whole reason shows on hover).

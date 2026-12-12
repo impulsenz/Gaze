@@ -666,7 +666,7 @@ body.no-boxes .bxs { display: none; }
 /* Recordings: the Back button sits under the title, above the camera selection, on a row of its own. */
 .tl-backrow { flex-basis: 100%; margin: -4px 0 0; display: flex; gap: 8px; }
 .tl-backrow:has(#tl-back[hidden]):has(#tl-allcams[hidden]) { display: none; }
-.rc.new { box-shadow: 0 0 0 2px var(--accent); }
+.rc.new { border-color: var(--accent); }
 .tag.newtag { background: var(--accent) !important; color: #fff; border-color: var(--accent) !important; font-weight: 700; letter-spacing: .5px; }
 /* The alert window: most of the screen, and always the same size (stepping
    through alerts doesn't move the buttons); the details scroll inside. */
