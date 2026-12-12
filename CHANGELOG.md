@@ -1,5 +1,8 @@
 # What's new in GAZE
 
+## Next version
+- **Videos backed up to Google Drive or OneDrive play straight away.** Cameras often record H.265 picture and G.711 sound, which Google Drive "processes" for a long time or never plays. GAZE now uploads a copy made for web players (H.264, AAC sound, ready to stream from the start): alert clips and shared videos are converted (on the graphics card when one is set up), 24/7 recordings only get the quick fixes so backing up everything doesn't keep the processor busy. The recording on the computer is never changed.
+
 ## 1.0.28 — December 2026
 - **Google Drive backup: "insufficient authentication scopes" explained and caught.** Google's sign-in page can show the Drive permission as a tick box; left unticked, GAZE was connected but couldn't save anything. Connecting now checks Google gave the Drive permission and otherwise says to connect again with the box ticked; the Test button and uploads say the same instead of Google's words. The setup steps on the page add the Drive permission under Data access and point out the box.
 - **Phones: made for watching and reviewing.** The phone version now has four tabs (Live, Alerts, Recordings, More) and only what's needed to watch cameras and go through alerts and footage. Layout editing, camera groups, stream and AI-box switches, delete buttons, Add to case, updates and the other admin buttons stay on the computer. Settings shows "Settings are changed on a computer" with shortcuts to Alerts and Recordings, and a small "Open settings anyway" for an emergency.

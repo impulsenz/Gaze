@@ -1168,6 +1168,79 @@ pub async fn shrink_to(ffmpeg: &str, input: &std::path::Path, out: &std::path::P
     Ok(())
 }
 
+/// A video file's first video and audio codec names, as ffprobe says them
+/// ("h264", "hevc"; "aac", "pcm_alaw"); empty when there is none.
+pub async fn codecs(ffmpeg: &str, file: &std::path::Path) -> (String, String) {
+    let one = |kind: &'static str| {
+        let (f, file) = (ffprobe_path(ffmpeg), file.to_path_buf());
+        async move {
+            let o = run(crate::load::cmd(f).args(["-v", "error", "-select_streams", kind, "-show_entries", "stream=codec_name", "-of", "csv=p=0"]).arg(file), 30).await.ok()?;
+            Some(String::from_utf8_lossy(&o.stdout).lines().next().unwrap_or("").trim().to_string())
+        }
+    };
+    (one("v:0").await.unwrap_or_default(), one("a:0").await.unwrap_or_default())
+}
+
+/// What a web player (Google Drive, OneDrive, a browser) needs to play a
+/// video at once: H.264 picture, AAC (or no) sound, and the index at the
+/// front ("faststart"). Cameras often record H.265 and G.711 sound, which
+/// Google Drive spends ages "processing" or never plays.
+pub fn web_plan(video: &str, audio: &str) -> WebPlan {
+    let audio_ok = audio.is_empty() || audio == "aac";
+    if video == "h264" { if audio_ok { WebPlan::Remux } else { WebPlan::RemuxAudio } } else { WebPlan::Encode }
+}
+
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub enum WebPlan {
+    /// Copy as it is, index to the front.
+    Remux,
+    /// Copy the picture, sound to AAC.
+    RemuxAudio,
+    /// Picture to H.264 (the graphics card's encoder when set up), sound to AAC.
+    Encode,
+}
+
+/// A copy of `input` at `out` that plays straight away on the web
+/// (`web_plan`). The original is never touched. Runs at low priority
+/// (`load::cmd`); a 10-minute limit. `may_encode`: false keeps the picture
+/// as it is (no copy is made when only re-encoding would help: None), for
+/// 24/7 recordings, whose re-encoding would keep the processor busy.
+pub async fn web_copy(ffmpeg: &str, hw: &crate::config::HardwareConfig, input: &std::path::Path, out: &std::path::Path, may_encode: bool) -> Result<Option<WebPlan>> {
+    let (v, a) = codecs(ffmpeg, input).await;
+    if v.is_empty() {
+        bail!("no video in {}", input.display());
+    }
+    let mut plan = web_plan(&v, &a);
+    if plan == WebPlan::Encode && !may_encode {
+        if a.is_empty() || a == "aac" {
+            return Ok(None);
+        }
+        plan = WebPlan::RemuxAudio;
+    }
+    let mut c = crate::load::cmd(ffmpeg);
+    c.args(["-hide_banner", "-loglevel", "error", "-y"]);
+    match plan {
+        WebPlan::Remux => {
+            c.arg("-i").arg(input).args(["-map", "0:v:0", "-map", "0:a:0?", "-c", "copy"]);
+        }
+        WebPlan::RemuxAudio => {
+            c.arg("-i").arg(input).args(["-map", "0:v:0", "-map", "0:a:0?", "-c:v", "copy", "-c:a", "aac", "-b:a", "64k"]);
+        }
+        WebPlan::Encode => {
+            let enc = gpu_encoder(ffmpeg, hw).await.unwrap_or_else(|| "libx264".into());
+            let (pre, args) = encoder_args(&enc, hw, false);
+            c.args(&pre).arg("-i").arg(input).args(["-map", "0:v:0", "-map", "0:a:0?"]).args(&args).args(["-c:a", "aac", "-b:a", "64k"]);
+        }
+    }
+    c.args(["-movflags", "+faststart", "-f", "mp4"]).arg(out);
+    let o = run(&mut c, 600).await?;
+    if !o.status.success() {
+        let _ = std::fs::remove_file(out);
+        bail!("could not make a web-playable copy: {}", first_error(&o.stderr));
+    }
+    Ok(Some(plan))
+}
+
 /// A video file's picture size (width, height).
 pub async fn video_size(ffmpeg: &str, file: &std::path::Path) -> Option<(u32, u32)> {
     let o = run(crate::load::cmd(ffprobe_path(ffmpeg)).args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0:s=x"]).arg(file), 30)
@@ -1183,6 +1256,68 @@ fn parse_rate(r: &str) -> Option<f64> {
     let (n, d) = r.split_once('/')?;
     let (n, d): (f64, f64) = (n.parse().ok()?, d.parse().ok()?);
     (d > 0.0 && n > 0.0).then(|| (n / d * 100.0).round() / 100.0)
+}
+
+#[cfg(test)]
+mod web_tests {
+    use super::*;
+
+    #[test]
+    fn web_copies_change_only_what_a_web_player_needs() {
+        assert_eq!(web_plan("h264", "aac"), WebPlan::Remux);
+        assert_eq!(web_plan("h264", ""), WebPlan::Remux, "no sound");
+        assert_eq!(web_plan("h264", "pcm_alaw"), WebPlan::RemuxAudio, "camera sound (G.711)");
+        assert_eq!(web_plan("hevc", "aac"), WebPlan::Encode, "H.265: Google Drive can't play it at once");
+    }
+
+    /// A camera-like clip (H.265, G.711 sound) becomes H.264 + AAC with the
+    /// index at the front; the original is left as it was. Needs ffmpeg with
+    /// libx265 (skipped without).
+    #[tokio::test]
+    async fn a_camera_clip_becomes_web_playable() {
+        let dir = std::env::temp_dir().join(format!("gaze-web-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (src, out) = (dir.join("cam.mp4"), dir.join("web.mp4"));
+        let made = std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=s=320x240:r=10:d=2",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=d=2",
+                "-c:v",
+                "libx265",
+                "-c:a",
+                "pcm_alaw",
+                "-tag:v",
+                "hvc1",
+            ])
+            .arg(&src)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !made {
+            eprintln!("skipped: no ffmpeg with libx265");
+            return;
+        }
+        let before = std::fs::read(&src).unwrap();
+        let hw = crate::config::HardwareConfig::default();
+        assert_eq!(web_copy("ffmpeg", &hw, &src, &out, true).await.unwrap(), Some(WebPlan::Encode));
+        assert_eq!(codecs("ffmpeg", &out).await, ("h264".to_string(), "aac".to_string()));
+        let o = std::fs::read(&out).unwrap();
+        let (moov, mdat) = (o.windows(4).position(|w| w == b"moov").unwrap(), o.windows(4).position(|w| w == b"mdat").unwrap());
+        assert!(moov < mdat, "index at the front");
+        assert_eq!(std::fs::read(&src).unwrap(), before, "the original is untouched");
+        // A 24/7 recording: the picture isn't re-encoded, only the sound.
+        assert_eq!(web_copy("ffmpeg", &hw, &src, &out, false).await.unwrap(), Some(WebPlan::RemuxAudio));
+        assert_eq!(codecs("ffmpeg", &out).await, ("hevc".to_string(), "aac".to_string()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[cfg(test)]

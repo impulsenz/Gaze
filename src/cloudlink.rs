@@ -517,9 +517,59 @@ async fn od_upload(c: &reqwest::Client, tok: &str, src: &Path, dest: &str) -> Re
 pub async fn upload(mgr: &Manager, cfg: &CloudConfig, s: Service, src: &Path, dest: &str) -> Result<()> {
     let tok = access(mgr, cfg, s).await?;
     let c = client()?;
+    // Alert clips are made playable whatever it takes; 24/7 recordings only where it's cheap.
+    let web = WebCopy::make(mgr, src, dest.contains("/events/")).await;
+    let src = web.path(src);
     match s {
         Service::Google => g_upload(&c, &tok, src, &format!("{TOP}/{dest}")).await.map(|_| ()),
         Service::OneDrive => od_upload(&c, &tok, src, dest).await.map(|_| ()),
+    }
+}
+
+/// A video sent to Google Drive / OneDrive goes as a copy their players show
+/// at once (`ffmpeg::web_copy`: H.264, AAC, index at the front) instead of
+/// the camera's own H.265 / G.711, which Google Drive "processes" for ages
+/// or never plays. Made beside the data folder and removed when dropped;
+/// the recording itself is never changed. If the copy can't be made, the
+/// original is sent.
+struct WebCopy(Option<std::path::PathBuf>);
+
+impl WebCopy {
+    async fn make(mgr: &Manager, src: &Path, may_encode: bool) -> WebCopy {
+        if src.extension().and_then(|e| e.to_str()) != Some("mp4") {
+            return WebCopy(None);
+        }
+        let cfg = mgr.config();
+        let dir = mgr.data_dir.join("cloud-web");
+        let _ = std::fs::create_dir_all(&dir);
+        // Copies left by a GAZE that stopped mid-upload: gone after a day.
+        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            if e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().unwrap_or_default() > std::time::Duration::from_secs(86_400)) {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let out = dir.join(format!("{}-{}.mp4", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        match crate::ffmpeg::web_copy(&cfg.server.ffmpeg_path, &cfg.hardware, src, &out, may_encode).await {
+            Ok(Some(_)) => WebCopy(Some(out)),
+            Ok(None) => WebCopy(None),
+            Err(e) => {
+                tracing::warn!("cloud backup: sending {} as it is ({e:#})", src.display());
+                WebCopy(None)
+            }
+        }
+    }
+
+    fn path<'a>(&'a self, original: &'a Path) -> &'a Path {
+        self.0.as_deref().unwrap_or(original)
+    }
+}
+
+impl Drop for WebCopy {
+    fn drop(&mut self) {
+        if let Some(p) = &self.0 {
+            let _ = std::fs::remove_file(p);
+        }
     }
 }
 
@@ -547,6 +597,8 @@ pub async fn test(mgr: &Manager, cfg: &CloudConfig, s: Service) -> Result<String
 pub async fn share(mgr: &Manager, cfg: &CloudConfig, s: Service, src: &Path, dest: &str) -> Result<(String, Option<String>)> {
     let tok = access(mgr, cfg, s).await?;
     let c = client()?;
+    let web = WebCopy::make(mgr, src, true).await;
+    let src = web.path(src);
     match s {
         Service::Google => {
             let id = g_upload(&c, &tok, src, &format!("{TOP}/{dest}")).await?.context("Google Drive gave no file ID")?;
