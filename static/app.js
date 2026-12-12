@@ -1065,12 +1065,13 @@ function overlayHtml(c, q, noFs, opts = {}) {
   const d = status.display, o = osdFor(c), rec = !!opts.rec;
   const parts = Object.fromEntries(SPOTS.map(([k]) => [k, []]));
   // A spot that isn't one of the nine ("p:X,Y") gets its own box.
-  for (const k of ['name_corner', 'text_corner', 'status_corner', 'detections_corner', 'clock_corner', 'fps_corner', 'res_corner']) if (o[k] && !parts[o[k]]) parts[o[k]] = [];
+  for (const k of ['name_corner', 'text_corner', 'status_corner', 'detections_corner', 'states_corner', 'clock_corner', 'fps_corner', 'res_corner']) if (o[k] && !parts[o[k]]) parts[o[k]] = [];
   if (o.show_name) parts[o.name_corner].push(`<span class="ovtext name" data-osd="name">${esc(c.name)}</span>`);
   if (o.text) parts[o.text_corner].push(`<span class="ovtext" data-osd="text">${esc(o.text)}</span>`);
   // Live: the camera's state (REC / armed / offline); a recording: none.
   if (!rec && o.show_status) parts[o.status_corner].push(`<span class="ov-pill" data-osd="status">${pillHtml(c)}</span>`);
   if (o.show_detections && !rec) parts[o.detections_corner].push('<span class="ov-alert" data-osd="detections"></span>');
+  if (o.show_states !== false && !rec && liveStates.has(c.id)) parts[o.states_corner || 'bc'].push(`<span class="ov-states" data-osd="states">${statesHtml(c.id)}</span>`);
   const fmt = o.clock_format || d.clock_format || '';
   if (o.show_clock) parts[o.clock_corner].push(rec ? `<span class="ovtext ov-rclock tl-t p-clock" data-fmt="${esc(fmt)}"></span>`
     : `<span class="ovtext ov-clock" data-osd="clock" data-cam="${esc(c.id)}" data-fmt="${esc(fmt)}">${esc(fmtDate(new Date(), fmt || undefined))}</span>`);
@@ -1101,7 +1102,7 @@ function ovBox(k, inner, extra = '') {
   return `<div class="ov ${k} ${extra}">${inner}</div>`;
 }
 // The on-screen display items and their places, as form rows (`px`: id prefix).
-const OSD_ITEMS = [['name', 'Camera name'], ['clock', 'Date &amp; time'], ['status', 'Recording status (REC / armed / offline)'], ['detections', 'Alert type (motion, 🚶 person, 🚗 car …)'], ['fps', 'Frame rate'], ['res', 'Resolution and video format']];
+const OSD_ITEMS = [['name', 'Camera name'], ['clock', 'Date &amp; time'], ['status', 'Recording status (REC / armed / offline)'], ['detections', 'Alert type (motion, 🚶 person, 🚗 car …)'], ['states', 'Learned states (Garage door: open)'], ['fps', 'Frame rate'], ['res', 'Resolution and video format']];
 // Streaming live: the service's address is filled in, so only the stream
 // key is pasted ("other": the whole rtmp:// address).
 const RTMP_SERVICES = [['youtube', 'YouTube', 'rtmp://a.rtmp.youtube.com/live2/'], ['facebook', 'Facebook', 'rtmps://live-api-s.facebook.com:443/rtmp/'], ['twitch', 'Twitch', 'rtmp://live.twitch.tv/app/'], ['other', 'Other (full address)', '']];
@@ -1111,12 +1112,26 @@ function rtmpSplit(url) {
   const s = RTMP_SERVICES.find(([k, , base]) => base && url.startsWith(base) && !url.slice(base.length).includes('/'));
   return s ? {to: s[0], key: url.slice(s[2].length)} : {to: 'other', key: url};
 }
+// The other services' keys, kept for when they are picked again.
+function rtmpSaved() {
+  const sel = $('c-rtmp-to'); if (!sel || !sel._keys) return [];
+  const keys = {...sel._keys, [sel.value]: val('c-rtmp')};
+  return Object.entries(keys).filter(([to, k]) => to !== sel.value && (k || '').trim()).map(([to, k]) => ({service: to, stream_url: rtmpJoin(to, k)}));
+}
 function rtmpJoin(to, key) {
   key = (key || '').trim();
   if (!key) return '';
   const s = RTMP_SERVICES.find(([k]) => k === to);
   // A whole address pasted into the key box is taken as it is.
   return !s || !s[2] || /^[a-z]+:\/\//i.test(key) ? key : s[2] + key;
+}
+// Each service's key, as last typed (the active address and the saved ones,
+// `stream_saved`): switching service brings back that service's own key.
+function rtmpKeys(c) {
+  const keys = {};
+  for (const x of c.stream_saved || []) { const r = rtmpSplit(x.stream_url); keys[x.service] = r.to === x.service ? r.key : x.stream_url; }
+  const r = rtmpSplit(c.stream_url || ''); if (c.stream_url) keys[r.to] = r.key;
+  return keys;
 }
 // `text`: offer the extra text (each camera's own words). The shared
 // settings for every camera only show it while one is set, to clear it.
@@ -1246,8 +1261,39 @@ function updateOverlay(surface, c, q) {
     a.innerHTML = labels.length ? `<span class="alertbadge">${labels.map(l => labelIcon(l) + ' ' + esc(l)).join(', ')}</span>`
       : (c.detect && c.detect.motion ? `<span class="alertbadge" style="background:rgba(245,158,11,.85)">${labelIcon('motion')} motion</span>` : '');
   }
+  const st = surface.querySelector('.ov-states');
+  if (st) { const h = statesHtml(c.id); if (st.innerHTML !== h) st.innerHTML = h; }
   surface.classList.toggle('event', !!(c.detect && c.detect.event_active));
 }
+// Learned states on the live pictures ("Garage door: open"): each camera's
+// states and what they are now, asked for every 10 s while the Live page is
+// open (/api/states, limited to the account's cameras). Shown where the
+// display settings put them (bottom centre unless moved; "Learned states").
+const liveStates = new Map();
+let liveStatesTimer = 0, liveStatesSig = '';
+async function loadLiveStates() {
+  clearTimeout(liveStatesTimer);
+  if (page === 'live' && !document.hidden) {
+    const list = await api('api/states').catch(() => null);
+    if (list) {
+      liveStates.clear();
+      for (const s of list) { if (!liveStates.has(s.camera)) liveStates.set(s.camera, []); liveStates.get(s.camera).push(s); }
+      // A camera that gained or lost its first state: the overlays are drawn again.
+      const sig = [...liveStates.keys()].sort().join(',');
+      if (sig !== liveStatesSig) { liveStatesSig = sig; if (page === 'live' && !focusId && !editing) renderDash(); }
+      document.querySelectorAll('.ov-states').forEach(el => { const sf = el.closest('.surface'); const id = sf && (sf.id === 'focus-surface' ? focusId : sf.dataset.id); if (id) { const h = statesHtml(id); if (el.innerHTML !== h) el.innerHTML = h; } });
+    }
+  }
+  liveStatesTimer = setTimeout(loadLiveStates, 10000);
+}
+function statesHtml(camId) {
+  return (liveStates.get(camId) || []).map(s => {
+    const cur = s.current || {}, now = cur.label;
+    return `<span class="ovtext ov-state${now ? '' : ' unknown'}" title="${esc(s.name)}${cur.checked ? ' · checked ' + esc(fmtTime(cur.checked)) : ''}">${esc(s.name)}: <b>${now ? esc(now) : '…'}</b></span>`;
+  }).join('');
+}
+setTimeout(loadLiveStates, 1500);
+window.addEventListener('hashchange', () => { if (location.hash.startsWith('#live')) setTimeout(loadLiveStates, 200); });
 
 // ======================================================================
 // Plan page: cameras on a picture of the property, walls, and the walks
@@ -9656,7 +9702,7 @@ async function openCameraDialog(id, clone) {
     schedule: {days: [0,1,2,3,4,5,6], start: '18:00', end: '07:00'}, record_audio: true, live_sound: true, talk: false, talk_chime: true, talk_url: '', transcode: false, record_fps: 0,
     segment_seconds: 0, storage_dir: '', retention_days: 0, max_storage_gb: 0,
     osd: {custom: false, show_name: true, name_corner: 'bl', show_clock: true, clock_corner: 'tl', clock_format: '', show_status: true, status_corner: 'tr',
-      show_detections: true, detections_corner: 'tc', show_fps: false, fps_corner: 'tl', text: '', text_corner: 'br'},
+      show_detections: true, detections_corner: 'tc', show_states: true, states_corner: 'bc', show_fps: false, fps_corner: 'tl', text: '', text_corner: 'br'},
     view: {grid_quality: 'auto', grid_fps: 0, hd_fps: 0},
     ptz: {enabled: false, host: '', port: 80, username: '', password: '', speed: 0.5, invert_pan: false, invert_tilt: false},
     detect: {motion: true, min_contrast: 24, min_object_px: 300, make_time_ms: 500, min_travel_px: 0, mask: '', ai: false, objects: ['person','vehicle'], min_confidence: 0.7, trigger: 'objects', pre_seconds: 3, post_seconds: 15, join_seconds: 120, fps: 5, ai_interval: 0.5, hd_frames: 8, ignore_parked: true, ignore_animals: true, ai_ignores_mask: true, parked_seconds: 60}};
@@ -9985,7 +10031,16 @@ async function openCameraDialog(id, clone) {
   // Passwords hidden: in the stream addresses too, with an eye to show them.
   for (const x of ['c-url', 'c-live', 'c-talk-url']) if ($(x)) maskUrlInput($(x));
   for (const x of ['q-pass', 'p-pass', 'c-rtmp']) if ($(x)) eyeFor($(x));
-  if ($('c-rtmp-to')) $('c-rtmp-to').onchange = () => { $('c-rtmp').placeholder = val('c-rtmp-to') === 'other' ? 'rtmp://server/app/stream-key' : 'Stream key'; };
+  if ($('c-rtmp-to')) {
+    const keys = rtmpKeys(c); let shown = val('c-rtmp-to');
+    $('c-rtmp').oninput = () => { keys[shown] = $('c-rtmp').value; };
+    $('c-rtmp-to').onchange = () => {
+      keys[shown] = $('c-rtmp').value; shown = val('c-rtmp-to');
+      $('c-rtmp').value = keys[shown] || '';
+      $('c-rtmp').placeholder = shown === 'other' ? 'rtmp://server/app/stream-key' : 'Stream key';
+    };
+    $('c-rtmp-to')._keys = keys;
+  }
   // "More things to watch for": a ticked one joins the list (ticked).
   if ($('d-more')) $('d-more').onchange = (e) => {
     const inp = e.target; if (!inp.checked) return;
@@ -10479,7 +10534,7 @@ function readOsd(raw) {
   if (!raw && !chk('o-custom') && osdOwn) return {...osdOwn, custom: false};
   const f = val('o-fmt2') === 'custom' ? val('o-fmt2-c').trim() : val('o-fmt2');
   return {custom: chk('o-custom'), show_name: chk('o-name'), name_corner: val('o-name-c'), show_clock: chk('o-clock'), clock_corner: val('o-clock-c'), clock_format: f,
-    show_status: chk('o-status'), status_corner: val('o-status-c'), show_detections: chk('o-detections'), detections_corner: val('o-detections-c'),
+    show_status: chk('o-status'), status_corner: val('o-status-c'), show_detections: chk('o-detections'), detections_corner: val('o-detections-c'), show_states: chk('o-states'), states_corner: val('o-states-c'),
     show_fps: chk('o-fps'), fps_corner: val('o-fps-c'), show_res: chk('o-res'), res_corner: val('o-res-c'), text: val('o-text').trim(), text_corner: val('o-text-c')};
 }
 let osdPrevUnbind = null;
@@ -10487,7 +10542,7 @@ function setupOsdTab(c, camId) {
   const prev = $('o-prev');
   if (!CLOCK_FORMATS.includes(c.osd.clock_format) && c.osd.clock_format) { $('o-fmt2').value = 'custom'; $('o-fmt2-c').hidden = false; }
   const live = camId ? cam(camId) : null;
-  const ctrls = ['o-name', 'o-name-c', 'o-clock', 'o-clock-c', 'o-status', 'o-status-c', 'o-detections', 'o-detections-c', 'o-fps', 'o-fps-c', 'o-res', 'o-res-c', 'o-fmt2', 'o-fmt2-c', 'o-text', 'o-text-c'];
+  const ctrls = ['o-name', 'o-name-c', 'o-clock', 'o-clock-c', 'o-status', 'o-status-c', 'o-detections', 'o-detections-c', 'o-states', 'o-states-c', 'o-fps', 'o-fps-c', 'o-res', 'o-res-c', 'o-fmt2', 'o-fmt2-c', 'o-text', 'o-text-c'];
   osdOwn = null;
   const showFollow = () => {
     const custom = chk('o-custom');
@@ -10495,10 +10550,10 @@ function setupOsdTab(c, camId) {
       // Following Settings → Live view & display: show those values, read-only.
       if (osdOwn === null || $('o-name').disabled === false) osdOwn = readOsd(true);
       const g = osdFor({osd: {custom: false}});
-      for (const k of ['name', 'clock', 'status', 'detections', 'fps', 'res']) { $('o-' + k).checked = !!g['show_' + k]; $('o-' + k + '-c').value = g[k + '_corner'] || 'tl'; }
+      for (const k of ['name', 'clock', 'status', 'detections', 'states', 'fps', 'res']) { $('o-' + k).checked = !!g['show_' + k]; $('o-' + k + '-c').value = g[k + '_corner'] || 'tl'; }
       $('o-fmt2').value = ''; $('o-fmt2-c').hidden = true;
     } else if (osdOwn && $('o-name').disabled) {
-      for (const k of ['name', 'clock', 'status', 'detections', 'fps', 'res']) { $('o-' + k).checked = !!osdOwn['show_' + k]; $('o-' + k + '-c').value = osdOwn[k + '_corner'] || 'tl'; }
+      for (const k of ['name', 'clock', 'status', 'detections', 'states', 'fps', 'res']) { $('o-' + k).checked = !!osdOwn['show_' + k]; $('o-' + k + '-c').value = osdOwn[k + '_corner'] || 'tl'; }
     }
     ctrls.forEach(id => { if ($(id)) $(id).disabled = !custom; });
     paintCorners();
@@ -10610,7 +10665,7 @@ function collectCamera() {
     record_audio: chk('c-audio'), transcode: chk('c-transcode'), record_fps: num('c-fps'), segment_seconds: num('c-seg'),
     storage_dir: val('c-dir').trim(), retention_days: Math.round(num('c-ret')), max_storage_gb: num('c-max'),
     rotate: +val('c-rotate') || 0, zones: dlgZones.map(z => ({...z})),
-    timeline_copy: $('c-tlcopy') ? chk('c-tlcopy') : true, onvif_events: chk('c-onvif-ev'), onvif_motion: chk('c-onvif-mo'), privacy: privacyValue(), privacy_modes: [...document.querySelectorAll('.c-priv-mode')].filter(x => x.checked).map(x => x.value), stream_live: chk('c-rtmp-on'), stream_url: rtmpJoin(val('c-rtmp-to'), val('c-rtmp')), dewarp: {enabled: chk('c-fe'), yaw: num('c-fe-yaw'), pitch: num('c-fe-pitch'), width: num('c-fe-width'), lens: num('c-fe-lens')},
+    timeline_copy: $('c-tlcopy') ? chk('c-tlcopy') : true, onvif_events: chk('c-onvif-ev'), onvif_motion: chk('c-onvif-mo'), privacy: privacyValue(), privacy_modes: [...document.querySelectorAll('.c-priv-mode')].filter(x => x.checked).map(x => x.value), stream_live: chk('c-rtmp-on'), stream_url: rtmpJoin(val('c-rtmp-to'), val('c-rtmp')), stream_saved: rtmpSaved(), dewarp: {enabled: chk('c-fe'), yaw: num('c-fe-yaw'), pitch: num('c-fe-pitch'), width: num('c-fe-width'), lens: num('c-fe-lens')},
     osd: readOsd(),
     // (Which stream the grid shows is chosen on the Live page; the stored value is kept as it was.)
     view: {grid_quality: $('f-cam').dataset.gridq || 'auto', grid_fps: +val('c-vg') || 0, hd_fps: +val('c-vh') || 0},

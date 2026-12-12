@@ -189,6 +189,10 @@ dt { color: var(--muted); } dd { margin: 0; text-align: right; word-break: break
 .live-boxes .lb-animal { border-color: var(--amber); }
 .live-boxes .lb-animal span { background: var(--amber); }
 .live-boxes-btn.on { background: var(--accent2); border-color: var(--accent); }
+/* Learned states on the live pictures (statesHtml): one tag per state. */
+.ov-states { display: inline-flex; gap: 4px; flex-wrap: wrap; justify-content: center; }
+.ov-state b { font-weight: 700; }
+.ov-state.unknown { opacity: .7; }
 .tile:hover { border-color: var(--accent); }
 .tile.event { box-shadow: 0 0 0 2px var(--purple); }
 #dash.editing .tile { cursor: move; outline: 2px dashed rgba(79,140,255,.6); outline-offset: -2px; }

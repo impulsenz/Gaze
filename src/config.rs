@@ -1325,6 +1325,9 @@ pub struct OsdConfig {
     /// What is moving right now: "motion", "person", "car" ...
     pub show_detections: bool,
     pub detections_corner: String,
+    /// The camera's learned states ("Garage door: open"), live only.
+    pub show_states: bool,
+    pub states_corner: String,
     pub show_fps: bool,
     pub fps_corner: String,
     /// Resolution and video format of the stream shown.
@@ -1348,6 +1351,8 @@ impl Default for OsdConfig {
             status_corner: "tr".into(),
             show_detections: true,
             detections_corner: "tc".into(),
+            show_states: true,
+            states_corner: "bc".into(),
             show_fps: false,
             fps_corner: "tl".into(),
             show_res: false,
@@ -1461,6 +1466,16 @@ impl Default for ZoneConfig {
     }
 }
 
+/// A live-streaming service's address, kept for when it is picked again
+/// (camera → Stream live).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct SavedStream {
+    /// "youtube", "facebook", "twitch" or "other".
+    pub service: String,
+    pub stream_url: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct CameraConfig {
@@ -1527,6 +1542,12 @@ pub struct CameraConfig {
     pub sound: SoundConfig,
     pub stream_live: bool,
     pub stream_url: String,
+    /// Each service's own address (with its key), kept while another is in
+    /// use, so switching YouTube ↔ Twitch brings back that service's key.
+    /// `stream_url` is the one streamed to. (Field named `stream_url` so the
+    /// settings file seals it like the active one: secrets.rs.)
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub stream_saved: Vec<SavedStream>,
     pub privacy: Vec<[f32; 4]>,
     /// The modes (home, away, night) in which the privacy areas are blacked
     /// out. In the others the picture is shown whole.
@@ -1582,6 +1603,7 @@ impl Default for CameraConfig {
             sound: SoundConfig::default(),
             stream_live: false,
             stream_url: String::new(),
+            stream_saved: Vec::new(),
             privacy: Vec::new(),
             privacy_modes: MODES.iter().map(|m| m.to_string()).collect(),
             archive_mode: String::new(),
@@ -1782,6 +1804,8 @@ impl CameraConfig {
             brand: String::new(),
             archive_after_hours: 0,
             archive_retention_days: 0,
+            // Keys kept for services not in use.
+            stream_saved: Vec::new(),
             ..c.clone()
         };
         strip(self) != strip(old)
@@ -2343,10 +2367,16 @@ impl Config {
                 }
             }
             c.ptz.password.clear();
-            if let Some(i) = c.stream_url.trim_end_matches('/').rfind('/')
-                && !c.stream_url.trim().is_empty()
-            {
-                c.stream_url = format!("{}/{KEY_HOLE}", &c.stream_url[..i]);
+            let hide = |u: &mut String| {
+                if let Some(i) = u.trim_end_matches('/').rfind('/')
+                    && !u.trim().is_empty()
+                {
+                    *u = format!("{}/{KEY_HOLE}", &u[..i]);
+                }
+            };
+            hide(&mut c.stream_url);
+            for s in &mut c.stream_saved {
+                hide(&mut s.stream_url);
             }
         }
     }
@@ -2380,6 +2410,13 @@ impl Config {
             keep(&mut c.ptz.password, &o.ptz.password);
             if c.stream_url.ends_with(&format!("/{KEY_HOLE}")) {
                 c.stream_url = o.stream_url.clone();
+            }
+            for s in &mut c.stream_saved {
+                if s.stream_url.ends_with(&format!("/{KEY_HOLE}"))
+                    && let Some(os) = o.stream_saved.iter().find(|x| x.service == s.service)
+                {
+                    s.stream_url = os.stream_url.clone();
+                }
             }
         }
     }
@@ -2510,6 +2547,7 @@ mod tests {
         cam.url = "rtsp://admin:s3cr:et@10.0.0.5:554/Streaming/101".into();
         cam.live_url = "rtsp://10.0.0.5/sub".into();
         cam.stream_url = "rtmp://a.rtmp.youtube.com/live2/abcd-efgh".into();
+        cam.stream_saved = vec![SavedStream { service: "twitch".into(), stream_url: "rtmp://live.twitch.tv/app/live_tw1tch".into() }];
         cam.ptz.password = "p".into();
         c.cameras.push(cam);
         c.mqtt.password = "m".into();
@@ -2517,7 +2555,7 @@ mod tests {
         let mut b = c.clone();
         b.remove_secrets();
         let text = b.to_toml().unwrap();
-        for s in ["s3cr", "abcd-efgh", "\"m\"", "\"p\""] {
+        for s in ["s3cr", "abcd-efgh", "tw1tch", "\"m\"", "\"p\""] {
             assert!(!text.contains(s), "{s} left in the backup");
         }
         assert_eq!(b.cameras[0].url, "rtsp://admin:PASSWORD@10.0.0.5:554/Streaming/101");
@@ -2525,6 +2563,7 @@ mod tests {
         b.keep_secrets_from(&old);
         assert_eq!(b.cameras[0].url, old.cameras[0].url);
         assert_eq!(b.cameras[0].stream_url, old.cameras[0].stream_url);
+        assert_eq!(b.cameras[0].stream_saved, old.cameras[0].stream_saved);
         assert_eq!(b.cameras[0].ptz.password, "p");
         assert_eq!(b.mqtt.password, "m");
     }

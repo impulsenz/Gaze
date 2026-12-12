@@ -335,6 +335,13 @@ fn same_spot(d: &Detection, b: [f32; 4]) -> bool {
     cx >= b[0] - b[2] * 0.5 && cx <= b[0] + b[2] * 1.5 && cy >= b[1] - b[3] * 0.5 && cy <= b[1] + b[3] * 1.5
 }
 
+/// Is `d` about the same box as `b` (x, y, w, h), allowing for a moment's
+/// movement: what a relabel in full quality needs (see `hd_verify_at`).
+fn same_box(d: &Detection, b: [f32; 4]) -> bool {
+    crate::ai::iou(d, &Detection { label: String::new(), score: 0.0, x: b[0], y: b[1], w: b[2], h: b[3] }) >= RELABEL_IOU
+}
+const RELABEL_IOU: f32 = 0.35;
+
 /// One object checked in a full-quality picture: a close-up around where
 /// the sub-stream saw it (the AI looks at a small picture: only a close-up
 /// gains from the detail).
@@ -381,7 +388,10 @@ async fn hd_verify_at(ai: &crate::ai::Ai, f: &Frame, label: &str, b: [f32; 4], m
     if let Some(d) = best(&|d| alike(&d.label)) {
         return HdVerdict::Confirmed(d.score);
     }
-    match best(&|d| watched.contains(&d.label)) {
+    // Something else watched for counts only if it is the same thing: about
+    // the same box. A car beside a person (its middle near theirs) doesn't
+    // make the person a car.
+    match best(&|d| watched.contains(&d.label) && same_box(d, b)) {
         Some(d) => HdVerdict::Relabel(d.label, d.score),
         None => HdVerdict::NotSeen,
     }
@@ -1369,7 +1379,10 @@ impl Detector {
                         l.score = s;
                         l.hd = Some(true);
                     }
-                    for bx in e.boxes.iter_mut().filter(|bx| bx.label == label) {
+                    // Only the box that was checked (others with the old
+                    // label are other objects: a person stays a person).
+                    for bx in e.boxes.iter_mut().filter(|bx| bx.label == label && same_box(&Detection { label: String::new(), score: 0.0, x: bx.x, y: bx.y, w: bx.w, h: bx.h }, b))
+                    {
                         bx.label = new.clone();
                     }
                     e.notes.push(format!("Full-quality check: a {new}, not a {label}"));
@@ -2172,6 +2185,16 @@ mod tests {
             }
         }
         assert!(interrupted > 20, "the test must interrupt reads ({interrupted})");
+    }
+
+    #[test]
+    fn a_car_beside_a_person_does_not_make_them_a_car() {
+        let det = |label: &str, x: f32, y: f32, w: f32, h: f32| Detection { label: label.into(), score: 0.9, x, y, w, h };
+        // A narrow person box at the edge of a big car box: middle close, boxes not alike.
+        let person = [0.80, 0.10, 0.05, 0.35];
+        assert!(!super::same_box(&det("car", 0.55, 0.05, 0.35, 0.50), person));
+        // The same thing seen a moment later, a little moved: alike.
+        assert!(super::same_box(&det("dog", 0.81, 0.12, 0.05, 0.33), person));
     }
 
     #[test]

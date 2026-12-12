@@ -1,6 +1,10 @@
 # What's new in GAZE
 
 ## Next version
+- **Learned states on the live pictures.** A camera with learned states shows them at the bottom centre of its live picture: "Garage door: **open**", "Window: **closed**". Switch it off, or move it, under Settings → Live view (on-screen display, **Learned states**) or per camera.
+- **A person next to a car no longer becomes a car.** When the full-quality check didn't find the person but found a car beside them, the alert called the person a car and drew a 🚗 on every person's box. Now a find is only renamed when the other object is in the same place (about the same box), and only that box changes.
+- **Live streaming: each service keeps its own key.** YouTube, Facebook, Twitch and Other each remember the key typed for them, so switching between them no longer shows (or streams with) the same key.
+- **Live streaming on the graphics card.** A camera that has to be converted for YouTube (H.265, or privacy areas painted in) is now decoded and encoded on the graphics card set up in Settings → Hardware, instead of filling the processor. If the card can't do it, GAZE goes back to the processor for that camera and says so in the log.
 - **The GAZE eye has no grey shadow under it any more**: a leftover of the photo's background under the eye is cut away (every icon size, the tray and the sign-in page), and the sign-in eye no longer has a blurred shadow behind it.
 - **Settings → Users & sign-in: Add a user comes before Signing in.**
 

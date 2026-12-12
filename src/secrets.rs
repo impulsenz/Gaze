@@ -179,7 +179,7 @@ mod dpapi {
 mod tests {
     use super::*;
 
-    const TEXT: &str = "# NVR configuration.\n\n[server]\nlisten = \"0.0.0.0:8080\"\n\n[notify.email]\npassword = \"mail-pw\"\nusername = \"me\"\n\n[[cameras]]\nname = \"Door\"\nurl = \"rtsp://admin:cam-pw@192.168.1.5/101\"\nlive_url = \"rtsp://192.168.1.5/102\"\nstream_url = \"rtmp://a.rtmp.youtube.com/live2/KEY\"\n\n[[webhooks]]\nurl = \"http://ha.local/api/webhook/abc\"\n";
+    const TEXT: &str = "# NVR configuration.\n\n[server]\nlisten = \"0.0.0.0:8080\"\n\n[notify.email]\npassword = \"mail-pw\"\nusername = \"me\"\n\n[[cameras]]\nname = \"Door\"\nurl = \"rtsp://admin:cam-pw@192.168.1.5/101\"\nlive_url = \"rtsp://192.168.1.5/102\"\nstream_url = \"rtmp://a.rtmp.youtube.com/live2/KEY\"\n\n[[cameras.stream_saved]]\nservice = \"twitch\"\nstream_url = \"rtmp://live.twitch.tv/app/TWKEY\"\n\n[[webhooks]]\nurl = \"http://ha.local/api/webhook/abc\"\n";
 
     /// Sealing (a stand-in here: reversible) touches exactly the secrets,
     /// keeps the comments, and opening gives the same settings back.
@@ -187,10 +187,10 @@ mod tests {
     fn seals_exactly_the_secrets() {
         let sealed = walk(TEXT, &|k, v, h| holds_secret(k, v, h).then(|| format!("{SEALED}{}", v.chars().rev().collect::<String>())));
         assert!(sealed.starts_with("# NVR configuration."), "{sealed}");
-        for secret in ["mail-pw", "cam-pw", "KEY", "webhook/abc"] {
+        for secret in ["mail-pw", "cam-pw", "KEY", "TWKEY", "webhook/abc"] {
             assert!(!sealed.contains(secret), "{secret} left in: {sealed}");
         }
-        for plain in ["0.0.0.0:8080", "\"me\"", "rtsp://192.168.1.5/102", "Door"] {
+        for plain in ["0.0.0.0:8080", "\"me\"", "rtsp://192.168.1.5/102", "Door", "\"twitch\""] {
             assert!(sealed.contains(plain), "{plain} sealed: {sealed}");
         }
         let opened = walk(&sealed, &|_, v, _| v.strip_prefix(SEALED).map(|s| s.chars().rev().collect()));

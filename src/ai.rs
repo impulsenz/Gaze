@@ -805,7 +805,8 @@ fn hub_shape(dir: &Path, setting: &str, added: &[crate::config::AddedModel]) -> 
     (size.clamp(160, 1280) / 32 * 32, labels)
 }
 
-fn iou(a: &Detection, b: &Detection) -> f32 {
+/// How much two boxes overlap: their shared area over their joined area (0..1).
+pub fn iou(a: &Detection, b: &Detection) -> f32 {
     let x0 = a.x.max(b.x);
     let y0 = a.y.max(b.y);
     let x1 = (a.x + a.w).min(b.x + b.w);
