@@ -5261,20 +5261,44 @@ $('f-refresh').onclick = () => loadRecordings();
   document.addEventListener('webkitfullscreenchange', paint);
 })();
 
+// The cameras menu (Alerts and Recordings): every camera ticked means all;
+// untick one to leave it out, or "Only" to see just that one. A search box
+// with many cameras. Ticking doesn't redraw the menu (the search and the
+// scroll stay).
+function camsPop() {
+  const pop = $('f-cams-pop'), cams = status.cameras, all = rec.cameras.size === 0;
+  const q = (pop.querySelector('.fc-q') || {}).value || '';
+  pop.innerHTML = `${cams.length > 5 ? `<input type="search" class="fc-q" placeholder="Search cameras…" value="${esc(q)}">` : ''}
+    <div class="fc-acts"><button type="button" class="small" data-act="all">All</button><button type="button" class="small" data-act="invert">Swap</button><span class="muted small fc-n"></span></div>
+    <div class="fc-list">${cams.map(c => `<div class="fc-row" data-name="${esc(c.name.toLowerCase())}"><label class="check"><input type="checkbox" value="${esc(c.id)}" ${all || rec.cameras.has(c.id) ? 'checked' : ''}> ${esc(c.name)}</label><button type="button" class="small fc-only" data-id="${esc(c.id)}" title="Only this camera">Only</button></div>`).join('')}</div>`;
+  const ids = cams.map(c => c.id);
+  const apply = (set) => {
+    // Every camera (or none) ticked: all cameras.
+    rec.cameras = set.size === ids.length || set.size === 0 ? new Set() : set;
+    rec.prevCameras = null; rec.backView = null; tl.hd = null;
+    pop.querySelectorAll('.fc-list input').forEach(i => { i.checked = rec.cameras.size === 0 || rec.cameras.has(i.value); });
+    camsLabel(); reloadRec();
+  };
+  const ticked = () => new Set([...pop.querySelectorAll('.fc-list input:checked')].map(i => i.value));
+  pop.querySelectorAll('.fc-list input').forEach(i => i.onchange = () => apply(ticked()));
+  pop.querySelectorAll('.fc-only').forEach(b => b.onclick = () => apply(new Set([b.dataset.id])));
+  pop.querySelector('[data-act=all]').onclick = () => apply(new Set());
+  pop.querySelector('[data-act=invert]').onclick = () => { const t = ticked(); apply(rec.cameras.size ? new Set(ids.filter(id => !t.has(id))) : new Set()); };
+  const qi = pop.querySelector('.fc-q');
+  const find = () => { const v = (qi ? qi.value : '').trim().toLowerCase(); pop.querySelectorAll('.fc-row').forEach(r => { r.hidden = !!v && !r.dataset.name.includes(v); }); };
+  if (qi) { qi.oninput = find; qi.onkeydown = (e) => e.stopPropagation(); find(); }
+  camsLabel();
+}
+function camsLabel() {
+  const names = rec.cameras.size ? status.cameras.filter(c => rec.cameras.has(c.id)).map(c => c.name) : [];
+  const hidden = rec.cameras.size ? status.cameras.length - names.length : 0;
+  $('f-cams-btn').textContent = (names.length === 0 ? 'All cameras' : names.length <= 2 ? names.join(', ') : hidden <= 2 && hidden < names.length ? `All but ${hidden}` : `${names.length} cameras`) + ' ▾';
+  const n = $('f-cams-pop').querySelector('.fc-n'); if (n) n.textContent = names.length ? `${names.length} of ${status.cameras.length}` : `all ${status.cameras.length}`;
+}
 function renderFilters() {
   if (!status) return;
   // Cameras
-  const names = rec.cameras.size ? status.cameras.filter(c => rec.cameras.has(c.id)).map(c => c.name) : [];
-  $('f-cams-btn').textContent = (names.length === 0 ? 'All cameras' : names.length <= 2 ? names.join(', ') : `${names.length} cameras`) + ' ▾';
-  const pop = $('f-cams-pop');
-  pop.innerHTML = `<label class="check" style="display:flex"><input type="checkbox" data-all ${rec.cameras.size ? '' : 'checked'}> All cameras</label><hr style="border-color:var(--border)">` +
-    status.cameras.map(c => `<label class="check" style="display:flex"><input type="checkbox" value="${esc(c.id)}" ${rec.cameras.has(c.id) ? 'checked' : ''}> ${esc(c.name)}</label>`).join('');
-  pop.querySelectorAll('input').forEach(i => i.onchange = () => {
-    rec.prevCameras = null; rec.backView = null; tl.hd = null;
-    if (i.dataset.all !== undefined) rec.cameras.clear();
-    else if (i.checked) rec.cameras.add(i.value); else rec.cameras.delete(i.value);
-    renderFilters(); reloadRec();
-  });
+  camsPop();
   // Dates
   const same = startOfDay(rec.from).getTime() === startOfDay(rec.to).getTime();
   const today = startOfDay(new Date()).getTime(), f0 = startOfDay(rec.from).getTime();
@@ -5302,7 +5326,7 @@ function placeFilterPop(p) {
   p.style.maxHeight = Math.max(160, down > up && p.offsetHeight > up ? down : up) + 'px';
 }
 $('f-view-btn').onclick = (e) => { e.stopPropagation(); closeOtherPops($('f-view-pop')); $('f-view-pop').hidden = !$('f-view-pop').hidden; $('f-cams-pop').hidden = $('f-date-pop').hidden = true; };
-$('f-cams-btn').onclick = (e) => { e.stopPropagation(); closeOtherPops($('f-cams-pop')); $('f-cams-pop').hidden = !$('f-cams-pop').hidden; $('f-date-pop').hidden = true; placeFilterPop($('f-cams-pop')); };
+$('f-cams-btn').onclick = (e) => { e.stopPropagation(); closeOtherPops($('f-cams-pop')); $('f-cams-pop').hidden = !$('f-cams-pop').hidden; $('f-date-pop').hidden = true; placeFilterPop($('f-cams-pop')); const q = $('f-cams-pop').querySelector('.fc-q'); if (q && !$('f-cams-pop').hidden) q.focus(); };
 $('f-date-btn').onclick = (e) => { e.stopPropagation(); closeOtherPops($('f-date-pop')); const p = $('f-date-pop'); p.hidden = !p.hidden; $('f-cams-pop').hidden = true; if (!p.hidden) Calendar.open(); placeFilterPop(p); };
 function reloadRec() { rec.mode === 'list' ? loadRecordings() : loadTimeline(); }
 
