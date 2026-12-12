@@ -1067,7 +1067,7 @@ async fn notify_change(mgr: &crate::manager::Manager, camera: &str, s: &State, o
         clip: None,
     };
     if windows {
-        crate::desktop::tell(&mgr.data_dir, camera, &msg.title, "#settings/states", msg.picture.as_deref());
+        crate::desktop::tell(&mgr.data_dir, &s.camera, camera, &msg.title, "#settings/states", msg.picture.as_deref());
     }
     if (phone || email)
         && let Err(e) = crate::notify::send_some(&cfg, msg, phone, email).await

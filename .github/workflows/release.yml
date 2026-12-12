@@ -89,9 +89,13 @@ jobs:
           # The watchdog's own version (its VERSION in src/watchdog/main.rs, not
           # GAZE's): watchdogs update only when this changes.
           grep -m1 '^const VERSION' src/watchdog/main.rs | cut -d'"' -f2 > dist/GAZE-Watchdog.version
+          # GAZE Notifier (notifications on other Windows computers): GAZE
+          # hands it out from Settings → Windows app, downloaded from here.
+          cp "target/release/gaze-notifier.exe" "dist/GAZE-Notifier.exe"
           cd dist
           sha256sum "${{ matrix.asset }}" | cut -d' ' -f1 > "${{ matrix.asset }}.sha256"
           sha256sum "GAZE-Watchdog.exe" | cut -d' ' -f1 > "GAZE-Watchdog.exe.sha256"
+          sha256sum "GAZE-Notifier.exe" | cut -d' ' -f1 > "GAZE-Notifier.exe.sha256"
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.asset }}

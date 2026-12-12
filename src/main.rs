@@ -48,6 +48,7 @@ mod manager;
 mod models;
 mod mp4fix;
 mod mqtt;
+mod notifier;
 mod notify;
 mod onvif;
 mod onvif_device;

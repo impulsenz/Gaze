@@ -119,6 +119,8 @@
 ["notify","Send at","",""],
 ["notify","Also on a day with no alerts","","message means something wrong nothing happened problems offline camera full drive sent either way"],
 ["notify","Include the most important alert picture","",""],
+["notifier","🔔 GAZE Notifier for Windows","",""],
+["notifier","Computers with GAZE Notifier","",""],
 ["smarthome","Home Assistant (MQTT)","","automation systems talk gets sensor motion object every camera last alert picture event whether online away night switch example turn porch light front door sees person dark"],
 ["smarthome","Connect to an MQTT broker","",""],
 ["smarthome","Broker address","","computer running mqtt usually home assistant box example homeassistant local port usual"],

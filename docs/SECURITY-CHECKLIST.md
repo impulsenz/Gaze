@@ -26,7 +26,8 @@ the page. Findings and history: `AUDIT-2026-11.md` (section E).
       blocks them. Bind handlers in `app.js`; for `<img>` failures use
       `data-err="hide"` / `"drop"`. A new outside host the page talks to
       (fetch, WebSocket) must be added to `connect-src`.
-- [ ] Responses don't contain passwords/tokens (`mask_url`, `has_password`).
+- [ ] Responses don't contain passwords/tokens (`mask_url`, `has_password`). The one exception is `POST /api/auth/notifier`: the GAZE Notifier download carries a new access token of the signed-in account, by design (it is that account's own, listed under its tokens and removable).
+- [ ] `GET /api/desktop/alerts` and `/api/desktop/pic/{name}` filter by the account's cameras (`desktop::for_viewer` / `picture_for_viewer`; a notification of no camera only for accounts that see all); a picture is served only if it is listed, never by a path.
 
 ## Anything that reaches ffmpeg, go2rtc or a URL
 

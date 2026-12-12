@@ -73,6 +73,9 @@ pub fn router(mgr: Arc<Manager>) -> Router {
         .route("/api/auth/password", post(auth_password))
         .route("/api/auth/two-step/start", post(two_step_start))
         .route("/api/auth/tokens", get(tokens_list).post(tokens_new))
+        .route("/api/auth/notifier", get(notifier_info).post(notifier_download))
+        .route("/api/desktop/alerts", get(desktop_alerts))
+        .route("/api/desktop/pic/{name}", get(desktop_pic))
         .route("/api/auth/tokens/{id}", axum::routing::delete(tokens_remove))
         .route("/api/auth/two-step/finish", post(two_step_finish))
         .route("/api/auth/two-step/off", post(two_step_off))
@@ -7300,6 +7303,55 @@ async fn auth_login(
     }
 }
 
+// ---------- GAZE Notifier on other computers (notifier.rs) ----------
+
+/// Settings → Windows app: whether GAZE makes Windows notifications at all.
+async fn notifier_info(State(m): App) -> Response {
+    Json(json!({"on": m.config().notify.desktop, "token_name": crate::notifier::TOKEN_NAME})).into_response()
+}
+
+#[derive(Deserialize)]
+struct NotifierReq {
+    /// GAZE's address as the browser has it.
+    url: String,
+}
+
+/// The notifier for this account, with its connection added (a new access token).
+async fn notifier_download(State(m): App, user: axum::Extension<CurrentUser>, Json(r): Json<NotifierReq>) -> Response {
+    let who = user.0.0.username.clone();
+    match crate::notifier::package(&m, &who, r.url.trim()).await {
+        Ok((bytes, _)) => {
+            tracing::info!(target: "access", "{who:?} downloaded GAZE Notifier (a new access token for it)");
+            let mut res = Response::builder().header(header::CONTENT_TYPE, "application/octet-stream").header(header::CACHE_CONTROL, "no-store").body(Body::from(bytes)).unwrap();
+            if let Ok(v) = HeaderValue::from_str(&attachment(crate::notifier::ASSET)) {
+                res.headers_mut().insert(header::CONTENT_DISPOSITION, v);
+            }
+            res
+        }
+        Err(e) => err(StatusCode::BAD_GATEWAY, format!("{e:#}")),
+    }
+}
+
+#[derive(Deserialize)]
+struct DesktopQuery {
+    after: Option<u64>,
+}
+
+/// New Windows notifications for GAZE Notifier: only the cameras this account may see.
+async fn desktop_alerts(State(m): App, user: Option<axum::Extension<CurrentUser>>, Query(q): Query<DesktopQuery>) -> Response {
+    let vis = visible(&user);
+    let (top, items) = crate::desktop::for_viewer(&m.data_dir, q.after, vis.as_deref());
+    Json(json!({"top": top, "items": items, "on": m.config().notify.desktop})).into_response()
+}
+
+async fn desktop_pic(State(m): App, user: Option<axum::Extension<CurrentUser>>, Path(name): Path<String>) -> Response {
+    let vis = visible(&user);
+    match crate::desktop::picture_for_viewer(&m.data_dir, &name, vis.as_deref()).and_then(|p| std::fs::read(p).ok()) {
+        Some(b) => ([(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, "private, max-age=3600")], b).into_response(),
+        None => err(StatusCode::NOT_FOUND, "no such picture"),
+    }
+}
+
 /// API tokens of the signed-in user.
 async fn tokens_list(State(m): App, user: axum::Extension<CurrentUser>) -> Response {
     Json(m.users.tokens(&user.0.0.username)).into_response()
@@ -7625,6 +7677,7 @@ mod tests {
             "/api/archive/{id}",        // handler: visible()
             "/api/archive/{id}/{name}", // handler: visible()
             "/api/auth/tokens/{id}",    // the caller's own token
+            "/api/desktop/pic/{name}",  // handler: desktop::picture_for_viewer (listed pictures of the account's cameras only)
             "/api/cases/{id}",          // cases: restricted accounts see only their cameras' items
             "/api/cases/{id}/export",
             "/api/cases/{id}/files/{name}",

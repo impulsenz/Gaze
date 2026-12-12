@@ -255,7 +255,14 @@ pub async fn test_kind(mgr: &Manager, n: &NotifyConfig, kind: &str) -> Result<St
     }
     if windows {
         if n.desktop {
-            crate::desktop::tell(&mgr.data_dir, &cam_name, &format!("{} (test)", title.split_once(": ").map(|x| x.1).unwrap_or(&title)), "#settings/notify", picture.as_deref());
+            crate::desktop::tell(
+                &mgr.data_dir,
+                &cam.as_ref().map(|c| c.cfg.id.clone()).unwrap_or_default(),
+                &cam_name,
+                title.split_once(": ").map(|x| x.1).unwrap_or(&title),
+                "#settings/notify",
+                picture.as_deref(),
+            );
             sent.push("Windows");
         } else {
             errors.push("Windows notifications are switched off below".into());
@@ -672,7 +679,7 @@ impl Notifier {
             let body = format!("{} at {}", d.text, d.at.format("%H:%M"));
             if n.parcels.windows && n.desktop {
                 let open = e.as_ref().map(|e| format!("#alerts?open={}~{}", e.camera, e.id)).unwrap_or_else(|| "#settings/parcels".into());
-                crate::desktop::tell(&mgr.data_dir, &rt.cfg.name, head, &open, after.as_deref());
+                crate::desktop::tell(&mgr.data_dir, &rt.cfg.id, &rt.cfg.name, head, &open, after.as_deref());
             }
             if (n.parcels.phone && n.phone()) || (n.parcels.email && n.email.ready()) {
                 let msg = Message { title, body, tags: "package", priority: 3, click: e.as_ref().and_then(|e| link(n, &cfg.server, e)), picture: after, actions: None, clip: None };

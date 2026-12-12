@@ -36,6 +36,10 @@ pub struct Item {
     pub open: String,
     /// The picture file in the same folder (may be missing).
     pub picture: String,
+    /// The camera's ID ("" for none): GAZE Notifier on another computer
+    /// only gets the cameras its account may see (`for_viewer`).
+    #[serde(default)]
+    pub camera: String,
 }
 
 pub fn dir(data_dir: &Path) -> PathBuf {
@@ -63,6 +67,24 @@ pub fn newer(data_dir: &Path, seq: Option<u64>) -> (u64, Vec<Item>) {
     }
 }
 
+/// `newer` for GAZE Notifier on another computer (`GET /api/desktop/alerts`):
+/// only the cameras the account may see (`visible`: None = all; a
+/// notification of no camera only for those who see all).
+pub fn for_viewer(data_dir: &Path, seq: Option<u64>, visible: Option<&[String]>) -> (u64, Vec<Item>) {
+    let (top, items) = newer(data_dir, seq);
+    (top, items.into_iter().filter(|i| sees(visible, i)).collect())
+}
+
+fn sees(visible: Option<&[String]>, i: &Item) -> bool {
+    visible.is_none_or(|v| !i.camera.is_empty() && v.contains(&i.camera))
+}
+
+/// A notification's picture for GAZE Notifier: only one that is listed and
+/// of a camera the account may see.
+pub fn picture_for_viewer(data_dir: &Path, name: &str, visible: Option<&[String]>) -> Option<PathBuf> {
+    read(data_dir).into_iter().find(|i| i.picture == name && !name.is_empty() && sees(visible, i)).map(|i| dir(data_dir).join(i.picture))
+}
+
 fn add(data_dir: &Path, mut item: Item, picture: Option<Vec<u8>>) -> anyhow::Result<()> {
     let d = dir(data_dir);
     std::fs::create_dir_all(&d)?;
@@ -85,13 +107,13 @@ fn add(data_dir: &Path, mut item: Item, picture: Option<Vec<u8>>) -> anyhow::Res
 
 /// A Windows notification from elsewhere (parcels): `picture` is resized to
 /// the small square the notification shows.
-pub fn tell(data_dir: &Path, camera: &str, text: &str, open: &str, picture: Option<&[u8]>) {
+pub fn tell(data_dir: &Path, camera_id: &str, camera: &str, text: &str, open: &str, picture: Option<&[u8]>) {
     let pic = picture.and_then(|b| crate::imgutil::decode_jpeg(b).ok()).and_then(|f| {
         let s = f.width.min(f.height);
         let (fw, fh) = (f.width as f32, f.height as f32);
         f.crop((f.width - s) as f32 / 2.0 / fw, (f.height - s) as f32 / 2.0 / fh, s as f32 / fw, s as f32 / fh).resize(PIC, PIC).jpeg(85).ok()
     });
-    let item = Item { seq: 0, title: camera.to_string(), text: text.to_string(), open: open.to_string(), picture: String::new() };
+    let item = Item { seq: 0, title: camera.to_string(), text: text.to_string(), open: open.to_string(), picture: String::new(), camera: camera_id.to_string() };
     if let Err(e) = add(data_dir, item, pic) {
         tracing::debug!("desktop notification: {e:#}");
     }
@@ -179,6 +201,7 @@ pub async fn run(mgr: Arc<Manager>) {
                     text: format!("{} detected", crate::notify::headline(&names, &e)),
                     open: format!("#alerts?open={}~{}", e.camera, e.id),
                     picture: String::new(),
+                    camera: rt.cfg.id.clone(),
                 };
                 if let Err(err) = add(&mgr.data_dir, item, square(&rt, &e)) {
                     tracing::debug!("desktop notification: {err:#}");
@@ -196,6 +219,25 @@ pub async fn run(mgr: Arc<Manager>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn other_computers_only_get_the_cameras_they_may_see() {
+        let d = std::env::temp_dir().join(format!("nvr-desk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        tell(&d, "front", "Front", "Person detected", "#alerts", None);
+        tell(&d, "back", "Back", "Car detected", "#alerts", None);
+        tell(&d, "", "Test", "A test", "#settings/notify", None);
+        // The first look: only where the list is.
+        assert_eq!(for_viewer(&d, None, None), (3, vec![]));
+        assert_eq!(for_viewer(&d, Some(0), None).1.len(), 3);
+        let only_front = vec!["front".to_string()];
+        let seen: Vec<String> = for_viewer(&d, Some(0), Some(&only_front)).1.into_iter().map(|i| i.camera).collect();
+        assert_eq!(seen, ["front"]);
+        assert!(picture_for_viewer(&d, "1.jpg", Some(&only_front)).is_some());
+        assert!(picture_for_viewer(&d, "2.jpg", Some(&only_front)).is_none(), "another camera's picture");
+        assert!(picture_for_viewer(&d, "../nvr.toml", None).is_none(), "only listed pictures");
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn windows_follow_their_column_of_the_table() {
@@ -239,7 +281,7 @@ mod tests {
     fn the_icon_gets_only_what_is_new() {
         let d = std::env::temp_dir().join(format!("gaze-desktop-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
-        let it = |t: &str| Item { seq: 0, title: "Front Door".into(), text: t.into(), open: "#alerts".into(), picture: String::new() };
+        let it = |t: &str| Item { seq: 0, title: "Front Door".into(), text: t.into(), open: "#alerts".into(), picture: String::new(), camera: String::new() };
         add(&d, it("Person detected"), None).unwrap();
         let (seq, new) = newer(&d, None);
         assert_eq!((seq, new.len()), (1, 0), "nothing old pops up when the icon starts");

@@ -67,7 +67,7 @@ builds when a push to it raises `version` in `Cargo.toml` and the head commit
 is titled `Version x.y.z`. Each release: bump `Cargo.toml` **and** the `nvr`
 entry in `Cargo.lock`, add a `CHANGELOG.md` section, run the tests, commit
 `Version x.y.z`, push to the default branch (and to your session's working
-branch if the session requires it). Releases also publish `GAZE-Watchdog.exe`.
+branch if the session requires it). Releases also publish `GAZE-Watchdog.exe` and `GAZE-Notifier.exe`.
 
 ## Style of work
 
