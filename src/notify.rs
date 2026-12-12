@@ -344,6 +344,10 @@ async fn alert_clip(rt: &Arc<CameraRuntime>, ffmpeg: &str, tmp: &std::path::Path
     let from = e.start - chrono::Duration::seconds(2);
     let to = (e.end + chrono::Duration::seconds(2)).min(from + chrono::Duration::seconds(60));
     let want = (to - from).num_milliseconds() as f64 / 1000.0;
+    std::fs::create_dir_all(tmp)?;
+    // Too large in HD: the sub-stream; still too large: made smaller.
+    let mut too_big: Option<std::path::PathBuf> = None;
+    let mut last_err = None;
     for quality in [crate::library::ExportQuality::Main, crate::library::ExportQuality::Sub] {
         let rt2 = rt.clone();
         let plan = tokio::task::spawn_blocking(move || crate::library::export_plan(&rt2, from, to, quality)).await?;
@@ -352,23 +356,53 @@ async fn alert_clip(rt: &Arc<CameraRuntime>, ffmpeg: &str, tmp: &std::path::Path
             continue;
         }
         if have < want * 0.8 {
+            if too_big.is_some() {
+                break;
+            }
             // The recording of the end isn't in a finished file yet.
             return Ok(None);
         }
-        std::fs::create_dir_all(tmp)?;
-        let out = tmp.join(format!("alert-{}-{}.mp4", rt.cfg.id, e.id));
-        let r = crate::ffmpeg::export_progress(ffmpeg, &plan.parts, &out, None, None, |_| {}).await;
-        let bytes = r.and_then(|()| {
-            let len = std::fs::metadata(&out)?.len();
-            if len > CLIP_MAX_BYTES {
-                bail!("the video is too large to email ({} MB)", len / 1024 / 1024);
+        let out = tmp.join(format!("alert-{}-{}-{quality:?}.mp4", rt.cfg.id, e.id));
+        if let Err(err) = crate::ffmpeg::export_progress(ffmpeg, &plan.parts, &out, None, None, |_| {}).await {
+            let _ = std::fs::remove_file(&out);
+            last_err = Some(err);
+            continue;
+        }
+        if std::fs::metadata(&out)?.len() <= CLIP_MAX_BYTES {
+            let bytes = std::fs::read(&out);
+            let _ = std::fs::remove_file(&out);
+            if let Some(b) = too_big.take() {
+                let _ = std::fs::remove_file(b);
             }
-            Ok(std::fs::read(&out)?)
-        });
-        let _ = std::fs::remove_file(&out);
-        return bytes.map(Some);
+            return Ok(Some(bytes?));
+        }
+        // Keep the smaller of the two to shrink.
+        match &too_big {
+            Some(b) if std::fs::metadata(b).map(|m| m.len()).unwrap_or(u64::MAX) <= std::fs::metadata(&out)?.len() => {
+                let _ = std::fs::remove_file(&out);
+            }
+            _ => {
+                if let Some(b) = too_big.replace(out) {
+                    let _ = std::fs::remove_file(b);
+                }
+            }
+        }
     }
-    bail!("no recording of the alert")
+    let Some(big) = too_big else {
+        return Err(last_err.unwrap_or_else(|| anyhow::anyhow!("no recording of the alert")));
+    };
+    let small = big.with_extension("small.mp4");
+    let r = crate::ffmpeg::shrink_to(ffmpeg, &big, &small, CLIP_MAX_BYTES, want).await;
+    let _ = std::fs::remove_file(&big);
+    let bytes = r.and_then(|()| {
+        let len = std::fs::metadata(&small)?.len();
+        if len > CLIP_MAX_BYTES {
+            bail!("the video is too large to email ({} MB, even made smaller)", len / 1024 / 1024);
+        }
+        Ok(std::fs::read(&small)?)
+    });
+    let _ = std::fs::remove_file(&small);
+    bytes.map(Some)
 }
 
 fn cap(s: &str) -> String {

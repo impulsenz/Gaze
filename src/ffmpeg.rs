@@ -1146,6 +1146,28 @@ async fn export_once(
     res
 }
 
+/// Make a video smaller to fit `max_bytes` (an email attachment): at most
+/// 720 lines high, H.264 at the bitrate that fits its `secs`, mono AAC.
+pub async fn shrink_to(ffmpeg: &str, input: &std::path::Path, out: &std::path::Path, max_bytes: u64, secs: f64) -> Result<()> {
+    // 85% of the room for the video (the container and audio take the rest).
+    let kbps = ((max_bytes as f64 * 8.0 * 0.85 / secs.max(1.0) / 1000.0) as u64).saturating_sub(48).clamp(150, 4000);
+    let (rate, buf) = (format!("{kbps}k"), format!("{}k", kbps * 2));
+    let o = run(
+        crate::load::cmd(ffmpeg)
+            .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
+            .arg(input)
+            .args(["-vf", "scale=-2:'min(720,ih)'", "-c:v", "libx264", "-preset", "veryfast", "-b:v", &rate, "-maxrate", &rate, "-bufsize", &buf])
+            .args(["-c:a", "aac", "-b:a", "48k", "-ac", "1", "-movflags", "+faststart"])
+            .arg(out),
+        300,
+    )
+    .await?;
+    if !o.status.success() {
+        bail!("could not make the video smaller: {}", first_error(&o.stderr));
+    }
+    Ok(())
+}
+
 /// A video file's picture size (width, height).
 pub async fn video_size(ffmpeg: &str, file: &std::path::Path) -> Option<(u32, u32)> {
     let o = run(crate::load::cmd(ffprobe_path(ffmpeg)).args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0:s=x"]).arg(file), 30)
