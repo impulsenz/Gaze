@@ -157,9 +157,17 @@ impl Recorder {
         let env = &self.env;
         let spec = &self.spec;
         std::fs::create_dir_all(&spec.dir)?;
-        let pattern = spec.dir.join(format!("{}_%Y-%m-%d_%H-%M-%S.mp4", spec.prefix));
+        // Named in UTC where this ffmpeg can (no name repeats when the
+        // clocks go back; see storage::utc_names).
+        let utc = crate::storage::utc_names(&env.ffmpeg_path);
+        let pattern = spec.dir.join(format!("{}_%Y-%m-%d_%H-%M-%S{}.mp4", spec.prefix, if utc { "Z" } else { "" }));
 
         let mut cmd = crate::load::cmd(&env.ffmpeg_path);
+        if utc {
+            // ffmpeg names files (and cuts them on the clock) by local time:
+            // here that is UTC. Nothing else it does here reads the clock.
+            cmd.env("TZ", "UTC0");
+        }
         // Input comes from the shared camera connection via stdin.
         cmd.args(["-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1"]);
 

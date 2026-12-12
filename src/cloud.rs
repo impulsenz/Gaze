@@ -292,7 +292,7 @@ fn shared_file(mgr: &Manager) -> PathBuf {
 }
 
 fn shared_load(path: &Path) -> Vec<Shared> {
-    crate::sync::read_json(&path).unwrap_or_default()
+    crate::sync::read_json(path).unwrap_or_default()
 }
 
 fn shared_save(path: &Path, list: &[Shared]) {

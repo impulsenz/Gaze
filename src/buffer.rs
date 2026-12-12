@@ -6,7 +6,7 @@
 
 use crate::events::EventStore;
 use crate::sync::MutexExt;
-use chrono::{DateTime, Duration as CDuration, Local, NaiveDateTime, TimeZone};
+use chrono::{DateTime, Duration as CDuration, Local};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -80,9 +80,8 @@ impl EventBuffer {
             .filter_map(|e| {
                 let p = e.path();
                 let name = p.file_name()?.to_str()?.to_string();
-                let ts = name.strip_prefix(&format!("{PREFIX}_"))?.strip_suffix(".mp4")?;
-                let n = NaiveDateTime::parse_from_str(ts, "%Y-%m-%d_%H-%M-%S").ok()?;
-                Some((p, Local.from_local_datetime(&n).earliest()?))
+                name.strip_prefix(&format!("{PREFIX}_"))?;
+                Some((p, crate::storage::parse_start(&name)?))
             })
             .collect();
         v.sort_by_key(|x| x.1);

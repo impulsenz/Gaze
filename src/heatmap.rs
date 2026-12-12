@@ -136,7 +136,7 @@ fn sparse(g: &Grid) -> Vec<[u32; 2]> {
 }
 
 fn read_day(path: &Path) -> DayFile {
-    crate::sync::read_json(&path).unwrap_or_default()
+    crate::sync::read_json(path).unwrap_or_default()
 }
 
 /// Write what has been seen since last time into the day files.

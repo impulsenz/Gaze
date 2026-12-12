@@ -425,6 +425,10 @@ async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
         warn!("ffmpeg not found at \"{}\" — install ffmpeg or set the path in Settings", cfg.server.ffmpeg_path);
     } else {
         info!("{}", caps.ffmpeg_version);
+        // How recordings are named (UTC where this ffmpeg can): checked once,
+        // before the cameras start.
+        let ff = cfg.server.ffmpeg_path.clone();
+        let _ = tokio::task::spawn_blocking(move || storage::utc_names(&ff)).await;
         // Video on the graphics card where possible (Settings → GPU
         // acceleration → Choose automatically).
         // The choice is measured once and remembered (it took up to a

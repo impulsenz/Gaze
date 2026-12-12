@@ -414,12 +414,80 @@ fn list_try(dir: &Path) -> Option<Vec<Recording>> {
     Some(out)
 }
 
-/// File names end in `_YYYY-MM-DD_HH-MM-SS.mp4`.
+/// File names end in `_YYYY-MM-DD_HH-MM-SSZ.mp4` (UTC, since 1.0.30) or
+/// `_YYYY-MM-DD_HH-MM-SS.mp4` (local time: older files, or an ffmpeg that
+/// can't name them in UTC — see `utc_names`).
 pub fn parse_start(name: &str) -> Option<DateTime<Local>> {
     let stem = name.strip_suffix(".mp4")?;
+    let (stem, utc) = match stem.strip_suffix('Z') {
+        Some(s) => (s, true),
+        None => (stem, false),
+    };
     let ts = stem.get(stem.len().checked_sub(19)?..)?;
     let naive = NaiveDateTime::parse_from_str(ts, "%Y-%m-%d_%H-%M-%S").ok()?;
+    if utc {
+        return Some(chrono::Utc.from_utc_datetime(&naive).with_timezone(&Local));
+    }
     Local.from_local_datetime(&naive).earliest()
+}
+
+/// Whether recordings are named in UTC with this ffmpeg (checked once per
+/// ffmpeg). Local names repeat when the clocks go back: ffmpeg then wrote
+/// the second 1–2 am over the first one's files. In UTC no name repeats.
+/// ffmpeg names files by the C library's local time, so it's run with
+/// `TZ=UTC0`; a build that ignored TZ would put local times in names
+/// marked UTC, so that is tried first and names stay local if it fails.
+pub fn utc_names(ffmpeg: &str) -> bool {
+    static SEEN: std::sync::Mutex<Option<(String, bool)>> = std::sync::Mutex::new(None);
+    let mut g = SEEN.locked();
+    if let Some((f, on)) = g.as_ref()
+        && f == ffmpeg
+    {
+        return *on;
+    }
+    let on = match tz_followed(ffmpeg) {
+        Ok(on) => on,
+        Err(e) => {
+            warn!("couldn't check how ffmpeg names files ({e:#}); recordings keep local-time names");
+            false
+        }
+    };
+    if on {
+        info!("recordings are named in UTC (ending in Z), so changing the clocks can't overwrite them");
+    } else {
+        warn!("this ffmpeg ignores the time zone it's given: recordings keep local-time names (the hour repeated when clocks go back can be written over)");
+    }
+    *g = Some((ffmpeg.to_string(), on));
+    on
+}
+
+/// Write one tiny file the way recordings are written, in a made-up zone
+/// hours away from both UTC and this computer's, and see whether its name
+/// shows that zone's time.
+fn tz_followed(ffmpeg: &str) -> Result<bool> {
+    let here_h = Local::now().offset().local_minus_utc() / 3600;
+    let ahead: i64 = if (here_h - 7).abs() <= 1 { -5 } else { 7 };
+    let dir = std::env::temp_dir().join(format!("gaze-tz-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir)?;
+    let before = chrono::Utc::now();
+    let out = crate::load::std_cmd(ffmpeg)
+        // POSIX and Windows alike: "GZT-7" is 7 hours ahead of UTC.
+        .env("TZ", format!("GZT{}", -ahead))
+        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i", "color=c=black:s=16x16:r=1:d=1"])
+        .args(["-c:v", "rawvideo", "-f", "segment", "-segment_time", "60", "-segment_format", "nut", "-strftime", "1"])
+        .arg(dir.join("t_%Y-%m-%d_%H-%M-%S.nut"))
+        .stdin(std::process::Stdio::null())
+        .output()?;
+    let after = chrono::Utc::now();
+    let named: Vec<String> = std::fs::read_dir(&dir)?.flatten().filter_map(|e| e.file_name().to_str().map(String::from)).collect();
+    let _ = std::fs::remove_dir_all(&dir);
+    let Some(t) = named.iter().find_map(|n| NaiveDateTime::parse_from_str(n.strip_prefix("t_")?.strip_suffix(".nut")?, "%Y-%m-%d_%H-%M-%S").ok()) else {
+        bail!("ffmpeg wrote no test file: {}", String::from_utf8_lossy(&out.stderr).trim());
+    };
+    let shift = CDuration::hours(ahead);
+    let slack = CDuration::seconds(2);
+    Ok(t >= (before + shift).naive_utc() - slack && t <= (after + shift).naive_utc() + slack)
 }
 
 /// Where each camera's older footage went (deep storage): its folder on the
@@ -1080,6 +1148,36 @@ mod tests {
         let t = parse_start("front-door_2026-11-08_14-05-00.mp4").unwrap();
         assert_eq!(t.format("%Y-%m-%d %H:%M:%S").to_string(), "2026-11-08 14:05:00");
         assert!(parse_start("garbage.mp4").is_none());
+        // UTC names (1.0.30): the same moment wherever GAZE runs, next to
+        // older local names in the same folder.
+        let u = parse_start("front-door_2026-11-08_14-05-00Z.mp4").unwrap();
+        assert_eq!(u.with_timezone(&chrono::Utc).format("%Y-%m-%d %H:%M:%S").to_string(), "2026-11-08 14:05:00");
+        assert!(parse_start("buf_2026-11-08_14-05-0Z.mp4").is_none());
+        assert!(parse_start("Z.mp4").is_none());
+        assert!(parse_start("cam_2026-11-08_14-05-00Z.mkv").is_none());
+    }
+
+    /// The hour repeated when the clocks go back gets names of its own:
+    /// named in UTC, the two 1:30s are different files, in time order.
+    #[test]
+    fn utc_names_never_repeat_when_the_clocks_go_back() {
+        let first = chrono::Utc.with_ymd_and_hms(2026, 4, 4, 13, 30, 0).unwrap();
+        let second = first + CDuration::hours(1);
+        let name = |t: DateTime<chrono::Utc>| format!("cam_{}Z.mp4", t.format("%Y-%m-%d_%H-%M-%S"));
+        assert_ne!(name(first), name(second));
+        assert_eq!(parse_start(&name(first)).unwrap(), first);
+        assert_eq!(parse_start(&name(second)).unwrap(), second);
+    }
+
+    /// This computer's ffmpeg follows TZ, so recordings are named in UTC
+    /// (skipped without ffmpeg).
+    #[test]
+    fn ffmpeg_names_files_by_the_zone_it_is_given() {
+        if std::process::Command::new("ffmpeg").arg("-version").output().is_err() {
+            return;
+        }
+        assert!(tz_followed("ffmpeg").unwrap());
+        assert!(utc_names("ffmpeg"));
     }
 
     #[test]
