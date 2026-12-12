@@ -1,6 +1,7 @@
 # What's new in GAZE
 
 ## Next version
+- **Settings → Learned states: a new layout for each state.** Its settings (name, how often it looks, the area) are always shown beside the answer and history, instead of folded away under "Settings". The answer is a coloured badge in the same colour as the history bar, and the examples sit in one tile per state, with "Another state" as the last tile. On narrow screens the settings go under the history.
 - **Notifications: a Test button for each kind.** Under the table on Settings → Notifications, each kind (people, vehicles, sounds, known people…) and each learned state has a **Test** button, and Parcels has **Send a test**: a pretend notification of that kind, with the newest picture of it, goes to the channels ticked for it, using what's on the page even before you save.
 - **Phone notification pictures show without a tap.** The ntfy app only downloads pictures up to 1 MB by itself (otherwise "not downloaded"); HD snapshots were often bigger. GAZE now makes the phone's picture smaller to fit.
 - **Recordings: moving the timeline to now shows the live pictures**, instead of "No sub-stream recording at this time". Letting go at (or within a few seconds of) now, or playing up to it, switches to live; click or drag back to watch the recording again.

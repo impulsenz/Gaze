@@ -12670,27 +12670,39 @@ async function renderStates(body) {
   const stNow = (st) => {
     const c = st.current || {};
     if (!st.ready) return `<span class="tag">Needs two states with examples</span>`;
-    const badge = c.label ? `<b class="ok">${esc(c.label)}</b> <span class="muted small">since ${fmtDate(c.since)} · ${Math.round((c.score || 0) * 100)}% alike</span>`
+    const badge = c.label ? `<span class="st-pill" style="--c:${stColour(st, c.label)}">${esc(c.label)}</span> <span class="muted small">since ${fmtDate(c.since)} · ${Math.round((c.score || 0) * 100)}% alike</span>`
       : `<span class="muted small">${esc(c.note || 'Looking…')}</span>`;
     const secs = c.checked ? Math.max(0, Math.round((Date.now() - new Date(c.checked)) / 1000)) : null;
     const when = secs === null ? 'Not checked yet' : `Checked ${secs < 60 ? secs + ' s ago' : cardAgo(c.checked)} (${fmtTime(c.checked)})`;
     const how = c.checked && c.took_ms ? ` · took ${(c.took_ms / 1000).toFixed(1)} s · ${c.hd ? 'full-quality picture' : 'analysis picture'}` : '';
     return `${badge}${c.label && c.note ? ` <span class="muted small">· ${esc(c.note)}</span>` : ''}<div class="muted small">${when}${how}</div>`;
   };
+  // A state's colour, as in its history bar.
+  const stColour = (st, l) => { const i = st.labels.findIndex(x => x.name === l); return `var(${ST_COLOURS[i < 0 ? ST_COLOURS.length - 1 : i % ST_COLOURS.length]})`; };
+  // One card per state: what it is now and its history on the left, its
+  // settings always open on the right, its examples (one tile per state) below.
   const card = (st) => {
-    return `<div class="card st-card" data-id="${esc(st.id)}"><h2>${esc(st.name)} <span class="muted small">· ${esc(camName(st.camera))}</span></h2>
-      <div class="row" style="margin-bottom:8px;align-items:flex-start"><div class="st-now" style="flex:1">${stNow(st)}</div>${st.ready ? `<button type="button" class="small st-check" title="Look at the camera now and show the answer">↻ Check now</button>` : ''}</div>
-      ${st.ready ? histBox('Each time the state changed, as GAZE saw it (two looks agreeing). Kept 90 days, with a picture of the area at the change. Hover the bar for how long each lasted; while GAZE was off it shows what was last seen.') : ''}
-      ${st.labels.map(l => `<div class="st-label"><b>${esc(l.name)}</b> <span class="muted small">${l.examples.length} example${l.examples.length === 1 ? '' : 's'}</span>
-        <div class="st-ex">${l.examples.map(f => `<span class="st-thumb"><img src="api/states/${enc(st.id)}/examples/${enc(f)}" alt="">${admin ? `<button type="button" class="st-x" data-f="${esc(f)}" title="Remove this example">×</button>` : ''}</span>`).join('')}
-          ${admin ? `<button type="button" class="small st-add" data-l="${esc(l.name)}">＋ Add example now</button>` : ''}</div></div>`).join('')}
-      ${admin ? `<div class="row" style="margin-top:8px"><input type="text" class="st-newl" maxlength="40" placeholder="Another state, e.g. “ajar”" style="width:220px"><button type="button" class="small st-addnew">＋ Add example now</button></div>
-      <details class="st-set"><summary>Settings</summary><div class="form" style="margin-top:8px">
-        <label>Name</label><div><input type="text" class="st-name" maxlength="40" value="${esc(st.name)}"></div>
-        <label>Look every${tip('How often GAZE compares the camera’s picture with your examples.')}</label><div class="row"><input type="number" class="st-int" min="2" max="3600" value="${st.interval_secs}" style="width:90px"><span class="muted">seconds</span></div>
-        <span></span><div class="hint">Notifications when it changes, and where to: <a href="#settings/notify">Settings → Notifications → Learned states</a>.</div>
-        <label>Area${tip('The piece of the picture that matters, painted with the brush. A small area (just the garage door) tells states apart much more reliably than the whole picture; a small area is cut from the camera\u2019s full-quality main stream so it stays sharp. Changing it cuts your examples to the new area (from the whole picture GAZE keeps with each).')}</label><div><button type="button" class="small st-area">${st.region ? 'Change the area' : 'Choose an area'}</button> <span class="muted small">${st.mask ? 'a painted area' : st.region ? 'a piece of the picture' : 'the whole picture'}</span><div class="st-pick" hidden></div></div>
-      </div><div class="actions"><button type="button" class="primary st-save">Save</button><button type="button" class="danger st-del">Delete</button></div></details>` : ''}
+    const area = st.mask ? 'a painted area' : st.region ? 'a piece of the picture' : 'the whole picture';
+    return `<div class="card st-card" data-id="${esc(st.id)}">
+      <div class="st-head"><div class="st-title"><h3>${esc(st.name)}</h3><span class="muted small">${esc(camName(st.camera))} · looks every ${fmtDur(st.interval_secs)} · ${area}</span></div>
+        ${st.ready ? `<button type="button" class="small st-check" title="Look at the camera now and show the answer">↻ Check now</button>` : ''}</div>
+      <div class="st-grid"><div class="st-main">
+        <div class="st-now">${stNow(st)}</div>
+        ${st.ready ? histBox('Each time the state changed, as GAZE saw it (two looks agreeing). Kept 90 days, with a picture of the area at the change. Hover the bar for how long each lasted; while GAZE was off it shows what was last seen.') : ''}
+        <b class="small st-sub">Examples${tip('Pictures of the area in each state. Three or four per state, in different light (day, night, sun, rain), is plenty.')}</b>
+        <div class="st-labels">${st.labels.map(l => `<div class="st-label"><div class="st-lhead"><i style="background:${stColour(st, l.name)}"></i><b>${esc(l.name)}</b><span class="muted small">${l.examples.length} example${l.examples.length === 1 ? '' : 's'}</span></div>
+          <div class="st-ex">${l.examples.map(f => `<span class="st-thumb"><img src="api/states/${enc(st.id)}/examples/${enc(f)}" alt="">${admin ? `<button type="button" class="st-x" data-f="${esc(f)}" title="Remove this example">×</button>` : ''}</span>`).join('') || '<span class="muted small">None yet</span>'}</div>
+          ${admin ? `<button type="button" class="small st-add" data-l="${esc(l.name)}">＋ Add example now</button>` : ''}</div>`).join('')}
+          ${admin ? `<div class="st-label st-label-new"><div class="st-lhead"><b>Another state</b></div><input type="text" class="st-newl" maxlength="40" placeholder="e.g. “ajar”"><button type="button" class="small st-addnew">＋ Add example now</button></div>` : ''}</div>
+      </div>
+      ${admin ? `<div class="st-side"><b class="small st-sub">Settings</b>
+        <label>Name<input type="text" class="st-name" maxlength="40" value="${esc(st.name)}"></label>
+        <label><span>Look every${tip('How often GAZE compares the camera’s picture with your examples.')}</span><span class="row"><input type="number" class="st-int" min="2" max="3600" value="${st.interval_secs}" style="width:90px"><span class="muted">seconds</span></span></label>
+        <div class="st-f"><span>Area${tip('The piece of the picture that matters, painted with the brush. A small area (just the garage door) tells states apart much more reliably than the whole picture; a small area is cut from the camera’s full-quality main stream so it stays sharp. Changing it cuts your examples to the new area (from the whole picture GAZE keeps with each).')}</span><span class="row"><button type="button" class="small st-area">${st.region ? 'Change the area' : 'Choose an area'}</button><span class="muted small">${area}</span></span></div>
+        <div class="hint">Notifications when it changes: <a href="#settings/notify">Settings → Notifications</a> (Learned states).</div>
+        <div class="actions"><button type="button" class="primary st-save">Save</button><button type="button" class="danger st-del">Delete</button></div>
+      </div>` : ''}</div>
+      ${admin ? '<div class="st-pick" hidden></div>' : ''}
     </div>`;
   };
   body.innerHTML = `<div class="card"><h2>Learned states${tip('Show GAZE a few pictures of each state and it tells them apart by itself. It uses the same picture model as search by description (420 MB, downloaded once), runs on this computer and never affects recording.')}</h2>
