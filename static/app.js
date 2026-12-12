@@ -2097,6 +2097,7 @@ function route() {
   else if (page === 'evidence') showEvidence();
   else if (page === 'summaries') loadSummaries();
   // Phones: Settings opens on the list of sections; each opens on its own screen (‹ Settings goes back).
+  else if (page === 'settings' && phoneSettingsNote()) { /* phones: a note instead of settings */ }
   else if (!sub && narrow()) { $('page-settings').classList.add('set-index'); document.querySelectorAll('#side a').forEach(a => a.classList.remove('active')); }
   else { $('page-settings').classList.remove('set-index'); showSettings(sub || 'overview'); }
   updateSubscriptions();
@@ -9431,7 +9432,27 @@ async function goToSetting([sec, name, tab]) {
   document.addEventListener('click', (e) => { if (!e.target.closest('.set-search')) res.hidden = true; });
 })();
 
+// Phones are for watching and reviewing: settings are changed on a computer.
+// The page says so instead of opening them (with a way in for an emergency,
+// remembered until the tab is closed).
+function phoneSettingsNote() {
+  const pg = $('page-settings'), held = narrow() && !sessionStorage.getItem('nvr-phone-settings');
+  let note = $('phone-set-note');
+  if (held && !note) {
+    note = document.createElement('div'); note.id = 'phone-set-note'; note.className = 'card phone-set-note';
+    note.innerHTML = `<div class="psn-ic" aria-hidden="true">💻</div><h3>Settings are changed on a computer</h3>
+      <p class="muted">On a phone GAZE is made for watching: live cameras, alerts and recordings. Open GAZE on a computer to change cameras, notifications, users and the rest.</p>
+      <div class="psn-go"><a class="btn primary" href="#alerts">🔔 Alerts</a><a class="btn" href="#recordings">🎞️ Recordings</a></div>
+      <button type="button" class="small psn-anyway">Open settings anyway</button>`;
+    note.querySelector('.psn-anyway').onclick = () => { sessionStorage.setItem('nvr-phone-settings', '1'); route(); };
+    pg.prepend(note);
+  }
+  if (note) note.hidden = !held;
+  pg.querySelector('.settings').hidden = held;
+  return held;
+}
 async function showSettings(sec) {
+  if (phoneSettingsNote()) return;
   $('page-settings').classList.remove('set-index');
   if (sec === 'faces') sec = 'known'; // (Check faces was its own page until 1.0.21.)
   section = SECTIONS.includes(sec) ? sec : 'overview';

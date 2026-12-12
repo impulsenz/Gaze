@@ -1,6 +1,7 @@
 # What's new in GAZE
 
 ## Next version
+- **Phones: made for watching and reviewing.** The phone version now has four tabs (Live, Alerts, Recordings, More) and only what's needed to watch cameras and go through alerts and footage. Layout editing, camera groups, stream and AI-box switches, delete buttons, Add to case, updates and the other admin buttons stay on the computer. Settings shows "Settings are changed on a computer" with shortcuts to Alerts and Recordings, and a small "Open settings anyway" for an emergency.
 - **Learned states: an example library.** A state's card shows its first 6 example pictures and a **+N more** tile; that opens all of them in a window that scrolls, where you can also remove any.
 - **Every account can confirm faces, not just admins and operators.** ✓ Right, ✎ Wrong? and "Who is this?" on an alert now work for viewers too. It's a tick box per user in Settings → Users (**May confirm faces**): on for every existing and new account, untick it to take it away. It only covers saying who a face is (and naming a new person for it), on cameras the account can see.
 - **Clearer phone notification errors.** "ntfy 401 Unauthorized" now says the access token isn't accepted and how to remove it; "403" says the topic is reserved by someone else.
