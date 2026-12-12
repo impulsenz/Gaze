@@ -266,6 +266,8 @@ The top bar's **Insights ▾** (`#ins-btn`, `#ins-pop`) holds Summaries, Statist
 
 Settings search reads `static/settings-index.json` (served at `/settings-index.json`, loaded on first use): every setting's name, page, camera-window part and the words of its help, hint and choices. `tools/e2e/settings-index.js` builds it by opening every page and camera tab (settings the test install can't show are in its `EXTRA` list), and CI fails when a setting on the pages is missing. Section `menu` is the 👤 menu; `SEARCH_ALSO` holds other words for the same thing.
 
+A settings page up to about a sixth taller than the window is shown smaller (CSS `zoom` on `#settings-body`, down to `SET_FIT_MIN` = 0.84) so it fits without scrolling (`fitSettings`, run on resize and, through a MutationObserver, whenever the page changes); taller pages scroll at full size, and phones, the logs and pages with a paint surface open are left alone.
+
 Settings pages save through one bar (`SaveBar`, `wireSaveBar` in `app.js`): each card's Save button (a `.primary` or submit button labelled Save) is hidden and covers its card plus the cards just before it without a Save of their own (`data-own` keeps a card out, `data-nosave` a control: this browser's own choices). A part counts as changed once something in it was changed by hand and its fields differ from when it was drawn (or a canvas was painted, or an on-screen item dragged). The bar's Save runs each changed part's own handler in turn and stops at the first error message; `route` asks before leaving a page with changes, and the background refresh of the settings doesn't redraw it meanwhile.
 
 Live sound (`warmSound` / `startSound` / `playSound`): opening a camera

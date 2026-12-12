@@ -9548,6 +9548,35 @@ function drawSettings() {
     cloud: renderCloud, backup: renderBackup, users: renderUsers, known: renderKnown, states: renderStates, parcels: renderParcels, summary: renderSummarySettings, longlapse: renderLongLapse, notify: renderNotify, notifier: renderNotifier, smarthome: renderSmartHome, voice: renderVoice, tasks: renderTasks, system: renderSystemSettings, watchdog: renderWatchdog, info: renderInfo,
     logs: (b) => { b.innerHTML = ''; b.appendChild($('logs-box')); showLogs(); }})[section](body);
 }
+// A settings page only a little taller than the window is shown a little
+// smaller so it fits without scrolling (down to SET_FIT_MIN of its size);
+// a page much taller than that scrolls as usual, at full size. Not on
+// phones, nor for the logs (they scroll inside themselves).
+const SET_FIT_MIN = 0.84;
+let setFitT = null;
+function fitSettings() {
+  const body = $('settings-body');
+  if (!body || page !== 'settings' || $('page-settings').hidden) return;
+  const was = parseFloat(body.style.zoom) || 1;
+  let z = 1;
+  // (Not while a picture to paint on is open: its brush works in screen pixels.)
+  if (!narrow() && section !== 'logs' && body.offsetParent && !body.querySelector('.st-paint, .zone-ed, #d-pkg-grid, #c-priv-grid, #d-mask-grid')) {
+    // Room: the window less what is above the settings and below them (the page's padding, the readings bar).
+    // (What is below can only be measured while the page is taller than the window; otherwise the last measure.)
+    const r = body.getBoundingClientRect(), top = r.top + window.scrollY, docH = document.documentElement.scrollHeight;
+    if (docH > window.innerHeight + 1) fitSettings.below = Math.max(0, docH - (r.bottom + window.scrollY));
+    const natural = r.height / was, room = window.innerHeight - top - (fitSettings.below ?? 60) - 2;
+    if (natural > room && room / natural >= SET_FIT_MIN) z = Math.floor(room / natural * 1000) / 1000;
+  }
+  // (Small changes are left alone: no shimmer while a page settles.)
+  if (Math.abs(z - was) < 0.01 && (z === 1) === (was === 1)) return;
+  body.style.zoom = z === 1 ? '' : String(z);
+  body.classList.toggle('set-fitted', z !== 1);
+}
+function fitSettingsSoon() { clearTimeout(setFitT); setFitT = setTimeout(fitSettings, 120); }
+window.addEventListener('resize', fitSettingsSoon);
+// Whatever changes the page's height (a section drawn, a part opened, a list loaded).
+new MutationObserver(fitSettingsSoon).observe($('settings-body'), {childList: true, subtree: true, attributes: true, attributeFilter: ['open', 'hidden', 'class']});
 function settingsTick() {
   if (section !== 'cameras') return;
   for (const row of document.querySelectorAll('#cam-table .cam-card')) {
