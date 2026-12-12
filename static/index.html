@@ -99,7 +99,7 @@
         <button id="grp-prev" class="icon" title="Previous group">◀</button>
         <div class="cam-pick" id="cam-pick"><button type="button" id="grp-sel" title="Which cameras to show: all, a group, or the ones you tick" aria-haspopup="true">All cameras ▾</button><div class="cam-pick-menu" id="cam-pick-menu" hidden></div></div>
         <button id="grp-next" class="icon" title="Next group">▶</button>
-        <button id="grp-manage" title="Create and edit camera groups">Groups…</button>
+        <button id="grp-manage" class="pop-main-only" title="Create and edit camera groups">Groups…</button>
         <span class="muted" id="dash-info"></span>
         <span class="spacer"></span>
         <label class="check wall-only" style="padding:0" title="Switch between groups automatically"><input type="checkbox" id="wall-cycle"> Cycle every</label>
@@ -111,6 +111,7 @@
         <button id="dash-auto" hidden>Auto arrange</button>
         <button id="dash-cancel" hidden>Cancel</button>
         <button id="dash-save" class="primary" hidden>Save layout</button>
+        <div class="dropdown pop-main-only"><button type="button" id="pop-btn" title="Open cameras in a window of their own (for a second screen), each with its own cameras and layout">⧉ Pop out</button><div class="popover pop-menu" id="pop-menu" hidden></div></div>
         <button id="wall-btn" class="primary" title="Fill the whole screen with cameras">⛶ Full screen</button>
       </div>
       <div id="dash"></div>
@@ -176,6 +177,7 @@
             <button id="focus-siren" class="op-only siren-btn" hidden title="Sound a loud siren with spoken warnings through the camera's speaker"><i class="bi">🚨</i><span>Siren</span></button>
             <a class="btn" id="focus-snap"><i class="bi">📷</i><span>Snapshot</span></a>
             <a class="btn" id="focus-recs"><i class="bi">🎞️</i><span>Recordings</span></a>
+            <a class="btn" id="focus-pop" role="button" title="Open this camera in a window of its own (for a second screen)"><i class="bi">⧉</i><span>Pop out</span></a>
             <button type="button" class="live-boxes-btn" aria-pressed="false" title="Draw a box around each person, vehicle or animal the AI sees, as it happens"><i class="bi">▢</i><span>AI boxes</span></button>
             <button id="focus-motion" title="Draw boxes around moving objects with their size"><i class="bi">〰️</i><span>Show motion</span></button>
           </div>

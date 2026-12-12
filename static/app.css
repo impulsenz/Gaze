@@ -784,6 +784,13 @@ body.role-viewer #focus-surface.has-ptz { cursor: default; }
 /* Brand */
 .brand { display: flex; align-items: center; gap: 8px; letter-spacing: 3px; font-weight: 700; }
 .brand img { width: 30px; height: 30px; object-fit: contain; }
+/* Live → ⧉ Pop out: the menu, and a pop-out window (only its camera grid) */
+.pop-menu { right: 0; left: auto; min-width: 300px; max-width: 380px; display: flex; flex-direction: column; gap: 6px; padding: 10px; }
+.pop-menu .pm-new { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; padding: 8px 10px; white-space: normal; height: auto; }
+.pop-menu .pm-h { margin-top: 4px; }
+.pop-menu .pm-row { display: flex; gap: 6px; align-items: center; }
+.pop-menu .pm-open { flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+body.popout > header, body.popout .pop-main-only, body.popout #hw-bar, body.popout #hw-drawer { display: none !important; }
 .user-menu .popover { right: 0; left: auto; min-width: 230px; display: flex; flex-direction: column; gap: 6px; padding: 10px; }
 .user-menu .popover button { justify-content: flex-start; }
 

@@ -2065,6 +2065,8 @@ function route() {
     sbLeave().then(ok => { if (ok) location.hash = target; });
     return;
   }
+  // A pop-out window only shows its camera grid.
+  if (POP && location.hash !== '#live') history.replaceState(null, '', '#live');
   const [h, q] = (location.hash.slice(1) || 'live').split('?');
   // "← Back to Learned states" lasts while you stay in Recordings.
   if (!h.startsWith('recordings') && rec.backPage && location.hash !== rec.backPage.hash) rec.backPage = null;
@@ -2291,7 +2293,7 @@ async function refreshStatus(pushed) {
   // The server knows which sirens are sounding.
   for (const id of [...sirenOn]) if (!(status.sirens || []).includes(id)) sirenOn.delete(id);
   paintSirens();
-  document.title = status.name && status.name !== 'GAZE' ? `GAZE — ${status.name}` : 'GAZE';
+  if (!POP) document.title = status.name && status.name !== 'GAZE' ? `GAZE — ${status.name}` : 'GAZE';
   // How live pictures fill their boxes, everywhere (stream 2 is often a
   // squeezed 4:3 picture: stretched, it fills the box like the main stream).
   document.body.dataset.fit = 'stretch';
@@ -3248,9 +3250,17 @@ function pauseAllPlayback() {
 // ======================================================================
 let focusId = null, focusPlayback = null, editing = false, layout = [], dashIds = '';
 const unbinders = new Map();
+// A pop-out window (Live → ⧉ Pop out): the same page opened with
+// ?win=<id>. It shows only the camera grid, with its own choice of cameras
+// and its own layout, kept in this browser under "pop-<id>-…" (the shared
+// layout on the server isn't touched).
+const POP = (() => { const w = new URLSearchParams(location.search).get('win'); return w && /^[a-z0-9]{1,16}$/.test(w) ? w : null; })();
+const POP_KEYS = ['group', 'pick-cams', 'tiles'];
+const popKey = (id, k) => `pop-${id}-${k}`;
 const store = {
-  get: (k, d) => { try { const v = localStorage.getItem('nvr-' + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
-  set: (k, v) => { try { localStorage.setItem('nvr-' + k, JSON.stringify(v)); } catch (e) {} },
+  key: (k) => POP && POP_KEYS.includes(k) ? popKey(POP, k) : k,
+  get: (k, d) => { try { const v = localStorage.getItem('nvr-' + store.key(k)); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set: (k, v) => { try { localStorage.setItem('nvr-' + store.key(k), JSON.stringify(v)); } catch (e) {} },
 };
 // Camera group shown ('' = all cameras), video-wall state, and the camera
 // enlarged on the wall (click a tile; click again to go back).
@@ -3283,8 +3293,17 @@ function defaultLayout(cams) {
   const cols = n <= 1 ? 1 : n <= 4 ? 2 : n <= 9 ? 3 : 4, w = 12 / cols;
   return cams.map((c, i) => ({camera: c.id, x: (i % cols) * w, y: Math.floor(i / cols) * w, w, h: w}));
 }
+// The view a pop-out window keeps a layout for: a group, all cameras or the ones ticked.
+const popView = () => groupId === PICK ? PICK : groupId || '*';
 function currentLayout() {
   const cams = viewCams(), owner = group() || status.dashboard;
+  // A pop-out window: its own layout of this view, if it has one.
+  const own = POP && (store.get('tiles', {})[popView()] || []).filter(t => cams.some(c => c.id === t.camera)).map(t => ({...t}));
+  if (own && own.length) {
+    let maxY = own.reduce((m, t) => Math.max(m, t.y + t.h), 0);
+    for (const c of cams.filter(c => !own.some(t => t.camera === c.id))) { own.push({camera: c.id, x: 0, y: maxY, w: 4, h: 4}); maxY += 4; }
+    return own;
+  }
   // Cameras ticked by hand: in the saved order, arranged evenly.
   if (groupId === PICK) {
     const order = (status.dashboard.tiles || []).slice().sort((a, b) => a.y - b.y || a.x - b.x).map(t => t.camera);
@@ -3380,6 +3399,7 @@ function renderGroupSelect() {
   const btn = $('grp-sel');
   if (groupId && groupId !== PICK && !group()) groupId = '';
   const g = group(), n = viewCams().length;
+  if (POP) popNoteView();
   btn.textContent = (groupId === PICK ? `${n} chosen camera${n === 1 ? '' : 's'}` : g ? `${g.name} (${g.cameras.length})` : `All cameras (${status.cameras.length})`) + ' ▾';
   if (!$('cam-pick-menu').hidden) paintCamPick();
   const many = groups().length > 0;
@@ -3445,7 +3465,8 @@ function renderDash() {
     if (!editing) wireTileControls(el, c);
     el.onclick = singleClick(() => {
       if (editing || document.fullscreenElement === el) return;
-      if (wall) { wallSolo = wallSolo ? null : c.id; renderDash(); updateSubscriptions(); }
+      // (Full screen and pop-out windows: the camera fills the grid; click again to go back.)
+      if (wall || POP) { wallSolo = wallSolo ? null : c.id; renderDash(); updateSubscriptions(); }
       else location.hash = '#live/' + enc(c.id);
     });
     if (editing) wireTileEdit(el, t);
@@ -3541,6 +3562,14 @@ function wireTileEdit(el, t) {
   });
 }
 
+// Keep a layout of the cameras shown: a pop-out window's in this browser, otherwise on the server (for this group).
+async function saveLayout(tiles) {
+  if (POP) { const all = store.get('tiles', {}); all[popView()] = tiles.map(t => ({...t})); store.set('tiles', all); return; }
+  const d = JSON.parse(JSON.stringify(status.dashboard));
+  const owner = groupId ? d.groups.find(g => g.id === groupId) : d;
+  owner[layoutKey()] = tiles.map(t => ({...t}));
+  await saveDashboard(d);
+}
 async function saveDashboard(d) {
   await api('api/dashboard?device=' + deviceKind(), {method: 'PUT', json: d});
   status.dashboard = d;
@@ -3549,10 +3578,7 @@ $('dash-edit').onclick = () => { wallSolo = null; editing = true; renderDash(); 
 $('dash-cancel').onclick = () => { editing = false; renderDash(); };
 $('dash-auto').onclick = () => { layout = defaultLayout(viewCams()); renderDash(); };
 $('dash-save').onclick = async () => {
-  const d = JSON.parse(JSON.stringify(status.dashboard));
-  const owner = groupId ? d.groups.find(g => g.id === groupId) : d;
-  owner[layoutKey()] = layout.map(t => ({...t}));
-  try { await saveDashboard(d); editing = false; renderDash(); toast('Layout saved'); }
+  try { await saveLayout(layout); editing = false; renderDash(); toast(POP ? 'Layout saved for this window' : 'Layout saved'); }
   catch (e) { toast(e.message, true); }
 };
 // ---------- ready-made layouts ----------
@@ -3678,18 +3704,65 @@ $('dash-layouts').onclick = () => {
     applied = true;
     close();
     if (editing) { renderDash(); return; }
-    const d = JSON.parse(JSON.stringify(status.dashboard));
-    const owner = groupId ? d.groups.find(g => g.id === groupId) : d;
-    owner[layoutKey()] = layout.map(t => ({...t}));
-    try { await saveDashboard(d); renderDash(); updateSubscriptions(); toast(`Layout saved: ${pick.name}`); } catch (e) { toast(e.message, true); }
+    try { await saveLayout(layout); renderDash(); updateSubscriptions(); toast(`Layout saved: ${pick.name}`); } catch (e) { toast(e.message, true); }
   };
 };
 
+// ---------- pop-out windows ----------
+// Live → ⧉ Pop out opens cameras in a window of their own (for a second
+// screen), each with its own choice of cameras and layout. The windows are
+// listed (this browser) so they can be opened again the same way.
+const popOk = (id) => /^[a-z0-9]{1,16}$/.test(id || '');
+const popList = () => (store.get('pop-list', []) || []).filter(w => w && popOk(w.id));
+function popName(gid, picks) {
+  if (gid === PICK) { const n = picks.map(id => (cam(id) || {}).name).filter(Boolean); return n.length ? n.slice(0, 3).join(', ') + (n.length > 3 ? ` +${n.length - 3}` : '') : 'Chosen cameras'; }
+  const g = groups().find(x => x.id === gid);
+  return g ? g.name : 'All cameras';
+}
+function openPopWindow(id) {
+  const w = window.open(`${location.pathname}?win=${id}#live`, 'gaze-pop-' + id, 'popup=yes,width=1280,height=760');
+  if (!w) toast('The browser blocked the new window: allow pop-ups for this address', true);
+  else w.focus();
+}
+function newPopWindow(gid, picks) {
+  const id = Date.now().toString(36).slice(-8);
+  const put = (k, v) => { try { localStorage.setItem('nvr-' + popKey(id, k), JSON.stringify(v)); } catch (e) {} };
+  put('group', gid); put('pick-cams', picks);
+  store.set('pop-list', [...popList(), {id, name: popName(gid, picks)}].slice(-12));
+  openPopWindow(id);
+  if ($('pop-menu')) $('pop-menu').hidden = true;
+}
+function forgetPopWindow(id) {
+  store.set('pop-list', popList().filter(w => w.id !== id));
+  for (const k of POP_KEYS) { try { localStorage.removeItem('nvr-' + popKey(id, k)); } catch (e) {} }
+}
+// In a pop-out window: its title and its line in the list follow what it shows.
+function popNoteView() {
+  const name = popName(groupId, viewCams().map(c => c.id));
+  document.title = `${name} — ${(status && status.name) || 'GAZE'}`;
+  const list = popList(), me = list.find(w => w.id === POP);
+  if (me && me.name !== name) { me.name = name; store.set('pop-list', list); }
+  else if (!me) store.set('pop-list', [...list, {id: POP, name}].slice(-12));
+}
+function paintPopMenu() {
+  const m = $('pop-menu'), list = popList();
+  m.innerHTML = `<button type="button" class="pm-new" data-new="1"><b>＋ New window</b><small class="muted">With the cameras shown here (${esc(popName(groupId, viewCams().map(c => c.id)))}); choose others and their layout in it</small></button>`
+    + (list.length ? `<div class="pm-h muted small">Windows you made — open again as they were</div>` + list.map(w => `<div class="pm-row"><button type="button" class="pm-open" data-open="${esc(w.id)}">⧉ ${esc(w.name)}</button><button type="button" class="icon small" data-forget="${esc(w.id)}" title="Forget this window (its cameras and layout)">✕</button></div>`).join('') : '');
+  m.querySelector('[data-new]').onclick = () => newPopWindow(groupId, groupId === PICK ? [...pickIds] : []);
+  m.querySelectorAll('[data-open]').forEach(b => b.onclick = () => { openPopWindow(b.dataset.open); m.hidden = true; });
+  m.querySelectorAll('[data-forget]').forEach(b => b.onclick = (e) => { e.stopPropagation(); forgetPopWindow(b.dataset.forget); paintPopMenu(); });
+}
+if (POP) document.body.classList.add('popout');
+else {
+  $('pop-btn').onclick = (e) => { e.stopPropagation(); const m = $('pop-menu'); closeOtherPops(m); if (m.hidden) paintPopMenu(); m.hidden = !m.hidden; };
+}
+
 function toggleEditButtons() {
   // (Cameras ticked by hand are arranged evenly: no layout to edit.)
-  $('dash-edit').hidden = editing || !!wallSolo || groupId === PICK;
+  // (A pop-out window keeps a layout of the cameras ticked too.)
+  $('dash-edit').hidden = editing || !!wallSolo || (groupId === PICK && !POP);
   for (const id of ['dash-auto', 'dash-cancel', 'dash-save']) $(id).hidden = !editing;
-  $('dash-layouts').hidden = !!wallSolo || groupId === PICK;
+  $('dash-layouts').hidden = !!wallSolo || (groupId === PICK && !POP);
   for (const id of ['grp-sel', 'grp-prev', 'grp-next', 'grp-manage', 'wall-btn']) $(id).disabled = editing;
   $('wall-btn').textContent = wall ? '✕ Exit full screen' : '⛶ Full screen';
 }
@@ -3907,6 +3980,7 @@ function showLive(id) {
   setupSayButton(c);
   setupSirenButton(c);
   $('focus-recs').href = '#recordings/' + enc(c.id) + '/timeline';
+  $('focus-pop').onclick = () => newPopWindow(PICK, [c.id]);
   $('focus-edit').onclick = () => openCameraDialog(c.id);
   paintSnooze(c);
   $('focus-snooze').onchange = async () => {
@@ -14288,13 +14362,13 @@ applyDataSaver();
   let busy = false;
   const tick = async () => {
     const want = !!me && !document.hidden;
-    bar.hidden = !me || wall;
+    bar.hidden = !me || wall || !!POP;
     document.body.classList.toggle('has-hw-bar', !bar.hidden);
     if (!want || busy) return;
     busy = true;
     try { paint(await api('api/monitor/now')); } catch (_) {} finally { busy = false; }
   };
-  window.hwPaint = (st) => { if (!bar || !st || !st.monitor) return; bar.hidden = !me || wall; document.body.classList.toggle('has-hw-bar', !bar.hidden); if (!me || document.hidden) return; paint({...st.monitor, disk_free: st.disk ? st.disk.free : null, disk_total: st.disk ? st.disk.total : null, other_disks: st.other_disks}); };
+  window.hwPaint = (st) => { if (!bar || !st || !st.monitor) return; bar.hidden = !me || wall || !!POP; document.body.classList.toggle('has-hw-bar', !bar.hidden); if (!me || document.hidden) return; paint({...st.monitor, disk_free: st.disk ? st.disk.free : null, disk_total: st.disk ? st.disk.total : null, other_disks: st.other_disks}); };
   // Asked for only while the live socket isn't bringing the status (which has these numbers in it).
   setInterval(() => { if (!Live.statusFresh()) tick(); }, 1000); setTimeout(tick, 500);
   // Full screen: up near the bottom edge, away again when the mouse leaves.
