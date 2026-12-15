@@ -63,6 +63,9 @@ pub struct Query {
     /// Only alerts the camera itself reported (Some(true), ONVIF), or only
     /// GAZE's own (Some(false)).
     pub by_camera: Option<bool>,
+    /// Only these alerts (by id; empty = any): a face's or plate's alerts
+    /// opened from Review faces & plates. No recordings then.
+    pub events: HashSet<String>,
     pub limit: usize,
 }
 
@@ -186,7 +189,7 @@ pub fn search(mgr: &Manager, q: &Query) -> Vec<Item> {
         let recs_cell: std::cell::OnceCell<Vec<Recording>> = std::cell::OnceCell::new();
         let recs = || recs_cell.get_or_init(|| recordings_all(&rt));
         // Looking for someone only finds alerts.
-        if q.who.is_none() && (q.types.is_empty() || q.types.contains("recording")) {
+        if q.who.is_none() && q.events.is_empty() && (q.types.is_empty() || q.types.contains("recording")) {
             for r in recs().iter().filter(|r| r.end >= q.from && r.start <= q.to && in_tod(r.start, q.tod)) {
                 items.push(Item {
                     kind: "recording",
@@ -206,6 +209,9 @@ pub fn search(mgr: &Manager, q: &Query) -> Vec<Item> {
             }
         }
         for e in rt.events.between(q.from, q.to) {
+            if !q.events.is_empty() && !q.events.contains(&e.id) {
+                continue;
+            }
             if !event_in_tod(e.start, e.end, q.tod) || !event_matches(&e, &q.types) {
                 continue;
             }

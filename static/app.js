@@ -5715,11 +5715,15 @@ async function loadRecordings() {
     if (it) playItem(it, null); else openOlderAlert(c, id);
   }
 }
+// When an alert began, from its id ("ev-20261214-140210-…", in the NVR's time zone): ms, or null.
+function alertIdTime(id) {
+  const m = /^ev-(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)/.exec(id || '');
+  return m ? new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6]).getTime() : null;
+}
 // An alert link (a notification's) to an alert older than the list shows: found on its own day (the id
 // holds its date and time) and opened, playing, like any other.
 async function openOlderAlert(camId, id) {
-  const m = /^ev-(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)/.exec(id || '');
-  const T = m && new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6]).getTime();
+  const T = alertIdTime(id);
   let items = [];
   if (T) {
     // (A day either side: the id is in the NVR's time zone, which this browser may not share.)
@@ -5733,6 +5737,32 @@ async function openOlderAlert(camId, id) {
   rec.items = items;
   playItem(it, null);
 }
+// Open these alerts ([{camera, event}], newest first) in the alert window over this page, from refs[first]:
+// ◀ ▶ go through just them (at most 100, around it), and closing it comes back here (then after(), if
+// given). Alerts no longer kept are left out.
+const alertHref = (r) => r ? `#alerts?open=${enc(r.camera)}~${enc(r.event)}` : '#';
+async function openAlertsHere(refs, first = 0, after = null) {
+  const lo = Math.max(0, Math.min(first - 50, refs.length - 100));
+  refs = refs.slice(lo, lo + 100); first -= lo;
+  const times = refs.map(r => alertIdTime(r.event)).filter(t => t != null);
+  if (!times.length) return;
+  // (A day either side: the ids are in the NVR's time zone, which this browser may not share.)
+  const q = new URLSearchParams({from: new Date(Math.min(...times) - 86400000).toISOString(), to: new Date(Math.max(...times) + 86400000).toISOString(),
+    limit: 5000, cameras: [...new Set(refs.map(r => r.camera))].join(','), events: [...new Set(refs.map(r => r.event))].join(',')});
+  let items;
+  try { items = await api('api/recordings?' + q); } catch (e) { toast(e.message, true); return; }
+  const key = (c, id) => c + '~' + id, byKey = new Map(items.filter(i => i.event).map(i => [key(i.camera, i.event.id), i]));
+  const list = [...new Set(refs.map(r => key(r.camera, r.event)))].map(k => byKey.get(k)).filter(Boolean);
+  if (!list.length) { toast(refs.length === 1 ? 'That alert is no longer kept' : 'Those alerts are no longer kept', true); return; }
+  const it = (refs[first] && byKey.get(key(refs[first].camera, refs[first].event))) || list[0];
+  if (!it.play) return noVideo(it);
+  if (!rec.listItems) rec.listItems = rec.items;
+  rec.items = list;
+  if (after) $('alert-dialog').addEventListener('close', after, {once: true});
+  playItem(it, null);
+}
+// A click on a link made with alertHref opens openAlertsHere's way (a new tab: the link as it is).
+const plainClick = (e) => !(e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey);
 
 function renderRecordings() {
   const box = $('rec-cards'), items = rec.items;
@@ -5908,9 +5938,10 @@ async function loadNewFaces() {
   if (!n) { box.innerHTML = `<div class="empty" style="grid-column:1/-1">No new faces or number plates for these days. (Turn on faces and plates in Settings → People &amp; vehicles.)</div>`; return; }
   const pick = (face, i) => `<select class="nf-who op-only" data-face="${face ? 1 : 0}" data-i="${i}"><option value="">${face ? 'Who is this?' : 'Whose vehicle?'}</option>${(face ? people : cars).map(k => `<option value="${esc(k.id)}">${esc(k.name)}</option>`).join('')}<option value="+">${face ? 'New person…' : 'New vehicle…'}</option></select>`;
   box.innerHTML = `<div class="nf-grid" style="grid-column:1/-1">`
-    + inbox.faces.map((g, i) => `<div class="ib"><img src="${esc(g.picture)}" alt=""><div class="muted small">${g.count} alert${g.count === 1 ? '' : 's'} · ${fmtAgo(g.last)}</div>${pick(true, i)}<button type="button" class="small nf-hide op-only" data-face="1" data-i="${i}">Hide</button></div>`).join('')
-    + inbox.plates.map((g, i) => `<div class="ib">${g.picture ? `<img src="${esc(g.picture)}" alt="" class="wide">` : ''}<span class="plate">${esc(g.plate)}</span><div class="muted small">${g.count} alert${g.count === 1 ? '' : 's'} · ${fmtAgo(g.last)}</div>${pick(false, i)}<button type="button" class="small nf-hide op-only" data-face="0" data-i="${i}">Hide</button></div>`).join('')
+    + inbox.faces.map((g, i) => `<div class="ib">${ibFace(g, i)}${pick(true, i)}<button type="button" class="small nf-hide op-only" data-face="1" data-i="${i}">Hide</button></div>`).join('')
+    + inbox.plates.map((g, i) => `<div class="ib">${ibPlate(g, i)}${pick(false, i)}<button type="button" class="small nf-hide op-only" data-face="0" data-i="${i}">Hide</button></div>`).join('')
     + `</div>`;
+  ibLinks(box, inbox, () => loadRecordings());
   box.querySelectorAll('.nf-who').forEach(sel => sel.onchange = async () => {
     let id = sel.value; if (!id) return;
     const face = sel.dataset.face === '1', g = (face ? inbox.faces : inbox.plates)[+sel.dataset.i];
@@ -13217,6 +13248,22 @@ function photoToJpeg(file, max = 1600) {
     img.src = URL.createObjectURL(file);
   });
 }
+// The top of a "New faces & plates" box (Review faces & plates, and Alerts → New faces & plates to name):
+// the picture opens the alert it is from, "N alerts" all of them (newest first). A face shows the best
+// look at it among its alerts; a plate, the picture of the newest alert it was read in.
+const plateAlerts = (g) => g.alerts && g.alerts.length ? g.alerts : [{camera: g.camera, event: g.event}];
+const ibCount = (g, kind, i) => `<div class="muted small"><a href="${alertHref(kind === 'face' ? g.members[0] : plateAlerts(g)[0])}" class="ib-all" data-kind="${kind}" data-i="${i}" title="Open ${g.count === 1 ? 'the alert' : `the ${g.count} alerts, newest first (◀ ▶ to go through them)`}">${g.count} alert${g.count === 1 ? '' : 's'}</a> · ${fmtAgo(g.last)}</div>`;
+const ibFace = (g, i) => `<a href="${alertHref(g.members[g.best || 0])}" class="ib-open" data-kind="face" data-i="${i}" title="Open the alert this picture is from"><img src="${esc(g.picture)}" alt=""></a>${ibCount(g, 'face', i)}`;
+const ibPlate = (g, i) => `${g.picture ? `<a href="${alertHref(plateAlerts(g)[0])}" class="ib-open" data-kind="plate" data-i="${i}" title="Open the alert it was read in"><img src="${esc(g.picture)}" alt="" class="wide"></a>` : ''}<span class="plate">${esc(g.plate)}</span>${ibCount(g, 'plate', i)}`;
+function ibLinks(box, inbox, after) {
+  box.querySelectorAll('.ib-open, .ib-all').forEach(a => a.onclick = (e) => {
+    if (!plainClick(e)) return;
+    e.preventDefault();
+    const face = a.dataset.kind === 'face', g = (face ? inbox.faces : inbox.plates)[+a.dataset.i];
+    openAlertsHere(face ? g.members : plateAlerts(g), face && a.classList.contains('ib-open') ? g.best || 0 : 0, after);
+  });
+}
+
 // ---------- review faces & plates (People & vehicles) ----------
 // One card for everything to go through: New (faces nobody is named for, the same person in many alerts shown once,
 // and plates of no known vehicle: name them or hide them), To check (faces GAZE named: ✓ Right teaches it, ✎ Wrong
@@ -13234,8 +13281,9 @@ function renderReview(box, d, refresh) {
     const pick = (kind, i) => `<select class="ib-who" data-kind="${kind}" data-i="${i}"><option value="">${kind === 'face' ? 'Who is this?' : 'Whose vehicle?'}</option>${(kind === 'face' ? people : vehicles).map(k => `<option value="${esc(k.id)}">${esc(k.name)}</option>`).join('')}<option value="+">${kind === 'face' ? 'New person…' : 'New vehicle…'}</option></select>`;
     box.innerHTML = head + `<p class="muted" style="margin-top:0">Faces GAZE couldn't name and number plates of no known vehicle, from the last 30 days. The same person seen in several alerts is shown once.</p>
       ${nNew ? '' : `<div class="hint">${a.faces || a.plates ? `Nothing new. ${toCheck ? `<a href="#" id="rv-go-check">${toCheck} named face${toCheck === 1 ? '' : 's'} to check</a>.` : 'New faces and plates appear here as alerts come in.'}` : 'Turn on faces and/or number plates above first.'}</div>`}
-      <div class="ib-grid">${inbox.faces.map((g, i) => `<div class="ib"><img src="${esc(g.picture)}" alt=""><div class="muted small">${g.count} alert${g.count === 1 ? '' : 's'} · ${fmtAgo(g.last)}</div>${pick('face', i)}<button type="button" class="small ib-hide" data-kind="face" data-i="${i}">Hide</button></div>`).join('')}
-      ${inbox.plates.map((g, i) => `<div class="ib">${g.picture ? `<img src="${esc(g.picture)}" alt="" class="wide">` : ''}<span class="plate">${esc(g.plate)}</span><div class="muted small">${g.count} alert${g.count === 1 ? '' : 's'} · ${fmtAgo(g.last)}</div>${pick('plate', i)}<button type="button" class="small ib-hide" data-kind="plate" data-i="${i}">Hide</button></div>`).join('')}</div>`;
+      <div class="ib-grid">${inbox.faces.map((g, i) => `<div class="ib">${ibFace(g, i)}${pick('face', i)}<button type="button" class="small ib-hide" data-kind="face" data-i="${i}">Hide</button></div>`).join('')}
+      ${inbox.plates.map((g, i) => `<div class="ib">${ibPlate(g, i)}${pick('plate', i)}<button type="button" class="small ib-hide" data-kind="plate" data-i="${i}">Hide</button></div>`).join('')}</div>`;
+    ibLinks(box, inbox, refresh);
     const go = $('rv-go-check'); if (go) go.onclick = (e) => { e.preventDefault(); v.show = 'check'; store.set('faces-show', v.show); renderReview(box, d, refresh); };
     box.querySelectorAll('.ib-who').forEach(sel => sel.onchange = async () => {
       let id = sel.value; if (!id) return;
@@ -13261,7 +13309,7 @@ function renderReview(box, d, refresh) {
         ${v.show === 'check' && shown.length ? `<button type="button" class="op-only" id="fc-all" title="Confirm every face shown here is who GAZE says">✓ All ${shown.length} are right</button>` : ''}</div>
       ${shown.length ? '' : `<div class="hint">${v.show === 'check' ? 'Nothing to check — every named face here has been confirmed.' : 'No faces for these choices.'}</div>`}
       <div class="fc-grid">${shown.slice(0, 600).map((f, i) => `<div class="fc ${f.confirmed ? 'fc-done' : ''}" data-i="${i}">
-        <a href="#alerts?open=${enc(f.camera)}~${enc(f.event)}" title="Open the alert"><img src="${esc(f.picture)}" alt="" loading="lazy"></a>
+        <a href="${alertHref(f)}" class="fc-open" title="Open the alert (◀ ▶: the alerts of the other faces shown here)"><img src="${esc(f.picture)}" alt="" loading="lazy"></a>
         <b>${f.name ? esc(f.name) : '<span class="muted">Not named</span>'}</b>
         <div class="muted small">${esc(f.camera_name)} · ${esc(fmtAgo(f.time))}</div>
         <div class="row op-only">${f.name && !f.confirmed ? '<button type="button" class="small fc-ok">✓ Right</button>' : f.confirmed ? '<span class="muted small">✓ confirmed</span>' : ''}
@@ -13270,6 +13318,11 @@ function renderReview(box, d, refresh) {
       ${shown.length > 600 ? `<div class="hint">Showing the newest 600 of ${shown.length}: choose fewer days or one person to see the rest.</div>` : ''}`;
     $('fc-who').onchange = () => { v.who = val('fc-who'); store.set('faces-who', v.who); renderReview(box, d, refresh); };
     $('fc-days').onchange = () => { v.days = +val('fc-days'); store.set('faces-days', v.days); refresh(); };
+    box.querySelectorAll('.fc-open').forEach(a => a.onclick = (e) => {
+      if (!plainClick(e)) return;
+      e.preventDefault();
+      openAlertsHere(shown.slice(0, 600).map(f => ({camera: f.camera, event: f.event})), +a.closest('.fc').dataset.i, refresh);
+    });
     const learn = (f, id) => api(`api/known/${enc(id)}/learn`, {method: 'POST', json: {camera: f.camera, event: f.event, face: f.face}});
     const idOf = (name) => (people.find(p => p.name === name) || {}).id;
     box.querySelectorAll('.fc').forEach(el => {

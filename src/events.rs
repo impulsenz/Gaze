@@ -197,6 +197,10 @@ pub struct FaceSeen {
     /// longer makes an "unknown face" note.
     #[serde(default)]
     pub ignored: bool,
+    /// How good a look at the face its picture is (0..1, `recog::face_quality`):
+    /// sure, big enough, facing the camera. 0 = not known (before 1.0.31).
+    #[serde(default)]
+    pub quality: f32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -210,6 +214,18 @@ pub struct SeenBox {
 }
 
 impl Event {
+    /// The files that are this alert's own, in its camera's alerts folder:
+    /// its picture, clip and HD picture, its faces and the parcel spot's
+    /// pictures. They go when the alert goes (`EventStore::remove_where`).
+    pub fn files(&self) -> Vec<String> {
+        let mut f: Vec<String> = [&self.thumb, &self.clip, &self.hd_snap].into_iter().flatten().cloned().collect();
+        f.extend(self.faces.iter().map(|x| x.file.clone()));
+        f.extend(self.items.iter().flat_map(|i| [i.before.clone(), i.after.clone()]));
+        // Only names in the folder itself.
+        f.retain(|n| !n.is_empty() && n != "." && n != ".." && !n.contains(['/', '\\']));
+        f
+    }
+
     /// Reported by the camera itself (ONVIF). Alerts saved before this was
     /// marked: what the camera reports is given a score of exactly 1, which
     /// GAZE's own AI never gives, and isn't checked in HD (sounds and
@@ -471,7 +487,7 @@ impl EventStore {
         self.events.reader().iter().map(|e| e.start).min()
     }
 
-    /// Delete events (and their files) that match `remove`, then compact the file.
+    /// Delete events (and their files, `Event::files`) that match `remove`, then compact the file.
     pub fn remove_where(&self, remove: impl Fn(&Event) -> bool) -> usize {
         let mut gone: Vec<String> = Vec::new();
         let removed = {
@@ -479,7 +495,7 @@ impl EventStore {
             let before = ev.len();
             ev.retain(|e| {
                 if remove(e) {
-                    gone.extend([&e.thumb, &e.clip, &e.hd_snap].into_iter().flatten().cloned());
+                    gone.extend(e.files());
                     false
                 } else {
                     true
@@ -607,7 +623,21 @@ mod tests {
         s2.flush();
         let s3 = EventStore::open(&dir);
         assert!(s3.get("kept").is_some() && s3.get("gone").is_none());
+        // Its faces and the parcel spot's pictures go with it; other files stay.
+        let mut k = s3.get("kept").unwrap();
+        k.faces.push(FaceSeen { file: "kept-face0-0.jpg".into(), print: String::new(), name: None, confirmed: false, ignored: false, quality: 0.0 });
+        k.items.push(ItemChange { zone: "Porch".into(), before: "kept-parcel-before.jpg".into(), after: "kept-parcel-after.jpg".into(), checked: false });
+        k.hd_snap = Some("../outside.jpg".into());
+        s3.save(k);
+        for f in ["kept-face0-0.jpg", "kept-parcel-before.jpg", "kept-parcel-after.jpg", "other.jpg"] {
+            std::fs::write(s3.dir().join(f), b"jpg").unwrap();
+        }
+        std::fs::write(dir.join("outside.jpg"), b"jpg").unwrap();
         assert_eq!(s3.remove_where(|x| x.id == "kept"), 1);
+        for f in ["kept.jpg", "kept-face0-0.jpg", "kept-parcel-before.jpg", "kept-parcel-after.jpg"] {
+            assert!(!s3.dir().join(f).exists(), "{f} should go with its alert");
+        }
+        assert!(s3.dir().join("other.jpg").exists() && dir.join("outside.jpg").exists(), "only the alert's own files, only in its folder");
         s3.flush();
         // A background job saving its copy afterwards doesn't bring it back.
         s2.save(e.clone());

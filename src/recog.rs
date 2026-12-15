@@ -43,6 +43,20 @@ pub struct Face {
     pub marks: [[f32; 2]; 5],
 }
 
+/// How good a look at a face this is, for a person (and the faceprint) to
+/// tell who it is (0..1): how sure the detector is, how big the face is (up
+/// to 96 px across) and how squarely it faces the camera (the nose tip
+/// halfway between the eyes; side-on, it is level with one of them).
+pub fn face_quality(f: &Face) -> f32 {
+    let [a, b, nose, ..] = f.marks;
+    let eyes = (b[0] - a[0]).abs().max(1.0);
+    // 0 facing the camera … 0.5: side-on.
+    let turned = ((nose[0] - (a[0] + b[0]) / 2.0).abs() / eyes).min(0.5);
+    let facing = 1.0 - turned * 1.6;
+    let size = (f.w / 96.0).clamp(0.3, 1.0);
+    (f.score.clamp(0.0, 1.0) * facing * size).clamp(0.0, 1.0)
+}
+
 #[derive(Debug, Clone)]
 pub struct Plate {
     pub text: String,
@@ -411,6 +425,17 @@ pub fn normalize(mut v: Vec<f32>) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_face_turned_to_the_camera_is_the_better_look() {
+        let face = |w: f32, nose_x: f32| Face { x: 0.0, y: 0.0, w, h: w, score: 0.9, marks: [[30.0, 40.0], [70.0, 40.0], [nose_x, 60.0], [35.0, 80.0], [65.0, 80.0]] };
+        let (straight, half, side) = (face_quality(&face(100.0, 50.0)), face_quality(&face(100.0, 60.0)), face_quality(&face(100.0, 72.0)));
+        assert!((straight - 0.9).abs() < 1e-4, "{straight}");
+        assert!(straight > half && half > side, "{straight} {half} {side}");
+        assert!((side - 0.9 * 0.2).abs() < 1e-4, "side-on still counts a little: {side}");
+        // Small faces count for less, very small ones the same.
+        assert!(face_quality(&face(48.0, 50.0)) < straight && (face_quality(&face(20.0, 50.0)) - face_quality(&face(10.0, 50.0))).abs() < 1e-6);
+    }
 
     #[test]
     fn plates_allow_one_misread() {

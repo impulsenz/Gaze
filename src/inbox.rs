@@ -1,7 +1,9 @@
 //! Settings → People & vehicles → "New faces & plates": faces nobody has
 //! been named for and number plates of no known vehicle, from recent
-//! alerts. The same person seen in many alerts is one entry; assigning it
-//! names every alert they're in and teaches GAZE their face.
+//! alerts. The same person seen in many alerts is one entry, shown by the
+//! best look at their face (`FaceSeen::quality`); assigning it names every
+//! alert they're in and teaches GAZE their face. Each entry lists its alerts
+//! (newest first), so the page can open them.
 
 use crate::events::Event;
 use crate::known::{cosine, unpack};
@@ -21,13 +23,26 @@ pub struct FaceRef {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct FaceGroup {
-    /// Picture of the face (media URL).
+    /// Picture of the face (media URL): the best look at it among the
+    /// alerts listed (the newest of equally good ones).
     pub picture: String,
+    /// Which of `members` the picture is from.
+    pub best: usize,
     pub count: usize,
     pub last: DateTime<Local>,
+    /// The alerts it is in, newest first (at most 200).
     pub members: Vec<FaceRef>,
     #[serde(skip)]
     print: Vec<f32>,
+    #[serde(skip)]
+    quality: f32,
+}
+
+/// An alert, by camera and id.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct AlertRef {
+    pub camera: String,
+    pub event: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -39,6 +54,8 @@ pub struct PlateGroup {
     pub camera: String,
     pub event: String,
     pub picture: Option<String>,
+    /// The alerts it was read in, newest first (at most 200).
+    pub alerts: Vec<AlertRef>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -78,14 +95,18 @@ pub fn group_faces(events: &[Event], dismissed: &Dismissed) -> Vec<FaceGroup> {
                 continue;
             }
             let r = FaceRef { camera: e.camera.clone(), event: e.id.clone(), face: i };
+            let picture = format!("media/{}/events/{}", e.camera, f.file);
             match groups.iter_mut().find(|g| cosine(&g.print, &p) >= SAME) {
                 Some(g) => {
                     g.count += 1;
                     if g.members.len() < 200 {
+                        if f.quality > g.quality {
+                            (g.picture, g.best, g.quality) = (picture, g.members.len(), f.quality);
+                        }
                         g.members.push(r);
                     }
                 }
-                None => groups.push(FaceGroup { picture: format!("media/{}/events/{}", e.camera, f.file), count: 1, last: e.start, members: vec![r], print: p }),
+                None => groups.push(FaceGroup { picture, best: 0, count: 1, last: e.start, members: vec![r], print: p, quality: f.quality }),
             }
         }
     }
@@ -103,8 +124,15 @@ pub fn group_plates(events: &[Event], dismissed: &Dismissed, known: impl Fn(&str
             if known(p) || dismissed.plates.iter().any(|d| crate::recog::plate_matches(d, p)) {
                 continue;
             }
+            let at = AlertRef { camera: e.camera.clone(), event: e.id.clone() };
             match groups.iter_mut().find(|g| crate::recog::plate_matches(&g.plate, p)) {
-                Some(g) => g.count += 1,
+                Some(g) => {
+                    g.count += 1;
+                    // (Once per alert, however often it was read in it.)
+                    if g.alerts.len() < 200 && !g.alerts.contains(&at) {
+                        g.alerts.push(at);
+                    }
+                }
                 None => groups.push(PlateGroup {
                     plate: p.clone(),
                     count: 1,
@@ -112,6 +140,7 @@ pub fn group_plates(events: &[Event], dismissed: &Dismissed, known: impl Fn(&str
                     camera: e.camera.clone(),
                     event: e.id.clone(),
                     picture: e.thumb.as_ref().map(|t| format!("media/{}/events/{t}", e.camera)),
+                    alerts: vec![at],
                 }),
             }
         }
@@ -150,7 +179,7 @@ mod tests {
         e.faces = faces
             .into_iter()
             .enumerate()
-            .map(|(i, (p, n))| FaceSeen { file: format!("{id}-{i}.jpg"), print: pack(p), name: n.map(String::from), confirmed: false, ignored: false })
+            .map(|(i, (p, n))| FaceSeen { file: format!("{id}-{i}.jpg"), print: pack(p), name: n.map(String::from), confirmed: false, ignored: false, quality: 0.0 })
             .collect();
         e.plates = plates.iter().map(|s| s.to_string()).collect();
         e
@@ -168,8 +197,16 @@ mod tests {
         assert_eq!(g.len(), 2, "two unknown people");
         assert_eq!(g[0].count, 2, "the same person in two alerts");
         assert_eq!(g[0].members[0].event, "e2", "newest first");
+        assert_eq!((g[0].best, g[0].picture.as_str()), (0, "media/front/events/e2-0.jpg"), "equally good looks: the newest");
         let p = group_plates(&events, &d, |p| p == "MUM1");
         assert_eq!(p.iter().map(|x| (x.plate.as_str(), x.count)).collect::<Vec<_>>(), [("A8C123", 2), ("XYZ9", 1)]);
+        assert_eq!(p[0].alerts.iter().map(|a| a.event.as_str()).collect::<Vec<_>>(), ["e2", "e1"], "its alerts, newest first");
+        // The better look at the face is the one shown, wherever it is in the list.
+        let mut better = events.clone();
+        better[0].faces[0].quality = 0.8;
+        better[1].faces[0].quality = 0.3;
+        let g = group_faces(&better, &d);
+        assert_eq!((g[0].best, g[0].picture.as_str(), g[0].members[g[0].best].event.as_str()), (1, "media/front/events/e1-0.jpg", "e1"));
         let d = Dismissed { faces: vec![pack(&b)], plates: vec!["XYZ9".into()] };
         assert_eq!(group_faces(&events, &d).len(), 1);
         assert_eq!(group_plates(&events, &d, |_| false).len(), 2);

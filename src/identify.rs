@@ -110,8 +110,10 @@ async fn moments_between(
 }
 
 /// Faces of the people (boxes) in one picture, added to the alert.
-/// Returns how many new faces were found.
-async fn faces_in(mgr: &Manager, store: &EventStore, e: &mut Event, frame: &Frame, boxes: &[SeenBox], tag: &str) -> anyhow::Result<usize> {
+/// Returns how many new faces were found. A better look at a face already
+/// found takes its place; the old picture's file goes in `replaced`, to be
+/// deleted once the alert is saved.
+async fn faces_in(mgr: &Manager, store: &EventStore, e: &mut Event, frame: &Frame, boxes: &[SeenBox], tag: &str, replaced: &mut Vec<String>) -> anyhow::Result<usize> {
     let (fw, fh) = (frame.width as f32, frame.height as f32);
     // Faces already taken in this picture (overlapping person boxes would
     // otherwise find the same face twice).
@@ -133,19 +135,29 @@ async fn faces_in(mgr: &Manager, store: &EventStore, e: &mut Event, frame: &Fram
             taken.push(r);
             let print = mgr.recog.faceprint(&c, &face).await?;
             let name = mgr.known.match_face(&print).map(|(n, _)| n);
+            let quality = crate::recog::face_quality(&face);
+            let picture = || crate::recog::crop(&c, face.x - face.w * 0.3, face.y - face.h * 0.3, face.w * 1.6, face.h * 1.6).fit(224).jpeg(85);
+            let file = format!("{}-face{tag}{bi}-{}.jpg", e.id, e.faces.len());
             // The same person in another picture of this alert: keep one,
-            // preferring the one that could be recognised.
+            // preferring the one that could be recognised, then the better look.
             if let Some(same) = e.faces.iter_mut().find(|f| crate::known::cosine(&crate::known::unpack(&f.print), &print) >= SAME_PERSON) {
+                if same.name == name && !same.confirmed && !same.ignored && quality > same.quality * 1.15 {
+                    std::fs::write(store.dir().join(&file), picture()?)?;
+                    let old = std::mem::replace(&mut same.file, file);
+                    if old != same.file {
+                        replaced.push(old);
+                    }
+                    (same.print, same.quality) = (crate::known::pack(&print), quality);
+                    continue;
+                }
                 if same.name.is_some() || name.is_none() {
                     continue;
                 }
                 same.name = name.clone();
             }
-            let pic = crate::recog::crop(&c, face.x - face.w * 0.3, face.y - face.h * 0.3, face.w * 1.6, face.h * 1.6).fit(160);
-            let file = format!("{}-face{tag}{bi}-{}.jpg", e.id, e.faces.len());
-            std::fs::write(store.dir().join(&file), pic.jpeg(85)?)?;
+            std::fs::write(store.dir().join(&file), picture()?)?;
             e.faces.retain(|f| !(f.name.is_some() && f.name == name && crate::known::cosine(&crate::known::unpack(&f.print), &print) >= SAME_PERSON && f.file != file));
-            e.faces.push(FaceSeen { file, print: crate::known::pack(&print), name, confirmed: false, ignored: false });
+            e.faces.push(FaceSeen { file, print: crate::known::pack(&print), name, confirmed: false, ignored: false, quality });
             found += 1;
         }
     }
@@ -241,9 +253,10 @@ async fn identify(mgr: &Manager, rt: &CameraRuntime, store: &EventStore, mut e: 
     let frame = grab(&cfg.server.ffmpeg_path, &file, off).await?;
     let (fw, fh) = (frame.width as f32, frame.height as f32);
     let mut notes: Vec<String> = Vec::new();
+    let mut replaced = Vec::new();
     if want_faces {
         let boxes = e.boxes.clone();
-        faces_in(mgr, store, &mut e, &frame, &boxes, "").await?;
+        faces_in(mgr, store, &mut e, &frame, &boxes, "", &mut replaced).await?;
         // No face, or nobody recognised: the best moment may have been a
         // bad picture (turned away, blurred). Look through more of the
         // full-quality video.
@@ -254,7 +267,7 @@ async fn identify(mgr: &Manager, rt: &CameraRuntime, store: &EventStore, mut e: 
             let (from, to) = person_window(&e);
             let n = if e.faces.is_empty() { 10 } else { 6 };
             for (k, (_, f, boxes)) in moments_between(mgr, rt, &e, from, to, n).await.into_iter().enumerate() {
-                faces_in(mgr, store, &mut e, &f, &boxes, &format!("m{k}-")).await?;
+                faces_in(mgr, store, &mut e, &f, &boxes, &format!("m{k}-"), &mut replaced).await?;
                 if e.faces.iter().any(|f| f.name.is_some()) {
                     break; // found someone we know
                 }
@@ -299,6 +312,10 @@ async fn identify(mgr: &Manager, rt: &CameraRuntime, store: &EventStore, mut e: 
     }
     e.identified = true;
     store.save(e);
+    // The pictures a better look took the place of.
+    for f in replaced {
+        let _ = std::fs::remove_file(store.dir().join(f));
+    }
     Ok(())
 }
 
@@ -574,7 +591,7 @@ mod tests {
     }
 
     fn face(p: &[f32], name: Option<&str>, confirmed: bool) -> FaceSeen {
-        FaceSeen { file: "f.jpg".into(), print: crate::known::pack(p), name: name.map(String::from), confirmed, ignored: false }
+        FaceSeen { file: "f.jpg".into(), print: crate::known::pack(p), name: name.map(String::from), confirmed, ignored: false, quality: 0.0 }
     }
 
     #[test]

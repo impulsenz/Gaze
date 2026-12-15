@@ -3010,6 +3010,9 @@ struct SearchQuery {
     /// "camera": only alerts the camera itself reported (ONVIF); "gaze": none of those.
     #[serde(default)]
     source: String,
+    /// Only these alerts (ids, comma-separated): Review faces & plates opens a face's or plate's alerts.
+    #[serde(default)]
+    events: String,
     limit: Option<usize>,
     /// The timeline only: just what ended after this time (ms since 1970): the page asks for newer footage and alerts
     /// every few seconds and used to be sent the whole day again each time.
@@ -3068,6 +3071,7 @@ async fn search(State(m): App, user: Option<axum::Extension<CurrentUser>>, Query
             "gaze" => Some(false),
             _ => None,
         },
+        events: split_list(&q.events).into_iter().collect(),
         limit: q.limit.unwrap_or(500).min(5000),
     };
     let limit = lq.limit;
@@ -3077,7 +3081,7 @@ async fn search(State(m): App, user: Option<axum::Extension<CurrentUser>>, Query
     // Cameras brought in from other servers: their alerts and recordings
     // are asked for there.
     let far = imported_asked(&m, &asked);
-    if far.is_empty() || !q.who.is_empty() {
+    if far.is_empty() || !q.who.is_empty() || !q.events.is_empty() {
         return Json(items).into_response();
     }
     let mut all: Vec<serde_json::Value> = items.into_iter().filter_map(|i| serde_json::to_value(i).ok()).collect();
