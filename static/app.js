@@ -5779,7 +5779,8 @@ function renderRecordings() {
       if (hit && hit.why && hit.why.length) card.insertAdjacentHTML('beforeend', `<div class="rc-desc" title="Why this alert fits the search"><span class="rc-why">${hit.why.map(w => `<i>${esc(w)}</i>`).join('')}</span></div>`);
     }
     card.title = `${it.camera_name} — ${fmtDate(it.start)}${it.size ? ' — ' + fmtBytes(it.size) : ''}${it.event && it.event.notes && it.event.notes.length ? '\n' + it.event.notes.join('\n') : ''}`;
-    card.onclick = () => playItem(it, card);
+    card.onclick = () => { stopHoverPreview(); playItem(it, card); };
+    if (it.play) hoverPreview(card.querySelector('.thumb'), it);
     card.querySelectorAll('[data-stop]').forEach(x => x.onclick = (e) => e.stopPropagation());
     // Top right, beside ✕ (the only download button on a card): the video in one click (the alert's own clip, or the
     // recordings of its time, a few seconds either side).
@@ -5802,6 +5803,55 @@ function renderRecordings() {
   });
   $('rec-collapse').textContent = keys.some(k => !recFolded.has(k.key)) ? '− All' : '+ All';
   heatEmptyHint();
+}
+// Resting the pointer on an alert card's picture plays the alert there: muted, twice as fast, from its start
+// and round again, a line along the bottom showing how far — until the pointer leaves (a click still opens
+// it). One at a time; not on touch screens or with the data saver; nothing shows if the video can't start.
+const HOVER_PV = {cur: null, timer: null};
+function hoverPreview(th, it) {
+  if (!matchMedia('(hover: hover)').matches) return;
+  th.addEventListener('pointerenter', () => { clearTimeout(HOVER_PV.timer); HOVER_PV.timer = setTimeout(() => startHoverPreview(th, it), 350); });
+  th.addEventListener('pointerleave', () => { clearTimeout(HOVER_PV.timer); stopHoverPreview(th); });
+}
+function stopHoverPreview(th) {
+  const p = HOVER_PV.cur; if (!p || (th && p.th !== th)) return;
+  HOVER_PV.cur = null;
+  if (p.hls) p.hls.destroy();
+  p.v.pause(); p.v.removeAttribute('src'); p.v.load();
+  p.v.remove(); p.bar.remove(); p.th.classList.remove('pv');
+}
+function startHoverPreview(th, it) {
+  const pl = it.play;
+  if (dataSaver || !pl || !th.isConnected || !th.matches(':hover') || noNativePlayback.has(playerKey({...pl, camera: it.camera}))) return;
+  stopHoverPreview();
+  const from = pl.offset || 0, len = Math.max(6, (new Date(it.end) - new Date(it.start)) / 1000);
+  const v = document.createElement('video');
+  v.className = 'rc-pv'; v.muted = true; v.playsInline = true; v.defaultPlaybackRate = v.playbackRate = 2;
+  const bar = document.createElement('i'); bar.className = 'rc-pvbar';
+  const p = HOVER_PV.cur = {th, v, bar, hls: null};
+  const go = () => { v.currentTime = from; v.playbackRate = 2; v.play().catch(() => {}); };
+  v.addEventListener('playing', () => { if (HOVER_PV.cur === p) th.classList.add('pv'); });
+  v.addEventListener('timeupdate', () => {
+    if (HOVER_PV.cur !== p || !th.isConnected) { if (HOVER_PV.cur === p) stopHoverPreview(); return; }
+    if (v.currentTime > from + len + 1) v.currentTime = from;
+    bar.style.width = (Math.min(1, Math.max(0, (v.currentTime - from) / len)) * 100).toFixed(1) + '%';
+  });
+  v.addEventListener('ended', () => { if (HOVER_PV.cur === p) go(); });
+  v.addEventListener('error', () => { if (HOVER_PV.cur === p) stopHoverPreview(); });
+  th.querySelector('.zw, img') ? th.querySelector('.zw, img').after(v) : th.prepend(v);
+  th.appendChild(bar);
+  // A recording: streamed in pieces, as the player does (Player.load); an alert's own clip: the file.
+  const hu = pl.kind !== 'clip' && hlsReady() && /^media\/[^/]+\/(rec|tl)\//.test(pl.url) && pl.url.replace(/^media\//, 'api/hls-file/');
+  if (hu) {
+    const h = p.hls = new hlsLib({autoStartLoad: false, maxBufferLength: 12, startFragPrefetch: true, manifestLoadingMaxRetry: 0, levelLoadingMaxRetry: 0, fragLoadingMaxRetry: 1});
+    h.attachMedia(v);
+    h.on(hlsLib.Events.MANIFEST_PARSED, () => { if (p.hls === h) { h.startLoad(from); go(); } });
+    h.on(hlsLib.Events.ERROR, (_, d) => { if (d.fatal && HOVER_PV.cur === p) stopHoverPreview(); });
+    h.loadSource(hu);
+  } else {
+    v.addEventListener('loadedmetadata', go, {once: true});
+    v.src = pl.url;
+  }
 }
 // Opened from the heat map and nothing here: the heat map counts everything the AI saw or that moved,
 // and an alert is only made for some of it (a size, a time, a kind that is watched for), so say so.

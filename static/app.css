@@ -565,6 +565,11 @@ button.label { background: none; border: 0; border-radius: 4px; color: inherit; 
 .rc .thumb .play { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 34px; color: #fff;
   opacity: 0; transition: opacity .15s; text-shadow: 0 2px 8px #000; pointer-events: none; }
 .rc:hover .thumb .play { opacity: .9; }
+/* The alert playing in its picture while the pointer rests on it (hoverPreview), how far along at the bottom. */
+.rc .thumb .rc-pv { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: fill; opacity: 0; transition: opacity .15s; pointer-events: none; }
+.rc .thumb.pv .rc-pv { opacity: 1; }
+.rc:hover .thumb.pv .play { opacity: 0; }
+.rc .thumb .rc-pvbar { position: absolute; left: 0; bottom: 0; z-index: 1; height: 3px; width: 0; background: var(--accent); pointer-events: none; }
 .rc .thumb .dur { bottom: auto; top: auto; }
 /* recordings full screen */
 
