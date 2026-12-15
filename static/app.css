@@ -523,7 +523,7 @@ button.save-bad { animation: savebad .6s ease; border-color: var(--red, #e74c3c)
 #focus-sprite { position: absolute; inset: 0; background-repeat: no-repeat; background-color: #000; z-index: 2; pointer-events: none; }
 #focus-sprite .scrub-t { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); font-size: 15px; font-weight: 600; padding: 3px 10px; }
 .ctl-axis span { top: 2px; position: absolute; transform: translateX(-50%); white-space: nowrap; }
-.ctl-lane { position: relative; height: 60px; background: var(--panel); border-radius: 6px 6px 0 0; cursor: crosshair; touch-action: none; }
+.ctl-lane { position: relative; height: 60px; background: var(--panel); border-radius: 6px 6px 0 0; cursor: crosshair; touch-action: none; --stm-up: 37px; }
 .ctl-lane .seg { position: absolute; top: 34px; height: 14px; background: #2d5a3a; border-radius: 2px; }
 .ctl-lane .seg.clip { background: #5b3f8f; }
 .ctl-lane .ic { position: absolute; top: 2px; transform: translateX(-50%); font-size: 16px; line-height: 20px; cursor: pointer; }
@@ -533,7 +533,7 @@ button.save-bad { animation: savebad .6s ease; border-color: var(--red, #e74c3c)
 /* Merged: one tall line, the footage along its bottom and big alert pictures above it.
    Looks like the vertical line turned on its side: the same green footage bar, the same coloured
    alert bars on its edge, the same pictures with a coloured frame. */
-.tl-row.merged { height: 150px; }
+.tl-row.merged { height: 150px; --stm-c: 21px; --stm-up: 121px; }
 .tl-row.merged .label { align-self: center; display: flex; align-items: center; gap: 6px; font-weight: 600; }
 .tl-row.merged .lane { border: 1px solid var(--border); border-radius: 6px; }
 .tl-row.merged .seg { top: auto; bottom: 12px; height: 18px; border-radius: 3px; background: linear-gradient(180deg, #3f7f56, #2d5a3a); min-width: 2px; }
@@ -1255,11 +1255,17 @@ dialog.wn-dlg ul { margin: 0; padding-left: 20px; display: grid; gap: 8px; line-
   box-shadow: 0 2px 6px var(--tl-shadow); transition: transform .12s ease; }
 .tl-row .ev.hot, .ctl-lane .ev.hot, .tl-row .ev.motion.hot { background: color-mix(in srgb, var(--evc) 55%, transparent); outline: 2px solid #fff; outline-offset: 1px; z-index: 3; }
 .tl-row .ev.hot .ic, .ctl-lane .ev.hot .ic { transform: translateX(-50%) scale(1.25); }
-/* learned states: a line where one changed, a diamond at its start, in the colour of its new label */
-.tl-row .stm, .ctl-lane .stm { position: absolute; top: 4px; bottom: 0; width: 12px; margin-left: -6px; cursor: pointer; z-index: 1; }
-.tl-row .stm::before, .ctl-lane .stm::before { content: ''; position: absolute; left: 5px; top: 0; bottom: 0; width: 2px; background: var(--stc); opacity: .55; }
-.tl-row .stm b, .ctl-lane .stm b, .vlane .stm b { position: absolute; left: var(--stm-x, 1px); top: var(--stm-y, 0); width: 10px; height: 10px; transform: rotate(45deg); background: var(--stc); border: 1px solid var(--tl-chip); box-shadow: 0 1px 3px var(--tl-shadow); }
-.tl-row .stm:hover::before, .ctl-lane .stm:hover::before { opacity: 1; width: 3px; }
+/* learned states: where one changed, a diamond in the colour of its new label stands on the footage bar, on a short
+   stem down to the lane's edge: below the row of alert pictures, so neither ever covers the other. Hovered, a dashed
+   guide shows the moment up the lane. (--stm-c: the diamond's centre above the lane's bottom, the middle of the bar;
+   --stm-up: the rest of the lane above the mark. The merged line and the camera view set their own. Above the alert bars
+   it crosses, even a hovered one: it is small and they are long.) */
+.tl-row .stm, .ctl-lane .stm { position: absolute; bottom: 0; height: calc(var(--stm-c, 15px) + 8px); width: 16px; margin-left: -8px; cursor: pointer; z-index: 4; }
+.tl-row .stm::before, .ctl-lane .stm::before { content: ''; position: absolute; left: 7px; bottom: 0; height: var(--stm-c, 15px); width: 2px; background: var(--stc); }
+.tl-row .stm::after, .ctl-lane .stm::after { content: ''; position: absolute; left: 7px; bottom: 100%; height: var(--stm-up, 43px); border-left: 2px dashed var(--stc);
+  opacity: 0; transition: opacity .12s; pointer-events: none; }
+.tl-row .stm b, .ctl-lane .stm b, .vlane .stm b { position: absolute; left: var(--stm-x, 3px); top: var(--stm-y, 3px); width: 10px; height: 10px; transform: rotate(45deg); background: var(--stc); border: 1px solid var(--tl-chip); box-shadow: 0 1px 3px var(--tl-shadow); }
+.tl-row .stm:hover::after, .ctl-lane .stm:hover::after { opacity: .75; }
 .tl-row .stm:hover b, .ctl-lane .stm:hover b, .vlane .stm:hover b { transform: rotate(45deg) scale(1.3); }
 /* (down the vertical timeline: a line across the lane, the diamond at its left, under the alert bars) */
 .vlane .stm { position: absolute; left: 0; right: 0; height: 12px; margin-top: -6px; cursor: pointer; --stm-x: 2px; --stm-y: 1px; }
@@ -2090,11 +2096,13 @@ body.has-hw-bar main { padding-bottom: 52px; }
 .st-pick:not([hidden]) { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
 .st-hist { margin: 6px 0 10px; }
 .st-hist > .row { justify-content: space-between; margin-bottom: 6px; }
-.st-tl { position: relative; height: 22px; border-radius: 6px; overflow: hidden; background: var(--panel2); border: 1px solid var(--border); }
+.st-tl { position: relative; height: 22px; border-radius: 6px; overflow: hidden; background: var(--panel2); border: 1px solid var(--border); cursor: pointer; }
 .st-seg { position: absolute; top: 0; bottom: 0; opacity: .85; }
 .st-seg:hover { opacity: 1; }
 .st-unknown { background: repeating-linear-gradient(45deg, var(--panel2) 0 4px, var(--panel3) 4px 8px); }
 .st-mark { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--text); opacity: .5; pointer-events: none; }
+/* the change a click would open (the nearest to the pointer) */
+.st-mark.hot { width: 3px; margin-left: -1px; opacity: 1; }
 .st-axis { display: flex; justify-content: space-between; margin-top: 2px; }
 .st-key { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 4px; }
 .st-keyi { display: inline-flex; align-items: center; gap: 5px; }

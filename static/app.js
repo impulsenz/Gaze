@@ -2074,7 +2074,7 @@ function route() {
   // "← Back to Learned states" lasts while you stay in Recordings.
   if (!h.startsWith('recordings') && rec.backPage && location.hash !== rec.backPage.hash) rec.backPage = null;
   const want = q && new URLSearchParams(q).get('open');
-  if (want) { openAlertId = want.split('~').pop(); history.replaceState(null, '', '#' + h); }
+  if (want) { openAlertId = want; history.replaceState(null, '', '#' + h); }
   // The logs are under Settings now.
   if (h === 'logs') { location.replace('#settings/logs'); return; }
   // Windows' Installed apps → GAZE → Uninstall.
@@ -2772,6 +2772,12 @@ function alertMarks(ev) {
   return out;
 }
 
+// Start a video playing. A browser refuses to start sound without a click on the page (an alert opened from a
+// notification's link, say): then it plays muted (the 🔇 button turns the sound on) instead of sitting still.
+function playOrMuted(v) {
+  const p = v.play();
+  if (p && p.catch) p.catch((e) => { if (e && e.name === 'NotAllowedError' && !v.muted) { v.muted = true; v.play().catch(() => {}); } });
+}
 class Player {
   // opts.boxes: an "▢ AI boxes" button on the bar (the Recordings setting; the alert window).
   constructor(video, controls, msgEl, opts = {}) {
@@ -2916,6 +2922,8 @@ class Player {
     for (const v of [this.video, this.alt]) { v.volume = v0; v.muted = true; }
     mute.onclick = () => { const m = !this.video.muted; for (const v of [this.video, this.alt]) v.muted = m; if (!m && this.video.volume === 0) this.video.volume = this.alt.volume = 0.5; paintVol(); };
     vol.oninput = () => { for (const v of [this.video, this.alt]) { v.volume = +vol.value; v.muted = +vol.value === 0; } store.set('volume', +vol.value); paintVol(); };
+    // (Muted by the page too: playOrMuted, when the browser wouldn't start the sound.)
+    for (const v of [this.video, this.alt]) v.addEventListener('volumechange', () => { if (v === this.video) paintVol(); });
     paintVol();
     this.ptools = q('.p-tools');
     this.el.clip.onclick = () => this.downloadClip();
@@ -2929,12 +2937,12 @@ class Player {
   // Position in the recording, in seconds.
   cur() { return this.base + this.video.currentTime; }
   seekTo(t, play) {
-    if (!this.tc) { this.video.currentTime = t; if (play) this.video.play().catch(() => {}); return; }
+    if (!this.tc) { this.video.currentTime = t; if (play) playOrMuted(this.video); return; }
     const wasPlaying = play ?? !this.video.paused;
     this.base = Math.max(0, t);
     this.video.src = convertedAt(this.item.url, this.base);
     this.video.playbackRate = +this.box.querySelector('.p-speed').value;
-    if (wasPlaying) this.video.play().catch(() => {});
+    if (wasPlaying) playOrMuted(this.video);
     this.paint();
   }
   // A damaged stretch of the file: open it again a second further on (a few times per video at most).
@@ -2988,7 +2996,7 @@ class Player {
     const v = this.video;
     // Setting src always starts a fresh load (readyState can still read the
     // old file's value for a moment), so seek once the new file's metadata is in.
-    const seek = () => { v.currentTime = start; if (autoplay) v.play().catch(() => {}); };
+    const seek = () => { v.currentTime = start; if (autoplay) playOrMuted(v); };
     v.addEventListener('loadedmetadata', seek, {once: true});
     v.src = item.url;
     v.playbackRate = +this.box.querySelector('.p-speed').value;
@@ -3002,7 +3010,7 @@ class Player {
       if (this._hls !== h) return;
       h.startLoad(start);
       v.currentTime = start; v.playbackRate = +this.box.querySelector('.p-speed').value;
-      if (autoplay) v.play().catch(() => {});
+      if (autoplay) playOrMuted(v);
     });
     h.on(hlsLib.Events.ERROR, (_, d) => {
       if (!d.fatal || this._hls !== h) return;
@@ -5680,10 +5688,29 @@ async function loadRecordings() {
       ? `Nothing clearly looks like “${rec.describe.q}” — the ${rec.items.length} closest. Try describing what's special (“a man in a red jacket”); for any person or car use the filters above.`
       : `${rec.items.length} alert${rec.items.length === 1 ? '' : 's'} look like “${rec.describe.q}”`) + (rec.describe.waiting ? ` (${rec.describe.waiting} older alert pictures still being looked at)` : '');
   if (openAlertId) {
-    const it = rec.items.find(i => i.event && i.event.id === openAlertId);
+    const k = openAlertId.lastIndexOf('~'), c = k < 0 ? null : openAlertId.slice(0, k), id = openAlertId.slice(k + 1);
     openAlertId = null;
-    if (it) playItem(it, null); else toast('That alert is no longer in the list', true);
+    const it = rec.items.find(i => i.event && i.event.id === id);
+    if (it) playItem(it, null); else openOlderAlert(c, id);
   }
+}
+// An alert link (a notification's) to an alert older than the list shows: found on its own day (the id
+// holds its date and time) and opened, playing, like any other.
+async function openOlderAlert(camId, id) {
+  const m = /^ev-(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)/.exec(id || '');
+  const T = m && new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6]).getTime();
+  let items = [];
+  if (T) {
+    // (A day either side: the id is in the NVR's time zone, which this browser may not share.)
+    const q = new URLSearchParams({from: new Date(T - 86400000).toISOString(), to: new Date(T + 86400000).toISOString(), limit: 5000, types: allAlertTypes().join(',')});
+    if (camId) q.set('cameras', camId);
+    try { items = await api('api/recordings?' + q); } catch (e) { toast(e.message, true); return; }
+  }
+  const it = items.find(i => i.event && i.event.id === id);
+  if (!it) { toast('That alert is no longer kept', true); return; }
+  if (!rec.listItems) rec.listItems = rec.items;
+  rec.items = items;
+  playItem(it, null);
 }
 
 function renderRecordings() {
@@ -5911,9 +5938,9 @@ async function playItem(it, card) {
     <dl><dt>Camera</dt><dd>${esc(it.camera_name)}</dd><dt>Time</dt><dd>${fmtDate(it.start)}</dd><dt>Length</dt><dd>${fmtDur(dur)}</dd>
     ${e ? `<dt>Detected</dt><dd>${labelTags(e.labels, e.motion) || '–'}</dd><dt>Video</dt><dd>${e.clip ? 'Full-quality clip' : it.pending ? 'Standard quality until its full-quality clip is saved' : 'From continuous recording'}</dd>` : ''}
     ${it.size ? `<dt>Size</dt><dd>${fmtBytes(it.size)}</dd>` : ''}</dl>
-    <div class="actions"><a class="btn small" href="#recordings/${enc(it.camera)}/timeline" data-jump="${esc(it.start)}">Open in timeline</a>
+    <div class="actions"><a class="btn small" href="#recordings/${enc(it.camera)}/timeline" data-at="${esc(it.start)}" title="This camera's recording on the timeline, playing from just before the alert">Open in timeline</a>
       ${e && (e.labels || []).some(l => l.label === 'person') && (!settings || (settings.ai && (settings.ai.faces || settings.ai.plates))) ? `<button type="button" class="small op-only ad-look" title="Look through the full-quality video again for faces (and number plates), also when some were found already">🧑 Look for faces again</button>` : ''}</div>`;
-  $('rp-info').querySelectorAll('[data-jump]').forEach(a => a.onclick = () => { tl.jump = a.dataset.jump; });
+  $('rp-info').querySelectorAll('[data-at]').forEach(a => a.onclick = (ev) => { ev.preventDefault(); closeAlert(); openFootageAt(it.camera, new Date(a.dataset.at).getTime(), {lead: 3000}); });
   // A camera watching a parcel spot: what the parcel watch decided after this visit, and why.
   const pc = cam(it.camera);
   if (e && pc && ((pc.alerts_on || []).includes('package') || alertLabels(e).some(l => l.label === 'package'))) api(`api/cameras/${enc(it.camera)}/parcel-history?days=90`).then(h => {
@@ -6173,11 +6200,13 @@ function renderSummaries() {
   });
 }
 
-// Open the real footage at the moment an object was there.
-function openFootageAt(camId, T) {
+// Open the real footage at a moment (an object in a summary, a learned state's or the parcels' change, an
+// alert): that camera on that day (an older moment is outside the last 24 hours the page starts with, so
+// nothing would load), playing from `lead` before T. back: {hash, label} for "← Back to …".
+function openFootageAt(camId, T, {lead = 6000, back = null} = {}) {
   const d = new Date(T);
-  Object.assign(rec, {from: startOfDay(d), to: endOfDay(d), today: false, last24: false, todFrom: '', todTo: '', cameras: new Set([camId]), backView: null, prevCameras: null});
-  tl.key = null; tl.day = null; tl.hd = null; tl.jump = T - 3000;
+  Object.assign(rec, {from: startOfDay(d), to: endOfDay(d), today: false, last24: false, todFrom: '', todTo: '', cameras: new Set([camId]), backView: null, prevCameras: null, backPage: back});
+  tl.key = null; tl.day = null; tl.hd = null; tl.jump = T - lead + 3000; tl.autoplay = true;
   if (page === 'recordings' && rec.mode === 'timeline') { renderFilters(); loadTimeline(); } else location.hash = '#recordings';
 }
 
@@ -6531,7 +6560,7 @@ document.addEventListener('keydown', (e) => {
 });
 
 // ---------- multi-camera timeline ----------
-const tl = {badClips: new Set(), loud: new Set(), live: false, scrub: TIMELAPSE ? 'timelapse' : 'sub', quality: store.get('tl-quality', 'auto'), data: [], T: null, playing: false, speed: 1, zoom: 3600, winStart: null, inT: null, outT: null, last: 0, jump: null, day: null};
+const tl = {badClips: new Set(), loud: new Set(), live: false, scrub: TIMELAPSE ? 'timelapse' : 'sub', quality: store.get('tl-quality', 'auto'), data: [], T: null, playing: false, speed: 1, zoom: 3600, winStart: null, inT: null, outT: null, last: 0, jump: null, autoplay: false, day: null};
 
 // How long Recordings took to show, written to GAZE's log (Settings → Logs)
 // so a slow computer, disk or NAS can be told apart from GAZE itself: the
@@ -6595,6 +6624,8 @@ async function loadTimeline() {
   drawTimeline();
   tlSync(true);
   prefetchSprites();
+  // Opened to watch a moment (openFootageAt): it plays (unless the page was left meanwhile).
+  if (tl.autoplay) { tl.autoplay = false; if (page === 'recordings' && rec.mode === 'timeline') tlPlay(true); }
 }
 function centerWindow() { tl.winStart = tl.T - tl.zoom / 2 * 1000; }
 
@@ -7096,8 +7127,19 @@ function tlQ(cam) {
   const want = tl.solo || document.querySelectorAll('#tl-videos .surface').length <= 1 ? 'main' : 'sub';
   if (!cam) return want;
   const c = tl.data.find(x => x.camera === cam);
-  const has = (q) => c && c.segments.some(x => x.kind !== 'clip' && streamOf(x) === q);
-  return has(want) || !has(want === 'main' ? 'sub' : 'main') ? want : (want === 'main' ? 'sub' : 'main');
+  if (!c) return want;
+  // By how much of each stream was recorded (a few empty or short HD files in a day of sub-stream
+  // recording made it pick HD, and show "no recording" over the sub-stream footage).
+  const t = streamSecs(c.segments), other = want === 'main' ? 'sub' : 'main';
+  return t[want] > 0 && t[want] * 4 >= t[other] ? want : t[other] > 0 ? other : want;
+}
+// How long each stream recorded in these files (ms; alert clips aside), kept until more are added.
+const streamSecsCache = new WeakMap();
+function streamSecs(segs) {
+  const h = streamSecsCache.get(segs); if (h && h.n === segs.length) return h.v;
+  const v = {main: 0, sub: 0};
+  for (const s of segs) if (s.kind !== 'clip') { const q = streamOf(s); if (q in v) { segMs(s); v[q] += Math.max(0, s._b - s._a) || 0; } }
+  streamSecsCache.set(segs, {n: segs.length, v}); return v;
 }
 // The stream the cameras record all the time: only the sub-stream → the
 // sub-stream; only HD → HD; both → HD. (Cameras recording only alerts or
@@ -8473,8 +8515,9 @@ async function tlOpenAt(camId, T) {
     if (pic) {
       e.preventDefault(); special = performance.now();
       const g = tl.groups[+pic.dataset.g];
-      if (g.evs.length === 1) tlOpenAlert(g.cam, new Date(g.evs[0].start).getTime(), g.evs[0].id);
-      else openAlertPicker(pic, g, (ev) => tlOpenAlert(g.cam, new Date(ev.start).getTime(), ev.id));
+      // (A stack on the line of all cameras holds several cameras' alerts: each opens its own camera.)
+      if (g.evs.length === 1) tlOpenAlert(g.evs[0]._cam || g.cam, new Date(g.evs[0].start).getTime(), g.evs[0].id);
+      else openAlertPicker(pic, g, (ev) => tlOpenAlert(ev._cam || g.cam, new Date(ev.start).getTime(), ev.id));
       return;
     }
     // A learned state's change: just that camera, from before it changed.
@@ -13175,20 +13218,34 @@ function renderReview(box, d, refresh) {
 // was over the span, a key with the time in each state, and the changes
 // (picture, from → to, a link to the recording then). Colours by label order.
 const ST_COLOURS = ['--green', '--accent', '--amber', '--purple', '--red', '--muted'];
-async function stHistory(el, st, days) {
+async function stHistory(el, st, hours) {
   const box = el.querySelector('.st-hist'); if (!box) return;
-  box.dataset.days = days;
-  let h; try { h = await api(`api/states/${enc(st.id)}/history?days=${days}`); } catch (e) { box.querySelector('.st-tl').innerHTML = `<span class="muted small">${esc(e.message)}</span>`; return; }
-  if (+box.dataset.days !== days) return;
-  histDraw(box, {from: h.from, days, camera: st.camera, names: st.labels.map(l => l.name), before: h.before ? h.before.to : null, lead: Math.min(60, (st.interval_secs || 10) + 5) * 1000,
+  box.dataset.hours = hours;
+  let h; try { h = await api(`api/states/${enc(st.id)}/history?days=${histDays(hours)}`); } catch (e) { box.querySelector('.st-tl').innerHTML = `<span class="muted small">${esc(e.message)}</span>`; return; }
+  if (+box.dataset.hours !== hours) return;
+  h = histHours(h, hours, (c) => !!c.to);
+  histDraw(box, {from: h.from, hours, camera: st.camera, names: st.labels.map(l => l.name), before: h.before ? h.before.to : null, lead: Math.min(60, (st.interval_secs || 10) + 5) * 1000,
     items: h.changes.map(c => ({at: c.at, to: c.to, from: c.from, pic: c.pic ? `api/states/${enc(st.id)}/history/${enc(c.pic)}` : ''}))});
   box.dataset.label = (st.current && st.current.label) || '';
 }
+// The server keeps a history in whole days; the last 1, 6 or 12 hours are cut from the last day's: from that
+// far back, starting with what it was then (the last item before that which knew; known: such an item).
+const histDays = (hours) => Math.max(1, Math.ceil(hours / 24));
+function histHours(h, hours, known) {
+  if (hours >= 24) return h;
+  const from = Date.now() - hours * HOUR_MS, at = (c) => new Date(c.at).getTime();
+  const was = h.changes.filter(c => at(c) < from && known(c)).pop();
+  return {from: new Date(from).toISOString(), before: was || h.before, changes: h.changes.filter(c => at(c) >= from)};
+}
+// A history's recording: its camera at that moment (on that day), playing; "← Back to …" comes back here.
+const histOpen = (o, t, lead = o.lead || 13000) => openFootageAt(o.camera, t, {lead, back: {hash: location.hash, label: o.noun === 'decision' ? 'Parcels' : 'Learned states'}});
+const histSpan = (hours) => hours === 1 ? 'hour' : hours <= 24 ? hours + ' hours' : Math.round(hours / 24) + ' days';
 // A history bar (learned states, parcels): coloured stretches of what it was, a mark at each item, an axis,
 // the time spent in each, and a list. items: {at, to (a name, or null: a visit that changed nothing known),
 // from?, text?, pic?}. Grey where nothing is known yet. lead: how long before an item its recording starts.
+// Clicking the bar opens the recording of the change nearest the pointer (or of that moment, away from any).
 function histDraw(box, o) {
-  const from = new Date(o.from).getTime(), now = Date.now(), span = now - from, days = o.days;
+  const from = new Date(o.from).getTime(), now = Date.now(), span = now - from, hours = o.hours;
   const colour = (l) => { const i = o.names.indexOf(l); return `var(${ST_COLOURS[i < 0 ? ST_COLOURS.length - 1 : i % ST_COLOURS.length]})`; };
   // Stretches: [name or null (not known), start, end].
   const parts = []; let cur = o.before || null, at = from;
@@ -13196,13 +13253,21 @@ function histDraw(box, o) {
   parts.push([cur, at, now]);
   const pct = (t) => ((t - from) / span * 100).toFixed(3);
   box.querySelector('.st-tl').innerHTML = parts.filter(([, a, b]) => b > a).map(([l, a, b]) =>
-    `<div class="st-seg${l ? '' : ' st-unknown'}" style="left:${pct(a)}%;width:${pct(from + b - a)}%${l ? `;background:${colour(l)}` : ''}" title="${esc(l || 'Not known yet')} · ${fmtDate(a)} – ${b >= now - 1000 ? 'now' : fmtDate(b)} (${fmtDur((b - a) / 1000)})"></div>`).join('')
-    + o.items.map(c => `<div class="st-mark" style="left:${pct(new Date(c.at).getTime())}%" title="${esc(c.text || c.to || '')} · ${fmtDate(c.at)}"></div>`).join('');
-  box.querySelector('.st-axis').innerHTML = [0, 1, 2, 3, 4].map(i => { const t = from + span * i / 4; return `<span>${i === 4 ? 'now' : days === 1 ? fmtTime(t).replace(/:\d\d(\s|$)/, '$1') : fmtDay(t)}</span>`; }).join('');
+    `<div class="st-seg${l ? '' : ' st-unknown'}" style="left:${pct(a)}%;width:${pct(from + b - a)}%${l ? `;background:${colour(l)}` : ''}" title="${esc(l || 'Not known yet')} · ${fmtDate(a)} – ${b >= now - 1000 ? 'now' : fmtDate(b)} (${fmtDur((b - a) / 1000)}) · click: the recording"></div>`).join('')
+    + o.items.map(c => `<div class="st-mark" style="left:${pct(new Date(c.at).getTime())}%"></div>`).join('');
+  // The change nearest the pointer (within 10 px) lights up, and a click opens its recording.
+  const bar = box.querySelector('.st-tl'), marks = [...bar.querySelectorAll('.st-mark')];
+  const near = (e) => { const r = bar.getBoundingClientRect(), x = e.clientX - r.left; let best = -1, d0 = 10;
+    o.items.forEach((c, i) => { const d = Math.abs((new Date(c.at).getTime() - from) / span * r.width - x); if (d <= d0) { d0 = d; best = i; } });
+    return {i: best, t: from + Math.max(0, Math.min(1, x / r.width)) * span}; };
+  bar.onpointermove = (e) => { const {i} = near(e); marks.forEach((m, j) => m.classList.toggle('hot', j === i)); };
+  bar.onpointerleave = () => marks.forEach(m => m.classList.remove('hot'));
+  bar.onclick = (e) => { const {i, t} = near(e); if (i >= 0) histOpen(o, new Date(o.items[i].at).getTime()); else histOpen(o, t, 3000); };
+  box.querySelector('.st-axis').innerHTML = [0, 1, 2, 3, 4].map(i => { const t = from + span * i / 4; return `<span>${i === 4 ? 'now' : hours <= 24 ? fmtTime(t).replace(/:\d\d(\s|$)/, '$1') : fmtDay(t)}</span>`; }).join('');
   const total = {}; parts.forEach(([l, a, b]) => { if (l) total[l] = (total[l] || 0) + (b - a); });
   box.querySelector('.st-key').innerHTML = o.names.map(l => `<span class="st-keyi"><i style="background:${colour(l)}"></i>${esc(l)} <span class="muted">${fmtDur((total[l] || 0) / 1000)} (${Math.round((total[l] || 0) / span * 100)}%)</span></span>`).join('')
     + (parts.some(([l, a, b]) => !l && b > a) ? `<span class="st-keyi"><i class="st-unknown"></i><span class="muted">not known yet</span></span>` : '');
-  const n = o.items.length, noun = o.noun || 'change', when = days === 1 ? '24 hours' : days + ' days';
+  const n = o.items.length, noun = o.noun || 'change', when = histSpan(hours);
   box.querySelector('.st-changes summary').textContent = n ? `${n} ${noun}${n === 1 ? '' : 's'} in the last ${when}` : `No ${noun}s in the last ${when}`;
   // How long each lasted: until the next item that changed it.
   const list = o.items.slice().reverse();
@@ -13211,16 +13276,13 @@ function histDraw(box, o) {
     const head = c.text ? `<span${c.to ? ` style="color:${colour(c.to)}"` : ''}>${esc(c.text)}</span>` : `${c.from ? `${esc(c.from)} → ` : ''}<span style="color:${colour(c.to)}">${esc(c.to)}</span>`;
     return `<div class="st-chg">${c.pic ? `<img src="${c.pic}" alt="" loading="lazy">` : '<span class="st-nopic"></span>'}
       <div style="flex:1"><b>${head}</b><div class="muted small">${fmtDate(c.at)}${c.to ? ` · ${nextC ? 'lasted' : 'for'} ${fmtDur((next - t) / 1000)}` : ''}</div>${c.extra || ''}</div>
-      <div class="st-acts">${c.alert ? `<a class="btn small" href="${c.alert}" title="The alert of this visit: its video, what the AI saw and where">Alert</a>` : ''}<a class="btn small" href="#recordings/${enc(o.camera)}/timeline" data-jump="${esc(new Date(t - (o.lead || 13000) + 3000).toISOString())}" title="The recording from just before">▶ Recording</a></div></div>`;
+      <div class="st-acts">${c.alert ? `<a class="btn small" href="${c.alert}" title="The alert of this visit: its video, what the AI saw and where">Alert</a>` : ''}<a class="btn small" href="#recordings/${enc(o.camera)}/timeline" data-at="${t}" title="The recording from just before, playing">▶ Recording</a></div></div>`;
   }).join('');
-  box.querySelectorAll('[data-jump]').forEach(a => a.onclick = () => {
-    tl.jump = a.dataset.jump;
-    rec.backPage = {hash: location.hash, label: o.noun === 'decision' ? 'Parcels' : 'Learned states'};
-  });
+  box.querySelectorAll('.st-list [data-at]').forEach(a => a.onclick = (e) => { e.preventDefault(); histOpen(o, +a.dataset.at); });
 }
 // The same box's markup (learned states, parcels).
 const histBox = (help) => `<div class="st-hist"><div class="row"><b class="small">History${tip(help)}</b>
-  <div class="seg st-span">${[[1, '24 hours'], [7, '7 days'], [30, '30 days']].map(([d, t]) => `<button type="button" class="small${d === 1 ? ' on' : ''}" data-d="${d}">${t}</button>`).join('')}</div></div>
+  <div class="seg st-span">${[[1, '1 h'], [6, '6 h'], [12, '12 h'], [24, '24 h'], [168, '7 days'], [720, '30 days']].map(([h, t]) => `<button type="button" class="small${h === 24 ? ' on' : ''}" data-h="${h}" title="The last ${histSpan(h)}">${t}</button>`).join('')}</div></div>
   <div class="st-tl"></div><div class="st-axis muted small"></div><div class="st-key small"></div>
   <details class="st-changes"><summary class="small">Changes</summary><div class="st-list"></div></details></div>`;
 
@@ -13316,7 +13378,7 @@ async function renderStates(body) {
         const card = body.querySelector(`.st-card[data-id="${CSS.escape(st.id)}"]`), el = card && card.querySelector('.st-now'); if (el && !el.dataset.busy) el.innerHTML = stNow(st);
         // Changed since the history was drawn: draw it again (also moves "now" along).
         const hb = card && card.querySelector('.st-hist');
-        if (hb && hb.dataset.label !== undefined && (hb.dataset.label !== ((st.current && st.current.label) || '') || Date.now() - (hb._drawn || 0) > 60000)) { hb._drawn = Date.now(); stHistory(card, st, +hb.dataset.days || 1); }
+        if (hb && hb.dataset.label !== undefined && (hb.dataset.label !== ((st.current && st.current.label) || '') || Date.now() - (hb._drawn || 0) > 60000)) { hb._drawn = Date.now(); stHistory(card, st, +hb.dataset.hours || 24); }
       });
     }
     liveTimer = setTimeout(live, 5000);
@@ -13327,8 +13389,8 @@ async function renderStates(body) {
     const id = el.dataset.id, st = list.find(x => x.id === id);
     const span = el.querySelector('.st-span');
     if (span) {
-      stHistory(el, st, 1);
-      span.querySelectorAll('button').forEach(b => b.onclick = () => { span.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); stHistory(el, st, +b.dataset.d); });
+      stHistory(el, st, 24);
+      span.querySelectorAll('button').forEach(b => b.onclick = () => { span.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); stHistory(el, st, +b.dataset.h); });
     }
     const chk1 = el.querySelector('.st-check');
     if (chk1) chk1.onclick = async () => {
@@ -13478,20 +13540,21 @@ function packageSection(box) {
   pkgStatus(cur.id);
   const ph = $('pk-hist');
   if (ph) {
-    pkgHistory(ph, cur.id, 1);
-    ph.querySelectorAll('.st-span button').forEach(b => b.onclick = () => { ph.querySelectorAll('.st-span button').forEach(x => x.classList.toggle('on', x === b)); pkgHistory(ph, cur.id, +b.dataset.d); });
+    pkgHistory(ph, cur.id, 24);
+    ph.querySelectorAll('.st-span button').forEach(b => b.onclick = () => { ph.querySelectorAll('.st-span button').forEach(x => x.classList.toggle('on', x === b)); pkgHistory(ph, cur.id, +b.dataset.h); });
   }
   box.querySelectorAll('.pkg-chip').forEach(b => b.onclick = () => { pkgCam = b.dataset.id; packageSection(box); });
 }
 // The parcel history (see histDraw): "Parcel there" / "Empty" from the decisions that knew, the others as visits.
 const PKG_THERE = 'Parcel there', PKG_EMPTY = 'Empty';
-async function pkgHistory(el, id, days) {
+async function pkgHistory(el, id, hours) {
   const box = el.querySelector('.st-hist'); if (!box) return;
-  box.dataset.days = days;
-  let h; try { h = await api(`api/cameras/${enc(id)}/parcel-history?days=${days}`); } catch (e) { box.querySelector('.st-tl').innerHTML = `<span class="muted small">${esc(e.message)}</span>`; return; }
-  if (+box.dataset.days !== days || !box.isConnected) return;
+  box.dataset.hours = hours;
+  let h; try { h = await api(`api/cameras/${enc(id)}/parcel-history?days=${histDays(hours)}`); } catch (e) { box.querySelector('.st-tl').innerHTML = `<span class="muted small">${esc(e.message)}</span>`; return; }
+  if (+box.dataset.hours !== hours || !box.isConnected) return;
+  h = histHours(h, hours, (c) => c.parcel != null);
   const name = (p) => p === true ? PKG_THERE : p === false ? PKG_EMPTY : null;
-  histDraw(box, {from: h.from, days, camera: id, names: [PKG_THERE, PKG_EMPTY], noun: 'decision', before: h.before ? name(h.before.parcel) : null,
+  histDraw(box, {from: h.from, hours, camera: id, names: [PKG_THERE, PKG_EMPTY], noun: 'decision', before: h.before ? name(h.before.parcel) : null,
     items: h.changes.map(c => ({at: c.at, to: name(c.parcel), text: c.text, pic: c.pic ? `media/${enc(id)}/events/${enc(c.pic)}` : '',
       alert: c.event ? `#alerts?open=${enc(id)}~${enc(c.event)}` : '', extra: c.why ? pkgWhy(c.why, c.text) : ''}))});
 }
