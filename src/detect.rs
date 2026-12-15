@@ -260,14 +260,41 @@ pub fn parcel_history(camera_dir: &std::path::Path) -> Vec<ParcelEntry> {
     text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
 }
 
+/// Held while a camera's parcel log is rewritten (logging and tidying).
+static PARCEL_LOG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Log a decision, dropping what is older than `PARCEL_HISTORY_DAYS`.
 pub fn record_parcel(camera_dir: &std::path::Path, e: ParcelEntry) -> Result<()> {
     let cutoff = e.at - CDuration::days(PARCEL_HISTORY_DAYS);
+    let _one = PARCEL_LOG_LOCK.locked();
     let mut all: Vec<ParcelEntry> = parcel_history(camera_dir).into_iter().filter(|x| x.at >= cutoff).collect();
     all.push(e);
     let text: String = all.iter().filter_map(|x| serde_json::to_string(x).ok()).map(|l| l + "\n").collect();
     crate::sync::write_atomic(&camera_dir.join(PARCEL_LOG), text.as_bytes())?;
     Ok(())
+}
+
+/// Drop the decisions logged before `cutoff` (None: only those older than
+/// `PARCEL_HISTORY_DAYS`), except those `keep` holds on to (an alert an
+/// Evidence Locker case holds). The log follows the alerts it is about: their
+/// pictures go with them. Returns how many went.
+pub fn tidy_parcel_history(camera_dir: &std::path::Path, cutoff: Option<DateTime<Local>>, keep: impl Fn(&ParcelEntry) -> bool) -> usize {
+    let floor = Local::now() - CDuration::days(PARCEL_HISTORY_DAYS);
+    let cutoff = cutoff.map_or(floor, |c| c.max(floor));
+    let _one = PARCEL_LOG_LOCK.locked();
+    let file = camera_dir.join(PARCEL_LOG);
+    let Ok(text) = std::fs::read_to_string(&file) else { return 0 };
+    let (old, rest): (Vec<ParcelEntry>, Vec<ParcelEntry>) = text.lines().filter_map(|l| serde_json::from_str(l).ok()).partition(|e: &ParcelEntry| e.at < cutoff && !keep(e));
+    if old.is_empty() {
+        return 0;
+    }
+    let done = if rest.is_empty() {
+        std::fs::remove_file(&file)
+    } else {
+        let text: String = rest.iter().filter_map(|x| serde_json::to_string(x).ok()).map(|l| l + "\n").collect();
+        crate::sync::write_atomic(&file, text.as_bytes())
+    };
+    if done.is_err() { 0 } else { old.len() }
 }
 
 pub struct Detector {
@@ -2068,6 +2095,37 @@ impl FrameReader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_parcel_log_follows_its_alerts() {
+        let d = std::env::temp_dir().join(format!("gaze-parcellog-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let now = Local::now();
+        let entry = |days: i64, event: &str| ParcelEntry {
+            at: now - CDuration::days(days),
+            text: "Parcel left".into(),
+            parcel: Some(true),
+            event: event.into(),
+            pic: String::new(),
+            why: None,
+        };
+        for (days, ev) in [(20, "old"), (12, "held"), (3, "new")] {
+            record_parcel(&d, entry(days, ev)).unwrap();
+        }
+        let events = || parcel_history(&d).into_iter().map(|e| e.event).collect::<Vec<_>>();
+        // Alerts kept 7 days: the older entries go, except one whose alert a case holds.
+        assert_eq!(tidy_parcel_history(&d, Some(now - CDuration::days(7)), |e| e.event == "held"), 1);
+        assert_eq!(events(), ["held", "new"]);
+        // No limit: only past `PARCEL_HISTORY_DAYS`.
+        assert_eq!(tidy_parcel_history(&d, None, |_| false), 0);
+        // Delete all footage: everything but what a case holds, then the file itself.
+        assert_eq!(tidy_parcel_history(&d, Some(now + CDuration::days(1)), |e| e.event == "held"), 1);
+        assert_eq!(events(), ["held"]);
+        assert_eq!(tidy_parcel_history(&d, Some(now + CDuration::days(1)), |_| false), 1);
+        assert!(!d.join(PARCEL_LOG).exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     /// Pictures arrive in pieces while other work interrupts the read (as the
     /// AI results and the timer do): every picture must still start at its

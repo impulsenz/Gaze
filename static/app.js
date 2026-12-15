@@ -9456,7 +9456,7 @@ async function loadWhere() {
 
 // Header: delete all saved footage (for testing), after typing DELETE.
 $('wipe-btn').onclick = async () => {
-  const typed = await askText('Delete ALL saved data?\n\nEvery recording (also in deep storage), timeline copy, alert, clip and picture, the time-lapse (scrubbing and long-term), heat maps, AI boxes, floor-plan walks and daily summaries are removed on every camera. This cannot be undone.\n\nStays: settings, cameras, known people and vehicles, taught states, and anything locked in an Evidence Locker case. Recording carries on.\n\nType DELETE to confirm:', '', {ok: 'Delete everything'});
+  const typed = await askText('Delete ALL saved data?\n\nEvery recording (also in deep storage), timeline copy, alert, clip and picture, the time-lapse (scrubbing and long-term), heat maps, AI boxes, floor-plan walks, daily summaries, the record of learned-state changes (◆ on the timelines) and the parcel log are removed on every camera. This cannot be undone.\n\nStays: settings, cameras, known people and vehicles, learned states with their examples, and anything locked in an Evidence Locker case. Recording carries on.\n\nType DELETE to confirm:', '', {ok: 'Delete everything'});
   if (typed === null) return;
   if (typed.trim().toUpperCase() !== 'DELETE') { toast('Not deleted (type DELETE to confirm)'); return; }
   try {

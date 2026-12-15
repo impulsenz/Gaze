@@ -1072,6 +1072,31 @@ impl Manager {
         }
     }
 
+    /// What was kept beside the footage goes with it (hourly): the record of
+    /// each learned state's changes as long as its camera's footage
+    /// (`storage::others_kept_from`), the parcel log as long as the alerts it
+    /// is about. Heat maps, push-to-talk sound and floor-plan walks follow the
+    /// same rule in their own loops; AI boxes and scrubbing pictures follow the
+    /// footage there is.
+    fn tidy_others(&self, cfg: &Config) {
+        let now = chrono::Local::now();
+        let from = storage::others_kept_from_all(cfg, now);
+        let n = self.states.tidy_history(|cam| from.get(cam).copied());
+        if n > 0 {
+            info!("learned states: {n} logged change(s) older than the footage removed");
+        }
+        for c in cfg.cameras.iter().filter(|c| c.remote.is_none()) {
+            let days = storage::alert_days(cfg, c);
+            let cutoff = (days > 0).then(|| now - chrono::Duration::days(days as i64));
+            let n = crate::detect::tidy_parcel_history(&cfg.camera_dir(c), cutoff, |e| {
+                crate::cases::locks_event(&c.id, &e.event).is_some() || crate::cases::locks_time(&c.id, e.at, e.at).is_some()
+            });
+            if n > 0 {
+                info!("[{}] parcel log: {n} entr{} older than the alerts removed", c.name, if n == 1 { "y" } else { "ies" });
+            }
+        }
+    }
+
     /// Periodic housekeeping: retention, usage statistics, temp files.
     pub async fn housekeeping(self: Arc<Self>) {
         tokio::spawn(backfill_colors(self.clone()));
@@ -1101,6 +1126,9 @@ impl Manager {
                     }
                 }
                 *me.usage.locked() = Self::compute_usage(&cfg);
+                if n % 60 == 30 {
+                    me.tidy_others(&cfg);
+                }
             })
             .await;
             self.previews.locked().retain(|_, v| v.2.elapsed() < Duration::from_secs(1800));

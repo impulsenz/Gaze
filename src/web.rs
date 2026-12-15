@@ -5565,11 +5565,12 @@ async fn rebuild_previews(State(m): App) -> Response {
 
 /// Delete all saved footage (for testing): every recording, timeline copy,
 /// alert with its clip and pictures, and the cached previews, for every
-/// camera; footage in deep storage; and everything made from it (time-lapse,
-/// long-term time-lapse, heat maps, floor-plan walks, summaries). Settings,
-/// cameras, known people and vehicles, taught states and Evidence Locker
-/// cases stay. The file each
-/// camera is writing right now is left alone (it's still open).
+/// camera; footage in deep storage; and everything made from it or kept beside
+/// it (time-lapse, long-term time-lapse, heat maps, AI boxes, floor-plan walks,
+/// summaries, the record of learned states' changes, the parcel log).
+/// Settings, cameras, known people and vehicles, taught states (with their
+/// examples) and Evidence Locker cases stay. The file each camera is writing
+/// right now is left alone (it's still open).
 async fn delete_all_footage(State(m): App) -> Response {
     crate::vstore::close_all();
     let res = tokio::task::spawn_blocking(move || {
@@ -5585,6 +5586,9 @@ async fn delete_all_footage(State(m): App) -> Response {
             alerts += store.remove_where(|e| !locked_ev(&cam, e));
             kept += store.all().len();
         }
+        // Where each camera's footage on this computer starts (the newest file in deep storage ends there at the latest).
+        let local_from: std::collections::HashMap<String, chrono::DateTime<chrono::Local>> =
+            m.cameras().iter().filter_map(|c| Some((c.cfg.id.clone(), crate::storage::list(&c.dir).last()?.start))).collect();
         for c in m.cameras() {
             let _ = std::fs::remove_dir_all(crate::talkmix::talk_dir(&c.dir));
             // Files of locked footage stay: recordings covering a locked
@@ -5652,7 +5656,14 @@ async fn delete_all_footage(State(m): App) -> Response {
                 continue;
             }
             let mut kept_here = false;
-            for r in crate::storage::list_fresh(&dest) {
+            // (Each file's real end: a file copied by an older version carries the time of the copy, which would
+            // make it seem to reach into a time a case holds.)
+            let mut recs = crate::storage::list_fresh(&dest);
+            crate::storage::trim_ends(&mut recs);
+            if let (Some(newest), Some(from)) = (recs.first_mut(), local_from.get(&c.cfg.id)) {
+                newest.end = newest.end.min(*from).max(newest.start);
+            }
+            for r in recs {
                 if crate::cases::locks_time(&c.cfg.id, r.start, r.end).is_some() {
                     kept_here = true;
                     continue;
@@ -5705,17 +5716,27 @@ async fn delete_all_footage(State(m): App) -> Response {
                 data += 1;
             }
         }
+        // The record of each learned state's changes (◆ on the timelines) and the parcel log: the states, their
+        // examples and the parcel settings stay. What an Evidence Locker case holds stays here too.
+        let tomorrow = chrono::Local::now() + chrono::Duration::days(1);
+        let changes = m.states.tidy_history(|_| Some(tomorrow));
+        for c in &cfg.cameras {
+            let id = c.id.clone();
+            crate::detect::tidy_parcel_history(&cfg.camera_dir(c), Some(tomorrow), |e| {
+                crate::cases::locks_event(&id, &e.event).is_some() || crate::cases::locks_time(&id, e.at, e.at).is_some()
+            });
+        }
         crate::storage::flush_pending_thumbs();
         // What is remembered of the folders goes too: the page's next look must not get the deleted files back.
         crate::storage::forget_lists();
         crate::storage::forget_index();
-        (files, bytes, alerts, kept, deep, data, open_now, unreachable)
+        (files, bytes, alerts, kept, deep, data, changes, open_now, unreachable)
     })
     .await;
     match res {
-        Ok((files, bytes, alerts, kept, deep, data, open_now, unreachable)) => {
+        Ok((files, bytes, alerts, kept, deep, data, changes, open_now, unreachable)) => {
             tracing::warn!(
-                "all saved data deleted from the toolbar: {files} file(s) ({deep} in deep storage), {:.1} GB, {alerts} alert(s), {data} time-lapse / heat-map / summary folder(s)",
+                "all saved data deleted from the toolbar: {files} file(s) ({deep} in deep storage), {:.1} GB, {alerts} alert(s), {changes} learned-state change(s), {data} time-lapse / heat-map / summary folder(s)",
                 bytes as f64 / 1e9
             );
             let mut locked = if kept > 0 { format!(" {kept} alert(s) and their footage locked in Evidence Locker cases were kept.") } else { String::new() };
@@ -5726,7 +5747,7 @@ async fn delete_all_footage(State(m): App) -> Response {
                 locked += &format!(" Deep storage couldn't be reached for {}: its footage is still there.", unreachable.join(", "));
             }
             Json(json!({"ok": true, "message": format!(
-                "Deleted {files} file(s) ({:.1} GB, {deep} of them in deep storage), {alerts} alert(s), and the time-lapse, heat maps, floor-plan walks and summaries. Settings stay and recording carries on.{locked}",
+                "Deleted {files} file(s) ({:.1} GB, {deep} of them in deep storage), {alerts} alert(s), {changes} learned-state change(s), and the time-lapse, heat maps, floor-plan walks, parcel log and summaries. Settings and taught states stay, and recording carries on.{locked}",
                 bytes as f64 / 1e9
             )}))
             .into_response()

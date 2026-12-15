@@ -175,11 +175,13 @@ pub fn flush(data: &Path) {
     }
 }
 
-/// Remove day files older than `KEEP_DAYS`.
-pub fn tidy(data: &Path) {
+/// Remove day files older than `KEEP_DAYS`, or than the camera's footage
+/// when that is kept for less (`from`: `storage::others_kept_from_all`).
+pub fn tidy(data: &Path, from: &HashMap<String, DateTime<Local>>) {
     let Ok(cams) = std::fs::read_dir(data.join("heat")) else { return };
-    let cutoff = Local::now().date_naive() - chrono::Duration::days(KEEP_DAYS);
+    let floor = Local::now().date_naive() - chrono::Duration::days(KEEP_DAYS);
     for c in cams.flatten() {
+        let cutoff = from.get(c.file_name().to_string_lossy().as_ref()).map_or(floor, |f| f.date_naive().max(floor));
         let Ok(files) = std::fs::read_dir(c.path()) else { continue };
         for f in files.flatten() {
             let p = f.path();
@@ -198,10 +200,11 @@ pub async fn run(mgr: Arc<Manager>) {
         tokio::time::sleep(Duration::from_secs(60)).await;
         let data = mgr.data_dir.clone();
         n += 1;
+        let m = mgr.clone();
         let _ = tokio::task::spawn_blocking(move || {
             flush(&data);
             if n % 60 == 1 {
-                tidy(&data);
+                tidy(&data, &crate::storage::others_kept_from_all(&m.config(), Local::now()));
             }
         })
         .await;
@@ -731,9 +734,13 @@ mod tests {
         for age in [0, 5, KEEP_DAYS + 3] {
             std::fs::write(d.join(format!("{}.json", today - chrono::Duration::days(age))), "{}").unwrap();
         }
-        tidy(&data);
+        tidy(&data, &HashMap::new());
         let left = std::fs::read_dir(&d).unwrap().count();
         assert_eq!(left, 2);
+        // The camera's footage kept for 3 days: its heat map too (the day 3 days ago is still there).
+        tidy(&data, &HashMap::from([("cam".to_string(), Local::now() - chrono::Duration::days(3))]));
+        let left: Vec<String> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+        assert_eq!(left, [format!("{today}.json")]);
         let _ = std::fs::remove_dir_all(&data);
     }
 

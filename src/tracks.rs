@@ -633,7 +633,14 @@ pub async fn run(mgr: std::sync::Arc<crate::manager::Manager>) {
         }
         if last_prune.elapsed() > Duration::from_secs(3600) {
             last_prune = std::time::Instant::now();
-            let keep = mgr.plan.tuning().keep_days;
+            // No longer than the cameras' footage, when all of it has an age limit (the longest of them: a
+            // walk crosses cameras).
+            let cfg = mgr.config();
+            let longest = cfg.cameras.iter().filter(|c| c.remote.is_none()).try_fold(0u64, |most, c| crate::storage::footage_days(&cfg, c).map(|d| most.max(d)));
+            let keep = match longest {
+                Some(d) if d > 0 => mgr.plan.tuning().keep_days.min(u32::try_from(d).unwrap_or(u32::MAX)),
+                _ => mgr.plan.tuning().keep_days,
+            };
             let m = mgr.clone();
             let _ = tokio::task::spawn_blocking(move || m.tracks.prune(keep, now)).await;
         }

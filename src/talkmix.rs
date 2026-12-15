@@ -184,7 +184,8 @@ async fn mix(ffmpeg: &str, target: &Path, talk: &Path, offset: f64) -> Result<()
 }
 
 async fn round(m: &Manager) {
-    let ffmpeg = m.config().server.ffmpeg_path;
+    let cfg = m.config();
+    let ffmpeg = cfg.server.ffmpeg_path.clone();
     let now = Local::now();
     for c in m.cameras() {
         let list = sessions(&c.dir);
@@ -193,9 +194,11 @@ async fn round(m: &Manager) {
         }
         let done = load_done(&c.dir);
         let all = targets(&c);
+        // Kept no longer than the camera's footage.
+        let from = crate::storage::others_kept_from(&cfg, &c.cfg, now);
         for s in &list {
             // Old talk files: mixed long ago (or nothing left to mix into).
-            if (now - s.start).num_days() >= KEEP_DAYS {
+            if (now - s.start).num_days() >= KEEP_DAYS || from.is_some_and(|f| s.end < f) {
                 let _ = std::fs::remove_file(&s.path);
                 continue;
             }

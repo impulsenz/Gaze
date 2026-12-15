@@ -521,15 +521,19 @@ pub fn archive_of(local: &Path) -> Option<PathBuf> {
 /// The recordings that moved to deep storage (newest first).
 pub fn list_archived(local: &Path) -> Vec<Recording> {
     let mut v = archive_of(local).map(|d| list(&d)).unwrap_or_default();
-    // (Newest first.) Files copied to deep storage by older versions carry the time of the copy, not of the recording:
-    // a file ends at the latest where the next one starts.
+    trim_ends(&mut v);
+    v
+}
+
+/// (A listing, newest first.) Files copied to deep storage by older versions carry the time of the copy, not of the
+/// recording: a file ends at the latest where the next one starts.
+pub fn trim_ends(v: &mut [Recording]) {
     for i in 1..v.len() {
         let next_start = v[i - 1].start;
         if v[i].end > next_start {
             v[i].end = next_start.max(v[i].start);
         }
     }
-    v
 }
 
 /// Resolve a user-supplied file name to a path inside `dir` — or, if it's
@@ -741,6 +745,56 @@ impl Candidate {
 /// Where a camera's light sub-stream copy for the timeline is kept.
 pub fn timeline_dir(camera_dir: &Path) -> PathBuf {
     camera_dir.join("timeline")
+}
+
+/// How many days a camera's footage is kept (None: no age limit, it goes when a
+/// size limit or the disk's room needs it). Footage that moves to deep storage
+/// is kept as long as deep storage keeps it.
+pub fn footage_days(cfg: &Config, cam: &crate::config::CameraConfig) -> Option<u64> {
+    let days = match cfg.archive_for(cam) {
+        Some(plan) => plan.retention_days,
+        None if cam.retention_days > 0 => cam.retention_days,
+        None => cfg.storage.retention_days,
+    };
+    (days > 0).then_some(days)
+}
+
+/// How many days a camera's alerts are kept (0: no age limit), as `cleanup`
+/// keeps them: the alerts' own setting, or else as long as the recordings.
+pub fn alert_days(cfg: &Config, cam: &crate::config::CameraConfig) -> u64 {
+    match cfg.storage.alert_retention_days {
+        0 if cam.retention_days > 0 => cam.retention_days,
+        0 => cfg.storage.retention_days,
+        d => d,
+    }
+}
+
+/// From when a camera's other saved data is kept — the record of its learned
+/// states' changes, its heat maps, push-to-talk sound and floor-plan walks — so
+/// that keeping 7 days of footage keeps 7 days of everything (alerts have their
+/// own setting). With an age limit: that many days back. Without one: the
+/// start of the oldest footage still there (recordings, timeline copy and deep
+/// storage). None keeps it all: a camera of another GAZE server, no footage
+/// yet, or deep storage that can't be reached to tell.
+pub fn others_kept_from(cfg: &Config, cam: &crate::config::CameraConfig, now: DateTime<Local>) -> Option<DateTime<Local>> {
+    if cam.remote.is_some() {
+        return None;
+    }
+    if let Some(days) = footage_days(cfg, cam) {
+        return Some(now - CDuration::days(days as i64));
+    }
+    let deep = match cfg.archive_for(cam) {
+        Some(plan) if !plan.dest.is_dir() => return None,
+        Some(plan) => list(&plan.dest),
+        None => Vec::new(),
+    };
+    let dir = cfg.camera_dir(cam);
+    [list(&dir), list(&timeline_dir(&dir)), deep].iter().filter_map(|v| v.last().map(|r| r.start)).min()
+}
+
+/// `others_kept_from` of every camera in the settings that has a limit.
+pub fn others_kept_from_all(cfg: &Config, now: DateTime<Local>) -> HashMap<String, DateTime<Local>> {
+    cfg.cameras.iter().filter_map(|c| Some((c.id.clone(), others_kept_from(cfg, c, now)?))).collect()
 }
 
 /// How much room the disk holding a folder has: (free, total) bytes, None
@@ -1299,6 +1353,53 @@ mod tests {
         let left: Vec<String> = std::fs::read_dir(a.join(".thumbs")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
         assert_eq!(left, vec!["cam_2026-11-19_10-02-00.mp4.jpg".to_string()], "only the other recording's preview is left");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn other_saved_data_is_kept_as_long_as_the_cameras_footage() {
+        let root = std::env::temp_dir().join(format!("nvr-others-{}", std::process::id()));
+        let deep = std::env::temp_dir().join(format!("nvr-others-deep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&deep);
+        let now = Local::now();
+        let mut cfg = Config::default();
+        cfg.storage.dir = root.clone();
+        cfg.storage.retention_days = 14;
+        cfg.cameras.push(CameraConfig { id: "week".into(), url: "x".into(), retention_days: 7, ..Default::default() });
+        cfg.cameras.push(CameraConfig { id: "default".into(), url: "x".into(), ..Default::default() });
+        let days_of = |cfg: &Config, c: usize| others_kept_from(cfg, &cfg.cameras[c], now).map(|t| (now - t).num_days());
+        assert_eq!((days_of(&cfg, 0), days_of(&cfg, 1)), (Some(7), Some(14)), "the camera's own days, or the default");
+        assert_eq!(alert_days(&cfg, &cfg.cameras[0]), 7, "alerts as long as the recordings");
+        cfg.storage.alert_retention_days = 30;
+        assert_eq!(alert_days(&cfg, &cfg.cameras[0]), 30, "…or their own setting");
+
+        // No age limit: back to the oldest footage there still is (the timeline copy's here), none without footage.
+        cfg.storage.retention_days = 0;
+        assert_eq!(days_of(&cfg, 1), None, "no footage: everything is kept");
+        let d = cfg.camera_dir(&cfg.cameras[1]);
+        std::fs::create_dir_all(timeline_dir(&d)).unwrap();
+        let name = |t: DateTime<Local>| format!("default_{}.mp4", t.format("%Y-%m-%d_%H-%M-%S"));
+        std::fs::write(d.join(name(now - CDuration::days(3))), b"x").unwrap();
+        std::fs::write(timeline_dir(&d).join(name(now - CDuration::days(5))), b"x").unwrap();
+        forget_lists();
+        assert_eq!(days_of(&cfg, 1), Some(5));
+
+        // Deep storage: as long as it keeps the footage; can't be reached (no folder): everything is kept.
+        cfg.storage.archive.enabled = true;
+        cfg.storage.archive.dir = deep.clone();
+        cfg.storage.archive.retention_days = 60;
+        assert_eq!((days_of(&cfg, 0), days_of(&cfg, 1)), (Some(60), Some(60)), "deep storage's days replace the local ones");
+        cfg.storage.archive.retention_days = 0;
+        assert_eq!(days_of(&cfg, 1), None, "deep storage not there");
+        std::fs::create_dir_all(deep.join("default")).unwrap();
+        std::fs::write(deep.join("default").join(name(now - CDuration::days(40))), b"x").unwrap();
+        forget_lists();
+        assert_eq!(days_of(&cfg, 1), Some(40), "its oldest footage counts");
+        // A camera of another GAZE server: its footage is there, not here.
+        cfg.cameras[0].remote = Some(Default::default());
+        assert_eq!(days_of(&cfg, 0), None);
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&deep);
     }
 
     #[test]

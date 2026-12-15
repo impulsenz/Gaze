@@ -16,8 +16,12 @@
 //! pictures in `nvr-data/states/<id>/`.
 //!
 //! Each confirmed change is logged (`history.jsonl` in the state's folder,
-//! with a small picture of the area, `h-<time>.jpg`; kept `HISTORY_DAYS`), so
-//! the page can draw a timeline of the state (`StateStore::history`).
+//! with a small picture of the area, `h-<time>.jpg`), so the page can draw a
+//! timeline of the state (`StateStore::history`) and mark the changes on the
+//! recordings' timelines (◆). The log goes with the footage: kept as long as
+//! the camera's recordings (`storage::others_kept_from`, at most
+//! `HISTORY_DAYS`), and emptied by Delete all footage; the states themselves
+//! and their examples stay (`StateStore::tidy_history`).
 
 use crate::sync::{MutexExt, RwLockExt};
 use anyhow::{Result, bail};
@@ -38,7 +42,8 @@ const MIN_MARGIN: f32 = 0.01;
 /// Examples of a label this close to its best match count with it; the
 /// rest (pictures of the same state in other light, say) are left out.
 const NEAR: f32 = 0.03;
-/// Days of changes kept in a state's log.
+/// Days of changes kept in a state's log at most (less when the camera's
+/// footage is kept for less: `StateStore::tidy_history`).
 pub const HISTORY_DAYS: i64 = 90;
 /// Width of the area picture kept with each change.
 const HISTORY_PIC: u32 = 240;
@@ -179,6 +184,9 @@ pub struct StateStore {
     /// Goes up whenever a state's answer changes: sent with the page's
     /// status, so the page asks for the states again at once.
     changes: std::sync::atomic::AtomicU64,
+    /// Held while a change log is rewritten (a change logged while it is
+    /// tidied would otherwise be lost).
+    history_lock: Mutex<()>,
 }
 
 pub fn pack(v: &[f32]) -> String {
@@ -385,6 +393,7 @@ impl StateStore {
             asked: Mutex::new(Default::default()),
             wake: tokio::sync::Notify::new(),
             changes: Default::default(),
+            history_lock: Mutex::new(()),
         }
     }
 
@@ -766,6 +775,8 @@ impl StateStore {
         }
         let dir = self.dir.join(id);
         std::fs::create_dir_all(&dir)?;
+        // (Before the picture is written: a tidy meanwhile would take it for one no line names.)
+        let _one = self.history_lock.locked();
         let mut c = c;
         if let Some(jpg) = pic {
             let name = format!("h-{}.jpg", c.at.timestamp_millis());
@@ -782,6 +793,57 @@ impl StateStore {
         let text: String = keep.iter().filter_map(|x| serde_json::to_string(x).ok()).map(|l| l + "\n").collect();
         crate::sync::write_atomic(&self.history_file(id), text.as_bytes())?;
         Ok(())
+    }
+
+    /// Drop the logged changes from before `from(camera)` (None keeps them;
+    /// never more than `HISTORY_DAYS`), with their pictures, and pictures no
+    /// line names any more. Changes at a time an Evidence Locker case holds
+    /// stay. The states and their examples are left as they are. Returns how
+    /// many changes went.
+    pub fn tidy_history(&self, from: impl Fn(&str) -> Option<DateTime<Local>>) -> usize {
+        let floor = Local::now() - chrono::Duration::days(HISTORY_DAYS);
+        let mut gone = 0;
+        for st in self.all() {
+            let cutoff = from(&st.camera).map_or(floor, |f| f.max(floor));
+            let _one = self.history_lock.locked();
+            let file = self.history_file(&st.id);
+            let all: Vec<Change> = match std::fs::read_to_string(&file) {
+                Ok(text) => text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect(),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+                // Can't be read just now: it and its pictures are left alone.
+                Err(_) => continue,
+            };
+            let (old, keep): (Vec<Change>, Vec<Change>) = all.into_iter().partition(|c| c.at < cutoff && crate::cases::locks_time(&st.camera, c.at, c.at).is_none());
+            let dir = self.dir.join(&st.id);
+            if !old.is_empty() {
+                let written = if keep.is_empty() {
+                    match std::fs::remove_file(&file) {
+                        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+                        _ => Ok(()),
+                    }
+                } else {
+                    let text: String = keep.iter().filter_map(|x| serde_json::to_string(x).ok()).map(|l| l + "\n").collect();
+                    crate::sync::write_atomic(&file, text.as_bytes())
+                };
+                if let Err(e) = written {
+                    tracing::warn!("learned state {}: couldn't tidy its log of changes: {e}", st.name);
+                    continue;
+                }
+                gone += old.len();
+            }
+            // The pictures of the changes that went, and any no line names (left by an interrupted write).
+            let named: std::collections::HashSet<&str> = keep.iter().map(|c| c.pic.as_str()).collect();
+            if let Ok(rd) = std::fs::read_dir(&dir) {
+                for e in rd.flatten() {
+                    let name = e.file_name().to_string_lossy().to_string();
+                    let is_change_pic = name.strip_prefix("h-").and_then(|s| s.strip_suffix(".jpg")).is_some_and(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()));
+                    if is_change_pic && !named.contains(name.as_str()) {
+                        let _ = std::fs::remove_file(e.path());
+                    }
+                }
+            }
+        }
+        gone
     }
 
     /// A change's picture (only a file named in the log).
@@ -1139,6 +1201,51 @@ mod tests {
         st.carry_on_from_history();
         let c = st.current(&id);
         assert_eq!((c.label.as_deref(), c.since), (Some("open"), Some(h[1].at)));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_log_of_changes_goes_with_the_footage_and_the_states_stay() {
+        let d = std::env::temp_dir().join(format!("gaze-sttidy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let st = StateStore::open(&d);
+        let door = st.create("front", "Garage door", None, 10, false, &["open".into(), "closed".into()]).unwrap();
+        let gate = st.create("back", "Gate", None, 10, false, &["open".into()]).unwrap();
+        let now = Local::now();
+        let ch = |days: i64, to: &str| Change { at: now - chrono::Duration::days(days), from: Some("x".into()), to: to.into(), pic: String::new() };
+        st.record_change(&door, ch(10, "open"), Some(b"jpg")).unwrap();
+        st.record_change(&door, ch(2, "closed"), Some(b"jpg")).unwrap();
+        st.record_change(&gate, ch(10, "open"), None).unwrap();
+        let dir = st.dir.join(&door);
+        // An example picture (named by a number) and a change picture no line names (an interrupted write).
+        std::fs::write(dir.join("1700000000000.jpg"), b"example").unwrap();
+        std::fs::write(dir.join("h-123.jpg"), b"orphan").unwrap();
+        let pics = || {
+            let mut v: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| n.ends_with(".jpg")).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(pics().len(), 4);
+
+        // The front camera keeps 5 days of footage, the back one has no limit (None): only the front's old change goes.
+        let gone = st.tidy_history(|cam| (cam == "front").then(|| now - chrono::Duration::days(5)));
+        assert_eq!(gone, 1);
+        assert_eq!(st.history(&door).iter().map(|c| c.to.as_str()).collect::<Vec<_>>(), ["closed"]);
+        assert_eq!(st.history(&gate).len(), 1);
+        let kept_pic = st.history(&door)[0].pic.clone();
+        assert_eq!(pics(), ["1700000000000.jpg".to_string(), kept_pic], "the old change's picture and the orphan went; the example stayed");
+
+        // Delete all footage: every change goes, the states and their examples stay.
+        let gone = st.tidy_history(|_| Some(now + chrono::Duration::days(1)));
+        assert_eq!(gone, 2);
+        assert!(st.history(&door).is_empty() && st.history(&gate).is_empty());
+        assert!(!st.history_file(&door).exists());
+        assert_eq!(pics(), ["1700000000000.jpg"]);
+        assert!(st.get(&door).is_some() && st.get(&gate).is_some());
+        // A change logged afterwards is kept as usual.
+        st.record_change(&door, ch(0, "open"), None).unwrap();
+        assert_eq!(st.history(&door).len(), 1);
         let _ = std::fs::remove_dir_all(&d);
     }
 
