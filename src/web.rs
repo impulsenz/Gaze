@@ -1295,9 +1295,13 @@ async fn states_delete(State(m): App, Path(id): Path<String>) -> Response {
 #[derive(Deserialize)]
 struct ExampleReq {
     label: String,
+    /// A moment of the camera's recording to take the picture from (an example from the footage);
+    /// none: the camera's picture now.
+    #[serde(default)]
+    at: Option<chrono::DateTime<chrono::Local>>,
 }
 
-/// Take the camera's picture now as an example of a state.
+/// Take the camera's picture now (or at a moment of its recording) as an example of a state.
 async fn states_add_example(State(m): App, user: Option<axum::Extension<CurrentUser>>, Path(id): Path<String>, Json(r): Json<ExampleReq>) -> Response {
     let s = match state_for(&m, &user, &id) {
         Ok(s) => s,
@@ -1322,9 +1326,16 @@ async fn states_add_example(State(m): App, user: Option<axum::Extension<CurrentU
         Ok(c) => c,
         Err(e) => return bad(e),
     };
-    let (frame, hd) = match crate::states::picture(&m, &rt, &s).await {
-        Ok(x) => x,
-        Err(e) => return bad(e),
+    // From the footage: the recording's own picture then (its whole picture, as recorded).
+    let (frame, hd) = match r.at {
+        Some(at) => match crate::states::picture_at(&m, &rt, at).await {
+            Ok(f) => (f, true),
+            Err(e) => return err(StatusCode::NOT_FOUND, format!("{e:#}")),
+        },
+        None => match crate::states::picture(&m, &rt, &s).await {
+            Ok(x) => x,
+            Err(e) => return bad(e),
+        },
     };
     // The whole picture is kept too, in full quality where the camera has
     // it, so the area can be changed later and the example cut to it.

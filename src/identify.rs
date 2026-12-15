@@ -32,7 +32,7 @@ fn hd_source(rt: &CameraRuntime, e: &Event, t: chrono::DateTime<chrono::Local>) 
 }
 
 /// One picture at `offset` seconds into a video, full size.
-async fn grab(ffmpeg: &str, file: &std::path::Path, offset: f64) -> anyhow::Result<Frame> {
+pub(crate) async fn grab(ffmpeg: &str, file: &std::path::Path, offset: f64) -> anyhow::Result<Frame> {
     let out = crate::load::background(&mut crate::load::cmd(ffmpeg))
         .args(["-hide_banner", "-loglevel", "error", "-ss", &format!("{offset:.2}"), "-i"])
         .arg(file)

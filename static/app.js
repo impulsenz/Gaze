@@ -879,6 +879,20 @@ function wantLive(id) {
   let done = false;
   return () => { if (done) return; done = true; const n = (liveExtra.get(id) || 1) - 1; if (n) liveExtra.set(id, n); else liveExtra.delete(id); updateSubscriptions(); };
 }
+// A live picture on a settings page (img in a .surface with a .msg) that is streamed only while it is
+// on screen — a page of cards, each with one, streams just those scrolled to — and stops for good once
+// the page is left.
+function liveWhileShown(img, camId) {
+  const box = img.parentElement, msg = box.querySelector('.msg');
+  img.addEventListener('load', () => { if (msg) msg.hidden = true; });
+  let un = null;
+  const on = () => { if (un) return; const a = Live.bind(img, camId, 'sub'), b = wantLive(camId); un = () => { a(); b(); un = null; }; };
+  const io = new IntersectionObserver((es) => es.forEach(e => { if (e.isIntersecting) on(); else if (un) un(); }));
+  io.observe(box);
+  offlineAfter(msg, img);
+  const gone = () => { if (!box.isConnected) { io.disconnect(); if (un) un(); } else setTimeout(gone, 1000); };
+  setTimeout(gone, 1000);
+}
 // Look before saving: the camera live, with `overlay` (HTML drawn over it,
 // e.g. the area that counts), and Save / Cancel. Resolves true to save.
 function liveCheck(id, {title, text, ok = 'Save', overlay = '', opened}) {
@@ -890,6 +904,7 @@ function liveCheck(id, {title, text, ok = 'Save', overlay = '', opened}) {
     const img = dlg.querySelector('img'), msg = dlg.querySelector('.msg');
     img.onload = () => { msg.hidden = true; };
     const unbind = Live.bind(img, id, 'sub'), release = wantLive(id);
+    offlineAfter(msg, img);
     let done = false;
     const end = (v) => { if (done) return; done = true; unbind(); release(); dlg.close(); dlg.remove(); resolve(v); };
     dlg.querySelector('[data-k=no]').onclick = () => end(false);
@@ -6626,6 +6641,7 @@ async function loadTimeline() {
   prefetchSprites();
   // Opened to watch a moment (openFootageAt): it plays (unless the page was left meanwhile).
   if (tl.autoplay) { tl.autoplay = false; if (page === 'recordings' && rec.mode === 'timeline') tlPlay(true); }
+  tlStatesButton();
 }
 function centerWindow() { tl.winStart = tl.T - tl.zoom / 2 * 1000; }
 
@@ -7748,7 +7764,7 @@ function tlSolo(camId) {
     const b = el.querySelector('.solo-off'); if (b) b.hidden = el.dataset.cam !== tl.solo;
   });
   $('tl').querySelectorAll('.tl-row').forEach((r, i) => r.classList.toggle('solo', !r.classList.contains('merged') && tl.solo === (tl.data[i] || {}).camera));
-  layoutSoon(); drawVTimeline();
+  layoutSoon(); drawVTimeline(); tlStatesPaint();
   // (The others stop loading, and "Automatic" picks HD for the one shown.)
   if (was !== tl.solo && tl.T != null) tlSync(true);
 }
@@ -9781,6 +9797,7 @@ async function sbLeave() {
       if (t.tagName === 'CANVAS') x.touched = x.used = true;
       else if (t.closest('[data-osd]')) x.used = true;  // an on-screen item dragged
       else if (t.closest('[data-field], .nt-all')) x.used = true;  // a toggle button (sbValue)
+      else if (t.closest('[data-touch]')) x.touched = x.used = true;  // a button that changes a painted area
     }
     setTimeout(sbCheck, 30);
   }, true);
@@ -13288,7 +13305,16 @@ const histBox = (help) => `<div class="st-hist"><div class="row"><b class="small
 
 // ---------- Settings → Learned states (admin) ----------
 // A state's examples: the first few on the card, the rest in a library (stLibrary).
+// (+N more is the 6th tile when there are more: five pictures and it.)
 const ST_SHOWN = 6;
+// A state's area over a picture of the whole camera view: its painted cells, or (older states) its box.
+const stAreaOverlay = (st) => st.mask ? `<canvas class="lc-mask" width="${MASK_W}" height="${MASK_H}"></canvas>`
+  : st.region ? `<div class="st-rect" style="left:${st.region[0] * 100}%;top:${st.region[1] * 100}%;width:${st.region[2] * 100}%;height:${st.region[3] * 100}%"></div>` : '';
+function stAreaDraw(root, st) {
+  const cv = root.querySelector('.lc-mask'); if (!cv || !st.mask) return;
+  const x = cv.getContext('2d'); x.fillStyle = 'rgba(80, 160, 255, 0.45)';
+  decodeMask(st.mask).forEach((v, i) => { if (v) x.fillRect(i % MASK_W, Math.floor(i / MASK_W), 1, 1); });
+}
 const stThumb = (st, admin) => (f) => `<span class="st-thumb"><img src="api/states/${enc(st.id)}/examples/${enc(f)}" alt="" loading="lazy">${admin ? `<button type="button" class="st-x" data-f="${esc(f)}" title="Remove this example">×</button>` : ''}</span>`;
 // Every example of one state, in a dialog that scrolls; removing one keeps it open.
 function stLibrary(st, label, admin, changed) {
@@ -13334,12 +13360,14 @@ async function renderStates(body) {
       <div class="st-head"><div class="st-title"><h3>${esc(st.name)}</h3><span class="muted small">${esc(camName(st.camera))} · looks every ${fmtDur(st.interval_secs)} · ${area}</span></div>
         ${st.ready ? `<button type="button" class="small st-check" title="Look at the camera now and show the answer">↻ Check now</button>` : ''}</div>
       <div class="st-grid"><div class="st-main">
-        <div class="st-now">${stNow(st)}</div>
+        <div class="st-top"><div class="surface lc-live st-live" title="${esc(camName(st.camera))} now${area !== 'the whole picture' ? ' (blue: the area GAZE looks at)' : ''}"><img alt="The camera now"><div class="msg">Connecting…</div>${stAreaOverlay(st)}
+          ${admin ? `<button type="button" class="small st-area2" title="Make the area bigger or smaller (GAZE keeps the whole picture with each example and cuts them again)">✎ Area</button>` : ''}</div>
+          <div class="st-now">${stNow(st)}</div></div>
         ${st.ready ? histBox('Each time the state changed, as GAZE saw it (two looks agreeing). Kept 90 days, with a picture of the area at the change. Hover the bar for how long each lasted; while GAZE was off it shows what was last seen.') : ''}
         <b class="small st-sub">Examples${tip('Pictures of the area in each state. Three or four per state, in different light (day, night, sun, rain), is plenty.')}</b>
         <div class="st-labels">${st.labels.map(l => `<div class="st-label"><div class="st-lhead"><i style="background:${stColour(st, l.name)}"></i><b>${esc(l.name)}</b><span class="muted small">${l.examples.length} example${l.examples.length === 1 ? '' : 's'}</span></div>
-          <div class="st-ex">${l.examples.slice(0, ST_SHOWN).map(stThumb(st, admin)).join('') || '<span class="muted small">None yet</span>'}${l.examples.length > ST_SHOWN ? `<button type="button" class="st-more" data-l="${esc(l.name)}" title="See all ${l.examples.length} examples">+${l.examples.length - ST_SHOWN}<small>more</small></button>` : ''}</div>
-          ${admin ? `<button type="button" class="small st-add" data-l="${esc(l.name)}">＋ Add example now</button>` : ''}</div>`).join('')}
+          <div class="st-ex">${(() => { const n = l.examples.length, shown = n > ST_SHOWN ? ST_SHOWN - 1 : n; return l.examples.slice(0, shown).map(stThumb(st, admin)).join('') || '<span class="muted small">None yet</span>'; })()}${l.examples.length > ST_SHOWN ? `<button type="button" class="st-more" data-l="${esc(l.name)}" title="See all ${l.examples.length} examples">+${l.examples.length - (ST_SHOWN - 1)}<small>more</small></button>` : ''}</div>
+          ${admin ? `<div class="row st-addrow"><button type="button" class="small st-add" data-l="${esc(l.name)}" title="The camera's picture now">＋ Add example now</button><button type="button" class="small st-addrec" data-l="${esc(l.name)}" title="Go through this camera's recordings and add moments that show ${esc(l.name)} (◆ State example on Recordings)">＋ From recordings</button></div>` : ''}</div>`).join('')}
           ${admin ? `<div class="st-label st-label-new"><div class="st-lhead"><b>Another state</b></div><input type="text" class="st-newl" maxlength="40" placeholder="e.g. “ajar”"><button type="button" class="small st-addnew">＋ Add example now</button></div>` : ''}</div>
       </div>
       ${admin ? `<div class="st-side"><b class="small st-sub">Settings</b>
@@ -13387,6 +13415,23 @@ async function renderStates(body) {
   liveTimer = setTimeout(live, 5000);
   body.querySelectorAll('.st-card').forEach(el => {
     const id = el.dataset.id, st = list.find(x => x.id === id);
+    const lv = el.querySelector('.st-live');
+    if (lv) { stAreaDraw(lv, st); liveWhileShown(lv.querySelector('img'), st.camera); }
+    const a2 = el.querySelector('.st-area2');
+    if (a2) a2.onclick = () => { el.querySelector('.st-area').click(); el.querySelector('.st-pick').scrollIntoView({behavior: 'smooth', block: 'nearest'}); };
+    // Examples from the footage: this camera's recording where ◆ State example adds the moment shown — from
+    // the last time it changed to that state (the last 30 days), else from a few minutes ago.
+    el.querySelectorAll('.st-addrec').forEach(b => b.onclick = async () => {
+      const l = b.dataset.l;
+      let t = Date.now() - 300000;
+      try {
+        const h = await api(`api/states/${enc(st.id)}/history?days=30`);
+        const c = [...(h.before ? [h.before] : []), ...h.changes].filter(c => c.to === l).pop();
+        if (c) t = Math.min(Date.now() - 60000, new Date(c.at).getTime() + 5000);
+      } catch (_) {}
+      toast(`Pause on a moment that shows “${l}”, then ◆ State example (as often as you like). ← Back to Learned states comes back here.`);
+      openFootageAt(st.camera, t, {lead: 3000, back: {hash: location.hash, label: 'Learned states'}});
+    });
     const span = el.querySelector('.st-span');
     if (span) {
       stHistory(el, st, 24);
@@ -13402,8 +13447,7 @@ async function renderStates(body) {
       if (!label.trim()) return toast('Name the state first', true);
       const g = st.region;
       if (!await liveCheck(st.camera, {title: `${st.name}: ${label.trim()}`, text: `Check the camera shows <b>${esc(label.trim())}</b> right now${g ? ' in the marked area' : ''}, then save this picture as an example of it.`, ok: 'Save as an example',
-        overlay: st.mask ? `<canvas class="lc-mask" width="${MASK_W}" height="${MASK_H}"></canvas>` : g ? `<div class="st-rect" style="left:${g[0] * 100}%;top:${g[1] * 100}%;width:${g[2] * 100}%;height:${g[3] * 100}%"></div>` : '',
-        opened: (d) => { const cv = d.querySelector('.lc-mask'); if (!cv) return; const x = cv.getContext('2d'); x.fillStyle = 'rgba(80, 160, 255, 0.45)'; decodeMask(st.mask).forEach((v, i) => { if (v) x.fillRect(i % MASK_W, Math.floor(i / MASK_W), 1, 1); }); }})) return;
+        overlay: stAreaOverlay(st), opened: (d) => stAreaDraw(d, st)})) return;
       try { await api(`api/states/${enc(id)}/examples`, {method: 'POST', json: {label}}); toast('Example added'); again(); } catch (e) { toast(e.message, true); } };
     el.querySelectorAll('.st-add').forEach(b => b.onclick = () => addEx(b.dataset.l));
     const an = el.querySelector('.st-addnew'); if (an) an.onclick = () => addEx(el.querySelector('.st-newl').value);
@@ -13427,11 +13471,12 @@ async function renderStates(body) {
       box.innerHTML = `<div class="surface st-paint"><img alt="The camera now"><div class="msg">Connecting…</div><canvas width="${MASK_W}" height="${MASK_H}"></canvas></div>
         <div class="row mask-tools" style="margin-top:6px"><div class="seg st-tool"><button type="button" class="small on" data-v="paint">🖌 Paint</button><button type="button" class="small" data-v="erase">⌫ Erase</button></div>
           <label class="muted small" style="margin:0">Brush <select class="small st-brush"><option value="1">Fine</option><option value="3">Small</option><option value="7" selected>Medium</option><option value="15">Large</option></select></label>
-          <button type="button" class="small st-whole">Clear: the whole picture</button></div>
-        <div class="hint">Paint over what matters (just the garage door, the gate) — the rest of the picture is ignored. Right-click or Shift to erase.</div>`;
+          <button type="button" class="small st-whole" data-touch>Clear: the whole picture</button></div>
+        <div class="hint">Paint over what matters (just the garage door, the gate) — the rest of the picture is ignored. Right-click or Shift to erase. GAZE keeps the whole picture with every example, so the area can be made bigger or smaller at any time: Save cuts the examples to it again.</div>`;
       const img = box.querySelector('img'), msg = box.querySelector('.msg');
       img.onload = () => { msg.hidden = true; };
       const unbind = Live.bind(img, st.camera, 'sub'), release = wantLive(st.camera);
+      offlineAfter(msg, img);
       const stop = () => { if (!box.isConnected) { unbind(); release(); } else setTimeout(stop, 1000); }; setTimeout(stop, 1000);
       const paint = wirePainter({cv: box.querySelector('canvas'), cells: () => cells, rgba: [80, 160, 255, 120], tools: box.querySelector('.st-tool'), brush: box.querySelector('.st-brush'), brushKey: 'stBrush', brushDefault: '7', changed: () => { areaChanged = true; }});
       box.querySelector('.st-whole').onclick = () => { cells.fill(false); areaChanged = true; paint(); };
@@ -13489,7 +13534,7 @@ function packageSection(box) {
       ${admin ? `<div class="row mask-tools" style="margin-top:6px">
         <div class="seg" id="d-pkg-tool"><button type="button" class="small on" data-v="paint">🖌 Paint</button><button type="button" class="small" data-v="erase">⌫ Erase</button></div>
         <label class="muted small" style="margin:0">Brush <select id="d-pkg-brush" class="small"><option value="1">Fine</option><option value="3">Small</option><option value="7" selected>Medium</option><option value="15">Large</option></select></label>
-        <button type="button" class="small" id="d-pkg-clear">Clear</button></div>` : '<div class="hint">Only an admin can change this.</div>'}
+        <button type="button" class="small" id="d-pkg-clear" data-touch>Clear</button></div>` : '<div class="hint">Only an admin can change this.</div>'}
       <div class="form" style="margin-top:12px">
         <label for="pk-left">Delivered after${tip('How long something new must stay on the spot, once the visit is over, before it counts as a parcel left. Longer: fewer false alarms from things set down for a moment; shorter: you are told sooner.')}</label><div class="row"><input type="number" id="pk-left" min="5" max="1800" value="${cur.detect.package_left_seconds || 60}" style="width:90px" ${admin ? '' : 'disabled'}><span class="muted">seconds standing still</span></div>
         <label for="pk-taken">Picked up after${tip('Once GAZE knows a parcel is on the spot, how long the spot must stay quiet and changed after a visit before the parcel counts as taken.')}</label><div class="row"><input type="number" id="pk-taken" min="5" max="1800" value="${cur.detect.package_taken_seconds || 60}" style="width:90px" ${admin ? '' : 'disabled'}><span class="muted">seconds gone</span></div>
@@ -14960,6 +15005,30 @@ $('tl-case-clip').onclick = () => {
 $('tl-case-pic').onclick = () => {
   if (tl.T == null) return;
   addToCase(tlCaseCams().map(c => ({kind: 'image', camera: c.camera, at: new Date(tl.T).toISOString()})));
+};
+// ◆ State example: the picture at the playhead, from the recording, as an example of a learned state of
+// a camera shown (Settings → Learned states). Shown to admins when a camera shown has a learned state.
+let tlStates = [];
+function tlStatesPaint() {
+  const cams = new Set(tlCaseCams().map(c => c.camera));
+  $('tl-st-ex').hidden = !isAdmin() || !tlStates.some(s => cams.has(s.camera));
+}
+async function tlStatesButton() {
+  tlStates = isAdmin() ? await api('api/states').catch(() => []) : [];
+  tlStatesPaint();
+}
+$('tl-st-ex').onclick = (e) => {
+  if (tl.T == null) return;
+  const T = tl.T, cams = new Set(tlCaseCams().map(c => c.camera));
+  const pick = tlStates.filter(s => cams.has(s.camera)).flatMap(s => s.labels.map(l => ({s, l: l.name})));
+  if (!pick.length) { toast('No learned states for the cameras shown', true); return; }
+  // (Paused, so the picture added is the one on screen.)
+  if (tl.playing) tlPlay(false);
+  popMenu(e, `The picture at ${fmtTime(new Date(T))} is an example of…`, pick.map((x, i) => [String(i), `${cams.size > 1 ? camName(x.s.camera) + ' · ' : ''}${x.s.name}: ${x.l}`]), async (k) => {
+    const x = pick[+k]; if (!x) return;
+    try { await api(`api/states/${enc(x.s.id)}/examples`, {method: 'POST', json: {label: x.l, at: new Date(T).toISOString()}}); toast(`Added — an example of ${x.s.name}: ${x.l} (${fmtTime(new Date(T))})`); }
+    catch (err) { toast(err.message, true); }
+  });
 };
 
 // Tasks: the pictures a preview job just made go by, one after another,

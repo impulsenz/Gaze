@@ -859,6 +859,30 @@ pub async fn current_frame(mgr: &crate::manager::Manager, rt: &crate::manager::C
     Ok(crate::imgutil::Frame { width: w, height: h, rgb: Arc::new(rgb) })
 }
 
+/// The camera's picture at a moment of its recording (an example taken from the footage, Recordings →
+/// ◆ Learned-state example): from the recording GAZE keeps (full quality when it records that,
+/// deep storage included), else from the timeline's sub-stream copy.
+pub async fn picture_at(mgr: &crate::manager::Manager, rt: &crate::manager::CameraRuntime, at: DateTime<Local>) -> Result<crate::imgutil::Frame> {
+    let ffmpeg = mgr.config().server.ffmpeg_path;
+    let tl = crate::storage::timeline_dir(&rt.dir);
+    let mut why = None;
+    for (dir, recs) in [(rt.dir.clone(), crate::library::recordings_all(rt)), (tl.clone(), crate::library::timeline_recordings(rt))] {
+        let Some(r) = recs.iter().find(|r| r.start <= at && at <= r.end) else { continue };
+        let off = (at - r.start).num_milliseconds() as f64 / 1000.0;
+        match crate::storage::resolve(&dir, &r.name) {
+            Ok(path) => match crate::identify::grab(&ffmpeg, &path, off).await {
+                Ok(f) => return Ok(f),
+                Err(e) => why = Some(e),
+            },
+            Err(e) => why = Some(e),
+        }
+    }
+    match why {
+        Some(e) => bail!("couldn't take the picture from the recording: {e:#}"),
+        None => bail!("no recording of this camera at that moment"),
+    }
+}
+
 /// Whether the state's area, cut from a picture this size, would be too
 /// small for the model to see well (see `SHARP_PX`).
 pub fn wants_hd(s: &State, w: u32, h: u32) -> bool {
