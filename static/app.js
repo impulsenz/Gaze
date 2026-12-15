@@ -2213,32 +2213,32 @@ function dropStillWhenShown(v) {
 }
 
 let bootSeen = null, reloadingForBoot = false, serverWasDown = false;
-// ---------- The watchdog: its state in the title bar, and the offer to install it ----------
-// Installed: a chip says it is running (green) or down (red; click to start it: GAZE also tries by itself
-// and writes it in the log). Not installed: once per visit a box offers to install it (and to stop asking).
+// ---------- The watchdog: online or offline in the title bar, and the offer to install it ----------
+// A chip says "Watchdog online" (running and watching GAZE; amber while it is busy: starting GAZE, updating…) or
+// "Watchdog offline" (not running, watching switched off, or, for an administrator on Windows, not installed); its
+// tooltip says more. An administrator's click opens Settings → Watchdog, to install it, start it or switch watching
+// on. Not installed: once per visit a box also offers to install it (and to stop asking).
 let wdAsked = false;
 function paintWatchdog(w) {
   // The watchdog is for Windows: elsewhere its Settings link isn't shown (unless installed).
   const wl = document.querySelector('#side a[data-s=watchdog]'); if (wl && w) wl.hidden = !w.supported && !w.installed;
   const chip = $('wd-chip'); if (!chip) return;
-  if (!w || !w.installed) { chip.hidden = true; if (w && w.ask_install && !wdAsked && isAdmin()) { wdAsked = true; askInstallWatchdog(); } return; }
-  chip.hidden = false;
   const admin = isAdmin();
-  // The same state, colour and words as the status pill on the Watchdog page.
+  if (w && !w.installed && w.ask_install && !wdAsked && admin) { wdAsked = true; askInstallWatchdog(); }
+  if (!w || (!w.installed && !(w.supported && admin))) { chip.hidden = true; return; }
+  chip.hidden = false;
   const st = w.status || {};
-  const [cls, label] = !w.running ? ['bad', w.stopped_on_purpose ? 'Watchdog stopped' : 'Watchdog down'] : (WD_STATE[st.state] || ['ok', st.state || 'Watching GAZE']);
-  chip.className = `dl-chip wd-chip wd-pill ${cls}`;
-  chip.innerHTML = `<i></i>${esc(label)}`;
-  chip.title = w.running ? 'The watchdog is running: it opens GAZE again if GAZE stops. Settings → Watchdog.'
-    : `The watchdog isn't running, so nobody is watching GAZE.${w.stopped_on_purpose ? ' It was stopped on request.' : w.attempts ? ` GAZE tried to start it ${w.attempts} time${w.attempts === 1 ? '' : 's'}${w.error ? ': ' + w.error : ''}.` : ' GAZE will try to start it.'}${admin ? ' Click to start it now.' : ''}`;
-  chip.style.cursor = !w.running && admin ? 'pointer' : 'default';
-  chip.onclick = async () => {
-    if (w.running) { if (admin) location.hash = '#settings/watchdog'; return; }
-    if (!admin) return;
-    chip.disabled = true; chip.innerHTML = '<i></i>Starting…';
-    try { await api('api/watchdog/start', {method: 'POST'}); toast('Starting the watchdog…'); } catch (e) { toast(e.message, true); }
-    chip.disabled = false; refreshStatus();
-  };
+  const online = w.installed && w.running && st.state !== 'paused';
+  const busy = online && st.state && st.state !== 'watching' && WD_STATE[st.state];
+  chip.className = `dl-chip wd-chip wd-pill ${online ? (busy ? 'warn' : 'ok') : 'bad'}`;
+  chip.innerHTML = `<i></i>${online ? 'Watchdog online' : 'Watchdog offline'}`;
+  const go = admin ? ' Click for Settings → Watchdog.' : '';
+  chip.title = !w.installed ? `The watchdog isn't installed, so nothing opens GAZE again if it stops.${admin ? ' Click to install it (Settings → Watchdog).' : ''}`
+    : online ? `The watchdog is running: it opens GAZE again if GAZE stops.${busy ? ` Now: ${WD_STATE[st.state][1].replace(/[.…]$/, '')}.` : ''}${go}`
+    : w.running ? `The watchdog is running, but watching is switched off.${admin ? ' Click to switch it on (Settings → Watchdog).' : ''}`
+    : `The watchdog isn't running, so nobody is watching GAZE.${w.stopped_on_purpose ? ' It was stopped on request.' : w.attempts ? ` GAZE tried to start it ${w.attempts} time${w.attempts === 1 ? '' : 's'}${w.error ? ': ' + w.error : ''}.` : ' GAZE will try to start it.'}${admin ? ' Click to start it (Settings → Watchdog).' : ''}`;
+  chip.style.cursor = admin ? 'pointer' : 'default';
+  chip.onclick = () => { if (admin) location.hash = '#settings/watchdog'; };
 }
 function askInstallWatchdog() {
   const dlg = document.createElement('dialog');
@@ -3888,8 +3888,9 @@ function showWallBar() {
 }
 function hideWallBar() {
   const el = $('live-grid'), bar = el.querySelector('.dash-bar');
-  // Not while editing, or while one of its lists is open.
-  if (editing || (bar && bar.contains(document.activeElement) && document.activeElement.matches('select, input'))) return;
+  // Not while editing, or while one of its lists or menus is open.
+  if (editing || (bar && ((bar.contains(document.activeElement) && document.activeElement.matches('select, input'))
+    || bar.querySelector('.cam-pick-menu:not([hidden]), .popover:not([hidden])')))) return;
   el.classList.remove('show-bar');
 }
 $('live-grid').addEventListener('pointermove', (e) => {
@@ -5688,9 +5689,7 @@ async function loadRecordings() {
 function renderRecordings() {
   const box = $('rec-cards'), items = rec.items;
   $('rec-collapse').hidden = false;
-  const ev = items.filter(i => i.kind === 'event').length;
-  $('rec-count').textContent = (items.length ? `${ev} alert${ev === 1 ? '' : 's'}` : '')
-    + (items.length ? ' · recordings are on the Recordings page' : '');
+  $('rec-count').textContent = '';
   if (!items.length) { box.innerHTML = `<div class="empty" style="grid-column:1/-1">No alerts for these filters. Continuous recordings are on the Recordings page.</div>`; return; }
   box.innerHTML = '';
   // Groups (by day, part of the day or hour), each folded away with − and
@@ -5856,33 +5855,6 @@ function applyRecCols() {
   box.style.setProperty('--rec-min', n ? '0px' : '308px');
   $('rec-cols').value = n ? String(n) : '';
 }
-// What the badges and symbols on the alert cards mean. Objects: only the
-// kinds these cameras look for. HD AI: only when the HD check is on.
-function renderRecKey() {
-  const cams = (status && status.cameras) || [];
-  const objs = [...new Set(cams.flatMap(c => c.enabled && c.ai ? c.watch || [] : []))];
-  const hd = true;
-  const row = (k, d) => `<div><span class="k">${k}</span><span class="d">${d}</span></div>`;
-  const ex = objs[0] || 'person';
-  $('rec-key').innerHTML = [
-    row('<span class="tag newtag">NEW</span><span class="newk"></span>', '<b>New</b> (top left) — an alert you haven\u2019t opened yet. It has a blue outline until you play it.'),
-    row(`<span class="sym">${labelIcon(ex)}</span>`, '<b>What the AI found</b> (top left). Hover over it for the name and how sure the AI is.'),
-    objs.length ? row(`<span class="sym">${objs.map(labelIcon).join(' ')}</span>`, `<b>Objects</b> these cameras look for: ${objs.map(esc).join(', ')}.`) : '',
-    row(`<span class="tag motion">${labelIcon('motion')}</span>`, '<b>Motion only</b> — something moved, but no object was recognised.'),
-    row('<span class="box"></span>', '<b>Green box</b> — where the object was in the picture.'),
-    hd ? row('<span class="hdai">HD AI ✓</span>', '<b>Confirmed in HD</b> — the find from the smaller stream was checked again in a full-quality picture and is real.') : '',
-    hd ? row('<span class="hdai no">HD AI ?</span>', '<b>Not confirmed in HD</b> — the full-quality picture didn\u2019t show it clearly. Often a shadow, reflection or something far away: worth a quick look.') : '',
-    hd ? row(`<span class="tag unconfirmed">${labelIcon(ex)}</span>`, '<b>Faded, dashed symbol</b> — that object wasn\u2019t confirmed in HD.') : '',
-    hd ? row('<span class="muted small">no badge</span>', '<b>Not checked in HD</b> — found in the full-quality stream already, motion only, or the HD check was off.') : '',
-    row('<span class="sym">▶</span>', '<b>Play</b> — the alert\u2019s video is ready.'),
-    row('<span class="sym">⏳</span>', '<b>Still recording</b> — the clip is ready a few seconds after the activity stops.'),
-    row('<span class="sym">⇩ ✕</span>', '<b>Download</b> the clip, or <b>delete</b> the alert (when you hover over a card).'),
-    row('<span class="muted small">5 min ago</span>', '<b>How long ago</b> (bottom left, under the camera name).'),
-    row('<span class="muted small">07:01:43 · 6s</span>', '<b>Date and time</b> it started and how long the activity lasted (bottom right).'),
-  ].join('');
-}
-$('rec-key-btn').onclick = () => { const k = $('rec-key'); k.hidden = !k.hidden; store.set('rec-key', !k.hidden); if (!k.hidden) renderRecKey(); };
-if (store.get('rec-key', false)) { $('rec-key').hidden = false; setTimeout(renderRecKey, 1500); }
 $('rec-cols').onchange = (e) => { store.set('rec-cols', +e.target.value || 0); applyRecCols(); };
 applyRecCols();
 $('rec-collapse').onclick = () => {
@@ -14021,7 +13993,14 @@ const NOTIFY_OBJECTS = [['person', 'People'], ['vehicle', 'Vehicles'], ['package
 // The notification table (notify.per_camera): per camera, the kinds each
 // channel is told about. (Parcels: Settings → Parcels says where they go.)
 const NT_KINDS = [...NOTIFY_OBJECTS.filter(([k]) => k !== 'package'), ['sound', 'Sounds'], ['known', 'Known people'], ['unknown', 'Unknown people']];
-const NT_CH = [['phone', '📱', 'Phone'], ['email', '✉', 'Email'], ['windows', '🖥', 'Windows']];
+// The channels' icons: line drawings in the text colour (an emoji desktop came out as a small grey outline on
+// Windows; the Windows logo itself is Microsoft's trademark, so a computer screen stands for it).
+const NT_IC = {
+  phone: '<svg class="nt-ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="4.5" y="1.5" width="7" height="13" rx="1.6"/><path d="M7 12.3h2"/></svg>',
+  email: '<svg class="nt-ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="3.5" width="13" height="9" rx="1.5"/><path d="M2.2 4.6 8 8.9l5.8-4.3"/></svg>',
+  windows: '<svg class="nt-ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="8.6" rx="1.2"/><path d="M8 11.1v2.4M5 13.5h6"/></svg>',
+};
+const NT_CH = [['phone', NT_IC.phone, 'Phone'], ['email', NT_IC.email, 'Email'], ['windows', NT_IC.windows, 'Windows']];
 // A camera's row: saved, else what the settings before the table said
 // (Config::kinds_for in config.rs).
 const ntRow = (n, cam) => {
@@ -14392,7 +14371,7 @@ async function renderNotify(body) {
   const dg = n.digest || {enabled: false, time: '08:00', when_quiet: true, picture: true};
   const sub = () => `${(val('n-server') || 'https://ntfy.sh').replace(/\/$/, '')}/${val('n-topic')}`;
   body.innerHTML = `<div class="card"><h2>What to be told about</h2>
-    <p class="muted" style="margin-top:0">For each camera, tick what each channel is told about: 📱 phone, ✉ email, 🖥 Windows (each switched on further down). The phone and email get the alert picture as soon as GAZE sees it, then who it was once faces and number plates have been checked.</p>
+    <p class="muted" style="margin-top:0">For each camera, tick what each channel is told about: ${NT_IC.phone} phone, ${NT_IC.email} email, ${NT_IC.windows} Windows (each switched on further down). The phone and email get the alert picture as soon as GAZE sees it, then who it was once faces and number plates have been checked.</p>
     <div class="nt-wrap"><table class="users small nt"><thead><tr><th>Camera</th>${NT_KINDS.map(([, t]) => `<th>${t}</th>`).join('')}</tr></thead><tbody>
       <tr class="nt-all"><td>All cameras${tip('Sets the whole column: press a channel to tick it for every camera, again to untick it.')}</td>${NT_KINDS.map(([k, t]) => `<td>${NT_CH.map(([ch, ic, cn]) => `<button type="button" class="nt-t" data-k="${k}" data-ch="${ch}" title="${t} → ${cn}, every camera" aria-label="${t} to ${cn}, every camera">${ic}</button>`).join('')}</td>`).join('')}</tr>
       ${status.cameras.map(c => { const r = ntRow(n, c.id); return `<tr><td>${esc(c.name)}</td>${NT_KINDS.map(([k, t]) => `<td>${NT_CH.map(([ch, ic, cn]) => `<button type="button" class="nt-t" data-field data-c="${esc(c.id)}" data-k="${k}" data-ch="${ch}" aria-pressed="${(r[ch] || []).includes(k)}" title="${esc(c.name)}: ${t} → ${cn}" aria-label="${esc(c.name)}: ${t} to ${cn}">${ic}</button>`).join('')}</td>`).join('')}</tr>`; }).join('')}
@@ -14430,7 +14409,7 @@ async function renderNotify(body) {
     <div class="card"><h2>Windows${tip('A Windows notification on the computer GAZE runs on, from the GAZE icon next to the clock: the camera, \u201cPerson detected\u201d (or who it was) and the picture. It comes once the AI has confirmed the alert, for the cameras and kinds ticked 🖥 in the table above. Clicking it opens that alert in the browser. Windows\u2019 own Focus / Do not disturb settings apply.')}</h2>
       <div class="form"><span></span><div><label class="check"><input type="checkbox" id="n-desk" ${n.desktop !== false ? 'checked' : ''}> Show Windows notifications on this computer</label>
         <div class="hint">Needs the GAZE icon next to the clock (it is there whenever GAZE runs, also as a Windows service while someone is signed in). Nothing is sent anywhere.</div></div>
-        <span></span><div class="hint">Which alerts: the 🖥 ticks in the table at the top.</div>
+        <span></span><div class="hint">Which alerts: the ${NT_IC.windows} ticks in the table at the top.</div>
       </div></div>
     <div class="card"><h2>Email${tip('The same notifications by email, through any SMTP server: your internet provider, Gmail or Outlook with an app password, or a mail server on your network. Works with or without the phone app.')}</h2>
       <p class="muted" style="margin-top:0">Every notification (alert picture, who it was, camera warnings) can also arrive by email, with the picture attached. Subjects start with <b>GAZE:</b>, so a mail filter can sort them.</p>

@@ -12,6 +12,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tracing::{info, warn};
 
+/// The time of day an `Instant` was, for a notification ("14:02"); `now` is the same moment as `Local::now()`.
+fn wall(now: Instant, at: Instant) -> String {
+    crate::notify::clock(chrono::Local::now() - chrono::Duration::from_std(now.saturating_duration_since(at)).unwrap_or_default())
+}
+
 /// Offline this long before telling (cameras drop for a moment now and then).
 const OFFLINE_AFTER: Duration = Duration::from_secs(120);
 /// Not recording this long while it should be.
@@ -71,7 +76,8 @@ pub async fn run(mgr: Arc<Manager>) {
                     out.push(Message {
                         title: format!("{} is offline", c.name),
                         body: format!(
-                            "GAZE can't reach this camera ({}). Nothing is being recorded from it. Check its power and network.",
+                            "Offline since {}. GAZE can't reach this camera ({}). Nothing is being recorded from it. Check its power and network.",
+                            wall(now, since),
                             st.error.clone().unwrap_or_else(|| "no answer".into())
                         ),
                         tags: "warning,camera",
@@ -88,7 +94,7 @@ pub async fn run(mgr: Arc<Manager>) {
             {
                 out.push(Message {
                     title: format!("{} is back online", c.name),
-                    body: format!("Offline for {}.", mins(now - since)),
+                    body: format!("Back at {}, after {} offline.", wall(now, now), mins(now - since)),
                     tags: "white_check_mark,camera",
                     priority: 3,
                     click: None,
@@ -111,7 +117,7 @@ pub async fn run(mgr: Arc<Manager>) {
                     let why = rt.recorder.as_ref().and_then(|r| r.status().last_error).unwrap_or_else(|| "it keeps restarting".into());
                     out.push(Message {
                         title: format!("{} stopped recording", c.name),
-                        body: format!("The camera is connected, but its recording keeps failing: {why}"),
+                        body: format!("Since {}: the camera is connected, but its recording keeps failing: {why}", wall(now, since)),
                         tags: "warning,red_circle",
                         priority: 4,
                         click: None,
@@ -123,7 +129,7 @@ pub async fn run(mgr: Arc<Manager>) {
             } else if w.since.take().is_some() && std::mem::take(&mut w.told) {
                 out.push(Message {
                     title: format!("{} is recording again", c.name),
-                    body: String::new(),
+                    body: format!("Recording again since {}.", wall(now, now)),
                     tags: "white_check_mark,red_circle",
                     priority: 3,
                     click: None,

@@ -196,7 +196,7 @@ pub async fn run(mgr: Arc<Manager>) {
                 let item = Item {
                     seq: 0,
                     title: rt.cfg.name.clone(),
-                    text: format!("{} detected", crate::notify::headline(&names, &e)),
+                    text: format!("{} detected at {}", crate::notify::headline(&names, &e), crate::notify::clock(e.start)),
                     open: format!("#alerts?open={}~{}", e.camera, e.id),
                     picture: String::new(),
                     camera: rt.cfg.id.clone(),

@@ -260,7 +260,7 @@ pub async fn test_kind(mgr: &Manager, n: &NotifyConfig, kind: &str) -> Result<St
                 &mgr.data_dir,
                 &cam.as_ref().map(|c| c.cfg.id.clone()).unwrap_or_default(),
                 &cam_name,
-                title.split_once(": ").map(|x| x.1).unwrap_or(&title),
+                &format!("{} at {}", title.split_once(": ").map(|x| x.1).unwrap_or(&title), clock(Local::now())),
                 "#settings/notify",
                 picture.as_deref(),
             );
@@ -280,6 +280,11 @@ pub async fn test_kind(mgr: &Manager, n: &NotifyConfig, kind: &str) -> Result<St
 }
 
 /// Every phone notification says it's from GAZE (as every email subject does).
+/// When something happened, as notifications say it: "14:02", with the day when it wasn't today ("12 Dec 14:02").
+pub fn clock(t: DateTime<Local>) -> String {
+    if t.date_naive() == Local::now().date_naive() { t.format("%H:%M").to_string() } else { t.format("%-d %b %H:%M").to_string() }
+}
+
 fn phone_title(t: &str) -> String {
     if t.starts_with("GAZE") { t.to_string() } else { format!("GAZE: {t}") }
 }
@@ -680,7 +685,7 @@ impl Notifier {
             let body = format!("{} at {}", d.text, d.at.format("%H:%M"));
             if n.parcels.windows && n.desktop {
                 let open = e.as_ref().map(|e| format!("#alerts?open={}~{}", e.camera, e.id)).unwrap_or_else(|| "#settings/parcels".into());
-                crate::desktop::tell(&mgr.data_dir, &rt.cfg.id, &rt.cfg.name, head, &open, after.as_deref());
+                crate::desktop::tell(&mgr.data_dir, &rt.cfg.id, &rt.cfg.name, &format!("{head} at {}", clock(d.at)), &open, after.as_deref());
             }
             if (n.parcels.phone && n.phone()) || (n.parcels.email && n.email.ready()) {
                 let msg = Message { title, body, tags: "package", priority: 3, click: e.as_ref().and_then(|e| link(n, &cfg.server, e)), picture: after, actions: None, clip: None };
@@ -906,6 +911,15 @@ pub async fn run(mgr: Arc<Manager>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notifications_say_the_time_and_the_day_when_not_today() {
+        let now = Local::now();
+        assert_eq!(clock(now), now.format("%H:%M").to_string());
+        let before = now - chrono::Duration::days(2);
+        let s = clock(before);
+        assert!(s.ends_with(&before.format("%H:%M").to_string()) && s.contains(&before.format("%b").to_string()), "{s}");
+    }
 
     #[test]
     fn phone_pictures_fit_the_apps_auto_download() {

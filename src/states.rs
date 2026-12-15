@@ -1052,9 +1052,11 @@ async fn notify_change(mgr: &crate::manager::Manager, camera: &str, s: &State, o
     }
     let (s2, new2) = (s.clone(), new.to_string());
     let picture = tokio::task::spawn_blocking(move || change_picture(&s2, &new2, &shot)).await.ok().flatten();
+    // (When it changed: now, as a change is told as soon as it is confirmed.)
+    let at = crate::notify::clock(Local::now());
     let msg = crate::notify::Message {
         title: format!("{camera}: {} is now {new}", s.name),
-        body: format!("{} changed from {old} to {new}.", s.name),
+        body: format!("{} changed from {old} to {new} at {at}.", s.name),
         tags: "eyes",
         priority: 3,
         click: (!cfg.link.trim().is_empty()).then(|| cfg.link.trim().to_string()),
@@ -1063,7 +1065,8 @@ async fn notify_change(mgr: &crate::manager::Manager, camera: &str, s: &State, o
         clip: None,
     };
     if windows {
-        crate::desktop::tell(&mgr.data_dir, &s.camera, camera, &msg.title, "#settings/states", msg.picture.as_deref());
+        // (The notification's title is the camera's name already.)
+        crate::desktop::tell(&mgr.data_dir, &s.camera, camera, &format!("{} is now {new} at {at}", s.name), "#settings/states", msg.picture.as_deref());
     }
     if (phone || email)
         && let Err(e) = crate::notify::send_some(&cfg, msg, phone, email).await
