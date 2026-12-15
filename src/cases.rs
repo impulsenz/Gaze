@@ -401,11 +401,13 @@ fn viewer_html(cases: &[ViewCase]) -> Result<String> {
 }
 
 /// What the export prepared beforehand (see `web::cases_zip`): each video's format and the browser-playable
-/// copy made of it, both by (case id, file name).
+/// copy made of it, both by (case id, file name); and `stop`, asked between files: true when its task was
+/// cancelled (the ZIP is then given up).
 #[derive(Default)]
 pub struct Prepared {
     pub codecs: std::collections::HashMap<(String, String), String>,
     pub web: std::collections::HashMap<(String, String), PathBuf>,
+    pub stop: Option<Box<dyn Fn() -> bool + Send + Sync>>,
 }
 
 /// Everything in `cases` as one ZIP, for handing to somebody else.
@@ -471,6 +473,9 @@ pub fn export_zip(cases: &[Case], out: &Path, allow: &dyn Fn(&str) -> bool, pass
             )?;
             let mut files = Vec::new();
             for (file, kind) in i.video.iter().map(|f| (f, "video")).chain(i.picture.iter().map(|f| (f, "picture"))) {
+                if prep.stop.as_ref().is_some_and(|s| s()) {
+                    return Err(crate::jobs::Cancelled.into());
+                }
                 if file.contains('/') || file.contains('\\') || file.contains("..") {
                     continue;
                 }

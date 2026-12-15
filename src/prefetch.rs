@@ -6,7 +6,9 @@
 //!
 //! A first install leaves `models/.prefetch-pending`; it is removed once
 //! everything is there, so a run cut short (no internet, GAZE closed)
-//! carries on at the next start. Recording never waits for this.
+//! carries on at the next start. Recording never waits for this. Cancelled
+//! in Tasks (the whole task or one of its downloads), it isn't tried again
+//! until the next start.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -40,6 +42,10 @@ pub async fn run(mgr: Arc<crate::manager::Manager>) {
                 tracing::info!("first install: every AI and voice model is ready");
                 return;
             }
+            Err(e) if crate::jobs::was_cancelled(&e) => {
+                tracing::info!("first install: getting the models ready was cancelled; it carries on when GAZE next starts");
+                return;
+            }
             Err(e) => {
                 tracing::warn!("first install: getting the models ready: {e:#} — trying again in {wait} s");
                 tokio::time::sleep(Duration::from_secs(wait)).await;
@@ -53,24 +59,32 @@ async fn all(mgr: &crate::manager::Manager) -> anyhow::Result<()> {
     let models = mgr.data_dir.join("models");
     let voices: Vec<_> = crate::piper::CATALOG.iter().map(|v| (v.0, v.1)).filter(|v| !crate::piper::installed(v.0)).collect();
     let job = crate::jobs::start("download", "Getting the AI and voice models ready");
-    job.total(3 + voices.len() as u64);
+    job.can_cancel().total(3 + voices.len() as u64);
     let mut first_error = None;
-    let mut note = |r: anyhow::Result<()>, what: &str| {
-        if let Err(e) = r {
+    let mut cancelled = false;
+    let mut note = |r: anyhow::Result<()>, what: &str| match r {
+        Err(e) if crate::jobs::was_cancelled(&e) => cancelled = true,
+        Err(e) => {
             job.problem(format!("{what}: {e:#}"));
             first_error.get_or_insert(anyhow::anyhow!("{what}: {e:#}"));
         }
+        Ok(()) => {}
     };
+    let stop = || anyhow::Error::from(crate::jobs::Cancelled);
 
     job.step("Faces & number plates");
     note(mgr.recog.fetch_all().await, "faces & number plates");
     job.done_one();
-    job.pause_point().await;
+    if job.stop_point().await {
+        return Err(stop());
+    }
 
     job.step("Sound detection");
     note(crate::sound::fetch(&models).await, "sound detection");
     job.done_one();
-    job.pause_point().await;
+    if job.stop_point().await {
+        return Err(stop());
+    }
 
     job.step("Description search");
     // (The picture models chosen for description search and learned states.)
@@ -83,7 +97,9 @@ async fn all(mgr: &crate::manager::Manager) -> anyhow::Result<()> {
     job.done_one();
 
     for (id, name) in voices {
-        job.pause_point().await;
+        if job.stop_point().await {
+            return Err(stop());
+        }
         job.step(format!("Voice: {name}"));
         // (Already downloading because it was chosen: that one finishes on its own.)
         if !crate::piper::installed(id) {
@@ -93,6 +109,9 @@ async fn all(mgr: &crate::manager::Manager) -> anyhow::Result<()> {
             }
         }
         job.done_one();
+    }
+    if cancelled {
+        return Err(stop());
     }
     first_error.map_or(Ok(()), Err)
 }

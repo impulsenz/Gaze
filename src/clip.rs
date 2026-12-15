@@ -401,12 +401,13 @@ pub(crate) async fn download(url: &str, path: &Path, sum: Option<&str>) -> Resul
     std::fs::create_dir_all(path.parent().context("no folder")?)?;
     let mut resp = crate::jobs::download_client()?.get(url).send().await?.error_for_status()?;
     let job = crate::jobs::start("download", format!("Downloading an AI model ({name})"));
+    job.can_cancel();
     let total = resp.content_length().unwrap_or(0);
     let tmp = path.with_extension("part");
     let mut file = tokio::fs::File::create(&tmp).await?;
     let (mut got, mut hash) = (0u64, Sha256::new());
     let r: Result<()> = async {
-        while let Some(c) = resp.chunk().await? {
+        while let Some(c) = job.unless_cancelled(resp.chunk()).await?? {
             hash.update(&c);
             file.write_all(&c).await?;
             got += c.len() as u64;

@@ -1,6 +1,7 @@
-//! Files made for download — videos from Recordings (`POST /api/export`) and
-//! Evidence Locker ZIPs — kept in `<data>/downloads/` so they can be
-//! downloaded again from System → Downloads, not just once.
+//! Files made for download — videos from Recordings (`POST /api/export`),
+//! Evidence Locker ZIPs and long-term time-lapse videos — kept in
+//! `<data>/downloads/` so they can be downloaded again from System →
+//! Downloads, not just once.
 //!
 //! Each is made in the background (a task in System → Tasks); the list shows
 //! it while it's being made, then offers the file. Files go after
@@ -10,6 +11,8 @@
 //!
 //! Who sees what: an account sees the downloads it made (administrators see
 //! everyone's), and never one with footage from a camera it may not see.
+//! Deleting one still being made cancels the task making it ([`Download::job`]);
+//! it then stays in the list as cancelled.
 
 use crate::sync::MutexExt;
 use anyhow::Result;
@@ -21,7 +24,8 @@ use std::sync::Mutex;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Download {
     pub id: String,
-    /// "video" (from Recordings) or "evidence" (an Evidence Locker ZIP).
+    /// "video" (from Recordings), "evidence" (an Evidence Locker ZIP) or
+    /// "timelapse" (a long-term time-lapse video).
     pub kind: String,
     /// What it is, for the list ("Front Door, 14:02:10 to 14:03:00").
     pub title: String,
@@ -47,6 +51,10 @@ pub struct Download {
     /// What it's doing now ("Converting 2 videos…").
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub step: String,
+    /// The task making it (System → Tasks), so that cancelling it here
+    /// cancels that (0: none).
+    #[serde(default)]
+    pub job: u64,
 }
 
 struct Store {
@@ -105,6 +113,7 @@ pub fn begin(kind: &str, title: String, name: String, cameras: Vec<String>, by: 
             done: 0.0,
             total: 0.0,
             step: String::new(),
+            job: 0,
         });
         save(s);
         (id, path)
@@ -122,6 +131,15 @@ pub fn progress(id: &str, done: f64, total: f64) {
     });
 }
 
+/// The task making it (see [`Download::job`]).
+pub fn set_job(id: &str, job: u64) {
+    with(|s| {
+        if let Some(d) = s.list.iter_mut().find(|d| d.id == id) {
+            d.job = job;
+        }
+    });
+}
+
 pub fn step(id: &str, what: impl Into<String>) {
     let w = what.into();
     with(|s| {
@@ -131,7 +149,8 @@ pub fn step(id: &str, what: impl Into<String>) {
     });
 }
 
-/// It's made, or it failed (its partial file is removed).
+/// It's made, or it failed or was cancelled (its partial file is removed, with
+/// the pieces made beside it: see [`tidy`]).
 pub fn finish(id: &str, res: std::result::Result<(), String>) {
     with(|s| {
         let dir = s.dir.clone();
@@ -147,6 +166,12 @@ pub fn finish(id: &str, res: std::result::Result<(), String>) {
                     d.state = "failed".into();
                     d.error = e;
                     let _ = std::fs::remove_file(&path);
+                    let stem = Path::new(&d.file).with_extension("").to_string_lossy().to_string() + ".";
+                    if let Ok(rd) = std::fs::read_dir(&dir) {
+                        for e in rd.flatten().filter(|e| e.file_name().to_string_lossy().starts_with(&stem)) {
+                            let _ = std::fs::remove_file(e.path());
+                        }
+                    }
                 }
             }
             d.step.clear();
@@ -255,8 +280,16 @@ mod tests {
         finish(&a, Ok(()));
         let (b, pb) = begin("evidence", "B".into(), "b.zip".into(), vec!["garage".into()], "bob".into()).unwrap();
         std::fs::write(&pb, b"partial").unwrap();
+        // (A cancelled or failed video leaves pieces beside it: they go too.)
+        let bits = [pb.with_extension("part0.mp4"), pb.with_extension("txt")];
+        for f in &bits {
+            std::fs::write(f, b"x").unwrap();
+        }
+        set_job(&b, 7);
+        assert_eq!(get(&b).unwrap().0.job, 7);
         finish(&b, Err("disk full".into()));
         assert!(!pb.exists(), "a failed one's file is removed");
+        assert!(bits.iter().all(|f| !f.exists()), "the pieces made beside it are removed");
         let d = get(&a).unwrap().0;
         assert_eq!((d.state.as_str(), d.size), ("ready", 1000));
         // Ann sees hers; Bob doesn't; an admin limited to the garage doesn't.

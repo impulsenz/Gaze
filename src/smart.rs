@@ -229,7 +229,17 @@ async fn install_windows() -> Result<()> {
     let total = resp.content_length().unwrap_or(0);
     let mut out = tokio::fs::File::create(&part).await?;
     let (mut got, mut hash) = (0u64, sha2::Sha256::new());
-    while let Some(chunk) = resp.chunk().await? {
+    job.can_cancel();
+    loop {
+        let chunk = match job.unless_cancelled(resp.chunk()).await {
+            Ok(c) => c?,
+            Err(c) => {
+                drop(out);
+                let _ = std::fs::remove_file(&part);
+                return Err(c.into());
+            }
+        };
+        let Some(chunk) = chunk else { break };
         tokio::io::AsyncWriteExt::write_all(&mut out, &chunk).await?;
         hash.update(&chunk);
         got += chunk.len() as u64;

@@ -317,12 +317,14 @@ pub async fn refresh_pictures(mgr: Arc<Manager>, days: i64) {
     }
     todo.sort_by_key(|x| std::cmp::Reverse(x.1.start));
     let job = crate::jobs::start("previews", format!("Sharper alert pictures (last {days} days)"));
-    job.total(todo.len() as u64);
+    job.can_cancel().total(todo.len() as u64);
     let (mut done, mut skipped) = (0, 0);
     for (rt, mut e) in todo {
         job.waiting();
-        crate::load::wait_for_cpu(80, Duration::from_secs(300)).await;
-        job.pause_point().await;
+        // (Cancelled in Tasks: the pictures made so far stay.)
+        if job.unless_cancelled(crate::load::wait_for_cpu(80, Duration::from_secs(300))).await.is_err() || job.stop_point().await {
+            break;
+        }
         job.step(format!("{} — {}", rt.cfg.name, e.start.format("%d/%m %H:%M:%S")));
         job.done_one();
         if sharpen(&ffmpeg, &rt, &mut e).await {

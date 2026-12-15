@@ -10,6 +10,10 @@
 //! can't be reached at that time it is tried again every 5 minutes for 3
 //! hours, then that day is left out. Videos go in `…/videos/`. It never
 //! touches recordings, and recording never depends on it.
+//!
+//! A video is made as a task (System → Tasks, with Cancel) and, asked for
+//! from the page, as a download too (`web::longlapse_video`): it downloads
+//! by itself when ready and stays in System → Downloads.
 
 use crate::config::LongLapse;
 use crate::manager::Manager;
@@ -193,11 +197,18 @@ pub fn video_name(first: NaiveDate, last: NaiveDate, fps: u32) -> String {
     format!("{}_to_{}_{}fps.mp4", first.format("%Y-%m-%d"), last.format("%Y-%m-%d"), fps)
 }
 
-/// Make a video of an entry's pictures (in the date range), one picture per frame.
-pub async fn make_video(mgr: &Manager, id: &str, opts: VideoOpts) -> Result<PathBuf> {
+/// The pictures a video with these options is made of, oldest first.
+pub fn pictures_for(data: &Path, id: &str, opts: &VideoOpts) -> Vec<Pic> {
+    pictures(data, id).into_iter().filter(|p| opts.from.is_none_or(|f| p.date >= f) && opts.to.is_none_or(|t| p.date <= t)).collect()
+}
+
+/// Make a video of an entry's pictures (in the date range), one picture per
+/// frame; `dl`: the download (System → Downloads) it is made for, told how
+/// far it is. Cancelled in Tasks, the answer is [`crate::jobs::Cancelled`].
+pub async fn make_video(mgr: &Manager, id: &str, opts: VideoOpts, dl: Option<&str>) -> Result<PathBuf> {
     let dir = dir(&mgr.data_dir, id).context("unusable entry")?;
     let fps = opts.fps.clamp(1, 60);
-    let pics: Vec<Pic> = pictures(&mgr.data_dir, id).into_iter().filter(|p| opts.from.is_none_or(|f| p.date >= f) && opts.to.is_none_or(|t| p.date <= t)).collect();
+    let pics = pictures_for(&mgr.data_dir, id, &opts);
     if pics.len() < 2 {
         bail!("a video needs at least two pictures; there {} {} in that period", if pics.len() == 1 { "is" } else { "are" }, pics.len());
     }
@@ -209,7 +220,16 @@ pub async fn make_video(mgr: &Manager, id: &str, opts: VideoOpts) -> Result<Path
         }
         m.insert(id.to_string(), format!("{} pictures", pics.len()));
     }
-    let res = make_video_inner(mgr, &dir, &pics, fps).await;
+    let job = crate::jobs::start("longlapse", format!("Long-term time-lapse video ({} pictures)", pics.len()));
+    job.can_cancel().total(pics.len() as u64);
+    if let Some(d) = dl {
+        crate::downloads::set_job(d, job.id());
+        crate::downloads::step(d, "Making the video");
+    }
+    let res = make_video_inner(mgr, &dir, &pics, fps, dl, &job).await;
+    if let Err(e) = &res {
+        job.fail(format!("{e:#}"));
+    }
     MAKING.locked().as_mut().map(|m| m.remove(id));
     res
 }
@@ -227,11 +247,10 @@ fn concat_list(pics: &[PathBuf], fps: u32) -> String {
     s
 }
 
-async fn make_video_inner(mgr: &Manager, dir: &Path, pics: &[Pic], fps: u32) -> Result<PathBuf> {
+async fn make_video_inner(mgr: &Manager, dir: &Path, pics: &[Pic], fps: u32, dl: Option<&str>, job: &crate::jobs::Job) -> Result<PathBuf> {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt};
     let vdir = dir.join("videos");
     std::fs::create_dir_all(&vdir)?;
-    let job = crate::jobs::start("longlapse", format!("Long-term time-lapse video ({} pictures)", pics.len()));
-    job.total(pics.len() as u64);
     // The size of the first picture (later ones that differ are fitted inside it).
     let first = crate::imgutil::decode_jpeg(&std::fs::read(dir.join(&pics[0].name))?)?;
     let (w, h) = ((first.width.min(3840) & !1).max(2), (first.height.min(2160) & !1).max(2));
@@ -244,27 +263,57 @@ async fn make_video_inner(mgr: &Manager, dir: &Path, pics: &[Pic], fps: u32) -> 
     job.step("Making the video");
     let mut cmd = crate::load::cmd(&ffmpeg);
     crate::load::background(&mut cmd);
-    cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i"])
+    cmd.args(["-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-y", "-f", "concat", "-safe", "0", "-i"])
         .arg(&list)
         .args(["-vf", &vf, "-r", &fps.to_string(), "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-movflags", "+faststart", "-f", "mp4"])
         .arg(&tmp)
         .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
-    let run = tokio::time::timeout(Duration::from_secs(3600), cmd.output()).await;
+    // How far it is: ffmpeg counts the frames made (one per picture).
+    let n = pics.len() as u64;
+    let mut set = job.setter();
+    let run = async {
+        let mut child = cmd.spawn().context("could not run ffmpeg")?;
+        let (stdout, mut stderr) = (child.stdout.take().context("no output")?, child.stderr.take().context("no output")?);
+        let errs = tokio::spawn(async move {
+            let mut b = Vec::new();
+            let _ = stderr.read_to_end(&mut b).await;
+            b
+        });
+        let mut lines = tokio::io::BufReader::new(stdout).lines();
+        while let Ok(Some(l)) = lines.next_line().await {
+            if let Some(f) = l.strip_prefix("frame=").and_then(|v| v.trim().parse::<u64>().ok()) {
+                set(f.min(n));
+                if let Some(d) = dl {
+                    crate::downloads::progress(d, f.min(n) as f64, n as f64);
+                }
+            }
+        }
+        let status = child.wait().await.context("ffmpeg stopped")?;
+        anyhow::Ok((status, errs.await.unwrap_or_default()))
+    };
+    // (Cancelled: ffmpeg is stopped as the work is dropped.)
+    let run = tokio::time::timeout(Duration::from_secs(3600), job.unless_cancelled(run)).await;
     let _ = std::fs::remove_file(&list);
-    let o = match run {
+    let (status, stderr) = match run {
         Err(_) => {
             let _ = std::fs::remove_file(&tmp);
             bail!("making the video took more than an hour")
         }
-        Ok(r) => r.context("could not run ffmpeg")?,
+        Ok(Err(c)) => {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(c.into());
+        }
+        Ok(Ok(r)) => r.inspect_err(|_| drop(std::fs::remove_file(&tmp)))?,
     };
-    if !o.status.success() {
+    if !status.success() {
         let _ = std::fs::remove_file(&tmp);
-        bail!("ffmpeg: {}", String::from_utf8_lossy(&o.stderr).lines().next().unwrap_or("it failed"));
+        bail!("ffmpeg: {}", String::from_utf8_lossy(&stderr).lines().next().unwrap_or("it failed"));
     }
     std::fs::rename(&tmp, &out)?;
-    job.done_one();
+    set(n);
     tracing::info!("long-term time-lapse: video made from {} pictures ({})", pics.len(), out.file_name().and_then(|n| n.to_str()).unwrap_or(""));
     Ok(out)
 }

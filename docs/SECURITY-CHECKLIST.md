@@ -107,6 +107,12 @@ See the S-entries in `TECH-DEBT.md`.
 - [ ] `POST /api/cameras/{id}/events/{eid}/backup` is refused for viewers (`allowed`), the camera is checked by the camera-in-path rule, and the event ID is checked (`cloud::event_id_ok`) before it names a file. Shared copies deleted after 24 h are only the ones listed in `cloud-shared.json`.
 - [ ] Email goes through the administrator's notification account to at most ten typed addresses (logged with the account name). The cloud file name is cleaned of path characters and must end `.mp4`; it lands only in `<backup destination>/GAZE shared/`. An rclone link can be opened by anyone who has it — the page says so.
 
+## Cancelling tasks and downloads
+
+- [ ] `POST /api/jobs/{id}/cancel` is administrators only (`/api/jobs/` is in `admin_path`, with the pause switch). Task titles name cameras, so restricted accounts see no tasks at all.
+- [ ] `DELETE /api/downloads/{id}` on a download still being made cancels its task instead of deleting: the handler first checks the account may see it (`download_for` = `downloads::may_see`: its own, or an administrator; never a camera it can't see), so one account can't stop another's video.
+- [ ] Cancelling removes only what that task was making (its partial file, the pieces beside it in `nvr-data/downloads/`, its temporary copies); it never touches recordings, a kept download or a case's files.
+
 ## Live AI boxes
 
 * `/api/live/boxes` takes camera ids from the query: each is checked against the account's cameras (`visible`) and skipped if not allowed, at most 64; it returns only boxes (label, score, position), no pictures.

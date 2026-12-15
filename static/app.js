@@ -6128,7 +6128,7 @@ function watchDownload(id) {
     if (!d) { dlWatching.delete(id); return; }
     if (d.state === 'making') { setTimeout(poll, 2000); return; }
     dlWatching.delete(id);
-    if (d.state === 'failed') { toast(`Not made: ${d.title}: ${d.error}`, true); return; }
+    if (d.state === 'failed') { toast(d.error === 'Cancelled' ? `Cancelled: ${d.title}` : `Not made: ${d.title}: ${d.error}`, d.error !== 'Cancelled'); return; }
     location.href = `api/downloads/${enc(id)}`;
     toast(`Ready: ${d.title} — downloading (also in System → Downloads)`);
   };
@@ -6141,14 +6141,14 @@ async function loadDownloads() {
   $('dl-keep').textContent = `Kept for ${r.keep_days} day${r.keep_days === 1 ? '' : 's'}${r.max_gb ? `, ${r.max_gb} GB at most` : ''}`;
   // Still being made: shown under Tasks only, and here once it's ready.
   r.downloads = r.downloads.filter(d => d.state !== 'making');
-  if (!r.downloads.length) { box.innerHTML = '<div class="hint">Nothing yet. Videos you download from Recordings and Alerts, and Evidence Locker ZIPs, are kept here to download again.</div>'; return; }
+  if (!r.downloads.length) { box.innerHTML = '<div class="hint">Nothing yet. Videos you download from Recordings and Alerts, Evidence Locker ZIPs and long-term time-lapse videos are kept here to download again.</div>'; return; }
   box.innerHTML = r.downloads.map(d => {
     const pct = d.total ? Math.min(100, 100 * d.done / d.total) : 0;
     const left = Math.max(0, r.keep_days * 86400000 - (Date.now() - new Date(d.made)));
     const sub = d.state === 'making' ? `<span class="spin-dot"></span> ${esc(d.step || 'Being made…')}`
-      : d.state === 'failed' ? `<span class="errc">Not made: ${esc(d.error)}</span>`
+      : d.state === 'failed' ? (d.error === 'Cancelled' ? '<span class="muted">Cancelled</span>' : `<span class="errc">Not made: ${esc(d.error)}</span>`)
       : `${fmtBytes(d.size)} · kept ${left > 86400000 ? 'for ' + Math.ceil(left / 86400000) + ' more days' : 'until ' + fmtTime(new Date(new Date(d.made).getTime() + r.keep_days * 86400000))}`;
-    return `<div class="dl-row ${d.state}" data-id="${esc(d.id)}"><span class="ji">${d.kind === 'evidence' ? '🗂️' : '🎬'}</span>
+    return `<div class="dl-row ${d.state}" data-id="${esc(d.id)}"><span class="ji">${d.kind === 'evidence' ? '🗂️' : d.kind === 'timelapse' ? '⏳' : '🎬'}</span>
       <div class="dl-main"><b>${esc(d.title)}</b><div class="muted small">${esc(fmtDate(new Date(d.made)))}${d.by && me && me.role === 'admin' && d.by !== me.username ? ` · by ${esc(d.by)}` : ''} · ${sub}</div>
         ${d.state === 'making' ? `<div class="bar"><div style="width:${pct.toFixed(1)}%"></div></div>` : ''}</div>
       ${d.state === 'ready' ? `<a class="btn small primary" href="api/downloads/${enc(d.id)}" title="${esc(d.name)}">⇩ Download</a>` : ''}
@@ -7886,16 +7886,24 @@ function exportVideo(camId, a, b) {
       <div class="bar ex-bar"><div style="width:0%"></div></div>
       <p class="muted small" id="ex-pct">Starting…</p>
       <p class="hint">${r.encoding ? `Mixing the two streams means re-encoding the video: this takes a while${r.gpu ? '' : ' (on the processor: set up the graphics card in Settings → Hardware to make it faster)'}. It runs gently, so recording and live view carry on. ` : ''}You can close this window: it carries on (System → Tasks), downloads when it's ready, and stays in <b>System → Downloads</b> to download again.</p>
-      <div class="actions"><button type="button" data-x>Close</button></div>`;
+      <div class="actions"><button type="button" id="ex-stop" title="Stop making this video">✕ Cancel the video</button><button type="button" data-x>Close</button></div>`;
     dlg.querySelectorAll('[data-x]').forEach(x => x.onclick = close);
+    $('ex-stop').onclick = async () => {
+      $('ex-stop').disabled = true;
+      try { await api(`api/downloads/${enc(r.id)}`, {method: 'DELETE'}); $('ex-pct').textContent = 'Cancelling…'; }
+      catch (e) { $('ex-stop').disabled = false; toast(e.message, true); }
+    };
     const t0 = Date.now();
     const poll = async () => {
       let st;
       try { st = await api(`api/export/${enc(r.id)}`); } catch (e) { if (open) $('ex-pct').textContent = e.message; else toast(e.message, true); return; }
-      if (st.state === 'failed') { if (open) { $('ex-what').textContent = 'The video could not be made'; $('ex-pct').textContent = st.error || ''; } else toast('Video not made: ' + (st.error || ''), true); return; }
+      // Over without a video: no bar, no "it carries on".
+      const ended = () => { $('ex-stop').hidden = true; dlg.querySelectorAll('.ex-bar, .body > .hint').forEach(x => x.hidden = true); };
+      if (st.state === 'failed' && st.error === 'Cancelled') { if (open) { ended(); $('ex-what').textContent = 'Cancelled'; $('ex-pct').textContent = 'Nothing was kept.'; } return; }
+      if (st.state === 'failed') { if (open) { ended(); $('ex-what').textContent = 'The video could not be made'; $('ex-pct').textContent = st.error || ''; } else toast('Video not made: ' + (st.error || ''), true); return; }
       if (st.state === 'done') {
         location.href = `api/export/${enc(r.id)}?download=1`;
-        if (open) { $('ex-what').textContent = 'Ready ✓ — downloading'; dlg.querySelector('.ex-bar > div').style.width = '100%'; $('ex-pct').textContent = st.name; setTimeout(() => { if (open) close(); }, 2000); }
+        if (open) { $('ex-stop').hidden = true; $('ex-what').textContent = 'Ready ✓ — downloading'; dlg.querySelector('.ex-bar > div').style.width = '100%'; $('ex-pct').textContent = st.name; setTimeout(() => { if (open) close(); }, 2000); }
         else toast('Video ready — downloading');
         return;
       }
@@ -9252,7 +9260,13 @@ async function setPaused(kind, paused) {
   try { await api('api/jobs/pause', {method: 'POST', json: {kind, paused}}); } catch (e) { toast(e.message, true); }
   loadJobs();
 }
-const JOB_ICON = {ai: '🧠', download: '⬇️', export: '🎬', previews: '🖼️', cloud: '☁️', archive: '🗄️', scan: '📡', maintenance: '🛠️'};
+const JOB_ICON = {ai: '🧠', download: '⬇️', export: '🎬', previews: '🖼️', cloud: '☁️', archive: '🗄️', scan: '📡', maintenance: '🛠️', longlapse: '⏳', files: '📁'};
+// Tasks → Cancel (administrators): the task stops and removes what it left half made.
+async function cancelJob(id, title) {
+  if (!await askOk(`Cancel “${title}”? It stops now, and what it has made so far is removed.`, 'Cancel the task', 'Keep it running')) return;
+  try { await api(`api/jobs/${id}/cancel`, {method: 'POST', json: {}}); toast('Cancelling…'); } catch (e) { toast(e.message, true); }
+  loadJobs();
+}
 let jobsTimer = null, showDoneJobs = false;
 function fmtAgo(t) {
   const s = Math.max(0, (Date.now() - new Date(t)) / 1000);
@@ -9274,8 +9288,9 @@ async function loadJobs() {
     const xf = j.xfer && j.xfer[1] ? ` · ${fmtBytes(j.xfer[0])} of ${fmtBytes(j.xfer[1])}${j.rate ? ` · ${fmtBytes(j.rate)}/s` : ''}${j.total && !j.finished ? ` · ${Math.max(0, j.total - j.done)} file${j.total - j.done === 1 ? '' : 's'} to go` : ''}` : '';
     const prog = (j.bytes ? `${fmtBytes(j.done)}${j.total ? ' of ' + fmtBytes(j.total) : ''}` : j.total ? `${j.done} of ${j.total}` : j.done ? `${j.done} done` : '') + xf;
     const isPaused = (r.paused || []).includes(j.kind);
-    const state = j.state === 'paused' || (isPaused && !j.finished) ? '<span class="paused-tag">⏸ paused</span>' : j.state === 'waiting' ? '<span class="muted">waiting for spare CPU</span>' : j.state === 'failed' ? '<span class="errc">failed</span>' : j.state === 'done' ? '<span class="okc">done</span>' : '<span class="spin-dot"></span>';
-    return `<div class="job ${j.state}"><div class="row"><span class="ji">${JOB_ICON[j.kind] || '•'}</span><b style="flex:1">${esc(j.title)}</b>${state}${j.pausable && !j.finished && me && me.role === 'admin' ? `<button type="button" class="small job-pause" data-kind="${j.kind}" data-p="${isPaused ? 0 : 1}" title="${isPaused ? 'Carry on with this kind of work' : 'Stop this kind of work for now to lighten the load, until you resume it'}">${isPaused ? '▶ Resume' : '⏸ Pause'}</button>` : ''}</div>
+    const state = j.state === 'cancelling' ? '<span class="muted">cancelling…</span>' : j.state === 'cancelled' ? '<span class="muted">cancelled</span>' : j.state === 'paused' || (isPaused && !j.finished) ? '<span class="paused-tag">⏸ paused</span>' : j.state === 'waiting' ? '<span class="muted">waiting for spare CPU</span>' : j.state === 'failed' ? '<span class="errc">failed</span>' : j.state === 'done' ? '<span class="okc">done</span>' : '<span class="spin-dot"></span>';
+    const admin = me && me.role === 'admin';
+    return `<div class="job ${j.state}"><div class="row"><span class="ji">${JOB_ICON[j.kind] || '•'}</span><b style="flex:1">${esc(j.title)}</b>${state}${j.pausable && !j.finished && admin ? `<button type="button" class="small job-pause" data-kind="${j.kind}" data-p="${isPaused ? 0 : 1}" title="${isPaused ? 'Carry on with this kind of work' : 'Stop this kind of work for now to lighten the load, until you resume it'}">${isPaused ? '▶ Resume' : '⏸ Pause'}</button>` : ''}${j.cancellable && !j.finished && j.state !== 'cancelling' && admin ? `<button type="button" class="small job-cancel" data-job="${j.id}" title="Stop this task now (what it made so far is removed)">✕ Cancel</button>` : ''}</div>
       <div class="muted small">${esc(j.detail)}${prog ? ` · ${prog}` : ''} · ${j.finished ? 'took ' + fmtTook(j.started, j.finished) + ', ' + fmtAgo(j.finished) : 'running ' + fmtTook(j.started)}</div>
       ${j.error ? `<div class="errc small">${esc(j.error)}</div>` : ''}
       ${!j.finished && pct != null ? `<div class="bar"><div style="width:${pct.toFixed(1)}%"></div></div>` : ''}
@@ -9298,6 +9313,7 @@ async function loadJobs() {
     (done.length ? `<details class="jobs-done" ${showDoneJobs ? 'open' : ''}><summary>Finished (${done.length})</summary>${done.map(row).join('')}</details>` : '');
   const d = target.querySelector('details'); if (d) d.ontoggle = () => { showDoneJobs = d.open; };
   [target, pc].forEach(el => el && el.querySelectorAll('button[data-kind]').forEach(b => b.onclick = () => setPaused(b.dataset.kind, b.dataset.p === '1')));
+  target.querySelectorAll('.job-cancel').forEach(b => b.onclick = () => cancelJob(b.dataset.job, b.closest('.job').querySelector('b').textContent));
 }
 
 // ---------- update notice ----------
@@ -10864,14 +10880,14 @@ function askChoice(title, html, buttons) {
 // GAZE's own yes / no question, in the page (never the browser's pop-up):
 // resolves true for yes. The yes button is named after what it does
 // ("Delete", "Remove", …: red for those) unless `ok` names it.
-function askOk(text, ok) {
+function askOk(text, ok, no = 'Cancel') {
   const verb = ok || (String(text).match(/^(Delete|Remove|Forget|Replace|Restart|Stop|Turn off|Pause|Sound|Update|Move|Import|Protect|Unprotect|Put back|Put every|Make|Close|Confirm)\b/) || [])[1] || 'OK';
-  const red = /^(Delete|Remove|Forget|Replace|Turn off|Stop|Sound)/.test(verb);
+  const red = /^(Delete|Remove|Forget|Replace|Turn off|Stop|Sound|Cancel)/.test(verb);
   const label = verb === 'Put every' ? 'Reset' : verb === 'Put back' ? 'Put back' : verb === 'Close' ? 'Restart' : verb;
   return new Promise((resolve) => {
     const dlg = document.createElement('dialog'); dlg.className = 'wn-dlg ask-dlg';
     dlg.innerHTML = `<div class="body"><p class="ask-text">${esc(text).replace(/\n/g, '<br>')}</p>
-      <div class="actions"><button type="button" data-k="no">Cancel</button><button type="button" data-k="yes" class="${red ? 'danger' : 'primary'}">${esc(label)}</button></div></div>`;
+      <div class="actions"><button type="button" data-k="no">${esc(no)}</button><button type="button" data-k="yes" class="${red ? 'danger' : 'primary'}">${esc(label)}</button></div></div>`;
     let done = false;
     const end = (v) => { if (done) return; done = true; dlg.close(); dlg.remove(); resolve(v); };
     dlg.querySelectorAll('[data-k]').forEach(b => b.onclick = () => end(b.dataset.k === 'yes'));
@@ -14147,7 +14163,14 @@ async function renderLongLapse(body) {
       }
     }
     if (!isNew) {
-      $('ll-make').onclick = async () => { try { await api(`api/longlapse/${enc(e.id)}/video`, {method: 'POST', json: {fps: +val('ll-fps'), from: val('ll-from') || null, to: val('ll-to') || null}}); toast('Making the video… it appears here when done'); close(); renderLongLapse(body); } catch (err) { toast(err.message, true); } };
+      $('ll-make').onclick = async () => {
+        try {
+          const r = await api(`api/longlapse/${enc(e.id)}/video`, {method: 'POST', json: {fps: +val('ll-fps'), from: val('ll-from') || null, to: val('ll-to') || null}});
+          toast('Making the video (System → Tasks): it downloads by itself when ready, and stays in System → Downloads');
+          if (r && r.id) watchDownload(r.id);
+          close(); renderLongLapse(body);
+        } catch (err) { toast(err.message, true); }
+      };
       dlg.querySelectorAll('[data-delv]').forEach(b => b.onclick = async () => { if (!await askOk('Delete this video? The pictures stay.')) return; try { await api(`api/longlapse/${enc(e.id)}/videos/${enc(b.dataset.delv)}`, {method: 'DELETE'}); close(); renderLongLapse(body); } catch (err) { toast(err.message, true); } });
     }
   };

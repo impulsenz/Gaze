@@ -4,6 +4,13 @@
 //! A job is started with [`start`] and reports progress on the returned
 //! handle; dropping the handle marks it finished. Finished jobs stay in the
 //! list for a while.
+//!
+//! Cancelling (Tasks → Cancel, [`cancel`]): a job that offers it
+//! ([`Job::can_cancel`]) checks [`Job::cancelled`] or [`Job::stop_point`]
+//! between its steps, or runs its work inside [`Job::unless_cancelled`],
+//! which drops the work when asked (a program it started is stopped: the
+//! commands use `kill_on_drop`). Each such job removes what it left half
+//! made; nothing already finished is undone.
 
 use crate::sync::MutexExt;
 use chrono::{DateTime, Local};
@@ -25,10 +32,16 @@ pub struct JobInfo {
     pub bytes: bool,
     pub started: DateTime<Local>,
     pub finished: Option<DateTime<Local>>,
-    /// "running", "waiting" (for spare CPU), "paused", "done", "failed".
+    /// "running", "waiting" (for spare CPU), "paused", "cancelling" (asked
+    /// to stop, tidying up), "done", "failed", "cancelled".
     pub state: &'static str,
     /// Can be paused (Settings → Tasks).
     pub pausable: bool,
+    /// Can be cancelled (Tasks → Cancel).
+    pub cancellable: bool,
+    /// Asked to stop: 0 no, 1 asked, 2 the work has seen it (and stops).
+    #[serde(skip)]
+    stop: u8,
     pub error: String,
     /// Transfer speed in bytes per second (file copies), 0 = not a transfer.
     pub rate: u64,
@@ -97,6 +110,8 @@ pub fn start(kind: &'static str, title: impl Into<String>) -> Job {
         finished: None,
         state: "running",
         pausable: PAUSABLE.contains(&kind),
+        cancellable: false,
+        stop: 0,
         error: String::new(),
         rate: 0,
         xfer: (0, 0),
@@ -120,6 +135,10 @@ pub fn start(kind: &'static str, title: impl Into<String>) -> Job {
 }
 
 impl Job {
+    /// Its number in the list (what [`cancel`] takes).
+    pub fn id(&self) -> u64 {
+        self.id
+    }
     fn with(&self, f: impl FnOnce(&mut JobInfo)) {
         if let Some(j) = JOBS.locked().iter_mut().find(|j| j.id == self.id) {
             f(j);
@@ -180,27 +199,67 @@ impl Job {
     pub fn waiting(&self) {
         self.with(|j| j.state = "waiting");
     }
-    /// Wait here while the user has paused this kind of work.
+    /// Wait here while the user has paused this kind of work (or until
+    /// this job is cancelled).
     pub async fn pause_point(&self) {
         if !is_paused(self.kind) {
             return;
         }
         self.with(|j| j.state = "paused");
-        while is_paused(self.kind) {
+        while is_paused(self.kind) && !asked_to_stop(self.id) {
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         }
         self.with(|j| j.state = "running");
+    }
+    /// Between two steps of a job that can be cancelled: wait while paused,
+    /// then true when the user has cancelled it (stop here).
+    pub async fn stop_point(&self) -> bool {
+        self.pause_point().await;
+        self.cancelled()
+    }
+    /// Offer Cancel in Tasks. Only for work that then stops when asked
+    /// (see the module's notes).
+    pub fn can_cancel(&self) -> &Self {
+        self.with(|j| j.cancellable = true);
+        self
+    }
+    /// Has the user cancelled this job? (Once true, it ends as "cancelled".)
+    pub fn cancelled(&self) -> bool {
+        seen_stop(self.id)
+    }
+    /// The same question, for work running in another thread.
+    pub fn stop_check(&self) -> impl Fn() -> bool + Send + Sync + 'static {
+        let id = self.id;
+        move || seen_stop(id)
+    }
+    /// Run `work` until it ends or the user cancels this job; cancelled, the
+    /// work is dropped where it is and the answer is [`Cancelled`].
+    pub async fn unless_cancelled<T>(&self, work: impl std::future::Future<Output = T>) -> Result<T, Cancelled> {
+        tokio::pin!(work);
+        let mut tick = tokio::time::interval(std::time::Duration::from_millis(250));
+        loop {
+            tokio::select! {
+                r = &mut work => return Ok(r),
+                _ = tick.tick() => if self.cancelled() { return Err(Cancelled) },
+            }
+        }
     }
     /// Something went wrong with one item; the job carries on.
     pub fn problem(&self, e: impl std::fmt::Display) {
         let e = e.to_string();
         self.with(|j| j.error = e);
     }
+    /// It went wrong (or, once the user cancelled it, it stopped: then it
+    /// shows as cancelled, not failed).
     pub fn fail(&self, e: impl std::fmt::Display) {
         let e = e.to_string();
         self.with(|j| {
-            j.state = "failed";
-            j.error = e;
+            if j.stop == 2 {
+                j.state = "cancelled";
+            } else {
+                j.state = "failed";
+                j.error = e;
+            }
             j.finished = Some(Local::now());
         });
     }
@@ -211,15 +270,78 @@ impl Drop for Job {
         self.with(|j| {
             if j.finished.is_none() {
                 j.finished = Some(Local::now());
-                j.state = "done";
+                // (Asked to stop but finished before it looked: it's done.)
+                j.state = if j.stop == 2 { "cancelled" } else { "done" };
             }
         });
     }
 }
 
+/// The work stopped because the user cancelled its job.
+#[derive(Debug)]
+pub struct Cancelled;
+
+impl std::fmt::Display for Cancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("cancelled")
+    }
+}
+
+impl std::error::Error for Cancelled {}
+
+/// Wait until `stop` (a [`Job::stop_check`]) says the job was cancelled, for
+/// work that no longer holds its job (a download streaming to the browser).
+pub async fn until_stopped(stop: &(impl Fn() -> bool + ?Sized)) {
+    while !stop() {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    }
+}
+
+/// Did this error come from cancelling (see [`Cancelled`])?
+pub fn was_cancelled(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.is::<Cancelled>())
+}
+
+fn asked_to_stop(id: u64) -> bool {
+    JOBS.locked().iter().any(|j| j.id == id && j.stop > 0)
+}
+
+/// Asked to stop? Marks that the work has seen it.
+fn seen_stop(id: u64) -> bool {
+    let mut jobs = JOBS.locked();
+    match jobs.iter_mut().find(|j| j.id == id && j.stop > 0) {
+        Some(j) => {
+            j.stop = 2;
+            true
+        }
+        None => false,
+    }
+}
+
+/// Ask a running job to stop (Tasks → Cancel). Err says why it can't be.
+pub fn cancel(id: u64) -> Result<(), &'static str> {
+    let mut jobs = JOBS.locked();
+    let Some(j) = jobs.iter_mut().find(|j| j.id == id) else {
+        return Err("that task is no longer in the list");
+    };
+    if j.finished.is_some() {
+        return Err("that task has already finished");
+    }
+    if !j.cancellable {
+        return Err("this task can't be cancelled: it finishes by itself");
+    }
+    if j.stop == 0 {
+        j.stop = 1;
+    }
+    Ok(())
+}
+
 /// Running jobs first, then the most recently finished.
 pub fn list() -> Vec<JobInfo> {
     let mut v = JOBS.locked().clone();
+    for j in v.iter_mut().filter(|j| j.finished.is_none() && j.stop > 0) {
+        j.state = "cancelling";
+    }
     v.sort_by(|a, b| a.finished.is_some().cmp(&b.finished.is_some()).then_with(|| b.finished.unwrap_or(b.started).cmp(&a.finished.unwrap_or(a.started))));
     v
 }
@@ -282,9 +404,11 @@ pub fn verify_sha256(path: &std::path::Path, what: &str, want: &str) -> anyhow::
     Ok(())
 }
 
-/// Download a file, showing it as a task with progress.
+/// Download a file, showing it as a task with progress (it can be cancelled:
+/// the part downloaded is removed and the answer is [`Cancelled`]).
 pub async fn download(what: &str, url: &str, path: &std::path::Path, min_bytes: u64) -> anyhow::Result<()> {
     let job = start("download", format!("Downloading {what}"));
+    job.can_cancel();
     job.step(url.rsplit('/').next().unwrap_or(url).to_string());
     let res = async {
         if let Some(p) = path.parent() {
@@ -296,7 +420,16 @@ pub async fn download(what: &str, url: &str, path: &std::path::Path, min_bytes: 
         let tmp = path.with_extension("part");
         let mut file = tokio::fs::File::create(&tmp).await?;
         let mut got = 0u64;
-        while let Some(chunk) = resp.chunk().await? {
+        loop {
+            let chunk = match job.unless_cancelled(resp.chunk()).await {
+                Ok(c) => c?,
+                Err(c) => {
+                    drop(file);
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err(c.into());
+                }
+            };
+            let Some(chunk) = chunk else { break };
             tokio::io::AsyncWriteExt::write_all(&mut file, &chunk).await?;
             got += chunk.len() as u64;
             job.bytes(got, total);
@@ -355,6 +488,54 @@ mod tests {
         drop(k);
         let f = super::list().into_iter().find(|x| x.id == kid).unwrap();
         assert_eq!((f.state, f.error.as_str()), ("failed", "no model"));
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_job_stops_its_work_and_shows_cancelled() {
+        // Only a job that offers it can be cancelled, and only while it runs.
+        let fixed = super::start("export", "Testing: no cancel");
+        assert!(super::cancel(fixed.id()).is_err());
+        drop(fixed);
+        let j = super::start("export", "Testing cancel");
+        j.can_cancel();
+        let id = j.id();
+        let state = || super::list().into_iter().find(|x| x.id == id).unwrap().state;
+        assert!(!j.cancelled());
+        super::cancel(id).unwrap();
+        assert_eq!(state(), "cancelling", "shown at once, before the work looks");
+        // Work that would never end is dropped where it is.
+        let t = std::time::Instant::now();
+        let r = j.unless_cancelled(std::future::pending::<()>()).await;
+        assert!(r.is_err() && t.elapsed() < std::time::Duration::from_secs(2));
+        let e: anyhow::Error = r.unwrap_err().into();
+        assert!(super::was_cancelled(&e) && super::was_cancelled(&e.context("making the video")));
+        // A failure after cancelling shows as cancelled, not failed.
+        j.fail("ffmpeg was stopped");
+        drop(j);
+        let f = super::list().into_iter().find(|x| x.id == id).unwrap();
+        assert_eq!((f.state, f.error.as_str()), ("cancelled", ""));
+        assert!(super::cancel(id).is_err(), "a finished one can't be cancelled");
+        // Asked to stop but done before it looked: done.
+        let k = super::start("download", "Testing late cancel");
+        k.can_cancel();
+        super::cancel(k.id()).unwrap();
+        let kid = k.id();
+        drop(k);
+        assert_eq!(super::list().into_iter().find(|x| x.id == kid).unwrap().state, "done");
+        // A paused job can still be cancelled: it leaves the pause point.
+        // (Its own kind of work: the pause test runs at the same time with "cloud".)
+        let p = super::start("maintenance", "Testing cancel while paused");
+        p.can_cancel();
+        super::set_paused("maintenance", true);
+        let pid = p.id();
+        let w = tokio::spawn(async move { (p.stop_point().await, p) });
+        tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+        super::cancel(pid).unwrap();
+        let (stopped, p) = tokio::time::timeout(std::time::Duration::from_secs(5), w).await.unwrap().unwrap();
+        super::set_paused("maintenance", false);
+        assert!(stopped);
+        drop(p);
+        assert_eq!(super::list().into_iter().find(|x| x.id == pid).unwrap().state, "cancelled");
     }
 
     #[tokio::test]

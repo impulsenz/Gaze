@@ -179,6 +179,7 @@ pub fn router(mgr: Arc<Manager>) -> Router {
         .route("/api/tts/preview", post(tts_preview))
         .route("/api/jobs", get(jobs_list))
         .route("/api/jobs/pause", post(jobs_pause))
+        .route("/api/jobs/{id}/cancel", post(jobs_cancel))
         .route("/api/where", get(where_work_runs))
         .route("/api/https", get(https_status))
         .route("/api/mode", post(set_mode))
@@ -3723,7 +3724,8 @@ async fn export_start(State(m): App, user: Option<axum::Extension<CurrentUser>>,
     let cam_name = c.cfg.name.clone();
     tokio::spawn(async move {
         let job = crate::jobs::start("export", title);
-        job.total(total.ceil() as u64);
+        job.can_cancel().total(total.ceil() as u64);
+        crate::downloads::set_job(&id, job.id());
         let what = match (&size, &gpu) {
             (Some(_), Some(enc)) => format!("Re-encoding HD and sub-stream into one video (graphics card: {enc})"),
             (Some(_), None) => "Re-encoding HD and sub-stream into one video (processor)".to_string(),
@@ -3733,19 +3735,26 @@ async fn export_start(State(m): App, user: Option<axum::Extension<CurrentUser>>,
         crate::downloads::step(&id, what);
         let set = |d: f64| crate::downloads::progress(&id, d, total);
         let mut setter = job.setter();
-        let res = ffmpeg::export_progress(&ffmpeg, &plan.parts, &path, size, gpu.as_deref().map(|e| (&hw, e)), |d| {
-            set(d);
-            setter(d as u64);
-        })
-        .await;
+        // (Cancelled in Tasks or Downloads: ffmpeg is stopped; `downloads::finish` removes what it left.)
+        let res = job
+            .unless_cancelled(ffmpeg::export_progress(&ffmpeg, &plan.parts, &path, size, gpu.as_deref().map(|e| (&hw, e)), |d| {
+                set(d);
+                setter(d as u64);
+            }))
+            .await
+            .unwrap_or_else(|c| Err(c.into()));
         match &res {
             Ok(()) => tracing::info!("[{cam_name}] exported clip {name}{}", if size.is_some() { " (re-encoded: HD and sub-stream)" } else { "" }),
+            Err(e) if crate::jobs::was_cancelled(e) => {
+                tracing::info!("[{cam_name}] export of {name} cancelled");
+                job.fail("cancelled");
+            }
             Err(e) => {
                 tracing::warn!("[{cam_name}] export failed: {e:#}");
                 job.fail(format!("{e:#}"));
             }
         }
-        crate::downloads::finish(&id, res.map_err(|e| format!("{e:#}")));
+        crate::downloads::finish(&id, res.map_err(|e| if crate::jobs::was_cancelled(&e) { CANCELLED.to_string() } else { format!("{e:#}") }));
     });
     Json(json!({"id": id_reply, "encoding": size.is_some(), "gpu": gpu_reply, "seconds": total})).into_response()
 }
@@ -3812,9 +3821,20 @@ async fn downloads_file(user: Option<axum::Extension<CurrentUser>>, Path(id): Pa
     }
 }
 
+/// Delete a kept download; one still being made is cancelled instead (its task stops, and it stays in the
+/// list as cancelled).
 async fn downloads_delete(user: Option<axum::Extension<CurrentUser>>, Path(id): Path<String>) -> Response {
-    if download_for(&user, &id).is_none() {
+    let Some((d, _)) = download_for(&user, &id) else {
         return err(StatusCode::NOT_FOUND, "that download is no longer here");
+    };
+    if d.state == "making" && d.job != 0 {
+        return match crate::jobs::cancel(d.job) {
+            Ok(()) => {
+                tracing::info!("download “{}” cancelled{}", d.title, if who(&user).0.is_empty() { String::new() } else { format!(" by {}", who(&user).0) });
+                (StatusCode::ACCEPTED, Json(json!({"cancelling": true}))).into_response()
+            }
+            Err(why) => err(StatusCode::CONFLICT, why),
+        };
     }
     match crate::downloads::remove(&id) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
@@ -4013,11 +4033,16 @@ async fn share_cloud(State(m): App, user: Option<axum::Extension<CurrentUser>>, 
     let cfg = m.config();
     // System → Tasks: the upload (and the web-playable copy) can take minutes.
     let job = crate::jobs::start("cloud", format!("Sharing a video ({} MB): {}", size / 1_000_000, q.name));
-    job.step("making a copy any browser plays, then uploading");
-    let res = crate::cloud::share_file(&m, &cfg.cloud, &q.name, &tmp).await;
+    job.can_cancel().step("making a copy any browser plays, then uploading");
+    // (Cancelled in Tasks: the upload stops; rclone is stopped with it.)
+    let res = job.unless_cancelled(crate::cloud::share_file(&m, &cfg.cloud, &q.name, &tmp)).await.unwrap_or_else(|c| Err(c.into()));
     let _ = std::fs::remove_file(&tmp);
     match res {
         Ok((place, link)) => Json(json!({"place": place, "link": link})).into_response(),
+        Err(e) if crate::jobs::was_cancelled(&e) => {
+            job.fail("cancelled");
+            err(StatusCode::CONFLICT, "the share was cancelled (Tasks)")
+        }
         Err(e) => {
             job.fail(format!("{e:#}"));
             err(StatusCode::BAD_GATEWAY, format!("{e:#}"))
@@ -4587,7 +4612,7 @@ async fn make_evidence_zip(
                     crate::downloads::progress(id, n as f64, total as f64 + 1.0);
                 }
                 let dst = tmpdir.join(format!("evidence-web-{}-{n}.mp4", Local::now().format("%H%M%S%3f")));
-                let ok = crate::load::cmd(&ffmpeg_path)
+                let convert = crate::load::cmd(&ffmpeg_path)
                     .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
                     .arg(&src)
                     .args([
@@ -4609,8 +4634,16 @@ async fn make_evidence_zip(
                         "+faststart",
                     ])
                     .arg(&dst)
-                    .output()
-                    .await;
+                    .kill_on_drop(true)
+                    .output();
+                // Cancelled in Tasks: ffmpeg is stopped and what was made so far removed.
+                let Ok(ok) = job.unless_cancelled(convert).await else {
+                    let _ = std::fs::remove_file(&dst);
+                    for t in &made {
+                        let _ = std::fs::remove_file(t);
+                    }
+                    return Err(CANCELLED.into());
+                };
                 let ok = match &ok {
                     Ok(o) if o.status.success() => true,
                     Ok(o) => {
@@ -4638,6 +4671,7 @@ async fn make_evidence_zip(
         crate::downloads::step(id, "Packing the files into the ZIP");
     }
     job.step("Packing the files into the ZIP");
+    prep.stop = Some(Box::new(job.stop_check()));
     let res =
         tokio::task::spawn_blocking(move || crate::cases::export_zip(&cases, &out, &|cam| vis.as_ref().is_none_or(|v| v.iter().any(|x| x == cam)), password.as_deref(), &prep))
             .await;
@@ -4646,10 +4680,14 @@ async fn make_evidence_zip(
     }
     match res {
         Ok(Ok(())) => Ok(()),
+        Ok(Err(e)) if crate::jobs::was_cancelled(&e) => Err(CANCELLED.into()),
         Ok(Err(e)) => Err(format!("{e:#}")),
         Err(e) => Err(e.to_string()),
     }
 }
+
+/// What a download (System → Downloads) says when its task was cancelled.
+const CANCELLED: &str = "Cancelled";
 
 /// One case, or all of them, as a ZIP straight to the browser (`GET /api/cases/{id}/export`): the page makes
 /// them in the background instead (`POST`, kept in System → Downloads).
@@ -4720,14 +4758,17 @@ async fn cases_export_start(m: &Manager, user: &Option<axum::Extension<CurrentUs
     let id2 = id.clone();
     tokio::spawn(async move {
         let job = crate::jobs::start("export", format!("Evidence Locker: “{name}” as a ZIP"));
+        job.can_cancel();
+        crate::downloads::set_job(&id2, job.id());
         let locked = password.is_some();
         let res = make_evidence_zip(ffmpeg_path, tmpdir, vis, cases, out, password, o.playable, &job, Some(&id2)).await;
         match &res {
             Ok(()) => tracing::info!("Evidence Locker: exported “{name}”{}", if locked { " (password protected)" } else { "" }),
-            Err(e) => {
-                tracing::warn!("Evidence Locker: exporting “{name}” failed: {e}");
-                job.fail(e);
-            }
+            Err(e) if e == CANCELLED => tracing::info!("Evidence Locker: exporting “{name}” was cancelled"),
+            Err(e) => tracing::warn!("Evidence Locker: exporting “{name}” failed: {e}"),
+        }
+        if let Err(e) = &res {
+            job.fail(e);
         }
         crate::downloads::finish(&id2, res);
     });
@@ -5163,7 +5204,8 @@ async fn timelapse_export(State(m): App, user: Option<axum::Extension<CurrentUse
         "pictures"
     };
     let job = crate::jobs::start("export", format!("Time-lapse — {} ({what})", c.cfg.name));
-    job.total(if from_video { footage.len() } else { pics.len() } as u64);
+    job.can_cancel().total(if from_video { footage.len() } else { pics.len() } as u64);
+    let stopped = job.stop_check();
     let width = if hd { 1920 } else { 1280 };
     tokio::spawn(async move {
         use tokio::io::AsyncWriteExt;
@@ -5211,9 +5253,19 @@ async fn timelapse_export(State(m): App, user: Option<axum::Extension<CurrentUse
         let _ = stdin.shutdown().await;
     });
     let stdout = child.stdout.take().unwrap();
-    let stream = futures_util::stream::unfold((tokio_util::io::ReaderStream::new(stdout), child, _permit), |(mut r, c, p)| async move {
+    // Cancelled in Tasks: the download ends as failed (not as a shorter video that looks complete) and
+    // ffmpeg is stopped (dropped with the stream's state).
+    let stream = futures_util::stream::unfold(Some((tokio_util::io::ReaderStream::new(stdout), child, _permit, stopped)), |st| async move {
         use futures_util::StreamExt;
-        r.next().await.map(|x| (x, (r, c, p)))
+        let (mut r, c, p, stop) = st?;
+        let next = tokio::select! {
+            x = r.next() => Some(x),
+            _ = crate::jobs::until_stopped(&stop) => None,
+        };
+        match next {
+            Some(x) => x.map(|x| (x, Some((r, c, p, stop)))),
+            None => Some((Err(std::io::Error::other("cancelled")), None)),
+        }
     });
     let name = format!(
         "{} time-lapse{} {} to {}.mp4",
@@ -5442,6 +5494,18 @@ struct PauseReq {
 }
 
 /// Pause a kind of background work to lighten the load, until resumed.
+/// Tasks → Cancel (administrators): the task stops where it is and removes what it left half made.
+async fn jobs_cancel(user: Option<axum::Extension<CurrentUser>>, Path(id): Path<u64>) -> Response {
+    let title = crate::jobs::list().into_iter().find(|j| j.id == id).map(|j| j.title).unwrap_or_default();
+    match crate::jobs::cancel(id) {
+        Ok(()) => {
+            tracing::info!("task “{title}” cancelled{}", if who(&user).0.is_empty() { String::new() } else { format!(" by {}", who(&user).0) });
+            Json(json!({"cancelling": true})).into_response()
+        }
+        Err(why) => err(StatusCode::CONFLICT, why),
+    }
+}
+
 async fn jobs_pause(Json(r): Json<PauseReq>) -> Response {
     if r.kind == "all" {
         for k in crate::jobs::PAUSABLE {
@@ -5980,7 +6044,9 @@ fn ll_fps() -> u32 {
     10
 }
 
-/// Makes the video in the background (it can take minutes); the list shows it when done.
+/// Makes the video in the background (it can take minutes), as a task (System → Tasks, with Cancel) and as a
+/// download (System → Downloads): the page downloads it when it's ready (`id`: the download), and the
+/// entry's list of videos shows it too.
 async fn longlapse_video(State(m): App, user: Option<axum::Extension<CurrentUser>>, Path(id): Path<String>, Json(r): Json<LongLapseVideoReq>) -> Response {
     let e = match longlapse_entry(&m, &user, &id) {
         Ok(e) => e,
@@ -5989,18 +6055,44 @@ async fn longlapse_video(State(m): App, user: Option<axum::Extension<CurrentUser
     if crate::longlapse::making(&e.id).is_some() {
         return err(StatusCode::CONFLICT, "a video of this time-lapse is already being made");
     }
-    if crate::longlapse::pictures(&m.data_dir, &e.id).len() < 2 {
-        return err(StatusCode::BAD_REQUEST, "a video needs at least two pictures: wait for a second day, or take one now");
+    let opts = crate::longlapse::VideoOpts { fps: r.fps, from: r.from, to: r.to };
+    let pics = crate::longlapse::pictures_for(&m.data_dir, &e.id, &opts);
+    if pics.len() < 2 {
+        return err(
+            StatusCode::BAD_REQUEST,
+            if r.from.is_some() || r.to.is_some() {
+                format!("a video needs at least two pictures; there {} in that period", if pics.len() == 1 { "is 1".to_string() } else { format!("are {}", pics.len()) })
+            } else {
+                "a video needs at least two pictures: wait for a second day, or take one now".to_string()
+            },
+        );
     }
-    let mgr = m.clone();
+    let cam_name = m.config().cameras.iter().find(|c| c.id == e.camera).map(|c| c.name.clone()).unwrap_or_else(|| e.camera.clone());
+    let (first, last) = (pics[0].date, pics[pics.len() - 1].date);
+    let title = format!("Long-term time-lapse: {cam_name}, {} to {} ({} pictures, {} a second)", first.format("%d %b %Y"), last.format("%d %b %Y"), pics.len(), r.fps.clamp(1, 60));
+    let name = format!("{} long-term time-lapse {} to {}.mp4", file_safe(&cam_name), first.format("%Y-%m-%d"), last.format("%Y-%m-%d"));
+    let (dl, dl_path) = match crate::downloads::begin("timelapse", title, name, vec![e.camera.clone()], who(&user).0) {
+        Ok(x) => x,
+        Err(e) => return bad(e),
+    };
+    crate::downloads::progress(&dl, 0.0, pics.len() as f64);
+    let (mgr, dl2) = (m.clone(), dl.clone());
     tokio::spawn(async move {
-        let opts = crate::longlapse::VideoOpts { fps: r.fps, from: r.from, to: r.to };
-        if let Err(err) = crate::longlapse::make_video(&mgr, &e.id, opts).await {
-            tracing::warn!("long-term time-lapse video: {err:#}");
-            crate::longlapse::note_error(&e.id, format!("{err:#}"));
-        }
+        let res = match crate::longlapse::make_video(&mgr, &e.id, opts, Some(&dl2)).await {
+            // Kept in Downloads as well: the same file (linked: it takes no more room), or else a copy.
+            Ok(out) => {
+                std::fs::hard_link(&out, &dl_path).or_else(|_| std::fs::copy(&out, &dl_path).map(|_| ())).map_err(|x| format!("made, but couldn't be kept in Downloads: {x}"))
+            }
+            Err(err) if crate::jobs::was_cancelled(&err) => Err(CANCELLED.to_string()),
+            Err(err) => {
+                tracing::warn!("long-term time-lapse video: {err:#}");
+                crate::longlapse::note_error(&e.id, format!("{err:#}"));
+                Err(format!("{err:#}"))
+            }
+        };
+        crate::downloads::finish(&dl2, res);
     });
-    (StatusCode::ACCEPTED, Json(json!({ "ok": true }))).into_response()
+    (StatusCode::ACCEPTED, Json(json!({ "ok": true, "id": dl }))).into_response()
 }
 
 /// A file of an entry (`sub` is "" or "videos"), only if the name is one of ours.
@@ -7192,7 +7284,7 @@ fn admin_path(path: &str) -> bool {
         "/api/logs",
         "/api/system",
         "/api/where",
-        "/api/jobs/pause",
+        "/api/jobs/",
         "/api/https",
         "/api/modes",
         "/api/presence",
@@ -7925,7 +8017,8 @@ mod tests {
             "/api/longlapse/{id}/pic/{name}",
             "/api/longlapse/{id}/thumb/{name}",
             "/api/longlapse/{id}/videos/{name}",
-            "/api/known/{id}", // people and vehicles, not camera data
+            "/api/jobs/{id}/cancel", // admin-only
+            "/api/known/{id}",       // people and vehicles, not camera data
             "/api/known/{id}/learn",
             "/api/known/{id}/photo",
             "/api/known/{id}/photo/{name}",

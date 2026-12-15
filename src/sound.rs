@@ -134,11 +134,12 @@ async fn download(path: &Path) -> Result<()> {
     info!("sound detection: downloading the model (16 MB)");
     std::fs::create_dir_all(path.parent().context("no folder")?)?;
     let job = crate::jobs::start("download", "Downloading the sound detection model");
+    job.can_cancel();
     let mut resp = crate::jobs::download_client()?.get(MODEL_URL).send().await?.error_for_status()?;
     let total = resp.content_length().unwrap_or(0);
     let tmp = path.with_extension("part");
     let mut bytes = Vec::with_capacity(total as usize);
-    while let Some(c) = resp.chunk().await? {
+    while let Some(c) = job.unless_cancelled(resp.chunk()).await?? {
         bytes.extend_from_slice(&c);
         job.bytes(bytes.len() as u64, total);
     }

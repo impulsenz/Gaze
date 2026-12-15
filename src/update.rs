@@ -413,7 +413,17 @@ pub async fn install() -> Result<()> {
         let mut file = tokio::fs::File::create(&new).await.with_context(|| format!("writing {}", new.display()))?;
         let mut hash = Sha256::new();
         let mut got = 0u64;
-        while let Some(chunk) = resp.chunk().await? {
+        job.can_cancel();
+        loop {
+            let chunk = match job.unless_cancelled(resp.chunk()).await {
+                Ok(c) => c?,
+                Err(c) => {
+                    drop(file);
+                    let _ = std::fs::remove_file(&new);
+                    return Err(c.into());
+                }
+            };
+            let Some(chunk) = chunk else { break };
             tokio::io::AsyncWriteExt::write_all(&mut file, &chunk).await?;
             hash.update(&chunk);
             got += chunk.len() as u64;
@@ -461,9 +471,11 @@ pub async fn install() -> Result<()> {
             Ok(())
         }
         Err(e) => {
+            // (Cancelled in Tasks: nothing went wrong.)
+            let cancelled = crate::jobs::was_cancelled(&e);
             with(|s| {
                 s.state = "idle".into();
-                s.error = Some(format!("{e:#}"));
+                s.error = (!cancelled).then(|| format!("{e:#}"));
             });
             Err(e)
         }

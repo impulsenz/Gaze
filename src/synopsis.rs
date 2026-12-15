@@ -1538,12 +1538,16 @@ fn run_one(req: &Request, mgr: &Arc<Manager>, handle: &tokio::runtime::Handle, p
     };
     // Shown in System → Tasks too, with the same progress as the Summaries tab.
     let job = crate::jobs::start("export", format!("Daily summary — {}", rt.cfg.name));
-    job.total(100);
+    job.can_cancel().total(100);
     let finished = AtomicBool::new(false);
     let made = std::thread::scope(|sc| {
         sc.spawn(|| {
             let mut set = job.setter();
             while !finished.load(Ordering::Relaxed) {
+                // Cancelled in Tasks: the same as Cancel on the Summaries tab.
+                if job.cancelled() {
+                    pr.cancel.store(true, Ordering::Relaxed);
+                }
                 set(pr.pct.load(Ordering::Relaxed) as u64);
                 job.step(pr.phase.locked().clone());
                 std::thread::sleep(std::time::Duration::from_millis(700));

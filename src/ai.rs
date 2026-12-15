@@ -428,7 +428,17 @@ impl Ai {
         let mut file = tokio::fs::File::create(&tmp).await?;
         let mut got = 0u64;
         let job = crate::jobs::start("download", format!("Downloading the {name} AI model"));
-        while let Some(chunk) = resp.chunk().await? {
+        job.can_cancel();
+        loop {
+            let chunk = match job.unless_cancelled(resp.chunk()).await {
+                Ok(c) => c?,
+                Err(c) => {
+                    drop(file);
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err(c.into());
+                }
+            };
+            let Some(chunk) = chunk else { break };
             tokio::io::AsyncWriteExt::write_all(&mut file, &chunk).await?;
             got += chunk.len() as u64;
             job.bytes(got, total.unwrap_or(0));
