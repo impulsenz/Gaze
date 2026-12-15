@@ -5470,40 +5470,46 @@ $('f-refresh').onclick = () => loadRecordings();
   document.addEventListener('webkitfullscreenchange', paint);
 })();
 
-// The cameras menu (Alerts and Recordings): every camera ticked means all;
-// untick one to leave it out, or "Only" to see just that one. A search box
-// with many cameras. Ticking doesn't redraw the menu (the search and the
-// scroll stay).
-function camsPop() {
-  const pop = $('f-cams-pop'), cams = status.cameras, all = rec.cameras.size === 0;
+// A cameras menu (Alerts, Recordings, Statistics) in the popover `pop`: every camera ticked means all;
+// untick one to leave it out, or "Only" to see just that one. A search box with many cameras. Ticking
+// doesn't redraw the menu (the search and the scroll stay). chosen: the cameras chosen (empty: all);
+// apply(set) gets each new choice (empty: all).
+function camsMenu(pop, chosen, apply) {
+  const cams = status.cameras, ids = cams.map(c => c.id);
+  let cur = chosen;
   const q = (pop.querySelector('.fc-q') || {}).value || '';
   pop.innerHTML = `${cams.length > 5 ? `<input type="search" class="fc-q" placeholder="Search cameras…" value="${esc(q)}">` : ''}
     <div class="fc-acts"><button type="button" class="small" data-act="all">All</button><button type="button" class="small" data-act="invert">Swap</button><span class="muted small fc-n"></span></div>
-    <div class="fc-list">${cams.map(c => `<div class="fc-row" data-name="${esc(c.name.toLowerCase())}"><label class="check"><input type="checkbox" value="${esc(c.id)}" ${all || rec.cameras.has(c.id) ? 'checked' : ''}> ${esc(c.name)}</label><button type="button" class="small fc-only" data-id="${esc(c.id)}" title="Only this camera">Only</button></div>`).join('')}</div>`;
-  const ids = cams.map(c => c.id);
-  const apply = (set) => {
+    <div class="fc-list">${cams.map(c => `<div class="fc-row" data-name="${esc(c.name.toLowerCase())}"><label class="check"><input type="checkbox" value="${esc(c.id)}" ${!cur.size || cur.has(c.id) ? 'checked' : ''}> ${esc(c.name)}</label><button type="button" class="small fc-only" data-id="${esc(c.id)}" title="Only this camera">Only</button></div>`).join('')}</div>`;
+  const count = () => { const k = ids.filter(id => cur.has(id)).length; pop.querySelector('.fc-n').textContent = k ? `${k} of ${ids.length}` : `all ${ids.length}`; };
+  const set = (s) => {
     // Every camera (or none) ticked: all cameras.
-    rec.cameras = set.size === ids.length || set.size === 0 ? new Set() : set;
-    rec.prevCameras = null; rec.backView = null; tl.hd = null;
-    pop.querySelectorAll('.fc-list input').forEach(i => { i.checked = rec.cameras.size === 0 || rec.cameras.has(i.value); });
-    camsLabel(); reloadRec();
+    cur = s.size === ids.length || s.size === 0 ? new Set() : s;
+    pop.querySelectorAll('.fc-list input').forEach(i => { i.checked = !cur.size || cur.has(i.value); });
+    count(); apply(cur);
   };
   const ticked = () => new Set([...pop.querySelectorAll('.fc-list input:checked')].map(i => i.value));
-  pop.querySelectorAll('.fc-list input').forEach(i => i.onchange = () => apply(ticked()));
-  pop.querySelectorAll('.fc-only').forEach(b => b.onclick = () => apply(new Set([b.dataset.id])));
-  pop.querySelector('[data-act=all]').onclick = () => apply(new Set());
-  pop.querySelector('[data-act=invert]').onclick = () => { const t = ticked(); apply(rec.cameras.size ? new Set(ids.filter(id => !t.has(id))) : new Set()); };
+  pop.querySelectorAll('.fc-list input').forEach(i => i.onchange = () => set(ticked()));
+  pop.querySelectorAll('.fc-only').forEach(b => b.onclick = () => set(new Set([b.dataset.id])));
+  pop.querySelector('[data-act=all]').onclick = () => set(new Set());
+  pop.querySelector('[data-act=invert]').onclick = () => { const t = ticked(); set(cur.size ? new Set(ids.filter(id => !t.has(id))) : new Set()); };
   const qi = pop.querySelector('.fc-q');
   const find = () => { const v = (qi ? qi.value : '').trim().toLowerCase(); pop.querySelectorAll('.fc-row').forEach(r => { r.hidden = !!v && !r.dataset.name.includes(v); }); };
   if (qi) { qi.oninput = find; qi.onkeydown = (e) => e.stopPropagation(); find(); }
+  count();
+}
+// A choice of cameras in words, for its button: "All cameras", "Yard, Garage", "All but 2", "5 cameras".
+function camsText(set) {
+  if (!status) return set.size ? `${set.size} camera${set.size === 1 ? '' : 's'}` : 'All cameras';
+  const names = set.size ? status.cameras.filter(c => set.has(c.id)).map(c => c.name) : [];
+  const hidden = set.size ? status.cameras.length - names.length : 0;
+  return names.length === 0 ? 'All cameras' : names.length <= 2 ? names.join(', ') : hidden <= 2 && hidden < names.length ? `All but ${hidden}` : `${names.length} cameras`;
+}
+function camsPop() {
+  camsMenu($('f-cams-pop'), rec.cameras, (set) => { rec.cameras = set; rec.prevCameras = null; rec.backView = null; tl.hd = null; camsLabel(); reloadRec(); });
   camsLabel();
 }
-function camsLabel() {
-  const names = rec.cameras.size ? status.cameras.filter(c => rec.cameras.has(c.id)).map(c => c.name) : [];
-  const hidden = rec.cameras.size ? status.cameras.length - names.length : 0;
-  $('f-cams-btn').textContent = (names.length === 0 ? 'All cameras' : names.length <= 2 ? names.join(', ') : hidden <= 2 && hidden < names.length ? `All but ${hidden}` : `${names.length} cameras`) + ' ▾';
-  const n = $('f-cams-pop').querySelector('.fc-n'); if (n) n.textContent = names.length ? `${names.length} of ${status.cameras.length}` : `all ${status.cameras.length}`;
-}
+function camsLabel() { $('f-cams-btn').textContent = camsText(rec.cameras) + ' ▾'; }
 function renderFilters() {
   if (!status) return;
   // Cameras
@@ -13741,17 +13747,32 @@ function stopHeat() { clearTimeout(heat.timer); heat.timer = null; }
 // in numbers (GET /api/stats, counted on the server each time).
 // ======================================================================
 const STAT_KINDS = {person: 'People', vehicle: 'Vehicles', animal: 'Animals', package: 'Packages', other: 'Other objects', motion: 'Motion only'};
-const statsUI = {days: store.get('stats-days', 7), data: null, timer: null};
+// cams: the cameras chosen (empty: all; kept in this browser).
+const statsUI = {days: store.get('stats-days', 7), cams: new Set(store.get('stats-cams', [])), data: null, timer: null, soon: null};
 async function showStats() {
-  clearTimeout(statsUI.timer);
+  clearTimeout(statsUI.timer); clearTimeout(statsUI.soon);
   const root = $('stats-root');
+  // (A camera since removed is no longer chosen.)
+  if (status) { const ids = new Set(status.cameras.map(c => c.id)); statsUI.cams = new Set([...statsUI.cams].filter(id => ids.has(id))); }
   if (!statsUI.data) root.innerHTML = '<div class="card muted">Counting…</div>';
-  try { statsUI.data = await api(`api/stats?days=${statsUI.days}`); }
+  const want = `days=${statsUI.days}${statsUI.cams.size ? '&cameras=' + enc([...statsUI.cams].join(',')) : ''}`;
+  let d; try { d = await api(`api/stats?${want}`); }
   catch (e) { root.innerHTML = `<div class="card errc">${esc(e.message)}</div>`; return; }
-  if (page !== 'stats') return;
+  // (Only the answer to the latest choice is drawn.)
+  if (page !== 'stats' || want !== `days=${statsUI.days}${statsUI.cams.size ? '&cameras=' + enc([...statsUI.cams].join(',')) : ''}`) return;
+  statsUI.data = d;
   renderStats();
   statsUI.timer = setTimeout(showStats, 120000);
 }
+// The cameras menu (camsMenu) of the Statistics page.
+function statsCamsMenu() {
+  const pop = $('stats-root').querySelector('.sx-cams-pop'); if (!pop || !status) return;
+  camsMenu(pop, statsUI.cams, (set) => {
+    statsUI.cams = set; store.set('stats-cams', [...set]); statsCamsLabel();
+    clearTimeout(statsUI.soon); statsUI.soon = setTimeout(showStats, 300);
+  });
+}
+function statsCamsLabel() { const b = $('stats-root').querySelector('.sx-cams-btn'); if (b) b.textContent = camsText(statsUI.cams) + ' ▾'; }
 function renderStats() {
   const d = statsUI.data, K = d.kinds, root = $('stats-root');
   const n = (x) => x.toLocaleString();
@@ -13763,9 +13784,27 @@ function renderStats() {
   const busyDay = dayTot.indexOf(Math.max(...dayTot));
   const hourTot = Array.from({length: 24}, (_, h) => d.week_hour.reduce((a, r) => a + r[h], 0)), busyHour = hourTot.indexOf(Math.max(...hourTot));
   const hh = (h) => String(h).padStart(2, '0') + ':00';
-  const range = [[1, 'Today'], [7, '7 days'], [30, '30 days'], [90, '90 days']];
-  const head = `<div class="sx-head"><h2>Statistics</h2><span class="muted small">${d.days.length > 1 ? `${dayName(d.days[0], true)} – ${dayName(d.days[d.days.length - 1], true)}` : dayName(d.days[0], true)} · ${d.cameras.length} camera${d.cameras.length === 1 ? '' : 's'}</span><span class="spacer" style="flex:1"></span>
-    <span class="sx-range" role="group" aria-label="How many days">${range.map(([v, t]) => `<button type="button" data-days="${v}" class="${v === statsUI.days ? 'on' : ''}">${t}</button>`).join('')}</span></div>`;
+  // The head stays while the numbers below are drawn again, so its cameras menu stays open while ticking.
+  if (!root.querySelector('.sx-head')) {
+    const range = [[1, 'Today'], [7, '7 days'], [30, '30 days'], [90, '90 days']];
+    root.innerHTML = `<div class="sx-head"><h2>Statistics</h2><span class="muted small sx-sub"></span><span class="spacer"></span>
+      <div class="dropdown"><button type="button" class="sx-cams-btn" title="The cameras counted">All cameras ▾</button><div class="popover fc-pop sx-cams-pop" hidden></div></div>
+      <span class="sx-range" role="group" aria-label="How many days">${range.map(([v, t]) => `<button type="button" data-days="${v}">${t}</button>`).join('')}</span></div><div class="sx-body"></div>`;
+    root.querySelectorAll('.sx-range button').forEach(b => b.onclick = () => { statsUI.days = +b.dataset.days; store.set('stats-days', statsUI.days); showStats(); });
+    const pop = root.querySelector('.sx-cams-pop');
+    root.querySelector('.sx-cams-btn').onclick = (e) => {
+      e.stopPropagation(); closeOtherPops(pop); pop.hidden = !pop.hidden;
+      if (pop.hidden) return;
+      statsCamsMenu();
+      // Under the button's right edge; from its left edge where that would leave the screen (a phone).
+      pop.style.left = pop.style.right = '';
+      if (pop.getBoundingClientRect().left < 8) { pop.style.left = '0'; pop.style.right = 'auto'; }
+      const q = pop.querySelector('.fc-q'); if (q) q.focus();
+    };
+  }
+  root.querySelector('.sx-sub').textContent = `${d.days.length > 1 ? `${dayName(d.days[0], true)} – ${dayName(d.days[d.days.length - 1], true)}` : dayName(d.days[0], true)} · ${d.cameras.length} camera${d.cameras.length === 1 ? '' : 's'}`;
+  root.querySelectorAll('.sx-range button').forEach(b => b.classList.toggle('on', +b.dataset.days === statsUI.days));
+  statsCamsLabel();
   const tile = (cls, big, label, small) => `<div class="sx-tile ${cls}"><b>${big}</b><span>${label}</span>${small ? `<small title="${esc(small)}">${esc(small)}</small>` : ''}</div>`;
   const tiles = `<div class="sx-tiles">${tile('', n(d.total), 'Alerts', d.total ? `${n(Math.round(d.total / d.days.length))} a day on average` : 'None in this time')}
     ${K.filter(k => k === 'person' || k === 'vehicle' || d.by_kind[kindIdx(k)]).map(k => tile('sx-k-' + k, n(d.by_kind[kindIdx(k)]), STAT_KINDS[k], d.total ? Math.round(100 * d.by_kind[kindIdx(k)] / d.total) + '% of alerts' : '')).join('')}
@@ -13784,17 +13823,22 @@ function renderStats() {
     ${d.week_hour.map((r, w) => `<span>${wd[w]}</span>${r.map((v, h) => `<i style="--v:${v ? (0.12 + 0.88 * v / wmax).toFixed(3) : 0}" title="${wd[w]} ${hh(h)}–${hh((h + 1) % 24)}: ${n(v)} alert${v === 1 ? '' : 's'}"></i>`).join('')}`).join('')}</div></div>`;
   // Each camera: its alerts by kind, and per day.
   const cmax = Math.max(1, ...cams.map(c => c.total));
-  const camRows = cams.map(c => { const pm = Math.max(1, ...c.per_day); return `<tr><td>${esc(c.name)}</td>
+  const only = statsUI.cams.size === 1;
+  const camRows = cams.map(c => { const pm = Math.max(1, ...c.per_day); return `<tr><td>${only ? esc(c.name) : `<button type="button" class="sx-camname" data-cam="${esc(c.id)}" title="Only ${esc(c.name)}'s numbers">${esc(c.name)}</button>`}</td>
     <td style="width:45%"><div class="sx-bar" style="width:${Math.max(4, c.total / cmax * 100).toFixed(1)}%" title="${esc(K.map((k, j) => c.kinds[j] ? `${STAT_KINDS[k]} ${c.kinds[j]}` : '').filter(Boolean).join(', ') || 'No alerts')}">${K.map((k, j) => c.kinds[j] ? `<i class="sx-k-${k}" style="width:${(c.kinds[j] / Math.max(1, c.total) * 100).toFixed(2)}%"></i>` : '').join('')}</div></td>
     <td class="n"><b>${n(c.total)}</b></td>${d.days.length > 1 ? `<td><div class="sx-spark" title="Alerts per day">${c.per_day.map((v, i) => `<i style="height:${(v / pm * 100).toFixed(1)}%" title="${esc(dayName(d.days[i]))}: ${v}"></i>`).join('')}</div></td>` : ''}</tr>`; }).join('');
-  const camCard = `<div class="sx-card"><h3>Cameras</h3>${legend}<table class="sx-cams"><tbody>${camRows || '<tr><td class="muted">No cameras</td></tr>'}</tbody></table></div>`;
+  const camCard = `<div class="sx-card"><h3>Cameras${statsUI.cams.size ? ' <button type="button" class="small sx-allcams" title="Count every camera again">All cameras</button>' : ''}</h3>${legend}<table class="sx-cams"><tbody>${camRows || '<tr><td class="muted">No cameras</td></tr>'}</tbody></table></div>`;
   const list = (title, items, empty, icon) => { const m = Math.max(1, ...items.map(x => x.n)); return `<div class="sx-card"><h3>${title}</h3>${items.length ? `<div class="sx-list">${items.map(x => `<div class="it"><span>${icon} ${esc(x.name)}</span><div class="sx-bar"><i style="width:${(x.n / m * 100).toFixed(1)}%;background:var(--accent)"></i></div><small>${n(x.n)} · last ${fmtDate(x.last)}</small></div>`).join('')}</div>` : `<div class="muted small">${empty}</div>`}</div>`; };
   const people = list('Known people seen', d.people, 'No known faces in this time. Faces are named on an alert (Who is this?).', '🙂');
   const plates = d.plates.length ? list('Number plates read', d.plates, '', '🚗') : '';
   const stName = (id) => (cam(id) || {}).name || id;
   const states = d.states.length ? `<div class="sx-card"><h3>Learned states <span class="muted">changes</span></h3><div class="sx-list">${d.states.map(s => `<div class="it"><span>${esc(s.name)} <small>${esc(stName(s.camera))}</small></span><div>${Object.entries(s.to).map(([l, v]) => { const i = s.labels.indexOf(l); return `<span class="sx-chip" style="--stc:var(${ST_COLOURS[i < 0 ? ST_COLOURS.length - 1 : i % ST_COLOURS.length]})">${esc(l)} ${v}×</span>`; }).join('') || '<span class="muted small">no change</span>'}</div><small><b>${n(s.changes)}</b> change${s.changes === 1 ? '' : 's'}</small></div>`).join('')}</div></div>` : '';
-  root.innerHTML = head + tiles + `<div class="sx-grid">${perDay}${week}${camCard}${people}${plates}${states}</div>`;
-  root.querySelectorAll('.sx-range button').forEach(b => b.onclick = () => { statsUI.days = +b.dataset.days; store.set('stats-days', statsUI.days); showStats(); });
+  const body = root.querySelector('.sx-body');
+  body.innerHTML = tiles + `<div class="sx-grid">${perDay}${week}${camCard}${people}${plates}${states}</div>`;
+  // A camera's name: just its numbers; All cameras: every camera again.
+  const choose = (set) => { statsUI.cams = set; store.set('stats-cams', [...set]); statsCamsLabel(); if (!root.querySelector('.sx-cams-pop').hidden) statsCamsMenu(); showStats(); };
+  body.querySelectorAll('.sx-camname').forEach(b => b.onclick = () => choose(new Set([b.dataset.cam])));
+  const all = body.querySelector('.sx-allcams'); if (all) all.onclick = () => choose(new Set());
 }
 
 async function showHeat(camId) {

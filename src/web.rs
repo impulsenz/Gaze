@@ -1033,17 +1033,27 @@ struct HeatQuery {
     include_ignored: bool,
 }
 
-/// Each camera's heat map for the period and kind, with its ignore areas.
+/// Insights → Statistics: how many days, and which cameras (comma-separated ids; none = all).
 #[derive(Deserialize)]
 struct StatsQuery {
     days: Option<i64>,
+    #[serde(default)]
+    cameras: Option<String>,
 }
 
-/// Insights → Statistics: alerts counted over the cameras this account may see (`stats::count`).
+/// The cameras a `cameras=a,b` query names (None: no choice, every camera).
+fn chosen_cameras(q: Option<&str>) -> Option<Vec<String>> {
+    let v: Vec<String> = q?.split(',').map(str::trim).filter(|x| !x.is_empty()).map(String::from).collect();
+    (!v.is_empty()).then_some(v)
+}
+
+/// Insights → Statistics: alerts counted over the cameras this account may see (`stats::count`), or
+/// those of them chosen on the page.
 async fn stats(State(m): App, user: Option<axum::Extension<CurrentUser>>, Query(q): Query<StatsQuery>) -> Response {
     let days = q.days.unwrap_or(7).clamp(1, crate::stats::MAX_DAYS);
     let vis = visible(&user);
-    let shown = |id: &str| vis.as_ref().is_none_or(|v| v.iter().any(|x| x == id));
+    let chosen = chosen_cameras(q.cameras.as_deref());
+    let shown = |id: &str| vis.as_ref().is_none_or(|v| v.iter().any(|x| x == id)) && chosen.as_ref().is_none_or(|c| c.iter().any(|x| x == id));
     let now = Local::now();
     let from = now - chrono::Duration::days(days);
     let cams: Vec<_> = m.cameras().into_iter().filter(|rt| shown(&rt.cfg.id)).collect();
@@ -7781,6 +7791,16 @@ async fn users_delete(State(m): App, Path(name): Path<String>, user: axum::Exten
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn statistics_camera_choice() {
+        // None (or only commas and spaces): every camera the account may see; else just those named.
+        assert_eq!(super::chosen_cameras(None), None);
+        assert_eq!(super::chosen_cameras(Some("")), None);
+        assert_eq!(super::chosen_cameras(Some(" , ")), None);
+        assert_eq!(super::chosen_cameras(Some("yard")), Some(vec!["yard".to_string()]));
+        assert_eq!(super::chosen_cameras(Some("yard, garage,")), Some(vec!["yard".to_string(), "garage".to_string()]));
+    }
+
     #[test]
     fn status_changes_are_sent_as_small_patches_that_rebuild_the_whole() {
         use serde_json::json;

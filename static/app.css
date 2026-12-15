@@ -255,15 +255,15 @@ dt { color: var(--muted); } dd { margin: 0; text-align: right; word-break: break
 .cl-ids > summary { cursor: pointer; color: var(--accent); }
 .cl-code { display: flex; flex-direction: column; gap: 6px; }
 .cl-code-big { font: 700 30px/1.2 ui-monospace, monospace; letter-spacing: 4px; padding: 6px 14px; border: 1px dashed var(--accent); border-radius: 8px; align-self: flex-start; user-select: all; }
-/* The cameras menu (camsPop): search, All / Swap, one row per camera with "Only". */
-#f-cams-pop .fc-q { width: 100%; margin-bottom: 6px; }
-#f-cams-pop .fc-acts { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
-#f-cams-pop .fc-n { margin-left: auto; }
-#f-cams-pop .fc-list { max-height: 50vh; overflow-y: auto; }
-#f-cams-pop .fc-row { display: flex; align-items: center; gap: 6px; }
-#f-cams-pop .fc-row .check { flex: 1; display: flex; }
-#f-cams-pop .fc-only { visibility: hidden; padding: 0 6px; }
-#f-cams-pop .fc-row:hover .fc-only, #f-cams-pop .fc-only:focus { visibility: visible; }
+/* A cameras menu (camsMenu: Alerts, Recordings, Statistics): search, All / Swap, one row per camera with "Only". */
+.fc-pop .fc-q { width: 100%; margin-bottom: 6px; }
+.fc-pop .fc-acts { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
+.fc-pop .fc-n { margin-left: auto; }
+.fc-pop .fc-list { max-height: 50vh; overflow-y: auto; }
+.fc-pop .fc-row { display: flex; align-items: center; gap: 6px; }
+.fc-pop .fc-row .check { flex: 1; display: flex; }
+.fc-pop .fc-only { visibility: hidden; padding: 0 6px; }
+.fc-pop .fc-row:hover .fc-only, .fc-pop .fc-only:focus { visibility: visible; }
 .dropdown { position: relative; display: inline-block; }
 /* The Recordings calendar: each day shows its footage (green sub-stream, purple HD, as on the timeline) and
    its number of alerts, so it is wider and its days taller. */
@@ -2282,18 +2282,22 @@ dialog.syn-dlg { width: min(860px, 96vw); }
 /* Heat map page: a soft colour ramp over each camera's picture */
 #heat-root { --heat-min: 340px; --heat-op: .85; }
 /* Insights → Statistics */
-#stats-root { display: flex; flex-direction: column; gap: 14px; }
+#stats-root, .sx-body { display: flex; flex-direction: column; gap: 14px; }
+.sx-cams-pop { right: 0; top: calc(100% + 4px); min-width: 220px; }
 .sx-head { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 .sx-head h2 { margin: 0; }
 .sx-range { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
 .sx-range button { border: 0; border-radius: 0; background: var(--panel2); color: var(--muted); padding: 5px 12px; }
 .sx-range button.on { background: var(--accent); color: #fff; }
-.sx-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
-.sx-tile { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 2px; border-left: 4px solid var(--kc, var(--accent)); }
+.sx-tiles { display: flex; flex-wrap: wrap; gap: 10px; }
+/* (The tiles of a row share it, a shorter last row too.) */
+.sx-tile { flex: 1 1 150px; min-width: 0; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 2px; border-left: 4px solid var(--kc, var(--accent)); }
 .sx-tile b { font-size: 24px; line-height: 1.1; }
 .sx-tile span { color: var(--muted); font-size: 12px; }
 .sx-tile small { color: var(--muted); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sx-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 460px), 1fr)); gap: 14px; align-items: start; }
+/* The cards in columns (two, three on a wide screen), each column filled from the top: no gaps under a short card. */
+.sx-grid { columns: 470px 3; column-gap: 14px; }
+.sx-grid > .sx-card { break-inside: avoid; margin-bottom: 14px; }
 .sx-card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; min-width: 0; }
 .sx-card h3 { margin: 0 0 10px; font-size: 14px; display: flex; align-items: center; gap: 8px; }
 .sx-card h3 .muted { font-weight: 400; font-size: 12px; }
@@ -2313,6 +2317,8 @@ dialog.syn-dlg { width: min(860px, 96vw); }
 .sx-cams { width: 100%; border-collapse: collapse; font-size: 13px; }
 .sx-cams td { padding: 5px 6px; border-top: 1px solid var(--border); vertical-align: middle; }
 .sx-cams td.n { text-align: right; font-variant-numeric: tabular-nums; width: 1%; white-space: nowrap; }
+.sx-camname { background: none; border: 0; padding: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.sx-camname:hover { color: var(--accent); text-decoration: underline; }
 .sx-bar { display: flex; height: 10px; border-radius: 3px; overflow: hidden; background: var(--panel2); min-width: 80px; }
 .sx-bar i { display: block; background: var(--kc); }
 .sx-spark { display: flex; align-items: flex-end; gap: 1px; height: 22px; width: 110px; }
