@@ -1,5 +1,9 @@
 # What's new in GAZE
 
+## Unreleased
+- **AI boxes on the camera view's recordings and on an alert's video.** In a camera's own view, a recording played from its timeline now shows the AI boxes too while that view's **AI boxes** button is on (the button is now also in its full-screen bar). An opened alert has an **▢ AI boxes** button in its player bar: the same setting as on Recordings. As on Recordings, footage from before 1.0.30, or from while the AI wasn't looking, has none.
+- **Learned-state ◆ marks on the other timelines.** The Recordings timeline down the side (a line across the lane, the diamond at its left) and the camera view's own timeline now show where a learned state changed, as the timeline across does. Clicking one plays from a little before the change: down the side it shows just that camera, as across; in the camera view, that camera's recording from there.
+
 ## 1.0.30 — December 2026
 - **AI boxes on recorded video.** Recordings has an **▢ AI boxes** button (also in the full-screen bar, remembered per browser): the boxes the AI drew on Live are drawn over the recording as it plays, around each person, vehicle and animal, following them between the AI's looks. GAZE now keeps every look's boxes with the moment of its picture (a small log, at most five looks a second, deleted with the footage it belongs to and by Delete all footage). Footage from before this version, or from moments when the AI wasn't looking, has no boxes.
 - **Live AI boxes stay on their own person.** With two people (or cars) in view, the boxes no longer swap between them: each thing is followed from one look to the next and keeps its own box. Each box is also moved on to where its person is in the picture you're seeing, instead of trailing about a second behind, and the boxes follow the picture when you zoom into it.

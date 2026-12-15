@@ -1253,12 +1253,16 @@ dialog.wn-dlg ul { margin: 0; padding-left: 20px; display: grid; gap: 8px; line-
   box-shadow: 0 2px 6px var(--tl-shadow); transition: transform .12s ease; }
 .tl-row .ev.hot, .ctl-lane .ev.hot, .tl-row .ev.motion.hot { background: color-mix(in srgb, var(--evc) 55%, transparent); outline: 2px solid #fff; outline-offset: 1px; z-index: 3; }
 .tl-row .ev.hot .ic, .ctl-lane .ev.hot .ic { transform: translateX(-50%) scale(1.25); }
-/* learned states: a band along the bottom in the label's colour, a line where it changed */
-.tl-row .stm { position: absolute; top: 4px; bottom: 0; width: 12px; margin-left: -6px; cursor: pointer; z-index: 1; }
-.tl-row .stm::before { content: ''; position: absolute; left: 5px; top: 0; bottom: 0; width: 2px; background: var(--stc); opacity: .55; }
-.tl-row .stm b { position: absolute; left: 1px; top: 0; width: 10px; height: 10px; transform: rotate(45deg); background: var(--stc); border: 1px solid var(--tl-chip); box-shadow: 0 1px 3px var(--tl-shadow); }
-.tl-row .stm:hover::before { opacity: 1; width: 3px; }
-.tl-row .stm:hover b { transform: rotate(45deg) scale(1.3); }
+/* learned states: a line where one changed, a diamond at its start, in the colour of its new label */
+.tl-row .stm, .ctl-lane .stm { position: absolute; top: 4px; bottom: 0; width: 12px; margin-left: -6px; cursor: pointer; z-index: 1; }
+.tl-row .stm::before, .ctl-lane .stm::before { content: ''; position: absolute; left: 5px; top: 0; bottom: 0; width: 2px; background: var(--stc); opacity: .55; }
+.tl-row .stm b, .ctl-lane .stm b, .vlane .stm b { position: absolute; left: var(--stm-x, 1px); top: var(--stm-y, 0); width: 10px; height: 10px; transform: rotate(45deg); background: var(--stc); border: 1px solid var(--tl-chip); box-shadow: 0 1px 3px var(--tl-shadow); }
+.tl-row .stm:hover::before, .ctl-lane .stm:hover::before { opacity: 1; width: 3px; }
+.tl-row .stm:hover b, .ctl-lane .stm:hover b, .vlane .stm:hover b { transform: rotate(45deg) scale(1.3); }
+/* (down the vertical timeline: a line across the lane, the diamond at its left, under the alert bars) */
+.vlane .stm { position: absolute; left: 0; right: 0; height: 12px; margin-top: -6px; cursor: pointer; --stm-x: 2px; --stm-y: 1px; }
+.vlane .stm::before { content: ''; position: absolute; left: 6px; right: 0; top: 5px; height: 2px; background: var(--stc); opacity: .55; }
+.vlane .stm:hover::before { opacity: 1; height: 3px; }
 .lg-bar.stl { width: 3px; height: 12px; border-radius: 1px; background: linear-gradient(var(--green), var(--accent)); }
 .lg-st { font-weight: 600; color: var(--stc); }
 .lg-st::before { content: ''; display: inline-block; width: 7px; height: 7px; margin-right: 3px; transform: rotate(45deg); background: var(--stc); }

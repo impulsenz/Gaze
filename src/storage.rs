@@ -367,6 +367,12 @@ fn read_and_store(dir: &Path) {
     }
 }
 
+/// (Tests) What is remembered of the folders is one for the whole program, and one test forgets all of it
+/// (`forget_lists`, as Delete all footage does): it holds this for writing; the tests that look at what is
+/// remembered hold it for reading, in any module (they still run alongside each other).
+#[cfg(test)]
+pub(crate) static TEST_LISTS: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
 /// Forget every folder list kept in memory (after all footage was deleted): the pages' next look reads
 /// the folders as they are now, not the files that were there a moment ago.
 pub fn forget_lists() {
@@ -732,25 +738,35 @@ impl Candidate {
     }
 }
 
-/// Apply retention rules once across all cameras. The newest recording of
-/// each camera (possibly still being written) is never deleted.
 /// Where a camera's light sub-stream copy for the timeline is kept.
 pub fn timeline_dir(camera_dir: &Path) -> PathBuf {
     camera_dir.join("timeline")
 }
 
+/// How much room the disk holding a folder has: (free, total) bytes, None
+/// when it can't be read.
+type SpaceOf<'a> = &'a dyn Fn(&Path) -> Option<(u64, u64)>;
+
+/// Apply retention rules once across all cameras. The newest recording of
+/// each camera (possibly still being written) is never deleted.
 pub fn cleanup(cfg: &Config, stores: &HashMap<String, Arc<EventStore>>) -> usize {
+    cleanup_with(cfg, stores, &crate::sysmon::disk_space)
+}
+
+/// `cleanup`, reading each disk's room with `space_of` (the tests give their
+/// own figures: the real disk's free space would decide what they delete).
+fn cleanup_with(cfg: &Config, stores: &HashMap<String, Arc<EventStore>>, space_of: SpaceOf) -> usize {
     // One pass at a time (saving the storage settings starts one while the
     // regular one may be running): each pass counts only what it deleted
     // itself, so two together could delete up to twice what a limit needs.
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = ONE.locked();
-    let removed = cleanup_inner(cfg, stores);
+    let removed = cleanup_inner(cfg, stores, space_of);
     flush_pending_thumbs();
     removed
 }
 
-fn cleanup_inner(cfg: &Config, stores: &HashMap<String, Arc<EventStore>>) -> usize {
+fn cleanup_inner(cfg: &Config, stores: &HashMap<String, Arc<EventStore>>, space_of: SpaceOf) -> usize {
     let now = Local::now();
     let mut removed = 0;
     // Footage that was kept because it has not been moved to deep storage yet, while room is needed.
@@ -919,7 +935,7 @@ fn cleanup_inner(cfg: &Config, stores: &HashMap<String, Arc<EventStore>>) -> usi
                 Item::File { dir, .. } => dir.clone(),
                 Item::Clip { store, .. } => store.dir().to_path_buf(),
             };
-            let key = crate::sysmon::disk_space(&dir).map(|(_, t)| t).unwrap_or(0);
+            let key = space_of(&dir).map(|(_, t)| t).unwrap_or(0);
             by_disk.entry(key).or_default().push(c);
         }
         for (total, list) in &by_disk {
@@ -935,7 +951,7 @@ fn cleanup_inner(cfg: &Config, stores: &HashMap<String, Arc<EventStore>>) -> usi
                     Item::File { dir, .. } => dir.clone(),
                     Item::Clip { store, .. } => store.dir().to_path_buf(),
                 };
-                let free = crate::sysmon::disk_space(&dir).map(|(f, _)| f);
+                let free = space_of(&dir).map(|(f, _)| f);
                 let need = free.is_some_and(|f| f < if clearing { target } else { reserve });
                 if !need {
                     break;
@@ -1116,6 +1132,13 @@ pub fn is_network_path(p: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sync::RwLockExt;
+
+    /// A disk with plenty of room (500 GB free of 1 TB), for the clean-up: the real disk's free space would
+    /// decide what it deletes (below the reserve it takes even alerts' footage).
+    fn roomy(_: &Path) -> Option<(u64, u64)> {
+        Some((500 << 30, 1 << 40))
+    }
 
     /// How long listing a camera's folder takes with a month of 5-minute
     /// files (8,640): the measurement behind keeping folder listings rather
@@ -1215,7 +1238,7 @@ mod tests {
         .unwrap();
         store.save_detected(e);
         let stores = HashMap::from([("a".to_string(), store.clone())]);
-        cleanup(&cfg, &stores);
+        cleanup_with(&cfg, &stores, &roomy);
         let left: Vec<String> = list(&d).into_iter().map(|r| r.name).collect();
         assert_eq!(left.len(), 2, "{left:?}"); // today's, and the alert's
         assert!(left.iter().any(|n| n.contains("10-05-00")));
@@ -1241,7 +1264,7 @@ mod tests {
             std::fs::write(d.join(format!("{cam}_2026-01-01_{t}.mp4")), vec![0u8; 1 << 20]).unwrap();
         }
         // Camera a: 3 MB with a 1.5 MB limit → the two oldest go. Camera b untouched.
-        assert_eq!(cleanup(&cfg, &HashMap::new()), 2);
+        assert_eq!(cleanup_with(&cfg, &HashMap::new(), &roomy), 2);
         assert_eq!(list(&root.join("a")).len(), 1);
         assert_eq!(list(&other.join("b")).len(), 2);
         let u = camera_usage("b", &other.join("b"));
@@ -1252,6 +1275,7 @@ mod tests {
 
     #[test]
     fn deleting_a_recording_leaves_the_other_folders_lists_and_clears_its_previews() {
+        let _lists = TEST_LISTS.reader();
         let base = std::env::temp_dir().join(format!("gaze-del-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let (a, b) = (base.join("a"), base.join("b"));
@@ -1286,10 +1310,9 @@ mod tests {
         std::fs::create_dir_all(&deep).unwrap();
         let mut cfg = Config::default();
         cfg.storage.dir = root.clone();
-        // A little more free room wanted than this disk has (but the last line, half of it, is below what it has):
-        // the disk "needs room" without being about to be full.
-        let (free, _) = crate::sysmon::disk_space(&std::env::temp_dir()).unwrap();
-        cfg.storage.min_free_gb = free as f64 / (1u64 << 30) as f64 + 1.0;
+        // 10 GB wanted free on a 100 GB disk with 8 GB free (but the last line, half of it, is below that): the
+        // disk "needs room" without being about to be full.
+        cfg.storage.min_free_gb = 10.0;
         cfg.storage.retention_days = 0;
         cfg.storage.archive.enabled = true;
         cfg.storage.archive.dir = deep.clone();
@@ -1304,7 +1327,7 @@ mod tests {
                 std::fs::write(d.join(format!("{}_{}.mp4", c.id, t.format("%Y-%m-%d_%H-%M-%S"))), b"x").unwrap();
             }
         }
-        cleanup(&cfg, &HashMap::new());
+        cleanup_with(&cfg, &HashMap::new(), &|_| Some((8 << 30, 100 << 30)));
         let with = list(&cfg.camera_dir(&cfg.cameras[0])).len();
         let without = list(&cfg.camera_dir(&cfg.cameras[1])).len();
         assert_eq!(with, 4, "nothing is deleted before deep storage has it");
@@ -1333,6 +1356,7 @@ mod tests {
 
     #[test]
     fn deep_storage_listing_is_remembered_and_takes_in_moved_files_at_once() {
+        let _lists = TEST_LISTS.reader();
         let base = std::env::temp_dir().join(format!("gaze-deep-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let (local, deep) = (base.join("l"), base.join("d"));
@@ -1345,8 +1369,8 @@ mod tests {
         // Not listed yet: nothing for now, and the page is told it is still loading; then read (here at once).
         assert!(deep_loading(&local) && list_archived(&local).is_empty());
         warm_deep(std::slice::from_ref(&deep));
-        // (A reader started by the first look may still be at it.)
-        for _ in 0..100 {
+        // (A reader started by the first look may still be at it: up to 10 s on a busy machine.)
+        for _ in 0..500 {
             if !deep_loading(&local) {
                 break;
             }
@@ -1370,6 +1394,7 @@ mod tests {
 
     #[test]
     fn after_deleting_everything_a_folder_is_read_afresh() {
+        let _lists = TEST_LISTS.writer();
         let dir = std::env::temp_dir().join(format!("gaze-forget-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -1416,6 +1441,7 @@ mod tests {
 
     #[test]
     fn pages_get_the_remembered_list_at_once_and_it_is_read_again_behind_the_scenes() {
+        let _lists = TEST_LISTS.reader();
         let base = std::env::temp_dir().join(format!("gaze-quick-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let dir = base.join("cam");
@@ -1447,6 +1473,7 @@ mod tests {
 
     #[test]
     fn a_reading_begun_before_a_move_keeps_the_moved_recording() {
+        let _lists = TEST_LISTS.reader();
         let dir = std::env::temp_dir().join(format!("gaze-recent-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let now = Local::now();

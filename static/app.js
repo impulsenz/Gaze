@@ -2773,8 +2773,9 @@ function alertMarks(ev) {
 }
 
 class Player {
-  constructor(video, controls, msgEl) {
-    this.video = video; this.box = controls; this.msg = msgEl;
+  // opts.boxes: an "▢ AI boxes" button on the bar (the Recordings setting; the alert window).
+  constructor(video, controls, msgEl, opts = {}) {
+    this.video = video; this.box = controls; this.msg = msgEl; this.opts = opts;
     this.item = null; this.inT = null; this.outT = null; this.marks = [];
     // tc: playing a converted stream that starts at `base` seconds into the file.
     this.tc = false; this.base = 0;
@@ -2890,6 +2891,7 @@ class Player {
         <button type="button" class="p-back" title="Back one frame (pauses)">−1 frame</button>
         <button type="button" class="p-fwd" title="Forward one frame (pauses)">+1 frame</button>
         <select class="p-speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option><option value="8">8×</option><option value="16">16×</option></select>
+        ${this.opts.boxes ? `<button type="button" class="rec-boxes-btn${recBoxesOn ? ' on' : ''}" aria-pressed="${recBoxesOn}" title="Draw a box around each person, vehicle or animal the AI saw (as on Recordings: the same setting)">▢ AI boxes</button>` : ''}
         <span class="timecode p-time"></span>
         <span class="spacer"></span>
         <button type="button" class="p-in" title="The clip starts here">${CLIP_IN}</button>
@@ -4345,16 +4347,21 @@ function evMarks(events, pct, attrs = '', cam = '', lanePx = 800, groups = [], t
   return out;
 }
 // Learned states on a timeline line: a mark where one changed (a line with a
-// diamond on top, in the colour of its new label). Click it to watch just that
-// camera from before the change (see tlOpenState).
-function stateMarks(marks, pct, cam = '') {
+// diamond at its start, in the colour of its new label). Click it to watch just
+// that camera from before the change (tlOpenState; the camera view plays it
+// itself). `down`: a line down the page (the vertical timeline), the mark across it.
+function stateMarks(marks, pct, cam = '', down = false) {
   if (!marks || !marks.length) return '';
   const col = (i) => `var(${ST_COLOURS[i == null ? ST_COLOURS.length - 1 : i % ST_COLOURS.length]})`;
   return marks.map(m => {
     const t = Date.parse(m.at), x = pct(t);
-    return x >= 0 && x <= 100 ? `<div class="stm" style="left:${x}%;--stc:${col(m.colour)}" data-t="${t}" data-every="${m.every || 10}" data-cam="${esc(m._cam || cam)}" title="${esc(m.name)}: ${esc(m.from || '?')} → ${esc(m.to)} · ${fmtTime(m.at)} — click to watch it change"><b></b></div>` : '';
+    return x >= 0 && x <= 100 ? `<div class="stm" style="${down ? 'top' : 'left'}:${x}%;--stc:${col(m.colour)}" data-t="${t}" data-every="${m.every || 10}" data-cam="${esc(m._cam || cam)}" title="${esc(m.name)}: ${esc(m.from || '?')} → ${esc(m.to)} · ${fmtTime(m.at)} — click to watch it change"><b></b></div>` : '';
   }).join('');
 }
+// How long before a learned state's change to start playing, to see it change: a state looks every
+// `every` seconds and a change counts when seen twice in a row (2 s apart), so it changed up to
+// every + 2 s before it was marked.
+const stateLead = (every) => Math.min(60, (every || 10) + 5) * 1000;
 // One card's pictures: one alert's picture and its kind, or the thumbnails of up to four with how many there are.
 function alertTileHtml(evs, cam) {
   const src = (e) => `media/${enc(e._cam || cam)}/events/${enc(e.thumb)}`, e0 = evs[0], n = evs.length;
@@ -4416,6 +4423,7 @@ const camTl = {
       const x = pct(new Date(this.data.segments[0].start).getTime());
       if (x >= -2 && x < 100) lane += `<div class="prune" style="left:${Math.max(0, x)}%" title="The oldest footage is being deleted to keep room free on the disk"><span>🗑</span></div>`;
     }
+    lane += stateMarks(this.data.states, pct, this.id);
     this.groups = [];
     lane += evMarks(this.data.events, pct, '', this.id, $('ctl-lane').clientWidth, this.groups);
     // The clip chosen by right-click (over the alert pictures, as on Recordings).
@@ -4513,6 +4521,9 @@ $('ctl-now').onclick = () => { camTl.end = null; camTl.load(); };
     scrubStyle(im, camTl.id, T, w, h);
   };
   const down = (e) => {
+    // A learned state's change: played here from before it changed, to watch it change.
+    const sm = e.target.closest('.stm');
+    if (sm) { e.preventDefault(); camTl.playAt(+sm.dataset.t - stateLead(+sm.dataset.every)); return; }
     const pic = e.target.closest('.evt');
     if (pic && camTl.groups) {
       e.preventDefault();
@@ -4552,7 +4563,7 @@ $('ctl-now').onclick = () => { camTl.end = null; camTl.load(); };
   lane.addEventListener('pointerup', up); lane.addEventListener('pointercancel', up);
   lane.addEventListener('pointerleave', () => { lane.querySelector('.preview').hidden = true; });
   lane.addEventListener('click', (e) => {
-    const m = markAt(e);
+    const m = !e.target.closest('.stm') && markAt(e);
     if (m) camTl.playAt(+m.dataset.t - 3000);
   });
   // The wheel: earlier / later; Ctrl + wheel zooms about the pointer (wheelTimeline, as on Recordings).
@@ -5076,6 +5087,7 @@ function playInFocus(it) {
   focusPlayer.load({...it.play, camera: it.camera, marks: alertMarks(it.event)});
   $('focus-live').hidden = false;
   whenHd(it, () => focusPlayback === it, focusPlayer);
+  recBoxesStart();
 }
 // An alert whose full-quality clip isn't saved yet (still going, or just
 // ended) plays from the continuous recording, often stream 2: watch for the
@@ -5180,9 +5192,10 @@ async function liveBoxesTick() {
 }
 // The layer for boxes over a picture as it is shown (letterboxed, cropped or
 // stretched, as the picture's object-fit has it), each box a percentage of the
-// picture. `rec`: boxes from a recording, drawn afresh every frame (no gliding).
+// picture. `rec`: boxes from a recording, drawn afresh every frame (no gliding;
+// the camera view has both kinds, one at a time: each finds only its own).
 function boxLayer(el, media, rec) {
-  let lay = el.querySelector(':scope > .live-boxes');
+  let lay = el.querySelector(':scope > .live-boxes' + (rec ? '.rec' : ':not(.rec)'));
   if (!lay) { lay = document.createElement('div'); lay.className = 'live-boxes' + (rec ? ' rec' : ''); el.appendChild(lay); }
   // (How the picture fits its frame, read again every 2 s: asked every frame it costs time.)
   if (!media._fitAt || performance.now() - media._fitAt > 2000) { media._fit = getComputedStyle(media).objectFit; media._fitAt = performance.now(); }
@@ -5245,7 +5258,8 @@ function setLiveBoxes(on) {
   document.querySelectorAll('.live-boxes-btn').forEach(b => { b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
   liveBoxesTick();
 }
-document.querySelectorAll('.live-boxes-btn').forEach(b => b.onclick = () => setLiveBoxes(!liveBoxesOn));
+// (Also the camera view's recorded playback: recBoxesFrame. The full-screen bars make their own buttons.)
+document.addEventListener('click', (e) => { if (e.target.closest && e.target.closest('.live-boxes-btn')) { setLiveBoxes(!liveBoxesOn); recBoxesStart(); } });
 document.addEventListener('visibilitychange', () => { if (liveBoxesOn && !document.hidden) liveBoxesTick(); });
 window.addEventListener('hashchange', () => { if (liveBoxesOn) setTimeout(liveBoxesTick, 300); });
 setLiveBoxes(liveBoxesOn);
@@ -5890,9 +5904,10 @@ async function playItem(it, card) {
   if (card) card.classList.add('active');
   const dlg = $('alert-dialog');
   if (!dlg.open) dlg.showModal();
-  if (!recPlayer) recPlayer = new Player($('rp-video'), $('rp-controls'), $('rp-msg'));
+  if (!recPlayer) recPlayer = new Player($('rp-video'), $('rp-controls'), $('rp-msg'), {boxes: true});
   recPlayer.setHidden(false);
   recPlayer.load({...it.play, camera: it.camera, marks: alertMarks(it.event)});
+  recBoxesStart();
   // Another alert starts with the whole picture (the same one stays zoomed in).
   const dzKey = it.camera + '|' + it.start;
   if (dlg._dzKey !== dzKey) { dlg._dzKey = dzKey; if (window.dzReset) dzReset(recPlayer.surface); }
@@ -7287,22 +7302,26 @@ function tlSync(force) {
 }
 
 // ---------- AI boxes on recorded video ----------
-// "▢ AI boxes" on Recordings (remembered per browser): the boxes the AI drew on
-// Live, drawn over the recording as it plays, from the log of every look
-// (/api/cameras/{id}/boxes, boxes.rs). Each thing glides from one look that
-// found it to the next; a look or two that missed it leave its box. Footage
-// from before GAZE 1.0.30, or from while the AI wasn't looking (nothing
-// moving, nobody watching Live), has none.
+// "▢ AI boxes" on Recordings and in the alert window (one setting, remembered
+// per browser), and the camera view's own AI boxes button while it plays a
+// recording: the boxes the AI drew on Live, drawn over the recording as it
+// plays, from the log of every look (/api/cameras/{id}/boxes, boxes.rs). Each
+// thing glides from one look that found it to the next; a look or two that
+// missed it leave its box. Footage from before GAZE 1.0.30, or from while the
+// AI wasn't looking (nothing moving, nobody watching Live), has none.
 let recBoxesOn = !!store.get('rec-boxes', false), recBoxesRaf = 0;
-// Camera → the looks asked for: {from, to, upTo (what had been logged when asked), looks, busy, at}.
+// Where + camera → the looks asked for: {from, to, upTo (what had been logged when asked), looks, busy, at}.
+// (Each place has its own: the alert window and the timeline under it can show one camera at two moments.)
 const recBoxCache = new Map();
 function setRecBoxes(on) {
   recBoxesOn = on; store.set('rec-boxes', on);
   document.querySelectorAll('.rec-boxes-btn').forEach(b => { b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
-  if (!on) { document.querySelectorAll('.live-boxes.rec').forEach(l => l.remove()); recBoxCache.clear(); }
+  if (!on) recBoxCache.clear();
   recBoxesStart();
 }
-const recBoxesStart = () => { if (recBoxesOn && !recBoxesRaf && page === 'recordings') recBoxesRaf = requestAnimationFrame(recBoxesFrame); };
+// Somewhere a recording plays with its boxes on (recBoxesFrame stops itself when nowhere is).
+const recBoxesWanted = () => (recBoxesOn && ((page === 'recordings' && rec.mode === 'timeline') || $('alert-dialog').open)) || (liveBoxesOn && page === 'live' && !!focusPlayback);
+const recBoxesStart = () => { if (!recBoxesRaf && (recBoxesWanted() || document.querySelector('.live-boxes.rec'))) recBoxesRaf = requestAnimationFrame(recBoxesFrame); };
 document.addEventListener('click', (e) => { if (e.target.closest && e.target.closest('.rec-boxes-btn')) setRecBoxes(!recBoxesOn); });
 setRecBoxes(recBoxesOn);
 // The moment (ms) of the picture a Recordings camera shows, read from its
@@ -7343,40 +7362,59 @@ function boxesAt(looks, T) {
   }
   return out;
 }
-// A camera's looks around T: two minutes of them (more at higher speeds), asked
-// for again as T nears either end, and every couple of seconds near now (new
-// looks are being logged).
-function recBoxLooks(camId, T) {
-  const c = recBoxCache.get(camId), speed = Math.max(1, tl.speed), now = performance.now();
+// A camera's looks around T (`key`: the place and camera): two minutes of them
+// (more at higher speeds), asked for again as T nears either end, and every
+// couple of seconds near now (new looks are being logged).
+function recBoxLooks(key, camId, T, speed) {
+  const c = recBoxCache.get(key), now = performance.now();
+  speed = Math.max(1, speed || 1);
   const outside = !c || T < c.from || T > c.to;
   const fresh = !outside && T >= c.from + 5000 && T <= c.to - 10000 * speed && T <= c.upTo - 2000;
   if (!fresh && !(c && c.busy) && (outside || now - c.at > 1500)) {
     const span = Math.min(900000, 120000 * speed), from = Math.round(T - span / 4), to = Math.round(T + span * 3 / 4);
     const n = {from, to, upTo: Math.min(to, Date.now()), looks: c ? c.looks : [], busy: true, at: now};
-    recBoxCache.set(camId, n);
+    recBoxCache.set(key, n);
     api(`api/cameras/${enc(camId)}/boxes?from=${from}&to=${to}`).then(r => { n.looks = (r && r.looks) || []; }, () => {})
       .finally(() => { n.busy = false; n.at = performance.now(); });
   }
-  return recBoxCache.get(camId).looks;
+  return recBoxCache.get(key).looks;
 }
-// Every frame while on: each camera's boxes at the moment its picture shows
-// (redrawn only when that moment or the looks change).
+// The moment (ms) of the picture a Player shows (the alert window, the camera
+// view), null while it shows none or something else stands over it (dragging
+// along its bar shows a copy of the video, or time-lapse pictures).
+function playerShownAt(p) {
+  const v = p && p.video, it = p && p.item;
+  if (!it || !it.camera || !it.file_start || v.hidden || v.style.visibility === 'hidden' || !(v.readyState >= 2)) return null;
+  if ((p.scrubV && !p.scrubV.hidden) || (p.tlap && !p.tlap.hidden)) return null;
+  return p.wallAt(p.cur()).getTime();
+}
+// Every frame while on: the boxes at the moment each recorded picture shows
+// (redrawn only when that moment or the looks change): every camera of the
+// Recordings timeline, the alert window, and the camera view while it plays
+// something back (its own AI boxes button).
 function recBoxesFrame() {
   recBoxesRaf = 0;
-  // (Only while the timeline shows: the list has no players, and setRecMode starts this again.)
-  if (!recBoxesOn || page !== 'recordings' || rec.mode !== 'timeline') { document.querySelectorAll('.live-boxes.rec').forEach(l => l.remove()); return; }
-  const on = rec.mode === 'timeline' && !tl.dragging && !tl.live && !document.hidden;
-  for (const el of document.querySelectorAll('#tl-videos .surface')) {
-    const T = on && !(tl.solo && el.dataset.cam !== tl.solo) ? shownAt(el) : null;
+  const drawn = new Set();
+  const draw = (el, where, camId, T, media, speed) => {
+    if (T == null || !media) return;
+    drawn.add(el);
+    const looks = recBoxLooks(where + '|' + camId, camId, T, speed);
     let lay = el.querySelector(':scope > .live-boxes.rec');
-    if (T == null) { if (lay) lay.remove(); continue; }
-    const looks = recBoxLooks(el.dataset.cam, T);
-    if (lay && lay._T === T && lay._looks === looks && lay._w === el.clientWidth && lay._h === el.clientHeight) continue;
-    lay = boxLayer(el, activeVideo(el), true);
+    if (lay && lay._T === T && lay._looks === looks && lay._w === el.clientWidth && lay._h === el.clientHeight) return;
+    lay = boxLayer(el, media, true);
     Object.assign(lay, {_T: T, _looks: looks, _w: el.clientWidth, _h: el.clientHeight});
     paintBoxes(lay, boxesAt(looks, T));
+  };
+  if (!document.hidden) {
+    // (The timeline only while it shows: the list has no players, and setRecMode starts this again.)
+    if (recBoxesOn && page === 'recordings' && rec.mode === 'timeline' && !tl.dragging && !tl.live)
+      for (const el of document.querySelectorAll('#tl-videos .surface'))
+        if (!(tl.solo && el.dataset.cam !== tl.solo)) draw(el, 'tl', el.dataset.cam, shownAt(el), activeVideo(el), tl.speed);
+    if (recBoxesOn && recPlayer && $('alert-dialog').open) draw(recPlayer.surface, 'alert', recPlayer.item && recPlayer.item.camera, playerShownAt(recPlayer), recPlayer.video, recPlayer.video.playbackRate);
+    if (liveBoxesOn && page === 'live' && focusPlayback && focusPlayer) draw(focusPlayer.surface, 'view', focusPlayer.item && focusPlayer.item.camera, playerShownAt(focusPlayer), focusPlayer.video, focusPlayer.video.playbackRate);
   }
-  recBoxesRaf = requestAnimationFrame(recBoxesFrame);
+  document.querySelectorAll('.live-boxes.rec').forEach(l => { if (!drawn.has(l.parentElement)) l.remove(); });
+  if (recBoxesWanted()) recBoxesRaf = requestAnimationFrame(recBoxesFrame);
 }
 
 function tlLoop(ts) {
@@ -7508,7 +7546,7 @@ const CONTROLS = {
     ['Click, drag', 'Go to that moment; drag to run through the time-lapse'], ['Double-click', 'Open that camera there'],
     ['Click an alert', 'Watch it'], ['Click a ◆', 'Watch a learned state change'], ['Right-click', 'Clip, download, play from here']]],
   camTimeline: ['Timeline', [['Wheel', 'Earlier / later (or swipe with two fingers)'], [`${CTRL} + wheel`, 'Zoom in / out about the pointer (or pinch)'],
-    ['Click, drag', 'Play from that moment; drag to run through the time-lapse'], ['Click an alert', 'Watch it'], ['Right-click', 'Clip, download']]],
+    ['Click, drag', 'Play from that moment; drag to run through the time-lapse'], ['Click an alert', 'Watch it'], ['Click a ◆', 'Watch a learned state change'], ['Right-click', 'Clip, download']]],
   recPictures: ['Pictures', [['Click', 'Just that camera (← Back returns)'], ['Double-click', 'Full screen (again: back)'],
     [`${CTRL} + wheel`, 'Zoom into the picture (or pinch)'], ['Drag, wheel', 'Move around a zoomed-in picture'], ['Double-click', 'Zoomed in: the whole picture again']]],
   livePictures: ['Pictures', [['Click', 'Open that camera (in full screen: it fills the screen)'], ['Double-click', 'Open it in full screen'],
@@ -7637,12 +7675,10 @@ async function tlShowEvent(camId, T, from = T - 3000, until = tlHdUntil(camId, T
   await loadTimeline();
   tlPlay(true);
 }
-// A learned state's mark on the timeline: just that camera, playing from before it changed, to
-// watch it change. A state looks every `every` seconds and a change counts when seen twice in a
-// row (2 s apart), so it changed up to every + 2 s before `at`: play from a little before that.
+// A learned state's mark on the timeline: just that camera, playing from before it changed
+// (stateLead), to watch it change.
 function tlOpenState(camId, at, every) {
-  const lead = Math.min(60, (every || 10) + 5) * 1000;
-  return tlShowEvent(camId, at, at - lead, at + 15000);
+  return tlShowEvent(camId, at, at - stateLead(every), at + 15000);
 }
 // Click a camera's name on the timeline: show just that camera, at the same
 // moment ("← Back" goes back).
@@ -8156,6 +8192,7 @@ function liveFsBar(el, camId, inline = false) {
       ${c.talk && me && me.role !== 'viewer' ? '<button type="button" class="p-talk live-only" title="Hold to talk through the camera (tap to keep talking)"><span>Push to talk</span></button><button type="button" class="p-say live-only" title="Type words for the camera to say">💬 Say…</button><button type="button" class="p-siren siren-btn live-only" title="Sound the siren">🚨 Siren</button>' : ''}
       <button type="button" class="p-stream live-only"></button>
       <a class="btn p-snap live-only" title="Save a full-quality picture">📷 Snapshot</a>
+      <button type="button" class="live-boxes-btn${liveBoxesOn ? ' on' : ''}" aria-pressed="${liveBoxesOn}" title="Draw a box around each person, vehicle or animal the AI sees (on a recording: where it saw them)">▢ AI boxes</button>
       <button type="button" class="p-in" title="The clip starts here">${CLIP_IN}</button><button type="button" class="p-out" title="The clip ends here">${CLIP_OUT}</button>
       <a class="btn p-clip" hidden>⇩ Download clip</a>
       <a class="btn p-file play-only" title="Download the whole recording file">⇩ File</a>
@@ -8620,7 +8657,8 @@ function drawVTimeline() {
       const shown = c.segments.filter(s => tlShows(s, c.camera));
       if (c.pruning && shown.length) { const a = pct(new Date(shown[0].start).getTime()); if (a >= -2 && a < 100) prune += `<div class="vprune" style="top:${Math.max(0, a)}%" title="The oldest footage is being deleted to keep room free on the disk">🗑</div>`; }
     }
-    laneHtml += `<div class="vlane" data-cam="${esc(ln.camera)}" style="left:${58 + li * (LW + 4)}px;width:${LW}px"><div class="vtlp" data-cam="${merged ? '*' : esc(ln.camera)}" title="Time-lapse previews — blue: ready to scrub · striped: loading · grey: not loaded yet · red: couldn\u2019t be made"></div>${vBars(pcs, gap)}<div class="vbuf"></div>${evBars}${prune}</div>`;
+    const marks = stateMarks(ln.list.flatMap(c => (c.states || []).map(m => ({...m, _cam: c.camera}))), pct, '', true);
+    laneHtml += `<div class="vlane" data-cam="${esc(ln.camera)}" style="left:${58 + li * (LW + 4)}px;width:${LW}px"><div class="vtlp" data-cam="${merged ? '*' : esc(ln.camera)}" title="Time-lapse previews — blue: ready to scrub · striped: loading · grey: not loaded yet · red: couldn\u2019t be made"></div>${vBars(pcs, gap)}<div class="vbuf"></div>${marks}${evBars}${prune}</div>`;
     const c0 = ln.list[0], st = c0 && cam(c0.camera), recOn = !!(st && st.recorder && st.recorder.state === 'recording');
     heads += `<button type="button" class="vlab" ${merged ? '' : `data-cam="${esc(ln.camera)}"`} style="left:${58 + li * (LW + 4)}px;width:${LW}px" title="${esc(ln.name)}${merged ? '' : ' — show just this camera'}"><i class="dot ${recOn ? 'on' : ''}"></i><span>${esc(ln.name.length > 15 ? ln.name.slice(0, 14) + '…' : ln.name)}</span></button>`;
     for (const c of ln.list) for (const e of c.events) if (e.labels.length && e.thumb) { const y = pct(new Date(e.start).getTime()); if (y >= 0 && y <= 100) thumbs.push({y, cam: c.camera, e: {...e, _cam: c.camera}}); }
@@ -8740,6 +8778,9 @@ function drawVHead() {
     // An alert bar: watch that alert.
     const bar = e.target.closest('.vev');
     if (bar) { e.preventDefault(); special = performance.now(); tlOpenAlert(bar.dataset.cam, +bar.dataset.t); return; }
+    // A learned state's change: just that camera, from before it changed.
+    const sm = e.target.closest('.stm');
+    if (sm) { e.preventDefault(); special = performance.now(); tlOpenState(sm.dataset.cam, +sm.dataset.t, +sm.dataset.every); return; }
     const t = tAt(e); if (t == null) return;
     tlLeaveLive();
     drag = true; tl.dragging = true; was = tl.playing; if (was) tlPlay(false);

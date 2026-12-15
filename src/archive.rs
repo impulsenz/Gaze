@@ -375,6 +375,8 @@ mod tests {
 
     #[test]
     fn old_files_move_new_stay_and_retention_deletes() {
+        // (Reads deep storage's remembered list: not while a test forgets every list, see storage::TEST_LISTS.)
+        let _lists = crate::sync::RwLockExt::reader(&storage::TEST_LISTS);
         let base = std::env::temp_dir().join(format!("gaze-arch-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let (local, deep) = (base.join("local").join("Cam"), base.join("deep").join("Cam"));
@@ -411,9 +413,9 @@ mod tests {
         storage::set_archive(&local, Some(deep.clone()));
         assert_eq!(storage::resolve(&local, &day_old).unwrap(), deep.join(&day_old));
         assert_eq!(storage::resolve(&local, &newest).unwrap(), local.join(&newest));
-        // (Deep storage's list is read in the background the first time.)
+        // (Deep storage's list is read in the background the first time: up to 10 s on a busy machine.)
         storage::warm_deep(std::slice::from_ref(&deep));
-        for _ in 0..100 {
+        for _ in 0..500 {
             if !storage::deep_loading(&local) {
                 break;
             }
