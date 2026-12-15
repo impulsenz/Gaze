@@ -347,6 +347,7 @@ async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
     // Before anything that may delete footage (retention) starts.
     cases::init(&data_dir);
     downloads::init(&data_dir);
+    mail::init(&data_dir);
     camlog::init(&data_dir);
     if needs_save {
         cfg.save(&path)?;
@@ -477,6 +478,11 @@ async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
     tokio::spawn(identify::run(mgr.clone()));
     tokio::spawn(talkmix::run(mgr.clone()));
     tokio::spawn(notify::run(mgr.clone()));
+    {
+        // Collected email notifications (Settings → Notifications → Email → How often).
+        let m = mgr.clone();
+        tokio::spawn(mail::run_collected(move || m.config().notify.email));
+    }
     // Home / Away / Night: a spoken warning or the siren when a person is seen (if the mode asks).
     tokio::spawn(siren::respond(mgr.clone()));
     tokio::spawn(presence::run(mgr.clone()));

@@ -5380,7 +5380,7 @@ async fn notify_test(State(m): App, Json(mut n): Json<crate::config::NotifyConfi
         actions: None,
         clip: None,
     };
-    match crate::notify::send(&n, msg).await {
+    match crate::notify::send_now(&n, msg).await {
         Ok(()) => Json(json!({"ok": true, "message": "Sent — check your phone"})).into_response(),
         Err(e) => bad(e),
     }

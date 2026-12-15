@@ -136,20 +136,31 @@ pub fn snooze_ok(data_dir: &std::path::Path, camera: &str, minutes: i64, exp: i6
 }
 
 /// Send one notification: to the ntfy topic and/or by email. One channel
-/// failing never stops the other; the error names whichever failed.
+/// failing never stops the other; the error names whichever failed. The
+/// email may wait for the collected one (`mail::collects`).
 pub async fn send(cfg: &NotifyConfig, m: Message<'_>) -> Result<()> {
-    send_to(cfg, m, true, true, None).await
+    send_to(cfg, m, true, true, None, Some(String::new())).await
+}
+
+/// The same, but the email goes at once even when emails are collected:
+/// tests and the daily report.
+pub async fn send_now(cfg: &NotifyConfig, m: Message<'_>) -> Result<()> {
+    send_to(cfg, m, true, true, None, None).await
 }
 
 /// Send to the phone and/or email only (learned states choose their channels).
 pub async fn send_some(cfg: &NotifyConfig, m: Message<'_>, phone: bool, mail: bool) -> Result<()> {
-    send_to(cfg, m, phone, mail, None).await
+    send_to(cfg, m, phone, mail, None, Some(String::new())).await
 }
 
 /// Send to some channels only (each still only if it is set up). Each
 /// channel's success or failure goes in the log (Logs → Notifications
 /// sent), linked to `alert` ("<camera>~<alert id>") when it is about one.
-async fn send_to(cfg: &NotifyConfig, m: Message<'_>, phone: bool, mail: bool, alert: Option<String>) -> Result<()> {
+/// `wait`: None, the email goes at once; Some(key), it may wait for the
+/// collected email (Settings → Notifications → Email → How often), taking
+/// the place of one waiting with the same key (the same alert's first
+/// message). The phone never waits.
+async fn send_to(cfg: &NotifyConfig, m: Message<'_>, phone: bool, mail: bool, alert: Option<String>, wait: Option<String>) -> Result<()> {
     let ntfy = phone && cfg.phone();
     let email = mail && cfg.email.ready();
     if !ntfy && !email {
@@ -171,11 +182,30 @@ async fn send_to(cfg: &NotifyConfig, m: Message<'_>, phone: bool, mail: bool, al
     }
     if email {
         let video = if m.clip.is_some() { ", with the video" } else { "" };
-        match crate::mail::send(&cfg.email, &m).await {
-            Ok(()) => info!(target: "notify", alert = %a, "emailed to {}{video}: {}", cfg.email.to.trim(), m.title),
-            Err(e) => {
-                warn!(target: "notify", alert = %a, "not emailed: {} — {e:#}", m.title);
-                errors.push(format!("email: {e:#}"));
+        let kept = match wait.as_deref().filter(|_| crate::mail::collects(&cfg.email, &m)) {
+            Some(key) => match crate::mail::collect(&m, key) {
+                Ok(()) => {
+                    info!(target: "notify", alert = %a, "kept for the next collected email{video}: {}", m.title);
+                    true
+                }
+                Err(e) => {
+                    warn!(target: "notify", alert = %a, "could not keep it for the collected email, so it goes now: {e:#}");
+                    false
+                }
+            },
+            None => false,
+        };
+        if !kept {
+            match crate::mail::send(&cfg.email, &m).await {
+                Ok(()) => {
+                    info!(target: "notify", alert = %a, "emailed to {}{video}: {}", cfg.email.to.trim(), m.title);
+                    // A warning about an alert went at once: its first message needn't wait.
+                    crate::mail::forget(wait.as_deref().unwrap_or_default());
+                }
+                Err(e) => {
+                    warn!(target: "notify", alert = %a, "not emailed: {} — {e:#}", m.title);
+                    errors.push(format!("email: {e:#}"));
+                }
             }
         }
     }
@@ -242,7 +272,7 @@ pub async fn test_kind(mgr: &Manager, n: &NotifyConfig, kind: &str) -> Result<St
             actions: None,
             clip: None,
         };
-        match send_to(n, msg, phone, email, None).await {
+        match send_to(n, msg, phone, email, None, None).await {
             Ok(()) => {
                 if phone && n.phone() {
                     sent.push("phone");
@@ -467,7 +497,7 @@ pub(crate) fn chosen_names(known: &crate::known::KnownStore, n: &NotifyConfig) -
 
 /// Emails stay under this size with the video attached (Gmail takes 25 MB,
 /// and attachments grow by a third when sent).
-const CLIP_MAX_BYTES: u64 = 17 * 1024 * 1024;
+pub(crate) const CLIP_MAX_BYTES: u64 = 17 * 1024 * 1024;
 
 /// The alert as a short video for email: HD if it was recorded, else the
 /// sub-stream. `Err` with a reason when there is none to send; `Ok(None)`
@@ -689,7 +719,7 @@ impl Notifier {
             }
             if (n.parcels.phone && n.phone()) || (n.parcels.email && n.email.ready()) {
                 let msg = Message { title, body, tags: "package", priority: 3, click: e.as_ref().and_then(|e| link(n, &cfg.server, e)), picture: after, actions: None, clip: None };
-                self.report(send_to(n, msg, n.parcels.phone, n.parcels.email, e.map(|e| format!("{}~{}", rt.cfg.id, e.id))).await);
+                self.report(send_to(n, msg, n.parcels.phone, n.parcels.email, e.map(|e| format!("{}~{}", rt.cfg.id, e.id)), Some(String::new())).await);
             }
         }
     }
@@ -801,7 +831,8 @@ impl Notifier {
                         }),
                         clip: None,
                     };
-                    if self.report(send_to(n, msg, to_phone, to_mail, Some(format!("{}~{}", rt.cfg.id, e.id))).await) {
+                    let key = format!("{}~{}", rt.cfg.id, e.id);
+                    if self.report(send_to(n, msg, to_phone, to_mail, Some(key.clone()), Some(key)).await) {
                         self.last.insert(rt.cfg.id.clone(), now);
                         // A follow-up comes when it can still say who it
                         // was, or bring the HD video.
@@ -874,7 +905,8 @@ impl Notifier {
                     actions: None,
                     clip,
                 };
-                if self.report(send_to(n, msg, phone, mail, Some(format!("{}~{}", rt.cfg.id, e.id))).await) {
+                let key = format!("{}~{}", rt.cfg.id, e.id);
+                if self.report(send_to(n, msg, phone, mail, Some(key.clone()), Some(key)).await) {
                     self.last.insert(rt.cfg.id.clone(), now);
                     e.notified = DONE;
                     rt.events.save(e);

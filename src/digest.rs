@@ -220,7 +220,7 @@ pub async fn send(mgr: &Manager, to: DateTime<Local>) -> anyhow::Result<usize> {
         actions: None,
         clip: None,
     };
-    crate::notify::send(&cfg.notify, msg).await?;
+    crate::notify::send_now(&cfg.notify, msg).await?;
     Ok(alerts)
 }
 
@@ -267,7 +267,7 @@ pub async fn run(mgr: Arc<Manager>) {
             actions: None,
             clip: None,
         };
-        if let Err(e) = crate::notify::send(n, msg).await {
+        if let Err(e) = crate::notify::send_now(n, msg).await {
             tracing::warn!(target: "notify", "daily digest: {e:#}");
         }
     }

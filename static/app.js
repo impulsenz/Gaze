@@ -14591,7 +14591,11 @@ async function renderNotify(body) {
   const n = settings.notify;
   const [st, known, states] = await Promise.all([api('api/notify/status').catch(() => ({})), api('api/known').catch(() => []), api('api/states').catch(() => [])]);
   const stCh = (x) => (n.states || {})[x.id] || {phone: !!x.notify, email: !!x.notify, windows: false};
-  const em = n.email || {enabled: false, host: '', port: 587, security: 'starttls', username: '', from: '', to: '', hd_clip: true};
+  const em = n.email || {enabled: false, host: '', port: 587, security: 'starttls', username: '', from: '', to: '', hd_clip: true, collect_minutes: 0};
+  // Collected emails: the choices, and a saved value that isn't one of them.
+  const everyOpts = [[0, 'Each notification at once'], [15, 'Together every 15 minutes'], [30, 'Together every 30 minutes'], [60, 'Together every hour'], [120, 'Together every 2 hours'], [360, 'Together every 6 hours'], [720, 'Together every 12 hours'], [1440, 'Together once a day']];
+  const every = Number(em.collect_minutes) || 0;
+  if (!everyOpts.some(([m]) => m === every)) everyOpts.push([every, `Together every ${every} minutes`]);
   const kn = n.known || [];
   const dg = n.digest || {enabled: false, time: '08:00', when_quiet: true, picture: true};
   const sub = () => `${(val('n-server') || 'https://ntfy.sh').replace(/\/$/, '')}/${val('n-topic')}`;
@@ -14647,6 +14651,8 @@ async function renderNotify(body) {
         <label for="m-from">From</label><div><input type="text" id="m-from" value="${esc(em.from)}" placeholder="Empty: the user name"></div>
         <label for="m-to">Send to${tip('One or more addresses, separated by commas.')}</label><div><input type="text" id="m-to" value="${esc(em.to)}" placeholder="me@example.com, partner@example.com"></div>
         <span></span><div><label class="check"><input type="checkbox" id="m-clip" ${em.hd_clip !== false ? 'checked' : ''}> Email the alert's video when it is over${tip('Once the alert is over and its full-quality checks are done, a second email brings the video of the alert (HD if it was recorded, up to a minute long). Videos too large to email (over about 17 MB) are left out: open the alert in GAZE instead.')}</label></div>
+        <label for="m-every">How often to email${tip('So your mail server isn\u2019t flooded: notifications wait, and once the first has waited this long they all go in one email, so at most one email a period and none waits longer. A follow-up about the same alert (who it was, its video) takes the place of the first message. The pictures are attached, numbered as in the list, and the videos while the email stays under about 17 MB.')}</label><div><select id="m-every">${everyOpts.map(([m, t]) => `<option value="${m}" ${m === every ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
+          <div class="hint">Warnings (suspicious activity, a camera offline), tests and the daily report still go at once. The phone and Windows never wait.</div></div>
       </div></div>
     <div class="card"><h2>Daily report${tip('One message each morning that sums up the last 24 hours: how many alerts, of people, vehicles and animals, who and which plates were recognised, anything after dark, and what needs attention (a camera offline, a drive nearly full or failing). It is built by counting what GAZE stored, with no AI, and goes through the phone and email settings above.')}</h2>
       <p class="muted" style="margin-top:0">Instead of going through every alert, get one short summary each morning. It also lists problems that exist right now, so a quiet message means all is well.</p>
@@ -14691,7 +14697,7 @@ async function renderNotify(body) {
       states: Object.fromEntries(states.map(x => [x.id, Object.fromEntries(NT_CH.map(([ch]) => [ch, !!body.querySelector(`.nt-s[data-s="${CSS.escape(x.id)}"][data-ch="${ch}"][aria-pressed="true"]`)]))])),
       desktop_own: false, desktop_kinds: {},
       digest: {enabled: chk('dg-on'), time: val('dg-time') || '08:00', when_quiet: chk('dg-quiet'), picture: chk('dg-pic')},
-      email: {enabled: chk('m-on'), host: val('m-host').trim(), port: Math.round(num('m-port')) || 587, security: val('m-sec'), username: val('m-user').trim(), password: val('m-pass'), from: val('m-from').trim(), to: val('m-to').trim(), hd_clip: chk('m-clip')}};
+      email: {enabled: chk('m-on'), host: val('m-host').trim(), port: Math.round(num('m-port')) || 587, security: val('m-sec'), username: val('m-user').trim(), password: val('m-pass'), from: val('m-from').trim(), to: val('m-to').trim(), hd_clip: chk('m-clip'), collect_minutes: Number(val('m-every')) || 0}};
   };
   $('n-save').onclick = async () => {
     const f = form();

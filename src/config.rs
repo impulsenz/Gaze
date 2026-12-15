@@ -969,6 +969,10 @@ pub struct EmailConfig {
     /// Once the alert is over and checked in full quality: a second email
     /// with the alert's HD video attached (if it is small enough to send).
     pub hd_clip: bool,
+    /// Collect notifications for this many minutes and send them together in
+    /// one email (0 = each at once). Warnings, tests and the daily report are
+    /// never held back (`mail::collects`).
+    pub collect_minutes: u32,
 }
 
 impl Default for EmailConfig {
@@ -983,6 +987,7 @@ impl Default for EmailConfig {
             from: String::new(),
             to: String::new(),
             hd_clip: true,
+            collect_minutes: 0,
         }
     }
 }
