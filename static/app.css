@@ -833,6 +833,9 @@ body.signed-out > header, body.signed-out > main { visibility: hidden; }
 @keyframes blink { 50% { opacity: .25; } }
 table.users .chips { margin: 0; }
 table.users .u-tf { white-space: nowrap; }
+table.users .u-exp-w { white-space: nowrap; }
+table.users .u-exp-w .hint { margin: 2px 0 0; }
+.u-ended { color: var(--red); font-weight: 600; font-size: 12px; }
 /* Settings → Notifications: one table of cameras × kinds × channels. */
 .nt-wrap { overflow-x: auto; margin: 4px 0 6px; }
 table.nt th, table.nt td { text-align: center; white-space: nowrap; padding: 4px 6px; }

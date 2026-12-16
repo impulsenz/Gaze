@@ -1,6 +1,7 @@
 # What's new in GAZE
 
 ## Unreleased
+- **Users: access that ends on a date.** In Settings → Users an admin can give any account an **Access ends** day (when adding it or later). After that day the person can't sign in, and their signed-in browsers, apps and API tokens stop working; the account and its settings are kept, so changing or clearing the date lets them back in. An account whose access has ended shows **Ended**. At least one admin's access must never end, so nobody is locked out of the settings.
 - **Alerts: the preview under the pointer plays faster.** Resting the pointer on an alert card's picture now plays the alert at four times normal speed (it was twice), so you see the whole alert sooner.
 - **Alerts: the preview plays the light footage.** The preview under the pointer now plays the camera's sub-stream (standard definition) recording of the alert where there is one, which loads faster; opening the alert still plays it in full quality.
 - **System → Server load: each graph's pop-up shows only its own readings.** Pointing at the load graph shows CPU, GPU and memory; pointing at the network graph shows download and upload.

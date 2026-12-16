@@ -51,6 +51,11 @@ the page. Findings and history: `AUDIT-2026-11.md` (section E).
 - [ ] Counts and lists shown to a user cover only the cameras they may see
       (`visible()`), alert counts included (`unseen_count`).
 - [ ] Administrators are signed out after `admin_idle_minutes` with no activity.
+- [ ] An account whose access has ended (`User::expires`, Settings → Users) is
+      refused everywhere a user is looked up: password sign-in (`Users::check`,
+      told only with the right password), sessions (`session_user`) and API
+      tokens (`token_user`). A new way to find the user must check `expired()`.
+      At least one admin's access never ends (`lasting_admins`).
 - [ ] State-changing requests must pass the origin check (including WebSocket
       upgrades). Don't add routes before the `auth` layer.
 - [ ] Open (no sign-in) paths are listed in `check_access`: keep that list

@@ -522,7 +522,7 @@ async fn status_value(m: &Arc<Manager>, user: &Option<axum::Extension<CurrentUse
         // The user's own layout for this kind of device (else the shared one).
         "mode": { "current": cfg.modes.current, "effective": cfg.modes.effective(crate::notify::is_night(&cfg.notify, Local::now())), "modes": cfg.modes },
         "dashboard": user.as_ref().and_then(|u| m.users.layout(&u.0.0.username, device_kind(device))).unwrap_or(cfg.dashboard.clone()),
-        "me": user.as_ref().map(|u| crate::users::Me { username: u.0.0.username.clone(), role: u.0.0.role, two_step: u.0.0.two_step(), cameras: u.0.0.cameras.clone(), faces: u.0.0.may_confirm_faces() }),
+        "me": user.as_ref().map(|u| crate::users::Me { expires: u.0.0.expires, username: u.0.0.username.clone(), role: u.0.0.role, two_step: u.0.0.two_step(), cameras: u.0.0.cameras.clone(), faces: u.0.0.may_confirm_faces() }),
         "cameras": cameras,
         "ai": m.ai.get().status(),
         // Where the AI models run (GPU or processor, and why).
@@ -7660,6 +7660,7 @@ async fn auth_state(State(m): App, axum::extract::ConnectInfo(addr): axum::extra
     let me = session_token(&headers).and_then(|t| m.users.session_user(&t)).map(|u| crate::users::Me {
         two_step: u.two_step(),
         faces: u.may_confirm_faces(),
+        expires: u.expires,
         username: u.username,
         role: u.role,
         cameras: u.cameras,
@@ -7947,13 +7948,33 @@ struct UserReq {
     cameras: Option<Vec<String>>,
     /// May confirm who faces are (`User::faces`); new accounts: on.
     faces: Option<bool>,
+    /// When the account's access ends (RFC 3339; "": never). Left out: unchanged.
+    expires: Option<String>,
+}
+
+/// `UserReq::expires` read: Some(None) clears it, Some(Some(t)) sets it.
+fn expiry_of(r: &UserReq) -> Result<Option<Option<chrono::DateTime<chrono::Utc>>>, &'static str> {
+    match r.expires.as_deref().map(str::trim) {
+        None => Ok(None),
+        Some("") => Ok(Some(None)),
+        Some(t) => chrono::DateTime::parse_from_rfc3339(t).map(|d| Some(Some(d.with_timezone(&chrono::Utc)))).map_err(|_| "the end date isn't a date"),
+    }
 }
 
 async fn users_create(State(m): App, Json(r): Json<UserReq>) -> Response {
+    let expires = match expiry_of(&r) {
+        Ok(e) => e.flatten(),
+        Err(e) => return err(StatusCode::BAD_REQUEST, e),
+    };
     match m.users.create(&r.username, &r.password, r.role.unwrap_or(crate::users::Role::Viewer), r.cameras.unwrap_or_default()) {
         Ok(()) => {
             if r.faces == Some(false) {
                 let _ = m.users.update(r.username.trim(), None, None, None, Some(false));
+            }
+            if expires.is_some()
+                && let Err(e) = m.users.set_expiry(r.username.trim(), expires)
+            {
+                return bad(e);
             }
             tracing::info!(target: "access", "user {:?} created ({})", r.username.trim(), r.role.unwrap_or(crate::users::Role::Viewer).name());
             Json(json!({ "ok": true })).into_response()
@@ -7963,12 +7984,23 @@ async fn users_create(State(m): App, Json(r): Json<UserReq>) -> Response {
 }
 
 async fn users_update(State(m): App, Path(name): Path<String>, Json(r): Json<UserReq>) -> Response {
+    let expires = match expiry_of(&r) {
+        Ok(e) => e,
+        Err(e) => return err(StatusCode::BAD_REQUEST, e),
+    };
+    // (First, so a refused date changes nothing else.)
+    if let Some(e) = expires
+        && let Err(e) = m.users.set_expiry(&name, e)
+    {
+        return bad(e);
+    }
     let pw = (!r.password.is_empty()).then_some(r.password.as_str());
     let what = [
         r.role.map(|x| format!("access: {}", x.name())),
         r.cameras.as_ref().map(|_| "cameras".to_string()),
         pw.map(|_| "password".to_string()),
         r.faces.map(|f| format!("confirm faces: {}", if f { "yes" } else { "no" })),
+        expires.map(|e| format!("access ends: {}", e.map(|t| t.to_rfc3339()).unwrap_or_else(|| "never".into()))),
     ]
     .into_iter()
     .flatten()

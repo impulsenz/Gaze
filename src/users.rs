@@ -69,6 +69,12 @@ pub struct User {
     /// switches it off (accounts saved before it existed: on).
     #[serde(default = "yes")]
     pub faces: bool,
+    /// When this account's access ends (Settings → Users; none: never).
+    /// From then on it can't sign in, and its sign-ins and API tokens stop
+    /// working; the account and its settings are kept, so the date can be
+    /// moved or cleared to let it back in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires: Option<DateTime<Utc>>,
 }
 
 fn yes() -> bool {
@@ -96,6 +102,16 @@ impl User {
     pub fn can_see(&self, camera: &str) -> bool {
         self.cameras.is_empty() || self.cameras.iter().any(|c| c == camera)
     }
+    /// Its access has ended (`expires` has passed).
+    pub fn expired(&self) -> bool {
+        self.expires.is_some_and(|e| e <= Utc::now())
+    }
+}
+
+/// Admins other than `name` whose access never ends: at least one must stay,
+/// so nobody is locked out of the settings when a date passes.
+fn lasting_admins(all: &[User], name: &str) -> usize {
+    all.iter().filter(|u| u.role == Role::Admin && u.expires.is_none() && u.username != name).count()
 }
 
 /// What the browser is told about the signed-in user.
@@ -108,6 +124,9 @@ pub struct Me {
     pub two_step: bool,
     /// May confirm who faces are (`User::faces`; admins always may).
     pub faces: bool,
+    /// When its access ends (`User::expires`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires: Option<DateTime<Utc>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -505,6 +524,7 @@ impl Users {
                 recovery: Vec::new(),
                 tokens: Vec::new(),
                 faces: true,
+                expires: None,
             });
             let _ = self.save();
             tracing::info!("the login from the settings is now the admin account \"{}\"", username.trim());
@@ -572,6 +592,7 @@ impl Users {
                 recovery: Vec::new(),
                 tokens: Vec::new(),
                 faces: true,
+                expires: None,
             });
         }
         self.save()?;
@@ -584,10 +605,10 @@ impl Users {
         }
         {
             let mut all = self.users.writer();
-            let admins = all.iter().filter(|u| u.role == Role::Admin).count();
+            let lasting = lasting_admins(&all, username);
             let u = all.iter_mut().find(|u| u.username == username).ok_or_else(|| anyhow!("no such user"))?;
             if let Some(r) = role {
-                if u.role == Role::Admin && r != Role::Admin && admins <= 1 {
+                if u.role == Role::Admin && r != Role::Admin && lasting == 0 {
                     bail!("there must be at least one admin");
                 }
                 u.role = r;
@@ -610,12 +631,27 @@ impl Users {
         self.save()
     }
 
+    /// When `username`'s access ends (None: never). Refused for the last
+    /// admin whose access never ends.
+    pub fn set_expiry(&self, username: &str, expires: Option<DateTime<Utc>>) -> Result<()> {
+        {
+            let mut all = self.users.writer();
+            let lasting = lasting_admins(&all, username);
+            let u = all.iter_mut().find(|u| u.username == username).ok_or_else(|| anyhow!("no such user"))?;
+            if expires.is_some() && u.role == Role::Admin && lasting == 0 {
+                bail!("at least one admin's access must never end — give another admin no end date first");
+            }
+            u.expires = expires;
+        }
+        self.save()
+    }
+
     pub fn delete(&self, username: &str) -> Result<()> {
         {
             let mut all = self.users.writer();
-            let admins = all.iter().filter(|u| u.role == Role::Admin).count();
+            let lasting = lasting_admins(&all, username);
             let u = all.iter().find(|u| u.username == username).ok_or_else(|| anyhow!("no such user"))?;
-            if u.role == Role::Admin && admins <= 1 {
+            if u.role == Role::Admin && lasting == 0 {
                 bail!("the last admin can't be deleted");
             }
             all.retain(|u| u.username != username);
@@ -629,7 +665,7 @@ impl Users {
         self.users
             .reader()
             .iter()
-            .map(|u| Me { username: u.username.clone(), role: u.role, cameras: u.cameras.clone(), two_step: u.totp.is_some(), faces: u.may_confirm_faces() })
+            .map(|u| Me { username: u.username.clone(), role: u.role, cameras: u.cameras.clone(), two_step: u.totp.is_some(), faces: u.may_confirm_faces(), expires: u.expires })
             .collect()
     }
 
@@ -771,10 +807,10 @@ impl Users {
     pub fn check(&self, username: &str, password: &str, from: &str) -> Result<String> {
         let keys = [format!("user:{}", username.trim().to_lowercase()), format!("ip:{}", ip_bucket(from))];
         self.wait_for(&keys)?;
-        let user = self.users.reader().iter().find(|u| u.username.eq_ignore_ascii_case(username.trim())).map(|u| (u.username.clone(), u.hash.clone()));
+        let user = self.users.reader().iter().find(|u| u.username.eq_ignore_ascii_case(username.trim())).map(|u| (u.username.clone(), u.hash.clone(), u.expired()));
         // Always check a hash, so unknown names aren't faster.
         let ok = match &user {
-            Some((_, h)) => verify(password, h),
+            Some((_, h, _)) => verify(password, h),
             None => {
                 verify(password, dummy_hash());
                 false
@@ -785,7 +821,12 @@ impl Users {
             for k in &keys {
                 f.remove(k);
             }
-            return Ok(user.unwrap().0);
+            let (name, _, expired) = user.unwrap();
+            // (Said only to someone who knows the password.)
+            if expired {
+                bail!("this account's access has ended — ask an administrator");
+            }
+            return Ok(name);
         }
         if f.len() > 10_000 {
             // Don't let random names fill memory; keep the locked-out ones.
@@ -820,7 +861,7 @@ impl Users {
     /// The user an API token belongs to ("Authorization: Bearer …").
     pub fn token_user(&self, token: &str) -> Option<User> {
         let h = digest(token.trim());
-        self.users.reader().iter().find(|u| u.tokens.iter().any(|t| t.hash == h)).cloned()
+        self.users.reader().iter().find(|u| u.tokens.iter().any(|t| t.hash == h)).filter(|u| !u.expired()).cloned()
     }
 
     /// A new API token for this user: shown once, only its hash is kept.
@@ -890,7 +931,7 @@ impl Users {
             }
             user
         };
-        self.users.reader().iter().find(|u| u.username == name).cloned()
+        self.users.reader().iter().find(|u| u.username == name).filter(|u| !u.expired()).cloned()
     }
 
     pub fn layout(&self, username: &str, device: &str) -> Option<DashboardConfig> {
@@ -975,6 +1016,39 @@ mod tests {
         // Locked now: even the right code, from another address, has to wait.
         let e = u.login("lee", "a good password", Some(&code(step + 1)), false, "203.0.113.9").unwrap_err().to_string();
         assert!(e.contains("wait"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_account_whose_access_ended_cannot_get_in() {
+        let dir = std::env::temp_dir().join(format!("nvr-users-expiry-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let u = Users::open(&dir);
+        u.setup("exp-admin", "a good password").unwrap();
+        u.create("exp-guest", "another password", Role::Viewer, vec![]).unwrap();
+        let session = u.new_session("exp-guest", false);
+        let (_, api) = u.new_token("exp-guest", "script").unwrap();
+        // A date still to come: everything works.
+        u.set_expiry("exp-guest", Some(Utc::now() + Duration::days(1))).unwrap();
+        assert!(u.check("exp-guest", "another password", "10.0.0.9").is_ok());
+        assert!(u.session_user(&session).is_some() && u.token_user(&api).is_some());
+        // Passed: no sign-in (said only with the right password), sign-ins and tokens stop.
+        u.set_expiry("exp-guest", Some(Utc::now() - Duration::minutes(1))).unwrap();
+        assert!(u.check("exp-guest", "another password", "10.0.0.9").unwrap_err().to_string().contains("ended"));
+        assert!(u.check("exp-guest", "wrong password!", "10.0.0.8").unwrap_err().to_string().contains("wrong"));
+        assert!(u.session_user(&session).is_none() && u.token_user(&api).is_none());
+        // Cleared: back in, with the same sign-in.
+        u.set_expiry("exp-guest", None).unwrap();
+        assert!(u.session_user(&session).is_some());
+        // The only admin whose access never ends keeps it; with a second one, either may get a date.
+        assert!(u.set_expiry("exp-admin", Some(Utc::now() + Duration::days(9))).is_err());
+        u.create("exp-admin2", "third password!", Role::Admin, vec![]).unwrap();
+        u.set_expiry("exp-admin", Some(Utc::now() + Duration::days(9))).unwrap();
+        assert!(u.set_expiry("exp-admin2", Some(Utc::now() + Duration::days(9))).is_err());
+        assert!(u.delete("exp-admin2").is_err() && u.update("exp-admin2", Some(Role::Viewer), None, None, None).is_err());
+        // Kept across a restart.
+        assert!(Users::open(&dir).list().iter().find(|m| m.username == "exp-admin").unwrap().expires.is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

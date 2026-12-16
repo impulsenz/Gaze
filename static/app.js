@@ -15292,11 +15292,16 @@ async function renderUsers(body) {
   const roleSel = (cur) => `<select class="u-role">${[['admin', 'Admin — everything'], ['operator', 'Operator — watch, PTZ, alerts'], ['viewer', 'Viewer — watch only']].map(([k, t]) => `<option value="${k}" ${k === cur ? 'selected' : ''}>${t}</option>`).join('')}</select>`;
   // May confirm who faces are (✓ Right / ✎ Wrong? on an alert): on for everyone unless switched off; admins always.
   const facePick = (on, role) => `<label class="check small u-faces-l" title="✓ Right, ✎ Wrong? and “Who is this?” on an alert’s faces: teaching GAZE who people are. Admins always can."><input type="checkbox" class="u-faces" ${on || role === 'admin' ? 'checked' : ''} ${role === 'admin' ? 'disabled' : ''}> May confirm faces</label>`;
+  // When the account's access ends: a day (through its end, this computer's time); empty = never.
+  const p2 = (n) => String(n).padStart(2, '0');
+  const dayOf = (iso) => { if (!iso) return ''; const d = new Date(iso); return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`; };
+  const expPick = (iso, id) => `<div class="u-exp-w"><input type="date" class="u-exp" ${id ? `id="${id}"` : ''} value="${dayOf(iso)}" aria-label="Access ends"><div class="hint">${!iso ? 'Never' : new Date(iso) <= new Date() ? '<span class="u-ended">Ended — can’t sign in</span>' : ''}</div></div>`;
+  const expOut = (v) => v ? new Date(v + 'T23:59:59').toISOString() : '';
   const camPick = (sel) => `<div class="chips u-cams">${cams.map(c => `<label><input type="checkbox" value="${esc(c.id)}" ${sel.includes(c.id) ? 'checked' : ''}>${esc(c.name)}</label>`).join('')}</div>`;
   body.innerHTML = `<div class="card"><h2>Users</h2>
-    <p class="muted" style="margin-top:0">Who can open GAZE and what they can do. <b>Admin</b>: everything. <b>Operator</b>: watch, move PTZ cameras, pause recording, manage alerts. <b>Viewer</b>: watch live view, alerts and recordings only. <b>May confirm faces</b> (on unless you untick it): say who a face on an alert is, so GAZE learns. Tick cameras to limit someone to those (none ticked = all cameras).</p>
-    <table class="users"><thead><tr><th>User</th><th>Access</th><th>Cameras</th><th>Two-step sign-in${tip('After the password, GAZE also asks for a 6-digit code from an authenticator app on the person’s phone, so a stolen password alone isn’t enough. Each person turns it on for themselves (it needs their phone): from the 👤 menu at the top right, or here on their own row. An admin can turn it off for someone who lost their phone and their recovery codes.')}</th><th></th></tr></thead><tbody>
-    ${users.map(u => `<tr data-u="${esc(u.username)}"><td><b>${esc(u.username)}</b>${me && u.username === me.username ? ' <span class="muted">(you)</span>' : ''}</td><td>${roleSel(u.role)}${facePick(u.faces !== false, u.role)}</td><td>${camPick(u.cameras)}</td>
+    <p class="muted" style="margin-top:0">Who can open GAZE and what they can do. <b>Admin</b>: everything. <b>Operator</b>: watch, move PTZ cameras, pause recording, manage alerts. <b>Viewer</b>: watch live view, alerts and recordings only. <b>May confirm faces</b> (on unless you untick it): say who a face on an alert is, so GAZE learns. <b>Access ends</b>: after that day the person can't sign in and their apps and tokens stop working (the account is kept: change or clear the date to let them back in); empty = never. Tick cameras to limit someone to those (none ticked = all cameras).</p>
+    <table class="users"><thead><tr><th>User</th><th>Access</th><th>Cameras</th><th>Access ends${tip('After the end of this day (this computer’s time) the person can’t sign in, and their signed-in browsers, apps and API tokens stop working. The account and its settings are kept: change or clear the date to let them back in. At least one admin’s access must never end.')}</th><th>Two-step sign-in${tip('After the password, GAZE also asks for a 6-digit code from an authenticator app on the person’s phone, so a stolen password alone isn’t enough. Each person turns it on for themselves (it needs their phone): from the 👤 menu at the top right, or here on their own row. An admin can turn it off for someone who lost their phone and their recovery codes.')}</th><th></th></tr></thead><tbody>
+    ${users.map(u => `<tr data-u="${esc(u.username)}"><td><b>${esc(u.username)}</b>${me && u.username === me.username ? ' <span class="muted">(you)</span>' : ''}</td><td>${roleSel(u.role)}${facePick(u.faces !== false, u.role)}</td><td>${camPick(u.cameras)}</td><td>${expPick(u.expires)}</td>
       <td class="u-tf">${me && u.username === me.username
         ? `${u.two_step ? '<span class="tf-on">🔐 On</span>' : '<span class="muted">Off</span>'} <button type="button" class="small u-mine">${u.two_step ? 'Turn off…' : 'Turn on…'}</button>`
         : u.two_step ? '<span class="tf-on">🔐 On</span> <button type="button" class="small u-2fa" title="Turn it off for someone who lost their phone and recovery codes">Turn off</button>'
@@ -15308,6 +15313,7 @@ async function renderUsers(body) {
       <label for="un-pass">Password</label><div><input type="password" id="un-pass" required minlength="8" autocomplete="new-password"><div class="hint">At least 8 characters. They can change it later from the 👤 menu.</div></div>
       <label>Access</label><div id="un-role">${roleSel('viewer')}${facePick(true, 'viewer')}</div>
       <label>Cameras</label><div id="un-cams">${camPick([])}</div>
+      <label for="un-exp">Access ends</label><div>${expPick(null, 'un-exp')}</div>
     </div><div class="actions"><button class="primary">Add user</button></div></form>
     <form class="card" id="u-signin"><h2>Signing in</h2><div class="form">
       <label for="si-days">Stay signed in for${tip('How long GAZE remembers a browser or app after signing in — also while it’s closed — unless it signs out sooner for not being used (below). After that it asks for the password again.')}</label>
@@ -15317,12 +15323,13 @@ async function renderUsers(body) {
       <label for="si-aidle">Administrators${tip('Administrators can change every setting, so their sign-in ends sooner: after this long with no activity (or sooner, if the setting above is shorter).')}</label>
         <div class="row"><select id="si-aidle">${idleOpts(settings.server.admin_idle_minutes ?? 5)}</select><span class="muted">with no activity</span></div>
     </div><div class="actions"><button class="primary">Save</button></div></form>`;
-  const rowData = (tr) => ({role: tr.querySelector('.u-role').value, faces: tr.querySelector('.u-faces').checked, cameras: [...tr.querySelectorAll('.u-cams input:checked')].map(i => i.value)});
+  const rowData = (tr) => ({role: tr.querySelector('.u-role').value, faces: tr.querySelector('.u-faces').checked, cameras: [...tr.querySelectorAll('.u-cams input:checked')].map(i => i.value), expires: expOut(tr.querySelector('.u-exp').value)});
+  body.querySelectorAll('.u-exp').forEach(i => i.addEventListener('input', () => { i.parentElement.querySelector('.hint').textContent = i.value ? '' : 'Never'; }));
   // Admins always may: the box follows the role.
   body.querySelectorAll('.u-role').forEach(sel => sel.addEventListener('change', () => { const b = sel.parentElement.querySelector('.u-faces'); if (!b) return; b.disabled = sel.value === 'admin'; if (b.disabled) b.checked = true; }));
   body.querySelectorAll('tr[data-u]').forEach(tr => {
     const name = tr.dataset.u;
-    tr.querySelector('.u-save').onclick = async () => { try { await api(`api/users/${enc(name)}`, {method: 'PUT', json: rowData(tr)}); toast(`Saved ${name}`); } catch (e) { toast(e.message, true); } };
+    tr.querySelector('.u-save').onclick = async () => { try { await api(`api/users/${enc(name)}`, {method: 'PUT', json: rowData(tr)}); toast(`Saved ${name}`); renderUsers(body); } catch (e) { toast(e.message, true); } };
     const mine = tr.querySelector('.u-mine'); if (mine) mine.onclick = () => twoStepDialog();
     const tf = tr.querySelector('.u-2fa');
     if (tf) tf.onclick = async () => {
@@ -15348,7 +15355,7 @@ async function renderUsers(body) {
     e.preventDefault();
     try {
       await api('api/users', {method: 'POST', json: {username: val('un-name'), password: $('un-pass').value,
-        role: $('un-role').querySelector('select').value, faces: $('un-role').querySelector('.u-faces').checked, cameras: [...$('un-cams').querySelectorAll('input:checked')].map(i => i.value)}});
+        role: $('un-role').querySelector('select').value, faces: $('un-role').querySelector('.u-faces').checked, cameras: [...$('un-cams').querySelectorAll('input:checked')].map(i => i.value), expires: expOut($('un-exp').value)}});
       toast('User added'); renderUsers(body);
     } catch (err) { toast(err.message, true); }
   };
