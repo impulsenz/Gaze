@@ -953,25 +953,27 @@ mod tests {
 
     #[test]
     fn wrong_two_step_codes_are_locked_out_even_with_the_right_password() {
+        // (Its own name: what is being set up and the last code used are kept by name for the whole
+        // program, and `signing_in_with_two_step` runs alongside as "sam".)
         let dir = std::env::temp_dir().join(format!("nvr-2s-lock-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let u = Users::open(&dir);
-        u.setup("sam", "a good password").unwrap();
-        let (secret, _) = u.start_two_step("sam");
+        u.setup("lee", "a good password").unwrap();
+        let (secret, _) = u.start_two_step("lee");
         let key = base32_decode(&secret).unwrap();
         let step = Utc::now().timestamp() / 30;
         let code = |s: i64| format!("{:06}", totp(&key, s as u64));
-        u.finish_two_step("sam", &code(step)).unwrap();
+        u.finish_two_step("lee", &code(step)).unwrap();
         let good: Vec<String> = (step - 1..=step + 3).map(code).collect();
         let wrong = (0..1_000_000).map(|i| format!("{i:06}")).find(|c| !good.contains(c)).unwrap();
         // Each try has the right password (which clears the password counters).
         for _ in 0..FREE_TRIES {
-            let e = u.login("sam", "a good password", Some(&wrong), false, "198.51.100.7").unwrap_err().to_string();
+            let e = u.login("lee", "a good password", Some(&wrong), false, "198.51.100.7").unwrap_err().to_string();
             assert!(e.contains("isn't right"), "{e}");
         }
         // Locked now: even the right code, from another address, has to wait.
-        let e = u.login("sam", "a good password", Some(&code(step + 1)), false, "203.0.113.9").unwrap_err().to_string();
+        let e = u.login("lee", "a good password", Some(&code(step + 1)), false, "203.0.113.9").unwrap_err().to_string();
         assert!(e.contains("wait"), "{e}");
         let _ = std::fs::remove_dir_all(&dir);
     }

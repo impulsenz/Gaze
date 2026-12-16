@@ -367,8 +367,8 @@ fn read_and_store(dir: &Path) {
     }
 }
 
-/// (Tests) What is remembered of the folders is one for the whole program, and one test forgets all of it
-/// (`forget_lists`, as Delete all footage does): it holds this for writing; the tests that look at what is
+/// (Tests) What is remembered of the folders is one for the whole program, and some tests forget all of it
+/// (`forget_lists`, as Delete all footage does): they hold this for writing; the tests that look at what is
 /// remembered hold it for reading, in any module (they still run alongside each other).
 #[cfg(test)]
 pub(crate) static TEST_LISTS: std::sync::RwLock<()> = std::sync::RwLock::new(());
@@ -1357,6 +1357,8 @@ mod tests {
 
     #[test]
     fn other_saved_data_is_kept_as_long_as_the_cameras_footage() {
+        // (Forgets every remembered list below: for writing, or a test reading them alongside loses its own.)
+        let _lists = TEST_LISTS.writer();
         let root = std::env::temp_dir().join(format!("nvr-others-{}", std::process::id()));
         let deep = std::env::temp_dir().join(format!("nvr-others-deep-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
