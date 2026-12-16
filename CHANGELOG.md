@@ -1,5 +1,8 @@
 # What's new in GAZE
 
+## Unreleased
+- **AI boxes keep up with what they follow.** The decoder that turns the camera's video into pictures for the AI held frames back to spread the work over the processor's cores, by about a third of a second on a 4-core computer and more on bigger ones. The AI so looked at older pictures than it thought, and its boxes trailed people and cars, in Live and in recorded video. Pictures now come out as soon as they are decoded (the same work, shared differently). Boxes already logged for older recordings keep their old timing.
+
 ## 1.0.33 — December 2026
 - **Learned states: pick examples from the recordings in a pop-up.** **＋ From recordings** now opens a small window over the Learned states page instead of switching to Recordings: the camera's recorded picture (with the area GAZE looks at), a slider and −1 h … +1 h buttons (or ← →, Shift for a minute) to move back and forth, the state's last changes to jump to, and **＋ Add as an example** for the picture shown, as often as you like. **Open in Recordings…** is still there for anything more.
 - **System → Server load: network up and down.** A second graph under CPU and memory shows the computer's download (↓) and upload (↑), each in its own colour, with now, average and peak for the range shown; click either to hide it. The pop-up shows both for the moment under the pointer.

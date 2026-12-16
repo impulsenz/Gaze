@@ -649,9 +649,16 @@ impl Relay {
 }
 
 /// Drop damaged input (`discardcorrupt`: data the demuxer marked broken)
-/// and the frames decoded from it (`-output_corrupt`). See
+/// and the frames decoded from it (`-output_corrupt`), and give each frame
+/// out as soon as it is decoded (`low_delay`). See
 /// [`Relay::decode_input_args`].
-pub const DISCARD_DAMAGED: [&str; 4] = ["-fflags", "+discardcorrupt", "-flags", "-output_corrupt"];
+///
+/// `low_delay` turns off the decoder's frame threads, which hold back one
+/// frame per thread: on a 4-core computer about 0.3 s at 15 frames a second
+/// (measured), more with more cores. The AI then looked at pictures that much
+/// older than it thought, and its boxes trailed what they follow, in Live and
+/// in recordings. Slice threads still share the work.
+pub const DISCARD_DAMAGED: [&str; 4] = ["-fflags", "+discardcorrupt", "-flags", "+low_delay-output_corrupt"];
 
 /// Input arguments for an ffmpeg process that reads a relay from stdin.
 /// The relay starts each consumer with the stream headers and a keyframe,
