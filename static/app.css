@@ -1193,8 +1193,12 @@ table.where td:first-child { width: 44px; }
 /* People & vehicles: faces recognised as someone, to check and correct. */
 .k-check { margin-top: 8px; }
 /* Review faces & plates: how many wait under New and To check. */
-.rv-n { display: inline-block; min-width: 18px; padding: 0 5px; margin-left: 3px; border-radius: 999px; background: var(--accent); color: #fff; font-size: 11px; line-height: 16px; text-align: center; }
-.seg button.on .rv-n { background: #fff; color: var(--accent); }
+.rv-n { display: inline-block; min-width: 20px; padding: 0 6px; margin-left: 6px; border-radius: 999px; background: var(--accent); color: #fff; font-size: 12px; font-weight: 600; line-height: 18px; text-align: center; }
+/* Review faces & plates: its views as a tab bar of their own, across the card under the title. */
+.rv-tabbar { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0 14px; border-bottom: 1px solid var(--border); }
+.rv-tabbar button { border: 0; border-bottom: 3px solid transparent; border-radius: 8px 8px 0 0; background: transparent; color: var(--muted); padding: 10px 18px 8px; margin-bottom: -1px; font-size: 15px; font-weight: 600; }
+.rv-tabbar button:hover { color: var(--text); background: var(--panel2); }
+.rv-tabbar button.on { color: var(--text); border-bottom-color: var(--accent); background: var(--panel2); }
 
 /* Alerts → "New faces & plates to name" */
 .nf-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
