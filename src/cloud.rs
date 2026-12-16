@@ -194,7 +194,7 @@ pub async fn share_file(mgr: &Manager, cfg: &CloudConfig, name: &str, src: &Path
 }
 
 /// A backup destination is set up (Google Drive / OneDrive connected, or a folder, NAS or rclone remote).
-fn has_destination(cfg: &CloudConfig) -> bool {
+pub fn has_destination(cfg: &CloudConfig) -> bool {
     crate::cloudlink::Service::of(&cfg.service).is_some() || !cfg.remote.trim().is_empty()
 }
 

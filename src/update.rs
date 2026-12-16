@@ -387,12 +387,92 @@ pub fn swap_in(new: &Path, exe: &Path) -> Result<()> {
     Err(anyhow::Error::from(last.unwrap()).context("could not move the running program aside"))
 }
 
+/// One release on GitHub, for "Other versions" (Settings → About).
+#[derive(Debug, Clone, Serialize)]
+pub struct Release {
+    pub version: String,
+    pub tag: String,
+    /// When it was released (GitHub's time, RFC 3339).
+    pub published: Option<String>,
+    /// The version running now.
+    pub current: bool,
+    /// It has the program for this computer, with its checksum.
+    pub ready: bool,
+}
+
+/// A release tag that is safe to put in a download address ("v1.0.32").
+fn tag_ok(tag: &str) -> bool {
+    !tag.is_empty() && tag.len() <= 40 && tag.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) && parse_version(tag).is_some()
+}
+
+/// The releases on GitHub, newest first (drafts and test releases left
+/// out). Asks GitHub's API once (it allows 60 an hour without signing in),
+/// so only when someone opens "Other versions".
+pub async fn releases(repo: &str) -> Result<Vec<Release>> {
+    let resp =
+        client()?.get(format!("{}/repos/{repo}/releases?per_page=40", api_base())).header("Accept", "application/vnd.github+json").send().await.context("cannot reach GitHub")?;
+    if limited(&resp) {
+        bail!("GitHub limits how often one internet connection can ask; try again at {}", retry_time(&resp).format("%H:%M"));
+    }
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        bail!("repository {repo} not found (or it's private)");
+    }
+    let list: Vec<Value> = resp.error_for_status()?.json().await?;
+    Ok(release_list(&list, asset_names()))
+}
+
+fn release_list(list: &[Value], wanted: &[&str]) -> Vec<Release> {
+    let mut out: Vec<Release> = list
+        .iter()
+        .filter(|r| !r["draft"].as_bool().unwrap_or(false) && !r["prerelease"].as_bool().unwrap_or(false))
+        .filter_map(|r| {
+            let tag = r["tag_name"].as_str().filter(|t| tag_ok(t))?.to_string();
+            let assets: Vec<&str> = r["assets"].as_array().map(|a| a.iter().filter_map(|x| x["name"].as_str()).collect()).unwrap_or_default();
+            let ready = wanted.iter().any(|n| assets.contains(n) && assets.contains(&format!("{n}.sha256").as_str()));
+            let version = tag.trim_start_matches(['v', 'V']).to_string();
+            Some(Release { current: parse_version(&version) == parse_version(VERSION), version, tag, published: r["published_at"].as_str().map(String::from), ready })
+        })
+        .collect();
+    out.sort_by_key(|r| std::cmp::Reverse(parse_version(&r.tag)));
+    out
+}
+
+/// Whether the version with this tag can be installed here (asked before
+/// starting, so the page hears why not); the program's file name if so.
+pub fn can_install(tag: &str) -> Result<&'static str> {
+    if !tag_ok(tag) {
+        bail!("not a release");
+    }
+    let Some(name) = asset_names().first() else {
+        bail!("no ready-made programs for this kind of computer");
+    };
+    if parse_version(tag) == parse_version(VERSION) {
+        bail!("that's the version running now");
+    }
+    Ok(name)
+}
+
+/// Install the version with this tag (older or newer), then restart: the
+/// same download, checksum and signature checks as an update.
+pub async fn install_version(repo: &str, tag: &str) -> Result<()> {
+    let name = can_install(tag)?;
+    let url = format!("{}/{repo}/releases/download/{tag}/{name}", web_base());
+    let sha_url = format!("{url}.sha256");
+    install_from(tag.trim_start_matches(['v', 'V']).to_string(), url, sha_url).await
+}
+
 /// Download, check and install the newest release, then restart.
 pub async fn install() -> Result<()> {
     let st = status();
     if !st.available {
         bail!("no update available");
     }
+    install_from(st.latest.clone().unwrap_or_default(), st.url.clone(), st.sha_url.clone()).await
+}
+
+/// Download the program at `url`, check it against `sha_url` (and the
+/// release signature), put it in place and restart.
+async fn install_from(version: String, url: String, sha_url: String) -> Result<()> {
     if with(|s| s.state != "idle") {
         bail!("an update is already in progress");
     }
@@ -405,10 +485,10 @@ pub async fn install() -> Result<()> {
             s.total = 0;
             s.error = None;
         });
-        let job = crate::jobs::start("download", format!("Downloading GAZE {}", st.latest.clone().unwrap_or_default()));
+        let job = crate::jobs::start("download", format!("Downloading GAZE {version}"));
         let c = client()?;
-        let want = if st.sha_url.is_empty() { None } else { Some(checksum(&c, &st.sha_url).await?) };
-        let mut resp = c.get(&st.url).send().await.context("cannot reach GitHub")?.error_for_status()?;
+        let want = if sha_url.is_empty() { None } else { Some(checksum(&c, &sha_url).await?) };
+        let mut resp = c.get(&url).send().await.context("cannot reach GitHub")?.error_for_status()?;
         let total = resp.content_length().unwrap_or(0);
         let mut file = tokio::fs::File::create(&new).await.with_context(|| format!("writing {}", new.display()))?;
         let mut hash = Sha256::new();
@@ -460,7 +540,7 @@ pub async fn install() -> Result<()> {
     .await;
     match res {
         Ok(()) => {
-            info!("updated to GAZE {} — restarting", st.latest.unwrap_or_default());
+            info!("installed GAZE {version} — restarting");
             with(|s| s.state = "restarting".into());
             // Let the web page see "restarting" before going away.
             tokio::time::sleep(Duration::from_secs(1)).await;
@@ -549,6 +629,27 @@ mod tests {
         let s = super::check(&repo).await.unwrap();
         assert!(s.latest.is_some(), "{s:?}");
         println!("latest: {:?} available: {} url: {}", s.latest, s.available, s.url);
+    }
+
+    #[test]
+    fn lists_releases_with_the_program_for_this_computer() {
+        let list: Vec<serde_json::Value> = serde_json::from_str(
+            r#"[
+            {"tag_name":"v1.0.2","published_at":"2026-12-01T10:00:00Z","assets":[{"name":"GAZE.exe"},{"name":"GAZE.exe.sha256"}]},
+            {"tag_name":"v1.0.10","published_at":"2026-12-09T10:00:00Z","assets":[{"name":"GAZE.exe"},{"name":"GAZE.exe.sha256"}]},
+            {"tag_name":"v1.0.3","assets":[{"name":"GAZE.exe"}]},
+            {"tag_name":"v2.0.0","draft":true,"assets":[]},
+            {"tag_name":"v1.1.0-beta","prerelease":true,"assets":[]},
+            {"tag_name":"v1.0.4/../x","assets":[]}
+        ]"#,
+        )
+        .unwrap();
+        let r = super::release_list(&list, &["GAZE.exe"]);
+        let v: Vec<(&str, bool)> = r.iter().map(|r| (r.version.as_str(), r.ready)).collect();
+        assert_eq!(v, [("1.0.10", true), ("1.0.3", false), ("1.0.2", true)], "newest first; drafts, test releases and odd tags left out; no checksum, not ready");
+        assert_eq!(r[0].published.as_deref(), Some("2026-12-09T10:00:00Z"));
+        assert!(super::release_list(&list, &[]).iter().all(|r| !r.ready), "nothing ready-made for this computer");
+        assert!(!super::tag_ok("v1.0.4/../x") && !super::tag_ok("latest") && super::tag_ok("v1.0.32"));
     }
 
     #[test]

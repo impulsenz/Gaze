@@ -5801,7 +5801,7 @@ function renderRecordings() {
     const icons = it.kind === 'event' ? (alertLabels(it.event).length ? [...new Map(alertLabels(it.event).map(l => [l.label, l])).values()].map(l => `<span class="sym ${LABEL_GROUP[l.label] || ''} ${hdClass(l)}" title="${esc(l.label)} ${Math.round(l.score * 100)}% — ${hdTip(l)}">${labelIcon(l.label)}</span>`).join('') : `<span class="sym motion" title="Motion">${labelIcon('motion')}</span>`) : '<span class="tag">recording</span>';
     card.innerHTML = `<div class="thumb">${it.thumb ? `<div class="zw"><img loading="lazy" src="${esc(it.thumb)}" alt="" data-err="drop">${boxesHtml(it.event, false)}</div>` : ''}
         <div class="tags">${isNew ? '<span class="newb">NEW</span>' : ''}${icons}</div>${whoTag(it.event)}
-        <div class="tools"><button type="button" class="small rc-dl" title="${it.download ? 'Download the video' : 'Download the video of this alert from the recordings'}">⇩</button><button type="button" class="small admin-only" data-a="del" title="Delete this alert and its clip">✕</button></div>
+        <div class="tools">${it.kind === 'event' && status && status.cloud_backup ? '<button type="button" class="small op-only rc-bk" title="Back up this alert to the cloud now: its clip and picture, to the backup set up in Settings → Backup">☁</button>' : ''}<button type="button" class="small rc-dl" title="${it.download ? 'Download the video' : 'Download the video of this alert from the recordings'}">⇩</button><button type="button" class="small admin-only" data-a="del" title="Delete this alert and its clip">✕</button></div>
         <div class="play">${it.play ? '▶' : it.pending ? '⏳' : ''}</div>
         <div class="cap"><span class="l">${hdAi(it.event)}<b>${esc(it.camera_name)}</b><span class="ago" data-t="${esc(it.start)}">${cardAgo(it.start)}</span></span><span class="t">${fmtDay(it.start)}<br>${fmtTime(it.start)} · ${fmtDur(dur)}</span></div></div>`;
     // What the alert shows, in words (the same words the description search reads), and, in a search,
@@ -5822,6 +5822,9 @@ function renderRecordings() {
       if (it.download) { const l = document.createElement('a'); l.href = it.download; l.download = ''; document.body.appendChild(l); l.click(); l.remove(); }
       else exportVideo(it.camera, new Date(it.start).getTime() - 5000, Math.max(new Date(it.end).getTime(), new Date(it.start).getTime() + 10000) + 5000);
     };
+    // ☁ beside it: this alert's clip and picture to the cloud backup now (as ☁ Back up in an opened alert).
+    const bk = card.querySelector('.rc-bk');
+    if (bk) bk.onclick = (e) => { e.stopPropagation(); backupAlert(it, bk); };
     card.querySelector('[data-a=del]').onclick = async (e) => {
       e.stopPropagation();
       const what = it.kind === 'event' ? 'this alert' + (it.event.clip ? ' and its clip' : '') : 'this recording';
@@ -6037,7 +6040,7 @@ async function playItem(it, card) {
   $('ad-title').textContent = `${it.camera_name} — ${fmtDate(it.start)}`;
   $('ad-sharebox').hidden = true;
   $('ad-share').hidden = !it.thumb;
-  $('ad-backup').hidden = !e;
+  $('ad-backup').hidden = !e || !(status && status.cloud_backup);
   $('ad-prev').disabled = alertIdx <= 0; $('ad-next').disabled = alertIdx < 0 || alertIdx >= rec.items.length - 1;
   $('rp-info').innerHTML = `
     ${e && e.suspicious ? `<div class="sus">⚠ ${esc(e.suspicious)}</div>` : ''}
@@ -6622,14 +6625,15 @@ function shareMailForm(it, subject, text) {
     } finally { btn.disabled = false; btn.textContent = '✉ Send'; }
   };
 }
-$('ad-backup').onclick = async () => {
-  const it = rec.items[alertIdx], b = $('ad-backup');
+// An alert's clip and picture to the cloud backup now (☁ on its card, ☁ Back up when it is open).
+async function backupAlert(it, b) {
   if (!it || !it.event) return;
   b.disabled = true; toast('Backing up this alert…');
   try { const r = await api(`api/cameras/${enc(it.camera)}/events/${enc(it.event.id)}/backup`, {method: 'POST'}); toast(r.message); }
   catch (err) { toast(`Couldn't back up: ${err.message}`, true); }
   finally { b.disabled = false; }
-};
+}
+$('ad-backup').onclick = () => backupAlert(rec.items[alertIdx], $('ad-backup'));
 $('ad-share').onclick = () => { const b = $('ad-sharebox'); if (!b.hidden && shareIt === rec.items[alertIdx]) { b.hidden = true; return; } const it = rec.items[alertIdx]; if (it) openShare(it); };
 
 function closeAlert() {
@@ -10098,9 +10102,14 @@ function fitSettings() {
   if (!narrow() && section !== 'logs' && body.offsetParent && !body.querySelector('.st-paint, .zone-ed, #d-pkg-grid, #c-priv-grid, #d-mask-grid')) {
     // Room: the window less what is above the settings and below them (the page's padding, the readings bar).
     // (What is below can only be measured while the page is taller than the window; otherwise the last measure.)
+    // Measured at full size, in the same frame (nothing is drawn in between): a smaller page wraps its lines
+    // differently, so its height divided by its size isn't the full size (that guess made the page flip
+    // between the two sizes again and again).
+    if (was !== 1) body.style.zoom = '';
     const r = body.getBoundingClientRect(), top = r.top + window.scrollY, docH = document.documentElement.scrollHeight;
     if (docH > window.innerHeight + 1) fitSettings.below = Math.max(0, docH - (r.bottom + window.scrollY));
-    const natural = r.height / was, room = window.innerHeight - top - (fitSettings.below ?? 60) - 2;
+    const natural = r.height, room = window.innerHeight - top - (fitSettings.below ?? 60) - 2;
+    if (was !== 1) body.style.zoom = String(was);
     if (natural > room && room / natural >= SET_FIT_MIN) z = Math.floor(room / natural * 1000) / 1000;
   }
   // (Small changes are left alone: no shimmer while a page settles.)
@@ -12932,6 +12941,7 @@ async function renderInfo(body) {
     <dt>Config file</dt><dd>${esc(sysinfo.config_path)}</dd><dt>Data folder</dt><dd>${esc(sysinfo.data_dir)}</dd>
     <dt>Log file</dt><dd>${esc(sysinfo.log_file || '–')}</dd><dt>Recordings folder</dt><dd>${esc(sysinfo.storage_dir)}</dd></dl></div>
     <div class="card admin-only"><h2>Updates</h2><div id="upd"></div>
+      <div id="upd-other" class="row" style="gap:8px;margin-top:8px"><button type="button" class="small" id="upd-vers" title="Install an older or newer version from the list of releases">Other versions…</button></div>
       <div class="form" style="margin-top:8px"><span></span><div><label class="check"><input type="checkbox" id="upd-auto" ${settings.update && settings.update.auto ? 'checked' : ''}> Install updates automatically${tip('GAZE checks for a new version once a day. Off: a bar at the top tells you, and you choose when (⟳ Updates checks right away). On: it installs as soon as one is found, when no alert is going on, and restarts in a few seconds.')}</label>
         <div class="hint">Off: you're told when there's a new version and choose when to install it.</div></div>
 </div></div>
@@ -12947,16 +12957,17 @@ async function renderInfo(body) {
     const box = $('upd'); if (!box) { clearInterval(timer); return; }
     const busy = ['downloading', 'installing', 'restarting'].includes(u.state);
     const pct = u.total ? Math.round(100 * u.done / u.total) : null;
-    box.innerHTML = `<dl><dt>This version</dt><dd>${esc(u.current)}</dd><dt>Updates from</dt><dd><a href="https://github.com/${esc(u.repo || '')}/releases" target="_blank" rel="noopener">github.com/${esc(u.repo || '')}</a></dd><dt>Newest</dt><dd>${u.latest ? esc(u.latest) : '–'}${u.checked ? ` <span class="muted small">(checked ${fmtAgo(u.checked)})</span>` : ''}</dd></dl>
-      ${u.error ? `<div class="errc small">${esc(u.error)}</div>` : ''}
+    // Nothing but the button until it's pressed; then one answer: up to date, or the new version (#upd-go).
+    // A version found by the daily check shows straight away: that's worth seeing.
+    box.innerHTML = `${u.error && checkedNow ? `<div class="errc small">${esc(u.error)}</div>` : ''}
       ${u.state === 'restarting' ? '<div class="okc">Installed — GAZE is restarting; this page reloads in a moment…</div>'
         : busy ? `<div>${u.state === 'downloading' ? 'Downloading' : 'Installing'} GAZE ${esc(u.latest || '')}… ${pct != null ? pct + '%' : ''}</div>${pct != null ? `<div class="bar"><div style="width:${pct}%"></div></div>` : ''}`
         : u.available ? `<div class="row" style="gap:8px"><b class="okc">GAZE ${esc(u.latest)} is available</b><button type="button" class="primary" id="upd-go">Update now</button></div>${u.notes ? `<details style="margin-top:6px"><summary>What's new in ${esc(u.latest)}</summary><div class="muted">${mdLite(u.notes)}</div></details>` : ''}`
-        : `<div class="row" style="gap:8px"><button type="button" id="upd-check">Check for updates</button>${!u.latest ? (checkedNow ? '<span class="muted">No releases found yet.</span>' : '')
-            : `<span class="upd-ok${checkedNow ? ' fresh' : ''}">✓ Up to date${checkedNow ? ' — checked just now' : ''}</span>`}</div>`}`;
+        : `<div class="row" style="gap:8px"><button type="button" id="upd-check">Check for updates</button>${!checkedNow || u.error ? ''
+            : !u.latest ? '<span class="muted">No releases found yet.</span>' : `<span class="upd-ok fresh">✓ Up to date (${esc(u.current)})</span>`}</div>`}`;
     if ($('upd-check')) $('upd-check').onclick = async () => {
       const b = $('upd-check'); b.disabled = true; b.textContent = 'Checking…';
-      try { const n = await api('api/update/check', {method: 'POST'}); checkedNow = true; show(n); if (!n.available && n.latest) toast(`GAZE is up to date (${n.current}).`); }
+      try { const n = await api('api/update/check', {method: 'POST'}); checkedNow = true; show(n); }
       catch (e) { toast(e.message, true); show(await api('api/update')); }
     };
     if ($('upd-go')) $('upd-go').onclick = async () => {
@@ -12970,7 +12981,38 @@ async function renderInfo(body) {
     clearInterval(timer);
     const t = setInterval(async () => { try { const r = await fetch('api/update'); if (r.ok) { const u = await r.json(); if (u.state !== 'restarting') { clearInterval(t); location.reload(); } } } catch (_) {} }, 2000);
   };
+  // Other versions: the releases on GitHub with their dates, asked for only now
+  // (GitHub limits how often it's asked). The chosen one installs like an update.
+  $('upd-vers').onclick = async () => {
+    const box = $('upd-other'), b = $('upd-vers'); b.disabled = true; b.textContent = 'Loading…';
+    let r;
+    try { r = await api('api/update/releases'); } catch (e) { toast(e.message, true); b.disabled = false; b.textContent = 'Other versions…'; return; }
+    const list = r.releases || [];
+    if (!list.length) { box.innerHTML = '<span class="muted">No releases found.</span>'; return; }
+    const day = (t) => t ? fmtDate(t, 'D MMM YYYY') : 'date unknown';
+    box.innerHTML = `<select id="upd-pick" aria-label="Version to install">${list.map(v => `<option value="${esc(v.tag)}"${v.current || !v.ready ? ' disabled' : ''}>GAZE ${esc(v.version)} — released ${esc(day(v.published))}${v.current ? ' (this version)' : !v.ready ? ' (not for this computer)' : ''}</option>`).join('')}</select>
+      <button type="button" id="upd-pick-go">Install this version</button>`;
+    const pick = $('upd-pick'), first = list.find(v => !v.current && v.ready);
+    if (first) pick.value = first.tag; else $('upd-pick-go').disabled = true;
+    $('upd-pick-go').onclick = async () => {
+      const v = list.find(x => x.tag === pick.value); if (!v || v.current || !v.ready) return;
+      const older = cmpVersion(v.version, r.current) < 0;
+      const msg = older
+        ? `Go back to GAZE ${v.version} (released ${day(v.published)})? Settings added after that version are forgotten if you change settings in it. GAZE restarts (a few seconds without recording).`
+        : `Install GAZE ${v.version} (released ${day(v.published)})? GAZE restarts (a few seconds without recording).`;
+      if (!await askOk(msg)) return;
+      try { await api('api/update/install', {method: 'POST', json: {tag: v.tag}}); poll(); } catch (e) { toast(e.message, true); }
+    };
+  };
   show(await api('api/update').catch(() => ({current: sysinfo.version, state: 'idle'})));
+}
+
+// Compare "1.0.9" with "1.0.32": below 0 if a is older.
+function cmpVersion(a, b) {
+  const p = (v) => String(v).replace(/^v/i, '').split(/[-+]/)[0].split('.').map(n => parseInt(n, 10) || 0);
+  const x = p(a), y = p(b);
+  for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0);
+  return 0;
 }
 
 // ======================================================================

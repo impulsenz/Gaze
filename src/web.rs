@@ -204,6 +204,7 @@ pub fn router(mgr: Arc<Manager>) -> Router {
         .route("/api/update", get(update_status))
         .route("/api/update/check", post(update_check))
         .route("/api/update/install", post(update_install))
+        .route("/api/update/releases", get(update_releases))
         .route("/api/notify/test", post(notify_test))
         .route("/api/notify/test-kind", post(notify_test_kind))
         .route("/api/notify/status", get(notify_status))
@@ -541,6 +542,8 @@ async fn status_value(m: &Arc<Manager>, user: &Option<axum::Extension<CurrentUse
         "storage_unreachable": crate::storage::unreachable(),
         "service": crate::winservice::installed(),
         "sirens": crate::siren::running(),
+        // A backup destination is set up (Settings → Backup): alert cards offer ☁ (yes or no only).
+        "cloud_backup": crate::cloud::has_destination(&cfg.cloud),
         "timelapse": crate::picturelog::enabled(),
         "timelapse_seconds": crate::picturelog::seconds(),
         // Learned states: changes when an answer does (the page then asks for them at once).
@@ -5373,16 +5376,40 @@ async fn update_check(State(m): App) -> Response {
 
 /// Download and install the newest version, then restart (in the
 /// background; the page follows along with /api/update).
-async fn update_install() -> Response {
-    if !crate::update::status().available {
+/// With `{"tag": "v1.0.30"}`: that version instead (older or newer, from
+/// "Other versions"), with the same checks.
+async fn update_install(State(m): App, body: Option<Json<serde_json::Value>>) -> Response {
+    let tag = body.and_then(|Json(b)| b["tag"].as_str().map(String::from));
+    if tag.is_none() && !crate::update::status().available {
         return err(StatusCode::BAD_REQUEST, "no update available");
     }
-    tokio::spawn(async {
-        if let Err(e) = crate::update::install().await {
+    if crate::update::status().state != "idle" {
+        return err(StatusCode::CONFLICT, "an update is already in progress");
+    }
+    if let Some(t) = &tag
+        && let Err(e) = crate::update::can_install(t)
+    {
+        return bad(e);
+    }
+    let repo = crate::update::repo(&m.config().update);
+    tokio::spawn(async move {
+        let r = match &tag {
+            Some(t) => crate::update::install_version(&repo, t).await,
+            None => crate::update::install().await,
+        };
+        if let Err(e) = r {
             tracing::warn!("update failed: {e:#}");
         }
     });
     Json(json!({"ok": true})).into_response()
+}
+
+/// The releases on GitHub with their dates, to install another version.
+async fn update_releases(State(m): App) -> Response {
+    match crate::update::releases(&crate::update::repo(&m.config().update)).await {
+        Ok(r) => Json(json!({"releases": r, "current": crate::update::VERSION})).into_response(),
+        Err(e) => bad(e),
+    }
 }
 
 // ---------- notifications ----------

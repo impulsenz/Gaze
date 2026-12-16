@@ -1,6 +1,10 @@
 # What's new in GAZE
 
 ## Unreleased
+- **Updates: one button, one answer.** Settings → About → Updates shows just **Check for updates**; pressing it says ✓ Up to date or offers the new version (a new version found by the daily check still shows by itself).
+- **Install another version.** **Other versions…** in Settings → About → Updates lists GAZE's releases with the day each came out; choose one, older or newer, and install it. It is checked like an update, and GAZE restarts. Going back to an older version keeps your settings, though settings added after it are forgotten if you change settings while running it.
+- **☁ on alert cards: back an alert up in one click.** When a backup is set up in Settings → Backup (cloud or NAS), each alert card has ☁ next to ⇩: it copies that alert's clip and picture to the backup now, as ☁ Back up in an opened alert does (not for viewers). Without a backup set up, neither button shows.
+- **Settings no longer flicker between two sizes.** A settings page only a little too tall for the window is shown slightly smaller to fit; after some changes (such as a model in Settings → AI and models) it switched between the two sizes over and over until saved. It now settles at once.
 - **Alerts: the preview under the pointer no longer starts over.** When an alert changed in the background (one still going on, a new one, a picture added), the list was drawn again, and moving the pointer on the alert you were watching started its preview from the beginning. The list now waits while the pointer is on an alert's picture and catches up when it moves off, so the preview only starts over when you leave the picture.
 
 ## 1.0.32 — December 2026
