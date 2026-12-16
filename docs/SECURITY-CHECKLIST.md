@@ -144,4 +144,4 @@ See the S-entries in `TECH-DEBT.md`.
       name from the request). The page re-encodes pictures, which drops hidden
       data such as location.
 - [ ] No map imagery is fetched by GAZE (no outbound request to a map service).
-- [ ] `GET /api/states/{id}/picture?at=` (the learned-state pop-up's picture of the recording) goes through `state_for`, so a restricted account only gets pictures of its own cameras; it only reads (`states::picture_at`).
+- [ ] `GET /api/states/{id}/picture?at=` (the learned-state pop-up's picture of the recording) goes through `state_for`, so a restricted account only gets pictures of its own cameras; it only reads (`states::picture_jpeg_at`; `quick` only changes which copy of the footage is read).

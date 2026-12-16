@@ -6792,7 +6792,6 @@ async function loadTimeline() {
   prefetchSprites();
   // Opened to watch a moment (openFootageAt): it plays (unless the page was left meanwhile).
   if (tl.autoplay) { tl.autoplay = false; if (page === 'recordings' && rec.mode === 'timeline') tlPlay(true); }
-  tlStatesButton();
 }
 function centerWindow() { tl.winStart = tl.T - tl.zoom / 2 * 1000; }
 
@@ -7915,7 +7914,7 @@ function tlSolo(camId) {
     const b = el.querySelector('.solo-off'); if (b) b.hidden = el.dataset.cam !== tl.solo;
   });
   $('tl').querySelectorAll('.tl-row').forEach((r, i) => r.classList.toggle('solo', !r.classList.contains('merged') && tl.solo === (tl.data[i] || {}).camera));
-  layoutSoon(); drawVTimeline(); tlStatesPaint();
+  layoutSoon(); drawVTimeline();
   // (The others stop loading, and "Automatic" picks HD for the one shown.)
   if (was !== tl.solo && tl.T != null) tlSync(true);
 }
@@ -13588,15 +13587,17 @@ function stLibrary(st, label, admin, changed) {
 }
 // A learned state's colour for one of its labels (its pills, ◆ marks and timeline).
 function stColour(st, l) { const i = st.labels.findIndex(x => x.name === l); return `var(${ST_COLOURS[i < 0 ? ST_COLOURS.length - 1 : i % ST_COLOURS.length]})`; }
-// "＋ From recordings" on a learned state: a pop-up with the camera's recorded
-// picture at a moment (`/api/states/{id}/picture`), moved back and forth with
-// the slider, the step buttons or ← → (Shift: a minute), and one button that
-// adds the picture shown as an example. Opens at the last change to that
-// state (the last 30 days), else a few minutes ago. The full Recordings page
-// (◆ State example) is one click away for anything more.
+// "＋ From recordings" on Learned states: the only way to add examples from the footage. The
+// camera's recorded picture at a moment (`/api/states/{id}/picture`), moved back and forth with the
+// slider, the step buttons or ← → (Shift: a minute), and one button that adds the picture shown
+// (taken again in full quality by the server). Opens at the last change to that state (the last
+// 30 days), else a few minutes ago. Moving shows a light picture at once (`quick`: the sub-stream
+// copy), then the full-quality one when it stays put; pictures already seen are kept for the
+// pop-up's life, and the moments the step buttons go to are fetched ahead. Recordings is one
+// click away (Open in Recordings…) to watch the footage.
 async function stFromRecordings(st, label, changed) {
   const dlg = document.createElement('dialog'); dlg.className = 'wn-dlg st-rp';
-  const SPAN = 12 * 3600 * 1000;
+  const SPAN = 12 * 3600 * 1000, KEEP = 80;
   let T = Date.now() - 300000, marks = [];
   try {
     const h = await api(`api/states/${enc(st.id)}/history?days=30`);
@@ -13604,63 +13605,80 @@ async function stFromRecordings(st, label, changed) {
     const c = marks.filter(c => c.to === label).pop();
     if (c) T = Math.min(Date.now() - 60000, new Date(c.at).getTime() + 5000);
   } catch (_) {}
-  let center = T, added = 0, want = 0, url = null;
-  const labels = st.labels.map(l => l.name);
-  dlg.innerHTML = `<div class="row" style="justify-content:space-between;margin-bottom:8px"><b>${esc(st.name)}: examples from the recordings</b><button type="button" class="small st-rp-x" title="Close">✕</button></div>
-    <div class="surface lc-live st-rp-pic"><img alt="The recording at this moment"><div class="msg">Loading…</div>${stAreaOverlay(st)}</div>
-    <div class="st-rp-when"><b class="st-rp-t"></b> <span class="muted small st-rp-note"></span></div>
-    <input type="range" class="st-rp-range" min="${-SPAN}" max="${SPAN}" step="1000" value="0" aria-label="Moment of the recording">
-    <div class="row st-rp-steps">${[[-3600, '−1 h'], [-60, '−1 min'], [-10, '−10 s'], [-1, '−1 s'], [1, '+1 s'], [10, '+10 s'], [60, '+1 min'], [3600, '+1 h']].map(([d, t]) => `<button type="button" class="small" data-d="${d}">${t}</button>`).join('')}
-      <input type="datetime-local" class="st-rp-at" step="1" aria-label="Go to a date and time"></div>
-    ${marks.length ? `<div class="row st-rp-marks"><span class="muted small">Its last changes:</span>${marks.map((c, i) => `<button type="button" class="small" data-i="${i}" style="--c:${stColour(st, c.to)}">◆ ${esc(c.to)} · ${esc(fmtDate(c.at, 'D MMM HH:mm'))}</button>`).join('')}</div>` : ''}
-    <div class="row st-rp-add"><span>This picture shows</span><select class="st-rp-label">${labels.map(l => `<option ${l === label ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
-      <button type="button" class="primary st-rp-go">＋ Add as an example</button><span class="muted small st-rp-count"></span>
-      <a href="#" class="small st-rp-full" style="margin-left:auto">Open in Recordings…</a></div>`;
-  const img = dlg.querySelector('img'), msg = dlg.querySelector('.msg'), range = dlg.querySelector('.st-rp-range'), at = dlg.querySelector('.st-rp-at'), go = dlg.querySelector('.st-rp-go');
+  let center = T, added = 0, want = 0, shownT = null;
+  const labels = st.labels.map(l => l.name), cam = ((status && status.cameras) || []).find(c => c.id === st.camera);
+  const STEPS = [[-3600, '1 h'], [-60, '1 min'], [-10, '10 s'], [-1, '1 s'], [1, '1 s'], [10, '10 s'], [60, '1 min'], [3600, '1 h']];
+  dlg.innerHTML = `<div class="head"><h2>${esc(st.name)} · examples from the recordings</h2><span class="muted small">${esc(cam ? cam.name : '')}</span><button type="button" class="small st-rp-x" title="Close (Esc)">✕</button></div>
+    <div class="body">
+      <div class="surface lc-live st-rp-pic"><img alt="The recording at this moment"><div class="msg">Loading…</div>${stAreaOverlay(st)}
+        <span class="st-rp-t"></span><span class="st-rp-q" hidden>Preview</span></div>
+      <div class="st-rp-scrub"><span class="muted small">−12 h</span><input type="range" class="st-rp-range" min="${-SPAN}" max="${SPAN}" step="1000" value="0" aria-label="Moment of the recording"><span class="muted small">+12 h</span></div>
+      <div class="st-rp-nav">
+        <div class="seg st-rp-steps">${STEPS.map(([d, t]) => `<button type="button" class="small" data-d="${d}" title="${d < 0 ? 'Back' : 'Forward'} ${t}">${d < 0 ? '‹ ' + t : t + ' ›'}</button>`).join('')}</div>
+        <input type="datetime-local" class="st-rp-at" step="1" aria-label="Go to a date and time" title="Go to a date and time">
+      </div>
+      ${marks.length ? `<div class="st-rp-marks"><span class="muted small">Its last changes</span>${marks.map((c, i) => `<button type="button" class="small" data-i="${i}" style="--c:${stColour(st, c.to)}"><i></i>${esc(c.to)} <span class="muted">${esc(fmtDate(c.at, 'D MMM HH:mm'))}</span></button>`).join('')}</div>` : ''}
+      <div class="hint st-rp-keys">← → move 10 s (Shift: a minute). The blue area is what GAZE looks at.</div>
+    </div>
+    <div class="foot st-rp-add"><a href="#" class="small st-rp-full">Open in Recordings…</a><span class="st-rp-note muted small"></span>
+      <label class="st-rp-lbl">This picture shows <select class="st-rp-label">${labels.map(l => `<option ${l === label ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
+      <button type="button" class="primary st-rp-go">＋ Add as an example</button></div>`;
+  const img = dlg.querySelector('img'), msg = dlg.querySelector('.msg'), range = dlg.querySelector('.st-rp-range'), at = dlg.querySelector('.st-rp-at'), go = dlg.querySelector('.st-rp-go'), qTag = dlg.querySelector('.st-rp-q'), note = dlg.querySelector('.st-rp-note');
   const p2 = (n) => String(n).padStart(2, '0');
   const local = (d) => `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}T${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}`;
-  let timer = null;
-  // Show the picture at T (only the latest asked for is shown).
+  // Pictures fetched (moment|quick or full → object URL, or a promise while fetching), oldest first.
+  const cache = new Map();
+  const fetchPic = (t, quick) => {
+    const k = t + (quick ? 'q' : 'f');
+    if (cache.has(k)) return cache.get(k);
+    const p = fetch(`api/states/${enc(st.id)}/picture?at=${enc(new Date(t).toISOString())}${quick ? '&quick=true' : ''}`).then(async r => {
+      if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(e.error || e.message || 'no picture'); }
+      const u = URL.createObjectURL(await r.blob()); cache.set(k, u); return u;
+    });
+    cache.set(k, p); p.catch(() => cache.delete(k));
+    while (cache.size > KEEP) { const [k0, v0] = cache.entries().next().value; cache.delete(k0); if (typeof v0 === 'string') URL.revokeObjectURL(v0); }
+    return p;
+  };
+  const have = (t, quick) => { const v = cache.get(t + (quick ? 'q' : 'f')); return typeof v === 'string' ? v : null; };
+  const paint = (u, quick) => { img.src = u; msg.hidden = true; img.classList.remove('loading'); qTag.hidden = !quick; go.disabled = false; shownT = T; };
+  let timer = null, fullTimer = null;
   const show = (t, now = false) => {
     T = Math.min(Date.now() - 5000, Math.round(t / 1000) * 1000);
     if (Math.abs(T - center) > SPAN) center = T;
     range.value = String(T - center);
     dlg.querySelector('.st-rp-t').textContent = fmtDate(new Date(T));
-    at.value = local(new Date(T));
-    clearTimeout(timer);
-    timer = setTimeout(async () => {
-      const mine = ++want; msg.textContent = 'Loading…'; msg.hidden = false; img.classList.add('loading'); go.disabled = true;
-      try {
-        const r = await fetch(`api/states/${enc(st.id)}/picture?at=${enc(new Date(T).toISOString())}`);
-        if (mine !== want) return;
-        if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(e.error || e.message || 'no picture'); }
-        const u = URL.createObjectURL(await r.blob());
-        if (mine !== want) { URL.revokeObjectURL(u); return; }
-        if (url) URL.revokeObjectURL(url);
-        url = u; img.src = u; msg.hidden = true; go.disabled = false;
-        dlg.querySelector('.st-rp-note').textContent = '';
-      } catch (e) {
-        if (mine !== want) return;
-        msg.textContent = /no recording/i.test(e.message) ? 'No recording at this moment' : e.message; msg.hidden = false;
-      } finally { if (mine === want) img.classList.remove('loading'); }
-    }, now ? 0 : 250);
+    at.value = local(new Date(T)); note.textContent = '';
+    clearTimeout(timer); clearTimeout(fullTimer);
+    const mine = ++want;
+    const full = have(T, false), quick = have(T, true);
+    if (full) { paint(full, false); ahead(); return; }
+    if (quick) paint(quick, true); else { img.classList.add('loading'); go.disabled = true; }
+    const getFull = () => fetchPic(T, false).then(u => { if (mine === want) paint(u, false); }).catch(e => { if (mine === want && !have(T, true)) fail(e); });
+    timer = setTimeout(() => {
+      if (quick) { fullTimer = setTimeout(getFull, 350); return; }
+      fetchPic(T, true).then(u => { if (mine !== want) return; paint(u, true); ahead(); fullTimer = setTimeout(getFull, 450); })
+        .catch(() => { if (mine === want) getFull(); });
+    }, now || quick ? 0 : 120);
   };
+  const fail = (e) => { msg.textContent = /no recording/i.test(e.message) ? 'No recording at this moment' : e.message; msg.hidden = false; img.classList.remove('loading'); img.removeAttribute('src'); qTag.hidden = true; go.disabled = true; };
+  // The moments the step buttons lead to, light pictures, one after another.
+  const ahead = () => { const base = T; [1, -1, 10, -10].reduce((p, d) => p.then(() => base === T && base + d * 1000 < Date.now() - 5000 ? fetchPic(base + d * 1000, true).catch(() => {}) : null), Promise.resolve()); };
   range.oninput = () => show(center + +range.value);
   at.onchange = () => { const d = new Date(at.value); if (!isNaN(d)) { center = d.getTime(); show(center, true); } };
-  dlg.querySelectorAll('.st-rp-steps [data-d]').forEach(b => b.onclick = () => show(T + +b.dataset.d * 1000));
+  dlg.querySelectorAll('.st-rp-steps [data-d]').forEach(b => b.onclick = () => show(T + +b.dataset.d * 1000, true));
   dlg.querySelectorAll('.st-rp-marks [data-i]').forEach(b => b.onclick = () => { const c = marks[+b.dataset.i]; center = new Date(c.at).getTime() + 5000; show(center, true); dlg.querySelector('.st-rp-label').value = c.to; });
   dlg.addEventListener('keydown', (e) => {
     if (e.target.matches('input[type=datetime-local], select')) return;
-    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); show(T + (e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 60000 : 10000)); }
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); show(T + (e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 60000 : 10000), true); }
   });
   go.onclick = async () => {
-    const l = dlg.querySelector('.st-rp-label').value;
+    const l = dlg.querySelector('.st-rp-label').value, t = shownT ?? T;
     go.disabled = true;
     try {
-      await api(`api/states/${enc(st.id)}/examples`, {method: 'POST', json: {label: l, at: new Date(T).toISOString()}});
-      added++; dlg.querySelector('.st-rp-count').textContent = `${added} added`;
-      dlg.querySelector('.st-rp-note').textContent = `✓ added as “${l}”`;
-      toast(`Added — an example of ${st.name}: ${l} (${fmtTime(new Date(T))})`);
+      await api(`api/states/${enc(st.id)}/examples`, {method: 'POST', json: {label: l, at: new Date(t).toISOString()}});
+      added++;
+      note.textContent = `✓ Added as “${l}” · ${added} added`;
+      toast(`Added — an example of ${st.name}: ${l} (${fmtTime(new Date(t))})`);
     } catch (e) { toast(e.message, true); }
     finally { go.disabled = false; }
   };
@@ -13670,7 +13688,7 @@ async function stFromRecordings(st, label, changed) {
   };
   dlg.querySelector('.st-rp-x').onclick = () => dlg.close();
   dlg.onclick = (e) => { if (e.target === dlg) dlg.close(); };
-  dlg.onclose = () => { clearTimeout(timer); want++; if (url) URL.revokeObjectURL(url); dlg.remove(); if (added) changed(); };
+  dlg.onclose = () => { clearTimeout(timer); clearTimeout(fullTimer); want++; for (const v of cache.values()) if (typeof v === 'string') URL.revokeObjectURL(v); cache.clear(); dlg.remove(); if (added) changed(); };
   document.body.appendChild(dlg); dlg.showModal();
   stAreaDraw(dlg, st);
   show(T, true);
@@ -15704,31 +15722,6 @@ $('tl-case-pic').onclick = () => {
   if (tl.T == null) return;
   addToCase(tlCaseCams().map(c => ({kind: 'image', camera: c.camera, at: new Date(tl.T).toISOString()})));
 };
-// ◆ State example: the picture at the playhead, from the recording, as an example of a learned state of
-// a camera shown (Settings → Learned states). Shown to admins when a camera shown has a learned state.
-let tlStates = [];
-function tlStatesPaint() {
-  const cams = new Set(tlCaseCams().map(c => c.camera));
-  $('tl-st-ex').hidden = !isAdmin() || !tlStates.some(s => cams.has(s.camera));
-}
-async function tlStatesButton() {
-  tlStates = isAdmin() ? await api('api/states').catch(() => []) : [];
-  tlStatesPaint();
-}
-$('tl-st-ex').onclick = (e) => {
-  if (tl.T == null) return;
-  const T = tl.T, cams = new Set(tlCaseCams().map(c => c.camera));
-  const pick = tlStates.filter(s => cams.has(s.camera)).flatMap(s => s.labels.map(l => ({s, l: l.name})));
-  if (!pick.length) { toast('No learned states for the cameras shown', true); return; }
-  // (Paused, so the picture added is the one on screen.)
-  if (tl.playing) tlPlay(false);
-  popMenu(e, `The picture at ${fmtTime(new Date(T))} is an example of…`, pick.map((x, i) => [String(i), `${cams.size > 1 ? camName(x.s.camera) + ' · ' : ''}${x.s.name}: ${x.l}`]), async (k) => {
-    const x = pick[+k]; if (!x) return;
-    try { await api(`api/states/${enc(x.s.id)}/examples`, {method: 'POST', json: {label: x.l, at: new Date(T).toISOString()}}); toast(`Added — an example of ${x.s.name}: ${x.l} (${fmtTime(new Date(T))})`); }
-    catch (err) { toast(err.message, true); }
-  });
-};
-
 // Tasks: the pictures a preview job just made go by, one after another,
 // with the time each one shows.
 const jobPvFrame = new Map();

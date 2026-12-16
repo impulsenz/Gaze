@@ -97,7 +97,7 @@ button.small, .btn.small { padding: 3px 8px; font-size: 12px; }
 button.icon { padding: 5px 8px; }
 button.on { background: var(--accent2); border-color: var(--accent); }
 .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-select, input[type=text], input[type=password], input[type=number], input[type=time], input[type=date], input[type=search], textarea {
+select, input[type=text], input[type=password], input[type=number], input[type=time], input[type=date], input[type=datetime-local], input[type=search], textarea {
   background: var(--panel2); color: var(--text); border: 1px solid var(--border); border-radius: 6px;
   padding: 7px 9px; font: inherit; width: 100%; min-width: 0; }
 select { width: auto; max-width: 100%; }
@@ -603,7 +603,7 @@ button.label { background: none; border: 0; border-radius: 4px; color: inherit; 
   /* Bigger touch targets; 16px text stops phones zooming into fields. */
   button, .btn { min-height: 44px; padding: 8px 14px; font-size: 15px; }
   button.small, .btn.small { min-height: 38px; padding: 6px 12px; font-size: 14px; }
-  select, input[type=text], input[type=password], input[type=number], input[type=time], input[type=date], input[type=search], textarea { min-height: 44px; font-size: 16px; }
+  select, input[type=text], input[type=password], input[type=number], input[type=time], input[type=date], input[type=datetime-local], input[type=search], textarea { min-height: 44px; font-size: 16px; }
   .check input, .chips input { width: 20px; height: 20px; }
   .fsbtn { min-width: 40px; min-height: 40px; font-size: 18px; }
 
@@ -2633,12 +2633,27 @@ button.bk-run:disabled, button.bk-wait:disabled { opacity: 1; cursor: progress; 
 @media (prefers-reduced-motion: reduce) { .bk-done, .bk-tick, .bk-wait::before { animation: none; } }
 
 /* Learned states → ＋ From recordings: the pop-up (stFromRecordings in app.js). */
-.st-rp { width: min(920px, 94vw); }
+dialog.wn-dlg.st-rp { width: min(960px, 95vw); }
+.st-rp .head .muted { margin-right: 4px; }
+.st-rp .body { display: flex; flex-direction: column; gap: 10px; }
 .st-rp-pic { position: relative; aspect-ratio: 16 / 9; background: var(--panel2); border-radius: 8px; overflow: hidden; }
 .st-rp-pic img { width: 100%; height: 100%; object-fit: contain; display: block; transition: opacity .15s; }
 .st-rp-pic img.loading { opacity: .55; }
-.st-rp-when { margin: 8px 0 2px; font-variant-numeric: tabular-nums; }
-.st-rp-range { width: 100%; margin: 4px 0 6px; }
-.st-rp-steps, .st-rp-marks, .st-rp-add { gap: 6px; flex-wrap: wrap; margin-top: 6px; align-items: center; }
-.st-rp-marks button { border-left: 3px solid var(--c); }
-.st-rp-add { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); }
+/* The moment shown, and "Preview" while it is the light picture, on the picture itself (at the
+   bottom: cameras usually print their own clock at the top). */
+.st-rp-t, .st-rp-q { position: absolute; bottom: 8px; padding: 3px 8px; border-radius: 6px; background: rgba(0,0,0,.6); color: #fff; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; pointer-events: none; }
+.st-rp-t { left: 8px; }
+.st-rp-q { right: 8px; font-weight: 500; opacity: .85; }
+.st-rp-scrub { display: flex; align-items: center; gap: 10px; }
+.st-rp-range { flex: 1; margin: 0; }
+.st-rp-nav { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.st-rp-at { width: auto; }
+.st-rp-steps button { min-width: 58px; font-variant-numeric: tabular-nums; }
+.st-rp-marks { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.st-rp-marks > .muted { margin-right: 2px; }
+.st-rp-marks button { display: inline-flex; align-items: center; gap: 6px; }
+.st-rp-marks button i { width: 9px; height: 9px; border-radius: 50%; background: var(--c); }
+.st-rp-keys { margin: 0; }
+.st-rp-add { flex-wrap: wrap; }
+.st-rp-add .st-rp-note { flex: 1; color: var(--green); }
+.st-rp-lbl { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }

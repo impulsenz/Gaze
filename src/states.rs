@@ -941,27 +941,58 @@ pub async fn current_frame(mgr: &crate::manager::Manager, rt: &crate::manager::C
     Ok(crate::imgutil::Frame { width: w, height: h, rgb: Arc::new(rgb) })
 }
 
-/// The camera's picture at a moment of its recording (an example taken from the footage, Recordings →
-/// ◆ Learned-state example): from the recording GAZE keeps (full quality when it records that,
+/// The camera's picture at a moment of its recording (an example taken from the footage: Learned
+/// states → ＋ From recordings): from the recording GAZE keeps (full quality when it records that,
 /// deep storage included), else from the timeline's sub-stream copy.
 pub async fn picture_at(mgr: &crate::manager::Manager, rt: &crate::manager::CameraRuntime, at: DateTime<Local>) -> Result<crate::imgutil::Frame> {
     let ffmpeg = mgr.config().server.ffmpeg_path;
-    let tl = crate::storage::timeline_dir(&rt.dir);
     let mut why = None;
-    for (dir, recs) in [(rt.dir.clone(), crate::library::recordings_all(rt)), (tl.clone(), crate::library::timeline_recordings(rt))] {
-        let Some(r) = recs.iter().find(|r| r.start <= at && at <= r.end) else { continue };
-        let off = (at - r.start).num_milliseconds() as f64 / 1000.0;
-        match crate::storage::resolve(&dir, &r.name) {
-            Ok(path) => match crate::identify::grab(&ffmpeg, &path, off).await {
-                Ok(f) => return Ok(f),
-                Err(e) => why = Some(e),
-            },
+    for (path, off) in footage_at(rt, at, false)? {
+        match crate::identify::grab(&ffmpeg, &path, off).await {
+            Ok(f) => return Ok(f),
             Err(e) => why = Some(e),
         }
     }
-    match why {
-        Some(e) => bail!("couldn't take the picture from the recording: {e:#}"),
-        None => bail!("no recording of this camera at that moment"),
+    bail!("couldn't take the picture from the recording: {:#}", why.unwrap_or_else(|| anyhow::anyhow!("no file")))
+}
+
+/// The same moment as a JPEG at most `max_w` wide, made by ffmpeg in one go
+/// (the "From recordings" pop-up). `quick`: from the timeline's sub-stream
+/// copy first (a fraction of the decoding on a 4K camera: for moving
+/// through the footage; the example itself is still taken by `picture_at`).
+pub async fn picture_jpeg_at(mgr: &crate::manager::Manager, rt: &crate::manager::CameraRuntime, at: DateTime<Local>, quick: bool, max_w: u32) -> Result<Vec<u8>> {
+    let ffmpeg = mgr.config().server.ffmpeg_path;
+    let mut why = None;
+    for (path, off) in footage_at(rt, at, quick)? {
+        match crate::identify::grab_jpeg(&ffmpeg, &path, off, max_w).await {
+            Ok(j) => return Ok(j),
+            Err(e) => why = Some(e),
+        }
+    }
+    bail!("couldn't take the picture from the recording: {:#}", why.unwrap_or_else(|| anyhow::anyhow!("no file")))
+}
+
+/// The files with this camera's footage at `at`, each with the seconds into
+/// it, to try in turn: the recording GAZE keeps (deep storage included), then
+/// the timeline's sub-stream copy; `sub_first`: the copy first.
+fn footage_at(rt: &crate::manager::CameraRuntime, at: DateTime<Local>, sub_first: bool) -> Result<Vec<(std::path::PathBuf, f64)>> {
+    let tl = crate::storage::timeline_dir(&rt.dir);
+    let mut sources = [(rt.dir.clone(), crate::library::recordings_all(rt)), (tl, crate::library::timeline_recordings(rt))];
+    if sub_first {
+        sources.reverse();
+    }
+    let (mut found, mut why) = (Vec::new(), None);
+    for (dir, recs) in sources {
+        let Some(r) = recs.iter().find(|r| r.start <= at && at <= r.end) else { continue };
+        match crate::storage::resolve(&dir, &r.name) {
+            Ok(path) => found.push((path, (at - r.start).num_milliseconds() as f64 / 1000.0)),
+            Err(e) => why = Some(e),
+        }
+    }
+    match (found.is_empty(), why) {
+        (false, _) => Ok(found),
+        (true, Some(e)) => bail!("couldn't take the picture from the recording: {e:#}"),
+        (true, None) => bail!("no recording of this camera at that moment"),
     }
 }
 

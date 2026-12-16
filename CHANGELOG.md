@@ -1,6 +1,8 @@
 # What's new in GAZE
 
 ## Unreleased
+- **Learned states: the From recordings pop-up is quicker and tidier.** Moving through the footage now shows a light picture straight away (from the camera's sub-stream recording) and the full-quality one a moment after you stop; pictures already seen come back at once, and the next moments the buttons go to are fetched ahead. The window was reorganised: the time on the picture, the slider with its range, the step buttons and a date-and-time field in one row, the state's last changes, and **＋ Add as an example** at the bottom. Examples are still taken in full quality.
+- **Recordings: ◆ State example removed.** Adding learned-state examples from the footage is done in Learned states → **＋ From recordings**, which has its own pop-up.
 - **People & vehicles: the review views are easier to find.** **New**, **To check**, **Confirmed** and **All faces** are now a row of large tabs across the Review faces & plates card, under its title, instead of small buttons off to the side; counts show on New and To check.
 - **Users: access that ends on a date.** In Settings → Users an admin can give any account an **Access ends** day (when adding it or later). After that day the person can't sign in, and their signed-in browsers, apps and API tokens stop working; the account and its settings are kept, so changing or clearing the date lets them back in. An account whose access has ended shows **Ended**. At least one admin's access must never end, so nobody is locked out of the settings.
 - **Alerts: the preview under the pointer plays faster.** Resting the pointer on an alert card's picture now plays the alert at four times normal speed (it was twice), so you see the whole alert sooner.

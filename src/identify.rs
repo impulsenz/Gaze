@@ -45,6 +45,22 @@ pub(crate) async fn grab(ffmpeg: &str, file: &std::path::Path, offset: f64) -> a
     crate::imgutil::decode_jpeg(&out.stdout)
 }
 
+/// One picture at `offset` seconds into a video as a JPEG, made smaller by
+/// ffmpeg to at most `max_w` wide (never larger): no full-size picture
+/// encoded, decoded and shrunk again.
+pub(crate) async fn grab_jpeg(ffmpeg: &str, file: &std::path::Path, offset: f64, max_w: u32) -> anyhow::Result<Vec<u8>> {
+    let out = crate::load::background(&mut crate::load::cmd(ffmpeg))
+        .args(["-hide_banner", "-loglevel", "error", "-ss", &format!("{offset:.2}"), "-i"])
+        .arg(file)
+        .args(["-frames:v", "1", "-vf", &format!("scale='min({max_w},iw)':-2"), "-f", "image2pipe", "-c:v", "mjpeg", "-q:v", "4", "pipe:1"])
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .output()
+        .await?;
+    anyhow::ensure!(out.status.success() && !out.stdout.is_empty(), "no picture at {offset:.1} s");
+    Ok(out.stdout)
+}
+
 fn iou(a: &[f32; 4], b: &[f32; 4]) -> f32 {
     let ix = (a[0] + a[2]).min(b[0] + b[2]) - a[0].max(b[0]);
     let iy = (a[1] + a[3]).min(b[1] + b[3]) - a[1].max(b[1]);

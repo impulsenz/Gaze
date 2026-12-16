@@ -1376,6 +1376,9 @@ async fn states_add_example(State(m): App, user: Option<axum::Extension<CurrentU
 #[derive(Deserialize)]
 struct PictureAt {
     at: DateTime<Local>,
+    /// From the sub-stream copy when there is one (moving through the footage).
+    #[serde(default)]
+    quick: bool,
 }
 
 /// The state's camera's picture at a moment of its recording (the "From
@@ -1389,14 +1392,9 @@ async fn states_picture(State(m): App, user: Option<axum::Extension<CurrentUser>
     let Some(rt) = m.camera(&s.camera) else {
         return err(StatusCode::NOT_FOUND, "camera not found");
     };
-    let frame = match crate::states::picture_at(&m, &rt, q.at).await {
-        Ok(f) => f,
-        Err(e) => return err(StatusCode::NOT_FOUND, format!("{e:#}")),
-    };
-    match tokio::task::spawn_blocking(move || frame.fit(1280).jpeg(82)).await {
-        Ok(Ok(jpg)) => ([(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, "private, max-age=3600")], jpg).into_response(),
-        Ok(Err(e)) => bad(e),
-        Err(e) => bad(anyhow::anyhow!("{e}")),
+    match crate::states::picture_jpeg_at(&m, &rt, q.at, q.quick, 1280).await {
+        Ok(jpg) => ([(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, "private, max-age=3600")], jpg).into_response(),
+        Err(e) => err(StatusCode::NOT_FOUND, format!("{e:#}")),
     }
 }
 
