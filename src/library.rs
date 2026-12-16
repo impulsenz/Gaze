@@ -45,6 +45,9 @@ pub struct Item {
     pub pending: bool,
     /// Alert already viewed.
     pub seen: bool,
+    /// Alert already in the backup (Settings → Backup): its card shows ☁ as done.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub backed_up: bool,
 }
 
 pub struct Query {
@@ -179,6 +182,7 @@ pub fn timeline_recordings(rt: &CameraRuntime) -> Vec<Recording> {
 
 pub fn search(mgr: &Manager, q: &Query) -> Vec<Item> {
     let mut items = Vec::new();
+    let cfg = mgr.config();
     for rt in mgr.cameras() {
         if !q.cameras.is_empty() && !q.cameras.contains(&rt.cfg.id) {
             continue;
@@ -186,6 +190,8 @@ pub fn search(mgr: &Manager, q: &Query) -> Vec<Item> {
         let id = &rt.cfg.id;
         // The camera's recordings: read only if needed (listing recordings,
         // or an alert without its own clip to play).
+        // What is in the backup (only with one set up; read again only when it changed).
+        let backed = crate::cloud::has_destination(&cfg.cloud).then(|| crate::cloud::uploaded_cached(&cfg.camera_dir(&rt.cfg)));
         let recs_cell: std::cell::OnceCell<Vec<Recording>> = std::cell::OnceCell::new();
         let recs = || recs_cell.get_or_init(|| recordings_all(&rt));
         // Looking for someone only finds alerts.
@@ -205,6 +211,7 @@ pub fn search(mgr: &Manager, q: &Query) -> Vec<Item> {
                     download: Some(format!("{}?download=1", rec_url(id, &r.name))),
                     pending: false,
                     seen: true,
+                    backed_up: false,
                 });
             }
         }
@@ -254,6 +261,7 @@ pub fn search(mgr: &Manager, q: &Query) -> Vec<Item> {
                 play,
                 pending,
                 seen: mgr.seen.is_seen(&e.id, e.start),
+                backed_up: backed.as_ref().is_some_and(|b| crate::cloud::alert_backed_up(b, &e.id, e.clip.is_some())),
                 event: Some(e),
             });
         }

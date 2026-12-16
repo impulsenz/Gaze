@@ -2611,3 +2611,27 @@ body.has-hw-bar #save-bar { bottom: 44px; }
 /* GAZE Windows Notifier (its Settings tab, and its dialog from the 👤 menu) */
 dialog.wn-dlg.nf-dlg { width: min(680px, 94vw); }
 .nf-steps { margin: 6px 0 10px; padding-left: 22px; line-height: 1.6; }
+
+/* ☁ on an alert (card and opened alert): fills with the upload, then a tick (bkMark in app.js). */
+.rc-bk, #ad-backup { position: relative; isolation: isolate; overflow: hidden; }
+.bk-run::before, .bk-wait::before { content: ''; position: absolute; inset: 0 auto 0 0; z-index: -1; width: var(--p, 0%); background: color-mix(in srgb, var(--green) 55%, transparent); transition: width .3s linear; }
+.bk-wait::before { width: 100%; background: repeating-linear-gradient(110deg, color-mix(in srgb, var(--green) 30%, transparent) 0 8px, transparent 8px 16px); background-size: 200% 100%; animation: bk-wait 1.2s linear infinite; }
+@keyframes bk-wait { to { background-position: -32px 0; } }
+button.bk-run:disabled, button.bk-wait:disabled { opacity: 1; cursor: progress; }
+.bk-done { color: var(--green); border-color: color-mix(in srgb, var(--green) 55%, transparent); background: color-mix(in srgb, var(--green) 12%, transparent); animation: bk-pop .35s ease-out; }
+.bk-tick { width: 12px; height: 12px; margin-left: 1px; vertical-align: -1px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 16; stroke-dashoffset: 0; animation: bk-draw .45s ease-out; }
+.bk-settled, .bk-settled .bk-tick { animation: none; }
+@keyframes bk-draw { from { stroke-dashoffset: 16; } }
+@keyframes bk-pop { 40% { transform: scale(1.15); } }
+@media (prefers-reduced-motion: reduce) { .bk-done, .bk-tick, .bk-wait::before { animation: none; } }
+
+/* Learned states → ＋ From recordings: the pop-up (stFromRecordings in app.js). */
+.st-rp { width: min(920px, 94vw); }
+.st-rp-pic { position: relative; aspect-ratio: 16 / 9; background: var(--panel2); border-radius: 8px; overflow: hidden; }
+.st-rp-pic img { width: 100%; height: 100%; object-fit: contain; display: block; transition: opacity .15s; }
+.st-rp-pic img.loading { opacity: .55; }
+.st-rp-when { margin: 8px 0 2px; font-variant-numeric: tabular-nums; }
+.st-rp-range { width: 100%; margin: 4px 0 6px; }
+.st-rp-steps, .st-rp-marks, .st-rp-add { gap: 6px; flex-wrap: wrap; margin-top: 6px; align-items: center; }
+.st-rp-marks button { border-left: 3px solid var(--c); }
+.st-rp-add { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); }

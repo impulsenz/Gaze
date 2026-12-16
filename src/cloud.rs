@@ -15,9 +15,11 @@ use crate::config::CloudConfig;
 use crate::manager::Manager;
 use crate::sync::MutexExt;
 use anyhow::{Context, Result, bail};
-use std::collections::HashSet;
+use serde::Serialize;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tracing::{info, warn};
 
@@ -63,6 +65,11 @@ pub async fn remotes(cfg: &CloudConfig) -> Result<Vec<String>> {
 /// removed and the upload fails (it's tried again later); the original is
 /// never touched.
 pub fn copy_local(src: &Path, dest: &Path) -> Result<()> {
+    copy_local_with(src, dest, None)
+}
+
+/// `copy_local`, saying how far it has got (☁ on an alert).
+fn copy_local_with(src: &Path, dest: &Path, progress: Option<&Sending>) -> Result<()> {
     // (Each step says which file and what it was doing: a bare "file not found" told nobody which.)
     if let Some(p) = dest.parent() {
         std::fs::create_dir_all(p).with_context(|| format!("can't make the folder {}", p.display()))?;
@@ -75,8 +82,20 @@ pub fn copy_local(src: &Path, dest: &Path) -> Result<()> {
         {
             let mut from = std::io::BufReader::with_capacity(1 << 20, std::fs::File::open(src).with_context(reading)?);
             let mut to = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(&tmp).with_context(|| format!("writing {}", tmp.display()))?);
-            std::io::copy(&mut from, &mut to).with_context(|| format!("copying {} to {}", src.display(), tmp.display()))?;
-            use std::io::Write;
+            use std::io::{Read, Write};
+            let copying = || format!("copying {} to {}", src.display(), tmp.display());
+            let (mut buf, mut got) = (vec![0u8; 1 << 20], 0u64);
+            loop {
+                let n = from.read(&mut buf).with_context(copying)?;
+                if n == 0 {
+                    break;
+                }
+                to.write_all(&buf[..n]).with_context(copying)?;
+                got += n as u64;
+                if let Some(p) = progress {
+                    sending_to(p, got, size);
+                }
+            }
             to.flush().with_context(|| format!("writing {}", tmp.display()))?;
             // The copy has the original's time: it says when the recording ended (a copy made later would say when it
             // was moved, and the timeline would think the recording lasted until then).
@@ -210,8 +229,8 @@ async fn send(mgr: &Manager, cfg: &CloudConfig, cam_id: &str, path: &Path, rel: 
         }
     } else if is_local(&remote) {
         let dest = PathBuf::from(&remote).join(cam_id).join(rel);
-        let p = path.to_path_buf();
-        tokio::task::spawn_blocking(move || copy_local(&p, &dest)).await.map_err(anyhow::Error::from).and_then(|r| r)
+        let (p, h) = (path.to_path_buf(), sending_handle());
+        tokio::task::spawn_blocking(move || copy_local_with(&p, &dest, h.as_deref())).await.map_err(anyhow::Error::from).and_then(|r| r)
     } else {
         let dest = format!("{remote}/{cam_id}/{rel}");
         rclone(cfg, &["copyto", &path.display().to_string(), &dest], 3600).await.map(|_| ())
@@ -250,17 +269,32 @@ pub async fn backup_event(mgr: &Manager, cfg: &crate::config::Config, cam: &crat
     let dir = cfg.camera_dir(cam);
     let done = uploaded_list(&dir);
     let (mut sent, mut already) = (0, 0);
-    for ext in ["mp4", "jpg"] {
+    let todo = |ext: &str| {
         let rel = format!("events/{event_id}.{ext}");
+        let size = std::fs::metadata(dir.join(&rel)).ok().filter(|m| m.is_file()).map(|m| m.len());
+        (rel, size)
+    };
+    // (For ☁'s progress: the bytes of what is still to send.)
+    let total: u64 = ["mp4", "jpg"].iter().map(|e| todo(e)).filter(|(rel, _)| !done.contains(rel)).filter_map(|(_, s)| s).sum();
+    let _ = SENDING.try_with(|p| p.total.store(total, Ordering::Relaxed));
+    for ext in ["mp4", "jpg"] {
+        let (rel, size) = todo(ext);
         let path = dir.join(&rel);
-        if !path.is_file() {
-            continue;
-        }
+        let Some(size) = size else { continue };
         if done.contains(&rel) {
             already += 1;
             continue;
         }
+        let _ = SENDING.try_with(|p| {
+            p.cur.store(size, Ordering::Relaxed);
+            sending_to(p, 0, 0);
+        });
         send(mgr, &cfg.cloud, &cam.id, &path, &rel).await?;
+        let _ = SENDING.try_with(|p| {
+            p.base.fetch_add(size, Ordering::Relaxed);
+            p.cur.store(0, Ordering::Relaxed);
+            sending_to(p, 0, 0);
+        });
         mark_uploaded(&dir, &rel);
         info!("[{}] cloud: backed up {rel} (Back up button)", cam.name);
         sent += 1;
@@ -373,6 +407,174 @@ pub async fn sweep_shared(mgr: Arc<Manager>) {
         list.retain(|s| !gone.contains(s));
         shared_save(&path, &list);
     }
+}
+
+/// A camera's list of what is in the backup, read again only when the file
+/// changed: the alert list asks every few seconds (`backed_up`).
+pub fn uploaded_cached(dir: &Path) -> Arc<HashSet<String>> {
+    type Cached = HashMap<PathBuf, (Option<std::time::SystemTime>, u64, Arc<HashSet<String>>)>;
+    static CACHE: Mutex<Option<Cached>> = Mutex::new(None);
+    let file = dir.join(".cloud-uploaded");
+    let meta = std::fs::metadata(&file).ok();
+    let key = (meta.as_ref().and_then(|m| m.modified().ok()), meta.as_ref().map(|m| m.len()).unwrap_or(0));
+    let mut g = CACHE.locked();
+    let c = g.get_or_insert_with(HashMap::new);
+    if let Some((t, n, set)) = c.get(dir)
+        && (*t, *n) == key
+    {
+        return set.clone();
+    }
+    let set = Arc::new(uploaded_list(dir));
+    c.insert(dir.to_path_buf(), (key.0, key.1, set.clone()));
+    set
+}
+
+/// An alert is in the backup: its clip (or, without one, its picture).
+pub fn alert_backed_up(done: &HashSet<String>, event_id: &str, has_clip: bool) -> bool {
+    done.contains(&format!("events/{event_id}.{}", if has_clip { "mp4" } else { "jpg" }))
+}
+
+/// How far a ☁ backup of one alert has got (`start_backup`): the alert's
+/// files' bytes (`total`, `base` for those already sent) and the file being
+/// sent (`cur` of its bytes; `done` of `size` sent, which for Google Drive /
+/// OneDrive may be a playable copy of a different size).
+#[derive(Default)]
+pub struct Sending {
+    total: AtomicU64,
+    base: AtomicU64,
+    cur: AtomicU64,
+    done: AtomicU64,
+    size: AtomicU64,
+}
+
+impl Sending {
+    /// Bytes of the alert's files sent so far.
+    fn sent(&self) -> u64 {
+        let (d, n) = (self.done.load(Ordering::Relaxed), self.size.load(Ordering::Relaxed));
+        let part = if n == 0 { 0 } else { (self.cur.load(Ordering::Relaxed) as f64 * d.min(n) as f64 / n as f64) as u64 };
+        (self.base.load(Ordering::Relaxed) + part).min(self.total.load(Ordering::Relaxed))
+    }
+}
+
+tokio::task_local! {
+    static SENDING: Arc<Sending>;
+}
+
+/// The upload loops say how far the file being sent has got (nothing
+/// happens outside a ☁ backup of one alert).
+pub fn sending(done: u64, size: u64) {
+    let _ = SENDING.try_with(|p| sending_to(p, done, size));
+}
+
+fn sending_to(p: &Sending, done: u64, size: u64) {
+    p.size.store(size, Ordering::Relaxed);
+    p.done.store(done, Ordering::Relaxed);
+}
+
+/// A ☁ backup of one alert is watching this upload (smaller pieces, so its fill moves).
+pub fn watched() -> bool {
+    SENDING.try_with(|_| ()).is_ok()
+}
+
+/// The same, for work moved to another thread (`spawn_blocking`).
+fn sending_handle() -> Option<Arc<Sending>> {
+    SENDING.try_with(|p| p.clone()).ok()
+}
+
+/// A ☁ backup of one alert, as the page sees it (`/api/cameras/{id}/events/{eid}/backup`).
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct BackupState {
+    /// "running", "done" or "failed".
+    pub state: &'static str,
+    /// Bytes sent of all the alert's files to send.
+    pub done: u64,
+    pub total: u64,
+    /// The way it's sent reports no progress (rclone): the page shows it's working.
+    pub unknown: bool,
+    pub message: String,
+    #[serde(skip)]
+    finished: Option<std::time::Instant>,
+}
+
+static BACKUPS: Mutex<Option<HashMap<String, BackupState>>> = Mutex::new(None);
+
+fn with_backups<R>(f: impl FnOnce(&mut HashMap<String, BackupState>) -> R) -> R {
+    let mut g = BACKUPS.locked();
+    let m = g.get_or_insert_with(HashMap::new);
+    // Finished ones are kept 10 minutes, for a page that looks late.
+    m.retain(|_, b| b.finished.is_none_or(|t| t.elapsed() < Duration::from_secs(600)));
+    f(m)
+}
+
+/// The latest ☁ backup of this alert, if one ran in the last minutes.
+pub fn backup_state(cam_id: &str, event_id: &str) -> Option<BackupState> {
+    with_backups(|m| m.get(&format!("{cam_id}/{event_id}")).cloned())
+}
+
+/// Back an alert up now, in the background (☁ on the alert's card and in an
+/// opened alert): its progress is `backup_state`, and Tasks shows it too.
+pub fn start_backup(mgr: Arc<Manager>, cam: crate::config::CameraConfig, event_id: String) -> Result<()> {
+    let cfg = mgr.config();
+    if !event_id_ok(&event_id) {
+        bail!("not an alert");
+    }
+    if !has_destination(&cfg.cloud) {
+        bail!("no backup destination: set one up in Settings \u{2192} Backup (cloud / NAS)");
+    }
+    let key = format!("{}/{event_id}", cam.id);
+    let remote = cfg.cloud.remote.trim();
+    let unknown = crate::cloudlink::Service::of(&cfg.cloud.service).is_none() && !crate::ftp::is_ftp(remote) && !is_local(remote);
+    let fresh = with_backups(|m| {
+        if m.get(&key).is_some_and(|b| b.state == "running") {
+            return false;
+        }
+        m.insert(key.clone(), BackupState { state: "running", unknown, ..Default::default() });
+        true
+    });
+    if !fresh {
+        return Ok(()); // (already going: the page follows that one)
+    }
+    tokio::spawn(async move {
+        let cfg = mgr.config();
+        let job = crate::jobs::start("cloud", format!("Backing up an alert \u{2014} {}", cam.name));
+        job.step("clip and picture");
+        let sending = Arc::new(Sending::default());
+        let work = SENDING.scope(sending.clone(), backup_event(&mgr, &cfg, &cam, &event_id));
+        tokio::pin!(work);
+        // Every quarter second while it runs: how far it has got.
+        let mut tick = tokio::time::interval(Duration::from_millis(250));
+        let res = loop {
+            tokio::select! {
+                r = &mut work => break r,
+                _ = tick.tick() => {
+                    let (done, total) = (sending.sent(), sending.total.load(Ordering::Relaxed));
+                    job.bytes(done, total);
+                    with_backups(|m| if let Some(b) = m.get_mut(&key) { (b.done, b.total) = (done, total); });
+                }
+            }
+        };
+        with_backups(|m| {
+            if let Some(b) = m.get_mut(&key) {
+                b.finished = Some(std::time::Instant::now());
+                match &res {
+                    Ok((sent, _, place)) => {
+                        b.state = "done";
+                        b.total = sending.total.load(Ordering::Relaxed);
+                        b.done = b.total;
+                        b.message = if *sent == 0 { format!("Already backed up \u{2014} {place}") } else { format!("Backed up to {place}") };
+                    }
+                    Err(e) => {
+                        b.state = "failed";
+                        b.message = format!("{e:#}");
+                    }
+                }
+            }
+        });
+        if let Err(e) = res {
+            job.fail(format!("{e:#}"));
+        }
+    });
+    Ok(())
 }
 
 fn uploaded_list(dir: &Path) -> HashSet<String> {

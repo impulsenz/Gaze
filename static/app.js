@@ -5801,7 +5801,7 @@ function renderRecordings() {
     const icons = it.kind === 'event' ? (alertLabels(it.event).length ? [...new Map(alertLabels(it.event).map(l => [l.label, l])).values()].map(l => `<span class="sym ${LABEL_GROUP[l.label] || ''} ${hdClass(l)}" title="${esc(l.label)} ${Math.round(l.score * 100)}% — ${hdTip(l)}">${labelIcon(l.label)}</span>`).join('') : `<span class="sym motion" title="Motion">${labelIcon('motion')}</span>`) : '<span class="tag">recording</span>';
     card.innerHTML = `<div class="thumb">${it.thumb ? `<div class="zw"><img loading="lazy" src="${esc(it.thumb)}" alt="" data-err="drop">${boxesHtml(it.event, false)}</div>` : ''}
         <div class="tags">${isNew ? '<span class="newb">NEW</span>' : ''}${icons}</div>${whoTag(it.event)}
-        <div class="tools">${it.kind === 'event' && status && status.cloud_backup ? '<button type="button" class="small op-only rc-bk" title="Back up this alert to the cloud now: its clip and picture, to the backup set up in Settings → Backup">☁</button>' : ''}<button type="button" class="small rc-dl" title="${it.download ? 'Download the video' : 'Download the video of this alert from the recordings'}">⇩</button><button type="button" class="small admin-only" data-a="del" title="Delete this alert and its clip">✕</button></div>
+        <div class="tools">${it.kind === 'event' && status && status.cloud_backup ? `<button type="button" class="small op-only rc-bk" data-bk="${esc(it.camera + '/' + it.event.id)}" title="Back up this alert to the cloud now: its clip and picture, to the backup set up in Settings → Backup">☁</button>` : ''}<button type="button" class="small rc-dl" title="${it.download ? 'Download the video' : 'Download the video of this alert from the recordings'}">⇩</button><button type="button" class="small admin-only" data-a="del" title="Delete this alert and its clip">✕</button></div>
         <div class="play">${it.play ? '▶' : it.pending ? '⏳' : ''}</div>
         <div class="cap"><span class="l">${hdAi(it.event)}<b>${esc(it.camera_name)}</b><span class="ago" data-t="${esc(it.start)}">${cardAgo(it.start)}</span></span><span class="t">${fmtDay(it.start)}<br>${fmtTime(it.start)} · ${fmtDur(dur)}</span></div></div>`;
     // What the alert shows, in words (the same words the description search reads), and, in a search,
@@ -5824,7 +5824,7 @@ function renderRecordings() {
     };
     // ☁ beside it: this alert's clip and picture to the cloud backup now (as ☁ Back up in an opened alert).
     const bk = card.querySelector('.rc-bk');
-    if (bk) bk.onclick = (e) => { e.stopPropagation(); backupAlert(it, bk); };
+    if (bk) { bk.onclick = (e) => { e.stopPropagation(); backupAlert(it, bk); }; bkShow(bk, it); }
     card.querySelector('[data-a=del]').onclick = async (e) => {
       e.stopPropagation();
       const what = it.kind === 'event' ? 'this alert' + (it.event.clip ? ' and its clip' : '') : 'this recording';
@@ -6041,6 +6041,7 @@ async function playItem(it, card) {
   $('ad-sharebox').hidden = true;
   $('ad-share').hidden = !it.thumb;
   $('ad-backup').hidden = !e || !(status && status.cloud_backup);
+  if (e) { $('ad-backup').dataset.bk = it.camera + '/' + e.id; bkShow($('ad-backup'), it); }
   $('ad-prev').disabled = alertIdx <= 0; $('ad-next').disabled = alertIdx < 0 || alertIdx >= rec.items.length - 1;
   $('rp-info').innerHTML = `
     ${e && e.suspicious ? `<div class="sus">⚠ ${esc(e.suspicious)}</div>` : ''}
@@ -6626,12 +6627,55 @@ function shareMailForm(it, subject, text) {
   };
 }
 // An alert's clip and picture to the cloud backup now (☁ on its card, ☁ Back up when it is open).
+// ☁ on an alert (its card and the opened alert): fills from left to right as
+// the clip and picture upload (or shows it's working, where the way it's
+// sent tells no progress), then a tick; an alert in the backup keeps ☁✓
+// (the list's backed_up). Uploads going on are kept in BK_RUN, so a card
+// drawn again meanwhile carries on showing them.
+const BK_RUN = new Map();
+const BK_TICK = '<svg class="bk-tick" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3L13 4.5"/></svg>';
+function bkMark(b, st, pct = 0, quiet = false) {
+  const big = b.id === 'ad-backup';
+  for (const k of ['run', 'wait', 'done', 'settled']) b.classList.toggle('bk-' + k, k === st || (k === 'settled' && quiet));
+  b.style.setProperty('--p', pct + '%');
+  b.disabled = st === 'run' || st === 'wait';
+  if (st === 'done') {
+    b.innerHTML = '☁' + BK_TICK + (big ? '<span class="lbl"> Backed up</span>' : '');
+    b.title = 'This alert is in the backup (Settings → Backup). Click to check and send anything missing.';
+  } else {
+    b.innerHTML = '☁' + (big ? `<span class="lbl"> ${st === 'run' ? pct + '%' : st === 'wait' ? 'Uploading…' : 'Back up'}</span>` : '');
+    b.title = st === 'run' ? `Uploading: ${pct}%` : st === 'wait' ? 'Uploading…' : 'Back up this alert to the cloud now: its clip and picture, to the backup set up in Settings → Backup';
+  }
+}
+function bkShow(b, it) {
+  const run = BK_RUN.get(b.dataset.bk);
+  if (run) bkMark(b, run.st, run.pct);
+  else bkMark(b, it.backed_up ? 'done' : 'idle', it.backed_up ? 100 : 0, true);
+}
 async function backupAlert(it, b) {
   if (!it || !it.event) return;
-  b.disabled = true; toast('Backing up this alert…');
-  try { const r = await api(`api/cameras/${enc(it.camera)}/events/${enc(it.event.id)}/backup`, {method: 'POST'}); toast(r.message); }
-  catch (err) { toast(`Couldn't back up: ${err.message}`, true); }
-  finally { b.disabled = false; }
+  const key = it.camera + '/' + it.event.id, url = `api/cameras/${enc(it.camera)}/events/${enc(it.event.id)}/backup`;
+  if (BK_RUN.has(key)) return;
+  // Every button of this alert on the page (its card, the opened alert).
+  const all = () => [...document.querySelectorAll('[data-bk]')].filter(x => x.dataset.bk === key);
+  const show = (st, pct = 0) => { if (st === 'run' || st === 'wait') BK_RUN.set(key, {st, pct}); else BK_RUN.delete(key); all().forEach(x => bkMark(x, st, pct)); };
+  show('run', 0);
+  try {
+    await api(url, {method: 'POST'});
+    for (;;) {
+      await new Promise(r => setTimeout(r, 300));
+      const s = await api(url);
+      if (s.state === 'running') { const pct = s.total ? Math.min(99, Math.floor(100 * s.done / s.total)) : 0; show(s.unknown || !s.total ? 'wait' : 'run', pct); continue; }
+      if (s.state !== 'done') throw new Error(s.message || 'it stopped');
+      // The fill reaches the end, then the tick.
+      show('run', 100); await new Promise(r => setTimeout(r, 250));
+      it.backed_up = true; show('done', 100); if (s.message) toast(s.message);
+      break;
+    }
+  } catch (err) {
+    show(it.backed_up ? 'done' : 'idle', it.backed_up ? 100 : 0);
+    toast(`Couldn't back up: ${err.message}`, true);
+  }
 }
 $('ad-backup').onclick = () => backupAlert(rec.items[alertIdx], $('ad-backup'));
 $('ad-share').onclick = () => { const b = $('ad-sharebox'); if (!b.hidden && shareIt === rec.items[alertIdx]) { b.hidden = true; return; } const it = rec.items[alertIdx]; if (it) openShare(it); };
@@ -13537,6 +13581,95 @@ function stLibrary(st, label, admin, changed) {
   dlg.onclose = () => { dlg.remove(); if (dlg.dataset.changed) changed(); };
   document.body.appendChild(dlg); dlg.showModal();
 }
+// A learned state's colour for one of its labels (its pills, ◆ marks and timeline).
+function stColour(st, l) { const i = st.labels.findIndex(x => x.name === l); return `var(${ST_COLOURS[i < 0 ? ST_COLOURS.length - 1 : i % ST_COLOURS.length]})`; }
+// "＋ From recordings" on a learned state: a pop-up with the camera's recorded
+// picture at a moment (`/api/states/{id}/picture`), moved back and forth with
+// the slider, the step buttons or ← → (Shift: a minute), and one button that
+// adds the picture shown as an example. Opens at the last change to that
+// state (the last 30 days), else a few minutes ago. The full Recordings page
+// (◆ State example) is one click away for anything more.
+async function stFromRecordings(st, label, changed) {
+  const dlg = document.createElement('dialog'); dlg.className = 'wn-dlg st-rp';
+  const SPAN = 12 * 3600 * 1000;
+  let T = Date.now() - 300000, marks = [];
+  try {
+    const h = await api(`api/states/${enc(st.id)}/history?days=30`);
+    marks = [...(h.before ? [h.before] : []), ...h.changes].slice(-8);
+    const c = marks.filter(c => c.to === label).pop();
+    if (c) T = Math.min(Date.now() - 60000, new Date(c.at).getTime() + 5000);
+  } catch (_) {}
+  let center = T, added = 0, want = 0, url = null;
+  const labels = st.labels.map(l => l.name);
+  dlg.innerHTML = `<div class="row" style="justify-content:space-between;margin-bottom:8px"><b>${esc(st.name)}: examples from the recordings</b><button type="button" class="small st-rp-x" title="Close">✕</button></div>
+    <div class="surface lc-live st-rp-pic"><img alt="The recording at this moment"><div class="msg">Loading…</div>${stAreaOverlay(st)}</div>
+    <div class="st-rp-when"><b class="st-rp-t"></b> <span class="muted small st-rp-note"></span></div>
+    <input type="range" class="st-rp-range" min="${-SPAN}" max="${SPAN}" step="1000" value="0" aria-label="Moment of the recording">
+    <div class="row st-rp-steps">${[[-3600, '−1 h'], [-60, '−1 min'], [-10, '−10 s'], [-1, '−1 s'], [1, '+1 s'], [10, '+10 s'], [60, '+1 min'], [3600, '+1 h']].map(([d, t]) => `<button type="button" class="small" data-d="${d}">${t}</button>`).join('')}
+      <input type="datetime-local" class="st-rp-at" step="1" aria-label="Go to a date and time"></div>
+    ${marks.length ? `<div class="row st-rp-marks"><span class="muted small">Its last changes:</span>${marks.map((c, i) => `<button type="button" class="small" data-i="${i}" style="--c:${stColour(st, c.to)}">◆ ${esc(c.to)} · ${esc(fmtDate(c.at, 'D MMM HH:mm'))}</button>`).join('')}</div>` : ''}
+    <div class="row st-rp-add"><span>This picture shows</span><select class="st-rp-label">${labels.map(l => `<option ${l === label ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
+      <button type="button" class="primary st-rp-go">＋ Add as an example</button><span class="muted small st-rp-count"></span>
+      <a href="#" class="small st-rp-full" style="margin-left:auto">Open in Recordings…</a></div>`;
+  const img = dlg.querySelector('img'), msg = dlg.querySelector('.msg'), range = dlg.querySelector('.st-rp-range'), at = dlg.querySelector('.st-rp-at'), go = dlg.querySelector('.st-rp-go');
+  const p2 = (n) => String(n).padStart(2, '0');
+  const local = (d) => `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}T${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}`;
+  let timer = null;
+  // Show the picture at T (only the latest asked for is shown).
+  const show = (t, now = false) => {
+    T = Math.min(Date.now() - 5000, Math.round(t / 1000) * 1000);
+    if (Math.abs(T - center) > SPAN) center = T;
+    range.value = String(T - center);
+    dlg.querySelector('.st-rp-t').textContent = fmtDate(new Date(T));
+    at.value = local(new Date(T));
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      const mine = ++want; msg.textContent = 'Loading…'; msg.hidden = false; img.classList.add('loading'); go.disabled = true;
+      try {
+        const r = await fetch(`api/states/${enc(st.id)}/picture?at=${enc(new Date(T).toISOString())}`);
+        if (mine !== want) return;
+        if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(e.error || e.message || 'no picture'); }
+        const u = URL.createObjectURL(await r.blob());
+        if (mine !== want) { URL.revokeObjectURL(u); return; }
+        if (url) URL.revokeObjectURL(url);
+        url = u; img.src = u; msg.hidden = true; go.disabled = false;
+        dlg.querySelector('.st-rp-note').textContent = '';
+      } catch (e) {
+        if (mine !== want) return;
+        msg.textContent = /no recording/i.test(e.message) ? 'No recording at this moment' : e.message; msg.hidden = false;
+      } finally { if (mine === want) img.classList.remove('loading'); }
+    }, now ? 0 : 250);
+  };
+  range.oninput = () => show(center + +range.value);
+  at.onchange = () => { const d = new Date(at.value); if (!isNaN(d)) { center = d.getTime(); show(center, true); } };
+  dlg.querySelectorAll('.st-rp-steps [data-d]').forEach(b => b.onclick = () => show(T + +b.dataset.d * 1000));
+  dlg.querySelectorAll('.st-rp-marks [data-i]').forEach(b => b.onclick = () => { const c = marks[+b.dataset.i]; center = new Date(c.at).getTime() + 5000; show(center, true); dlg.querySelector('.st-rp-label').value = c.to; });
+  dlg.addEventListener('keydown', (e) => {
+    if (e.target.matches('input[type=datetime-local], select')) return;
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); show(T + (e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 60000 : 10000)); }
+  });
+  go.onclick = async () => {
+    const l = dlg.querySelector('.st-rp-label').value;
+    go.disabled = true;
+    try {
+      await api(`api/states/${enc(st.id)}/examples`, {method: 'POST', json: {label: l, at: new Date(T).toISOString()}});
+      added++; dlg.querySelector('.st-rp-count').textContent = `${added} added`;
+      dlg.querySelector('.st-rp-note').textContent = `✓ added as “${l}”`;
+      toast(`Added — an example of ${st.name}: ${l} (${fmtTime(new Date(T))})`);
+    } catch (e) { toast(e.message, true); }
+    finally { go.disabled = false; }
+  };
+  dlg.querySelector('.st-rp-full').onclick = (e) => {
+    e.preventDefault(); dlg.close();
+    openFootageAt(st.camera, T, {lead: 3000, back: {hash: location.hash, label: 'Learned states'}});
+  };
+  dlg.querySelector('.st-rp-x').onclick = () => dlg.close();
+  dlg.onclick = (e) => { if (e.target === dlg) dlg.close(); };
+  dlg.onclose = () => { clearTimeout(timer); want++; if (url) URL.revokeObjectURL(url); dlg.remove(); if (added) changed(); };
+  document.body.appendChild(dlg); dlg.showModal();
+  stAreaDraw(dlg, st);
+  show(T, true);
+}
 // Teach GAZE what a camera sees: "Garage door: open / closed". See states.rs.
 async function renderStates(body) {
   const list = await api('api/states').catch(() => []);
@@ -13555,7 +13688,6 @@ async function renderStates(body) {
     return `${badge}${c.label && c.note ? ` <span class="muted small">· ${esc(c.note)}</span>` : ''}<div class="muted small">${when}${how}</div>`;
   };
   // A state's colour, as in its history bar.
-  const stColour = (st, l) => { const i = st.labels.findIndex(x => x.name === l); return `var(${ST_COLOURS[i < 0 ? ST_COLOURS.length - 1 : i % ST_COLOURS.length]})`; };
   // One card per state: what it is now and its history on the left, its
   // settings always open on the right, its examples (one tile per state) below.
   const card = (st) => {
@@ -13571,7 +13703,7 @@ async function renderStates(body) {
         <b class="small st-sub">Examples${tip('Pictures of the area in each state. Three or four per state, in different light (day, night, sun, rain), is plenty.')}</b>
         <div class="st-labels">${st.labels.map(l => `<div class="st-label"><div class="st-lhead"><i style="background:${stColour(st, l.name)}"></i><b>${esc(l.name)}</b><span class="muted small">${l.examples.length} example${l.examples.length === 1 ? '' : 's'}</span></div>
           <div class="st-ex">${(() => { const n = l.examples.length, shown = n > ST_SHOWN ? ST_SHOWN - 1 : n; return l.examples.slice(0, shown).map(stThumb(st, admin)).join('') || '<span class="muted small">None yet</span>'; })()}${l.examples.length > ST_SHOWN ? `<button type="button" class="st-more" data-l="${esc(l.name)}" title="See all ${l.examples.length} examples">+${l.examples.length - (ST_SHOWN - 1)}<small>more</small></button>` : ''}</div>
-          ${admin ? `<div class="row st-addrow"><button type="button" class="small st-add" data-l="${esc(l.name)}" title="The camera's picture now">＋ Add example now</button><button type="button" class="small st-addrec" data-l="${esc(l.name)}" title="Go through this camera's recordings and add moments that show ${esc(l.name)} (◆ State example on Recordings)">＋ From recordings</button></div>` : ''}</div>`).join('')}
+          ${admin ? `<div class="row st-addrow"><button type="button" class="small st-add" data-l="${esc(l.name)}" title="The camera's picture now">＋ Add example now</button><button type="button" class="small st-addrec" data-l="${esc(l.name)}" title="Go back and forth through this camera's recordings and add moments that show ${esc(l.name)}">＋ From recordings</button></div>` : ''}</div>`).join('')}
           ${admin ? `<div class="st-label st-label-new"><div class="st-lhead"><b>Another state</b></div><input type="text" class="st-newl" maxlength="40" placeholder="e.g. “ajar”"><button type="button" class="small st-addnew">＋ Add example now</button></div>` : ''}</div>
       </div>
       ${admin ? `<div class="st-side"><b class="small st-sub">Settings</b>
@@ -13623,19 +13755,8 @@ async function renderStates(body) {
     if (lv) { stAreaDraw(lv, st); liveWhileShown(lv.querySelector('img'), st.camera); }
     const a2 = el.querySelector('.st-area2');
     if (a2) a2.onclick = () => { el.querySelector('.st-area').click(); el.querySelector('.st-pick').scrollIntoView({behavior: 'smooth', block: 'nearest'}); };
-    // Examples from the footage: this camera's recording where ◆ State example adds the moment shown — from
-    // the last time it changed to that state (the last 30 days), else from a few minutes ago.
-    el.querySelectorAll('.st-addrec').forEach(b => b.onclick = async () => {
-      const l = b.dataset.l;
-      let t = Date.now() - 300000;
-      try {
-        const h = await api(`api/states/${enc(st.id)}/history?days=30`);
-        const c = [...(h.before ? [h.before] : []), ...h.changes].filter(c => c.to === l).pop();
-        if (c) t = Math.min(Date.now() - 60000, new Date(c.at).getTime() + 5000);
-      } catch (_) {}
-      toast(`Pause on a moment that shows “${l}”, then ◆ State example (as often as you like). ← Back to Learned states comes back here.`);
-      openFootageAt(st.camera, t, {lead: 3000, back: {hash: location.hash, label: 'Learned states'}});
-    });
+    // Examples from the footage: a pop-up to find a moment of this camera's recordings (stFromRecordings).
+    el.querySelectorAll('.st-addrec').forEach(b => b.onclick = () => stFromRecordings(st, b.dataset.l, again));
     const span = el.querySelector('.st-span');
     if (span) {
       stHistory(el, st, 24);

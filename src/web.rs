@@ -124,6 +124,7 @@ pub fn router(mgr: Arc<Manager>) -> Router {
         .route("/api/states/{id}/check", post(states_check))
         .route("/api/states/{id}/examples/{thumb}", get(states_example).delete(states_remove_example))
         .route("/api/states/{id}/history", get(states_history))
+        .route("/api/states/{id}/picture", get(states_picture))
         .route("/api/states/{id}/history/{pic}", get(states_history_pic))
         .route("/api/known-inbox", get(inbox_list))
         .route("/api/faces", get(all_faces))
@@ -222,7 +223,7 @@ pub fn router(mgr: Arc<Manager>) -> Router {
         .route("/api/cameras/{id}/recordings/{name}", axum::routing::delete(delete_recording))
         .route("/api/cameras/{id}/events/{eid}", axum::routing::delete(delete_event))
         .route("/api/cameras/{id}/events/{eid}/look-again", post(event_look_again))
-        .route("/api/cameras/{id}/events/{eid}/backup", post(event_backup))
+        .route("/api/cameras/{id}/events/{eid}/backup", post(event_backup).get(event_backup_state))
         .route("/api/recordings", get(search))
         .route("/api/timeline", get(timeline))
         .route("/api/calendar", get(calendar))
@@ -1369,6 +1370,33 @@ async fn states_add_example(State(m): App, user: Option<axum::Extension<CurrentU
     match m.states.add_example(&id, &r.label, &v, &jpg, Some(&whole), &crate::clip::tag(&model_id)) {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => bad(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct PictureAt {
+    at: DateTime<Local>,
+}
+
+/// The state's camera's picture at a moment of its recording (the "From
+/// recordings" pop-up, to find a moment to add as an example): the same
+/// picture `states_add_example` would take, as a JPEG.
+async fn states_picture(State(m): App, user: Option<axum::Extension<CurrentUser>>, Path(id): Path<String>, Query(q): Query<PictureAt>) -> Response {
+    let s = match state_for(&m, &user, &id) {
+        Ok(s) => s,
+        Err(e) => return e,
+    };
+    let Some(rt) = m.camera(&s.camera) else {
+        return err(StatusCode::NOT_FOUND, "camera not found");
+    };
+    let frame = match crate::states::picture_at(&m, &rt, q.at).await {
+        Ok(f) => f,
+        Err(e) => return err(StatusCode::NOT_FOUND, format!("{e:#}")),
+    };
+    match tokio::task::spawn_blocking(move || frame.fit(1280).jpeg(82)).await {
+        Ok(Ok(jpg)) => ([(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, "private, max-age=3600")], jpg).into_response(),
+        Ok(Err(e)) => bad(e),
+        Err(e) => bad(anyhow::anyhow!("{e}")),
     }
 }
 
@@ -4900,20 +4928,25 @@ async fn event_backup(State(m): App, Path((id, eid)): Path<(String, String)>) ->
     if c.events.get(&eid).is_none() {
         return err(StatusCode::NOT_FOUND, "event not found");
     }
-    let cfg = m.config();
-    let Some(cam) = cfg.cameras.iter().find(|x| x.id == id) else { return err(StatusCode::NOT_FOUND, "camera not found") };
-    let job = crate::jobs::start("cloud", format!("Backing up an alert \u{2014} {}", cam.name));
-    job.step("clip and picture");
-    match crate::cloud::backup_event(&m, &cfg, cam, &eid).await {
-        Ok((sent, already, place)) => {
-            let message = if sent == 0 { format!("Already backed up \u{2014} {place}") } else { format!("Backed up to {place}") };
-            Json(json!({"ok": true, "sent": sent, "already": already, "message": message})).into_response()
-        }
-        Err(e) => {
-            job.fail(format!("{e:#}"));
-            err(StatusCode::BAD_GATEWAY, format!("{e:#}"))
-        }
+    let Some(cam) = m.config().cameras.iter().find(|x| x.id == id).cloned() else { return err(StatusCode::NOT_FOUND, "camera not found") };
+    match crate::cloud::start_backup(m.clone(), cam, eid) {
+        Ok(()) => Json(json!({"ok": true})).into_response(),
+        Err(e) => bad(e),
     }
+}
+
+/// How the alert's ☁ backup is going (the page asks a few times a second
+/// while it runs), or whether the alert is already in the backup.
+async fn event_backup_state(State(m): App, Path((id, eid)): Path<(String, String)>) -> Response {
+    let c = camera!(m, id);
+    let Some(e) = c.events.get(&eid) else { return err(StatusCode::NOT_FOUND, "event not found") };
+    if let Some(b) = crate::cloud::backup_state(&id, &eid) {
+        return Json(b).into_response();
+    }
+    let cfg = m.config();
+    let backed_up =
+        cfg.cameras.iter().find(|x| x.id == id).is_some_and(|cam| crate::cloud::alert_backed_up(&crate::cloud::uploaded_cached(&cfg.camera_dir(cam)), &eid, e.clip.is_some()));
+    Json(json!({"state": if backed_up { "done" } else { "none" }})).into_response()
 }
 
 /// Content-Disposition for a download: a plain-ASCII name for old browsers
@@ -7275,6 +7308,9 @@ const READS: &[&str] = &[
     "/api/usage/**",
     "/api/activity",
     "/api/recordings",
+    // How an alert's ☁ backup is going: refused for viewers (the /backup
+    // rule in `allowed`), the camera checked by the camera-in-path rule.
+    "/api/cameras/*/events/*/backup",
     "/api/timeline",
     "/api/calendar",
     "/api/search/**",
@@ -8109,6 +8145,7 @@ mod tests {
             "/api/states/{id}/check",                 // handler: state_for() = visible() on the camera
             "/api/states/{id}/examples/{thumb}",      // handler: state_for() (read); delete: admin only
             "/api/states/{id}/history",               // handler: state_for() = visible() on the camera
+            "/api/states/{id}/picture",               // handler: state_for() = visible() on the camera
             "/api/states/{id}/history/{pic}",         // handler: state_for()
             "/api/tts/downloads/{id}",                // admin-only
             "/api/users/{name}",                      // admin-only

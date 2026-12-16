@@ -155,13 +155,17 @@ impl Session {
             bail!("the NAS won't take the file: {msg}");
         }
         let mut f = tokio::fs::File::open(src).await?;
+        let size = f.metadata().await.map(|m| m.len()).unwrap_or(0);
         let mut buf = vec![0u8; 256 * 1024];
+        let mut got = 0u64;
         loop {
             let n = f.read(&mut buf).await?;
             if n == 0 {
                 break;
             }
             data.write_all(&buf[..n]).await?;
+            got += n as u64;
+            crate::cloud::sending(got, size);
         }
         data.shutdown().await?;
         drop(data);

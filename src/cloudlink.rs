@@ -47,6 +47,13 @@ const GRAPH: &str = "https://graph.microsoft.com/v1.0";
 pub const TOP: &str = "GAZE";
 /// Upload pieces: a multiple of 320 KiB (OneDrive) and of 256 KiB (Google).
 const PIECE: usize = 32 * 320 * 1024;
+/// Pieces while ☁ on an alert shows the upload's progress: small enough for
+/// its fill to move (a multiple of both services' 256 and 320 KiB).
+const SMALL_PIECE: usize = 4 * 320 * 1024;
+
+fn piece_size() -> usize {
+    if crate::cloud::watched() { SMALL_PIECE } else { PIECE }
+}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Service {
@@ -445,11 +452,12 @@ async fn g_upload(c: &reqwest::Client, tok: &str, src: &Path, dest: &str) -> Res
     let mut f = tokio::fs::File::open(src).await?;
     let mut at = 0u64;
     loop {
-        let n = ((size - at) as usize).min(PIECE);
+        let n = ((size - at) as usize).min(piece_size());
         let body = piece(&mut f, n).await?;
         let range = if size == 0 { "bytes */0".to_string() } else { format!("bytes {at}-{}/{size}", at + n as u64 - 1) };
         let r = c.put(&session).header("Content-Range", range).body(body).send().await?;
         at += n as u64;
+        crate::cloud::sending(at, size);
         match r.status().as_u16() {
             308 if at < size => continue,
             200 | 201 => {
@@ -494,11 +502,12 @@ async fn od_upload(c: &reqwest::Client, tok: &str, src: &Path, dest: &str) -> Re
     let mut f = tokio::fs::File::open(src).await?;
     let mut at = 0u64;
     loop {
-        let n = ((size - at) as usize).min(PIECE);
+        let n = ((size - at) as usize).min(piece_size());
         let body = piece(&mut f, n).await?;
         // (The upload address carries its own permission: no sign-in header.)
         let r = c.put(&session).header("Content-Range", format!("bytes {at}-{}/{size}", at + n as u64 - 1)).body(body).send().await?;
         at += n as u64;
+        crate::cloud::sending(at, size);
         match r.status().as_u16() {
             202 if at < size => continue,
             200 | 201 => {
@@ -656,6 +665,8 @@ mod tests {
         assert_eq!(jwt_email("x.eyJlbWFpbCI6ImFAYi5jIn0.y").as_deref(), Some("a@b.c"));
         assert_eq!(PIECE % (320 * 1024), 0);
         assert_eq!(PIECE % (256 * 1024), 0);
+        assert_eq!(super::SMALL_PIECE % (320 * 1024), 0);
+        assert_eq!(super::SMALL_PIECE % (256 * 1024), 0);
     }
 
     #[test]
