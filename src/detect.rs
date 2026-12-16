@@ -294,7 +294,25 @@ pub fn tidy_parcel_history(camera_dir: &std::path::Path, cutoff: Option<DateTime
         let text: String = rest.iter().filter_map(|x| serde_json::to_string(x).ok()).map(|l| l + "\n").collect();
         crate::sync::write_atomic(&file, text.as_bytes())
     };
-    if done.is_err() { 0 } else { old.len() }
+    if done.is_err() {
+        return 0;
+    }
+    let events = camera_dir.join("events");
+    for f in old.iter().filter_map(parcel_pictures).flatten() {
+        let _ = std::fs::remove_file(events.join(f));
+    }
+    old.len()
+}
+
+/// The spot pictures that only a decision's log line keeps, after and before (in the camera's alerts folder): a
+/// decision with no alert (`parcel_verdict`: parcel-<time>-after.jpg). They go with the line. An alert's own parcel
+/// pictures go with the alert (`Event::files`). A line naming anything else (a damaged or altered log) names none.
+pub fn parcel_pictures(e: &ParcelEntry) -> Option<[String; 2]> {
+    if !e.event.is_empty() || !e.pic.starts_with("parcel-") || e.pic.contains(['/', '\\']) {
+        return None;
+    }
+    let stem = e.pic.strip_suffix("-after.jpg")?;
+    Some([e.pic.clone(), format!("{stem}-before.jpg")])
 }
 
 pub struct Detector {
@@ -2124,6 +2142,24 @@ mod tests {
         assert_eq!(events(), ["held"]);
         assert_eq!(tidy_parcel_history(&d, Some(now + CDuration::days(1)), |_| false), 1);
         assert!(!d.join(PARCEL_LOG).exists());
+        // A decision with no alert: its spot pictures go with its line; an alert's own pictures stay (they go with it).
+        let ev = d.join("events");
+        std::fs::create_dir_all(&ev).unwrap();
+        for f in ["parcel-20261101-101010-before.jpg", "parcel-20261101-101010-after.jpg", "ev-1-parcel-101010-after.jpg", "keep.jpg"] {
+            std::fs::write(ev.join(f), b"x").unwrap();
+        }
+        let pic = |days: i64, event: &str, pic: &str| ParcelEntry { pic: pic.into(), ..entry(days, event) };
+        record_parcel(&d, pic(20, "", "parcel-20261101-101010-after.jpg")).unwrap();
+        record_parcel(&d, pic(20, "ev-1", "ev-1-parcel-101010-after.jpg")).unwrap();
+        // (A line naming a file elsewhere, from a damaged or altered log, is not followed.)
+        std::fs::create_dir_all(ev.join("parcel-1")).unwrap();
+        std::fs::write(d.join("outside-after.jpg"), b"x").unwrap();
+        record_parcel(&d, pic(20, "", "parcel-1/../../outside-after.jpg")).unwrap();
+        assert_eq!(tidy_parcel_history(&d, Some(now - CDuration::days(7)), |_| false), 3);
+        let mut left: Vec<String> = std::fs::read_dir(&ev).unwrap().map(|f| f.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left, ["ev-1-parcel-101010-after.jpg", "keep.jpg", "parcel-1"]);
+        assert!(d.join("outside-after.jpg").exists());
         let _ = std::fs::remove_dir_all(&d);
     }
 

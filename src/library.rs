@@ -964,7 +964,8 @@ pub struct SpaceUse {
     pub other: u64,
 }
 
-fn dir_size(dir: &std::path::Path) -> u64 {
+/// The bytes a folder holds, all the way down.
+pub(crate) fn dir_size(dir: &std::path::Path) -> u64 {
     let Ok(rd) = std::fs::read_dir(dir) else { return 0 };
     rd.flatten()
         .map(|e| match e.metadata() {

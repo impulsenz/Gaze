@@ -2072,7 +2072,7 @@ function planMapPicker() {
 // ======================================================================
 // Routing & status
 // ======================================================================
-const PAGES = ['live', 'recordings', 'summaries', 'stats', 'heat', 'plan', 'evidence', 'system', 'settings'];
+const PAGES = ['live', 'recordings', 'summaries', 'stats', 'storage', 'heat', 'plan', 'evidence', 'system', 'settings'];
 // A notification link: #alerts?open=<camera>~<alert id> opens that alert.
 let openAlertId = null, lastNavPage = null, keepAlertFilters = false;
 function route() {
@@ -2110,6 +2110,7 @@ function route() {
   for (const s of PAGES) $('page-' + s).hidden = s !== page;
   if (page !== 'heat') stopHeat();
   if (page !== 'stats') clearTimeout(statsUI.timer);
+  if (page !== 'storage') clearTimeout(storageUI.timer);
   if (page !== 'plan') { stopPlanPoll(); planUI.edit = false; planUI.tool = null; planUI.scalePts = []; }
   if (page !== 'live' || sub) dropGrid();
   if (page !== 'live' && typeof livePlayers !== 'undefined' && livePlayers.size) stopSound();
@@ -2131,6 +2132,7 @@ function route() {
   else if (page === 'plan') showPlan();
   else if (page === 'heat') showHeat(sub ? decodeURIComponent(sub) : null);
   else if (page === 'stats') showStats();
+  else if (page === 'storage') showStorage();
   else if (page === 'evidence') showEvidence();
   else if (page === 'summaries') loadSummaries();
   // Phones: Settings opens on the list of sections; each opens on its own screen (‹ Settings goes back).
@@ -6165,11 +6167,11 @@ function watchDownload(id) {
   };
   setTimeout(poll, 1500);
 }
-// ---------- System → Downloads ----------
-async function loadDownloads() {
-  const box = $('sys-downloads'); if (!box) return;
+// ---------- System → Downloads (and Insights → Storage) ----------
+async function loadDownloads(box = $('sys-downloads'), keepEl = $('dl-keep')) {
+  if (!box) return;
   let r; try { r = await api('api/downloads'); } catch (_) { return; }
-  $('dl-keep').textContent = `Kept for ${r.keep_days} day${r.keep_days === 1 ? '' : 's'}${r.max_gb ? `, ${r.max_gb} GB at most` : ''}`;
+  if (keepEl) keepEl.textContent = `Kept for ${r.keep_days} day${r.keep_days === 1 ? '' : 's'}${r.max_gb ? `, ${r.max_gb} GB at most` : ''}`;
   // Still being made: shown under Tasks only, and here once it's ready.
   r.downloads = r.downloads.filter(d => d.state !== 'making');
   if (!r.downloads.length) { box.innerHTML = '<div class="hint">Nothing yet. Videos you download from Recordings and Alerts, Evidence Locker ZIPs and long-term time-lapse videos are kept here to download again.</div>'; return; }
@@ -6188,7 +6190,7 @@ async function loadDownloads() {
   box.querySelectorAll('.dl-del').forEach(b => b.onclick = async () => {
     const id = b.closest('.dl-row').dataset.id;
     try { await api(`api/downloads/${enc(id)}`, {method: 'DELETE'}); } catch (e) { toast(e.message, true); }
-    loadDownloads();
+    loadDownloads(box, keepEl);
   });
 }
 async function openSafeEditor() {
@@ -9602,7 +9604,7 @@ async function loadSystem() {
 }
 
 // Space taken by each kind of footage (counted by the NVR every few minutes).
-const KINDS = [['sub', 'Sub-stream recordings', '#3f9d63'], ['main', 'Main stream (HD) recordings', '#7c5fd0'], ['alerts', 'Alerts (HD clips & pictures)', '#f59e0b'], ['timelapse', 'Time-lapse previews', '#22d3ee'], ['other', 'Other', '#6b7280']];
+const KINDS = [['sub', 'Sub-stream recordings', 'var(--sp-sub)'], ['main', 'Main stream (HD) recordings', 'var(--sp-main)'], ['alerts', 'Alerts (HD clips & pictures)', 'var(--sp-alerts)'], ['timelapse', 'Time-lapse previews', 'var(--sp-made)'], ['other', 'Other', 'var(--muted)']];
 async function loadKinds() {
   if (loadKinds.busy || Date.now() - (loadKinds.at || 0) < 60000) return;
   loadKinds.busy = true;
@@ -13958,6 +13960,316 @@ function renderStats() {
   const choose = (set) => { statsUI.cams = set; store.set('stats-cams', [...set]); statsCamsLabel(); if (!root.querySelector('.sx-cams-pop').hidden) statsCamsMenu(); showStats(); };
   body.querySelectorAll('.sx-camname').forEach(b => b.onclick = () => choose(new Set([b.dataset.cam])));
   const all = body.querySelector('.sx-allcams'); if (all) all.onclick = () => choose(new Set());
+}
+
+// ---------- Insights → Storage (administrators) ----------
+// What GAZE keeps, where and since when (api/storage: space.rs counts it every few minutes), in graphs, and
+// deleting it (api/storage/delete: never what an Evidence Locker case holds or what is being recorded).
+// The kinds of footage, in the order they stack and in the colours of System → Space by kind (--sp-*).
+const SP_KINDS = [['sub', 'Sub-stream recordings'], ['main', 'HD recordings'], ['alerts', 'Alerts'], ['deep', 'Deep storage'], ['made', 'Previews and the like']];
+const SP_NAME = Object.fromEntries(SP_KINDS);
+// What can be deleted here (space::KINDS), and what each means.
+const SP_DEL = [
+  ['sub', 'Sub-stream recordings', 'with the timeline’s light copy'],
+  ['main', 'HD recordings', ''],
+  ['alerts', 'Alerts', 'their pictures and clips'],
+  ['deep', 'Deep storage', 'recordings moved there'],
+  ['beside', 'Kept beside the footage', 'heat maps, AI boxes, learned-state changes, push-to-talk sound, the parcel log'],
+  ['leftover', 'Left-over alert pictures', 'pictures and clips no alert names any more'],
+];
+const storageUI = {data: null, usage: null, cams: new Set(store.get('storage-cams', [])), table: false, timer: null};
+async function showStorage(fresh) {
+  clearTimeout(storageUI.timer);
+  const root = $('storage-root');
+  if (!isAdmin()) { root.innerHTML = '<div class="card muted">Only administrators can see what is stored.</div>'; return; }
+  if (!storageUI.data) root.innerHTML = '<div class="card muted">Counting what is stored… the first count can take a minute.</div>';
+  let d, u;
+  try { [d, u] = await Promise.all([api(`api/storage${fresh ? '?fresh=true' : ''}`), api('api/usage').catch(() => null)]); }
+  catch (e) { root.innerHTML = `<div class="card errc">${esc(e.message)}</div>`; return; }
+  if (page !== 'storage') return;
+  storageUI.data = d; storageUI.usage = u;
+  renderStoragePage();
+  storageUI.timer = setTimeout(showStorage, 180000);
+}
+// Round steps for an axis of bytes: the top of the scale and its marks ([bytes, label]).
+function spTicks(max) {
+  const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0, v = max;
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  const step = [1, 2, 2.5, 5, 10, 20, 25, 50, 100, 200, 250, 500].find(s => v / s <= 4) || 1000, n = Math.max(1, Math.ceil(v / step)), unit = 1024 ** i;
+  return {top: n * step * unit, ticks: Array.from({length: n + 1}, (_, k) => [k * step * unit, k ? `${+(k * step).toFixed(1)} ${u[i]}` : '0'])};
+}
+function storageCamsLabel() { const b = $('storage-root').querySelector('.sx-cams-btn'); if (b) b.textContent = camsText(storageUI.cams) + ' ▾'; }
+function storageCamsMenu() {
+  const pop = $('storage-root').querySelector('.sx-cams-pop'); if (!pop || !status) return;
+  camsMenu(pop, storageUI.cams, (set) => { storageUI.cams = set; store.set('storage-cams', [...set]); storageCamsLabel(); renderStoragePage(); });
+}
+function renderStoragePage() {
+  const d = storageUI.data, root = $('storage-root'), dayMs = 86400000;
+  // (A camera since removed is no longer chosen.)
+  const ids = new Set(d.cameras.map(c => c.id));
+  storageUI.cams = new Set([...storageUI.cams].filter(id => ids.has(id)));
+  const sel = storageUI.cams, all = !sel.size, cams = d.cameras.filter(c => all || sel.has(c.id));
+  const camName = (id) => (d.cameras.find(c => c.id === id) || {}).name || id;
+  const made = (c) => c.previews.bytes + c.beside.bytes + c.leftover.bytes;
+  const part = (c, k) => k === 'made' ? made(c) : c[k].bytes;
+  const sum = (f) => cams.reduce((a, c) => a + f(c), 0);
+  const local = (c) => c.main.bytes + c.sub.bytes + c.alerts.bytes + made(c) + c.rest.bytes;
+  const dataBytes = d.data.reduce((a, x) => a + x.bytes, 0);
+  // A date: "12 Dec" (the year too when it isn't this year's).
+  const day = (t, long) => { const x = new Date(t), y = x.getFullYear() !== new Date().getFullYear(); return x.toLocaleDateString(undefined, long ? {weekday: 'short', day: 'numeric', month: 'short', year: 'numeric'} : y ? {day: 'numeric', month: 'short', year: 'numeric'} : {day: 'numeric', month: 'short'}); };
+  const oldestOf = (c) => [c.main.oldest, c.sub.oldest, c.alerts.oldest, c.deep.oldest].filter(Boolean).map(t => new Date(t)).sort((a, b) => a - b)[0];
+  // Under a tenth free, unless all the disk holds is footage kept until room is needed (that is meant to fill it).
+  const diskLow = (k) => k.free < k.total * 0.1 && !k.holds.every(h => h.startsWith('recordings:') && !(d.cameras.find(c => c.id === h.slice(11)) || {}).keep_days);
+  // The head stays while the rest is drawn again, so its cameras menu stays open while ticking.
+  if (!root.querySelector('.sx-head')) {
+    root.innerHTML = `<div class="sx-head"><h2>Storage</h2><span class="muted small sx-sub"></span><span class="spacer"></span>
+      <div class="dropdown"><button type="button" class="sx-cams-btn" title="The cameras shown">All cameras ▾</button><div class="popover fc-pop sx-cams-pop" hidden></div></div>
+      <button type="button" class="sp-recount" title="Count again now (otherwise every few minutes)">↻ Count again</button>
+      <a class="btn" href="#settings/storage" title="How long footage is kept, and the limits">Keep times</a>
+      <button type="button" class="danger sp-del-btn" title="Choose footage to delete">🗑 Delete…</button></div><div class="sx-body"></div>`;
+    const pop = root.querySelector('.sx-cams-pop');
+    root.querySelector('.sx-cams-btn').onclick = (e) => {
+      e.stopPropagation(); closeOtherPops(pop); pop.hidden = !pop.hidden;
+      if (pop.hidden) return;
+      storageCamsMenu();
+      pop.style.left = pop.style.right = '';
+      if (pop.getBoundingClientRect().left < 8) { pop.style.left = '0'; pop.style.right = 'auto'; }
+      const q = pop.querySelector('.fc-q'); if (q) q.focus();
+    };
+    root.querySelector('.sp-recount').onclick = async (e) => { const b = e.currentTarget; b.disabled = true; b.textContent = '↻ Counting…'; await showStorage(true); b.disabled = false; b.textContent = '↻ Count again'; };
+    root.querySelector('.sp-del-btn').onclick = () => storageDelete({camera: storageUI.cams.size === 1 ? [...storageUI.cams][0] : ''});
+  }
+  root.querySelector('.sx-sub').textContent = `Counted ${fmtAgo(d.updated)} · ${cams.length} camera${cams.length === 1 ? '' : 's'}`;
+  storageCamsLabel();
+
+  // Tiles: how much, how far back, how fast it grows, the room left, the alerts.
+  const oldest = cams.map(oldestOf).filter(Boolean).sort((a, b) => a - b)[0];
+  const back = oldest ? Math.max(0, Math.floor((Date.now() - oldest) / dayMs)) : 0;
+  const perDay = storageUI.usage && storageUI.usage.cameras ? storageUI.usage.cameras.filter(v => all || sel.has(v.camera)).reduce((a, v) => a + (v.bytes_per_day || 0), 0) : null;
+  const recDisks = d.disks.filter(k => k.holds.some(h => h.startsWith('recordings:') && (all || sel.has(h.slice(11)))));
+  const disk = recDisks.sort((a, b) => a.free - b.free)[0];
+  const deepBytes = sum(c => c.deep.bytes);
+  const tile = (cls, big, label, small) => `<div class="sx-tile ${cls}"><b>${big}</b><span>${label}</span>${small ? `<small title="${esc(small)}">${esc(small)}</small>` : ''}</div>`;
+  const tiles = `<div class="sx-tiles">${tile('', fmtBytes(sum(local) + (all ? dataBytes : 0)), 'Kept on this computer', deepBytes ? `and ${fmtBytes(deepBytes)} in deep storage` : all ? `${fmtBytes(dataBytes)} of it GAZE’s own data` : '')}
+    ${tile('', oldest ? esc(day(oldest)) : '–', 'Footage goes back to', oldest ? `${back} day${back === 1 ? '' : 's'} of footage` : 'No footage yet')}
+    ${perDay != null ? tile('', fmtBytes(perDay), 'Recorded a day', 'over the last 24 hours') : ''}
+    ${disk ? tile(diskLow(disk) ? 'sp-low' : '', fmtBytes(disk.free), 'Free on the recordings disk', `${diskLow(disk) ? '⚠ nearly full · ' : ''}${Math.round(disk.free / Math.max(1, disk.total) * 100)}% of ${fmtBytes(disk.total)}`) : ''}
+    ${tile('', sum(c => c.alerts.count).toLocaleString(), 'Alerts kept', fmtBytes(sum(c => c.alerts.bytes)))}</div>`;
+
+  // Footage by the day it is from, stacked by kind (by week past 4 months, by month past 2 years).
+  const byDay = new Map();
+  for (const c of cams) for (const [k, v] of Object.entries(c.days)) { const r = byDay.get(k) || [0, 0, 0, 0]; v.forEach((x, i) => { r[i] += x; }); byDay.set(k, r); }
+  const keys = [...byDay.keys()].sort();
+  // [kind, its place in a day's numbers (space::HD, SUB, ALERTS, DEEP)], in the order they stack.
+  const SER = [['sub', 1], ['main', 0], ['alerts', 2], ['deep', 3]];
+  let chart = '<div class="muted small">No footage yet.</div>', chartHead = '', legend = '';
+  if (keys.length) {
+    const noon = (t) => { const x = new Date(t); x.setHours(12, 0, 0, 0); return x; };
+    const today = noon(Date.now()), first = noon(keys[0] + 'T12:00:00');
+    const span = Math.round((today - first) / dayMs) + 1, unit = span > 730 ? 'month' : span > 120 ? 'week' : 'day';
+    const start = (t) => { const x = noon(t); if (unit === 'week') x.setDate(x.getDate() - (x.getDay() + 6) % 7); else if (unit === 'month') x.setDate(1); return x; };
+    const next = (t) => { const x = new Date(t); if (unit === 'day') x.setDate(x.getDate() + 1); else if (unit === 'week') x.setDate(x.getDate() + 7); else x.setMonth(x.getMonth() + 1); return x; };
+    const iso = (x) => `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`;
+    const buckets = [];
+    for (let x = start(first); x <= today; x = next(x)) buckets.push({at: x, v: [0, 0, 0, 0]});
+    const at = new Map(buckets.map((b, i) => [iso(b.at), i]));
+    for (const [k, v] of byDay) { const i = at.get(iso(start(k + 'T12:00:00'))); if (i != null) v.forEach((x, j) => { buckets[i].v[j] += x; }); }
+    const tot = buckets.map(b => b.v.reduce((a, x) => a + x, 0)), n = buckets.length;
+    const {top, ticks} = spTicks(Math.max(1, ...tot));
+    const name = (b, long) => unit === 'month' ? b.at.toLocaleDateString(undefined, {month: 'short', year: 'numeric'}) : (unit === 'week' ? 'Week of ' : '') + day(b.at, long);
+    const tip = (b, i) => `${name(b, true)}: ${fmtBytes(tot[i])}${tot[i] ? ' — ' + SER.filter(([, j]) => b.v[j]).map(([k, j]) => `${SP_NAME[k]} ${fmtBytes(b.v[j])}`).join(', ') : ''}`;
+    const shown = SER.filter(([, j]) => buckets.some(b => b.v[j]));
+    legend = `<div class="sx-legend">${shown.map(([k]) => `<span class="sp-k-${k}"><i></i>${SP_NAME[k]}</span>`).join('')}</div>`;
+    // Where the footage kept starts, when the cameras shown keep it equally long (with deep storage: there too).
+    const keep = new Set(cams.map(c => c.keep_days)), kd = keep.size === 1 ? [...keep][0] : null;
+    let keepLine = '';
+    if (kd) {
+      const edge = Date.now() - kd * dayMs, midnight = (t) => { const x = new Date(t); x.setHours(0, 0, 0, 0); return x.getTime(); };
+      const i = buckets.findIndex(b => edge >= midnight(b.at) && edge < midnight(next(b.at)));
+      if (i >= 0) {
+        const s = midnight(buckets[i].at), x = (i + (edge - s) / (midnight(next(buckets[i].at)) - s)) / n * 100;
+        if (x > 0.5 && x < 99.5) keepLine = `<div class="sp-keep${x > 70 ? ' end' : ''}" style="left:${x.toFixed(2)}%" title="Footage is kept ${kd} days: older footage is deleted"><span>Kept ${kd} days</span></div>`;
+      }
+    }
+    if (storageUI.table) {
+      chart = `<table class="sx-cams sp-table"><thead><tr><th>${unit === 'day' ? 'Day' : unit === 'week' ? 'Week' : 'Month'}</th>${shown.map(([k]) => `<th class="n">${SP_NAME[k].replace(' recordings', '')}</th>`).join('')}<th class="n">Total</th></tr></thead><tbody>
+        ${buckets.map((b, i) => [b, i]).filter(([, i]) => tot[i]).reverse().map(([b, i]) => `<tr><td>${esc(name(b, true))}</td>${shown.map(([, j]) => `<td class="n">${b.v[j] ? fmtBytes(b.v[j]) : '–'}</td>`).join('')}<td class="n"><b>${fmtBytes(tot[i])}</b></td></tr>`).join('')}</tbody></table>`;
+    } else {
+      // Dates under the first, middle and last columns (the first and last kept inside the graph's edges).
+      const xs = [...new Set([0, Math.floor((n - 1) / 2), n - 1])];
+      const xat = (i, k) => n > 1 && k === 0 ? ' class="sp-x0"' : n > 1 && k === xs.length - 1 ? ' class="sp-x1"' : ` style="left:${((i + 0.5) / n * 100).toFixed(2)}%"`;
+      chart = `<div class="sp-chart"><div class="sp-yax">${ticks.map(([v, t]) => `<span style="bottom:${(v / top * 100).toFixed(2)}%">${t}</span>`).join('')}</div>
+        <div class="sp-plot">${ticks.slice(1).map(([v]) => `<i class="sp-grid" style="bottom:${(v / top * 100).toFixed(2)}%"></i>`).join('')}
+          ${buckets.map((b, i) => `<div class="sp-slot" title="${esc(tip(b, i))}"><div class="sp-col">${SER.map(([k, j]) => b.v[j] ? `<i class="sp-k-${k}" style="height:calc(${(b.v[j] / top * 100).toFixed(3)}% - 2px)"></i>` : '').join('')}</div></div>`).join('')}${keepLine}</div>
+        <div class="sp-xax">${xs.map((i, k) => `<span${xat(i, k)}>${esc(name(buckets[i]))}</span>`).join('')}</div></div>`;
+    }
+    chartHead = `<span class="muted">${unit === 'day' ? 'a day' : unit === 'week' ? 'a week' : 'a month'}, by the day it is from</span><span class="spacer"></span><button type="button" class="small sp-tview" title="${storageUI.table ? 'Show the graph' : 'Show the numbers as a table'}">${storageUI.table ? 'Graph' : 'Table'}</button>`;
+  }
+  const dayCard = `<div class="sx-card"><h3>Footage ${chartHead}</h3>${legend}${chart}</div>`;
+
+  // What takes the space: largest first, with a 🗑 for what can be deleted here.
+  const alertsN = sum(c => c.alerts.count);
+  const rows = [
+    ['sub', 'Sub-stream recordings', sum(c => c.sub.bytes), 'with the timeline’s light copy', 'sub'],
+    ['main', 'HD recordings', sum(c => c.main.bytes), '', 'main'],
+    ['alerts', 'Alerts', sum(c => c.alerts.bytes), `${alertsN.toLocaleString()} alert${alertsN === 1 ? '' : 's'}: pictures and clips`, 'alerts'],
+    ['deep', 'Deep storage', deepBytes, 'recordings moved to deep storage', 'deep'],
+    ['made', 'Previews', sum(c => c.previews.bytes), 'shown while scrubbing: made again when needed, deleted with their recordings', ''],
+    ['made', 'Kept beside the footage', sum(c => c.beside.bytes), 'heat maps, AI boxes, learned-state changes, push-to-talk sound, the parcel log', 'beside'],
+    ['made', 'Left-over alert pictures', sum(c => c.leftover.bytes), 'pictures and clips no alert names any more (left by older versions)', 'leftover'],
+    ['', 'Other files in the camera folders', sum(c => c.rest.bytes), 'the parcel spot and its pictures, files being written', ''],
+  ].filter(r => r[2] > 0).sort((a, b) => b[2] - a[2]);
+  const rmax = Math.max(1, ...rows.map(r => r[2]));
+  const unreachable = cams.filter(c => c.deep_unreachable).map(c => c.name);
+  const spaceCard = `<div class="sx-card"><h3>What takes the space</h3>${rows.length ? `<div class="sp-list">${rows.map(([k, t, b, hint, del]) => `<div class="it"><span>${k ? `<i class="sp-sw sp-k-${k}"></i>` : ''}${esc(t)}${hint ? `<small>${esc(hint)}</small>` : ''}</span>
+      <div class="sp-rt"><div class="sp-rbar"><i style="width:${Math.max(1, b / rmax * 100).toFixed(1)}%"></i></div><b>${fmtBytes(b)}</b>
+      ${del ? `<button type="button" class="small sp-del-kind" data-kind="${del}" title="Delete ${esc(t.toLowerCase())}…">🗑</button>` : '<span></span>'}</div></div>`).join('')}</div>` : '<div class="muted small">Nothing kept yet.</div>'}
+    ${unreachable.length ? `<div class="hint warnc">⚠ Deep storage of ${esc(unreachable.join(', '))} can’t be reached now: what is there isn’t counted.</div>` : ''}</div>`;
+
+  // Each camera: its footage by kind, how far back it goes, how long it's kept.
+  const camTot = (c) => SP_KINDS.reduce((a, [k]) => a + part(c, k), 0);
+  const cmax = Math.max(1, ...cams.map(camTot));
+  const only = sel.size === 1;
+  const camRows = [...cams].sort((a, b) => camTot(b) - camTot(a)).map(c => {
+    const t = camTot(c), o = oldestOf(c);
+    const bar = `<div class="sp-bar" style="width:${Math.max(2, t / cmax * 100).toFixed(1)}%" title="${esc(SP_KINDS.filter(([k]) => part(c, k)).map(([k, n]) => `${n} ${fmtBytes(part(c, k))}`).join(', ') || 'Nothing kept')}">${SP_KINDS.map(([k]) => part(c, k) ? `<i class="sp-k-${k}" style="flex:${(part(c, k) / Math.max(1, t) * 1000).toFixed(1)} 1 0"></i>` : '').join('')}</div>`;
+    const keepTxt = `${c.keep_days ? `${c.keep_days} days` : 'until room is needed'}${c.alert_days && c.alert_days !== c.keep_days ? ` · alerts ${c.alert_days} days` : ''}`;
+    return `<tr><td>${only ? esc(c.name) : `<button type="button" class="sx-camname" data-cam="${esc(c.id)}" title="Only ${esc(c.name)}">${esc(c.name)}</button>`}</td>
+      <td style="width:38%">${t ? bar : ''}</td><td class="n"><b>${fmtBytes(t)}</b></td>
+      <td class="hide-sm sp-back" title="${o ? esc(day(o, true)) : ''}">${o ? `${esc(day(o))} <small class="muted">${Math.floor((Date.now() - o) / dayMs)} d</small>` : '–'}</td>
+      <td class="hide-sm muted">${esc(keepTxt)}</td>
+      <td class="n"><button type="button" class="small sp-del-cam" data-cam="${esc(c.id)}" title="Delete footage of ${esc(c.name)}…">🗑</button></td></tr>`;
+  }).join('');
+  const camLegend = `<div class="sx-legend">${SP_KINDS.filter(([k]) => cams.some(c => part(c, k))).map(([k, t]) => `<span class="sp-k-${k}"><i></i>${t}</span>`).join('')}</div>`;
+  const camCard = `<div class="sx-card"><h3>Cameras${sel.size ? ' <button type="button" class="small sx-allcams" title="Show every camera again">All cameras</button>' : ''}</h3>${camLegend}
+    <table class="sx-cams"><thead><tr><th>Camera</th><th></th><th class="n">Size</th><th class="hide-sm">Back to</th><th class="hide-sm">Kept for</th><th></th></tr></thead><tbody>${camRows || '<tr><td class="muted">No cameras on this computer</td></tr>'}</tbody></table></div>`;
+
+  // The disks it's on.
+  const diskRows = d.disks.map(k => {
+    const rec = k.holds.filter(h => h.startsWith('recordings:')).map(h => camName(h.slice(11)));
+    const deep = k.holds.filter(h => h.startsWith('deep:')).map(h => camName(h.slice(5)));
+    const what = [rec.length ? `Recordings of ${rec.join(', ')}` : '', deep.length ? `Deep storage of ${deep.join(', ')}` : '', k.holds.includes('data') ? 'GAZE’s data' : ''].filter(Boolean).join(' · ');
+    const other = Math.max(0, k.total - k.free - k.gaze), pc = (b) => (b / Math.max(1, k.total) * 100).toFixed(2), low = diskLow(k);
+    return `<div class="sp-disk"><b title="${esc(k.path)}">${k.network ? '🌐' : '💽'} ${esc(k.path)}${k.network ? ' <small class="muted">on another computer</small>' : ''}</b><span class="muted small">${esc(what)}</span>
+      <div class="sp-meter" role="img" aria-label="${esc(`GAZE ${fmtBytes(k.gaze)}, other files ${fmtBytes(other)}, ${fmtBytes(k.free)} free of ${fmtBytes(k.total)}`)}">${k.gaze ? `<i class="sp-k-gaze" style="width:${pc(k.gaze)}%"></i>` : ''}${other ? `<i class="sp-k-other" style="width:${pc(other)}%"></i>` : ''}${k.free ? '<i class="sp-k-free"></i>' : ''}</div>
+      <span class="small">${low ? '<span class="warnc">⚠ Nearly full</span> · ' : ''}<b>${fmtBytes(k.free)} free</b> of ${fmtBytes(k.total)} · GAZE ${fmtBytes(k.gaze)} · other files ${fmtBytes(other)}</span></div>`;
+  }).join('');
+  const diskCard = `<div class="sx-card"><h3>Where it’s stored</h3><div class="sx-legend"><span class="sp-k-gaze"><i></i>GAZE’s files</span><span class="sp-k-other"><i></i>Other files</span><span class="sp-k-free"><i></i>Free</span></div>${diskRows || '<div class="muted small">The disks couldn’t be read.</div>'}</div>`;
+
+  // Downloads (System → Downloads' list) and GAZE's own data: not one camera's.
+  const DATA = {
+    downloads: ['⬇️', 'Downloads', 'videos, Evidence Locker ZIPs and time-lapse videos made to download (listed below)', ''],
+    longlapse: ['⏳', 'Long-term time-lapses', 'a picture a day, and the videos made from them', '#settings/longlapse'],
+    cases: ['🗄️', 'Evidence Locker', 'copies of footage kept as evidence: never deleted by the clean-up', '#evidence'],
+    summaries: ['🎬', 'Daily summaries', 'a video of each camera’s day', '#summaries'],
+    models: ['🧠', 'AI and voice models', 'downloaded once', '#settings/ai'],
+    programs: ['⚙️', 'Programs', 'the AI runtime and ffmpeg, downloaded when needed', ''],
+    cache: ['🗂️', 'Indexes and working files', 'made again when needed', ''],
+    states: ['🏷️', 'Learned states', 'their example pictures', '#settings/states'],
+    other: ['📄', 'Settings, logs and the rest', '', ''],
+  };
+  const lapseName = (id) => { const e = ((settings || {}).longlapse || []).find(x => x.id === id); return e ? camName(e.camera) : id; };
+  const parts = d.data.filter(x => x.bytes > 0).sort((a, b) => b.bytes - a.bytes), dmax = Math.max(1, ...parts.map(x => x.bytes));
+  const dataCard = all ? `<div class="sx-card"><h3>GAZE’s own data <span class="muted">${fmtBytes(dataBytes)} in ${esc(d.data_dir)}</span></h3><div class="sp-list">${parts.map(x => { const [ic, t, hint, href] = DATA[x.key] || ['📄', x.key, '', '']; return `<div class="it"><span>${ic} ${esc(t)}${x.count && x.key !== 'downloads' ? ` <span class="muted">(${x.count.toLocaleString()})</span>` : ''}${hint ? `<small>${esc(hint)}</small>` : ''}${x.key === 'longlapse' && x.items ? x.items.map(([id, b]) => `<small>${esc(lapseName(id))}: ${fmtBytes(b)}</small>`).join('') : ''}</span>
+      <div class="sp-rt"><div class="sp-rbar"><i style="width:${Math.max(1, x.bytes / dmax * 100).toFixed(1)}%"></i></div><b>${fmtBytes(x.bytes)}</b>${href ? `<a class="small" href="${href}" title="Open">→</a>` : '<span></span>'}</div></div>`; }).join('')}</div></div>` : '';
+  const dlCard = all ? `<div class="sx-card"><h3>Downloads <span class="muted sp-dl-keep"></span><span class="spacer"></span><button type="button" class="small sp-dl-all" title="Delete every download now (their recordings stay)">Delete all</button></h3><div class="sp-dls"></div></div>` : '';
+
+  const body = root.querySelector('.sx-body');
+  body.innerHTML = tiles + `<div class="sx-grid">${dayCard}${spaceCard}${camCard}${diskCard}${dataCard}${dlCard}</div>`;
+  const choose = (set) => { storageUI.cams = set; store.set('storage-cams', [...set]); storageCamsLabel(); if (!root.querySelector('.sx-cams-pop').hidden) storageCamsMenu(); renderStoragePage(); };
+  body.querySelectorAll('.sx-camname').forEach(b => b.onclick = () => choose(new Set([b.dataset.cam])));
+  const allBtn = body.querySelector('.sx-allcams'); if (allBtn) allBtn.onclick = () => choose(new Set());
+  const tv = body.querySelector('.sp-tview'); if (tv) tv.onclick = () => { storageUI.table = !storageUI.table; renderStoragePage(); };
+  body.querySelectorAll('.sp-del-kind').forEach(b => b.onclick = () => storageDelete({kinds: [b.dataset.kind], camera: only ? [...sel][0] : ''}));
+  body.querySelectorAll('.sp-del-cam').forEach(b => b.onclick = () => storageDelete({camera: b.dataset.cam}));
+  if (all) {
+    const box = body.querySelector('.sp-dls'), keepEl = body.querySelector('.sp-dl-keep');
+    loadDownloads(box, keepEl);
+    body.querySelector('.sp-dl-all').onclick = async () => {
+      let r; try { r = await api('api/downloads'); } catch (e) { toast(e.message, true); return; }
+      const list = r.downloads.filter(x => x.state !== 'making');
+      if (!list.length) { toast('No downloads to delete'); return; }
+      if (!await askOk(`Delete all ${list.length} download${list.length === 1 ? '' : 's'} (${fmtBytes(list.reduce((a, x) => a + (x.size || 0), 0))})? The recordings they were made from stay.`)) return;
+      for (const x of list) { try { await api(`api/downloads/${enc(x.id)}`, {method: 'DELETE'}); } catch (e) { toast(e.message, true); break; } }
+      loadDownloads(box, keepEl);
+    };
+  }
+}
+// Delete footage of a camera or every camera: what (kinds), and all of it or from before a time. What would go is
+// counted first (a dry run) and shown; what an Evidence Locker case holds and what is being recorded always stay.
+function storageDelete(preset = {}) {
+  const d = storageUI.data; if (!d) return;
+  const cams = d.cameras, kinds0 = new Set(preset.kinds || ['sub', 'main', 'alerts']);
+  const when0 = [...kinds0].every(k => k === 'leftover' || k === 'beside') ? 'all' : 'days';
+  const today = new Date(), iso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+  const dlg = document.createElement('dialog'); dlg.className = 'wn-dlg sp-dlg';
+  dlg.innerHTML = `<div class="head"><h2>Delete footage</h2><span class="spacer"></span><button type="button" class="small" data-x title="Close">✕</button></div>
+    <div class="body">
+      <label class="sp-cam">Camera <select id="spd-cam"><option value="">All cameras</option>${cams.map(c => `<option value="${esc(c.id)}" ${c.id === preset.camera ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>
+      <fieldset class="sp-fs"><legend>What</legend>${SP_DEL.map(([k, t, hint]) => `<label class="check"><input type="checkbox" value="${k}" ${kinds0.has(k) ? 'checked' : ''}> <span>${esc(t)} <b class="sp-size" data-k="${k}"></b>${hint ? ` <small class="muted">${esc(hint)}</small>` : ''}</span></label>`).join('')}</fieldset>
+      <fieldset class="sp-fs"><legend>Which</legend>
+        <label class="check"><input type="radio" name="spd-when" value="all" ${when0 === 'all' ? 'checked' : ''}> All of it</label>
+        <label class="check"><input type="radio" name="spd-when" value="days" ${when0 === 'days' ? 'checked' : ''}> Older than <input type="number" id="spd-days" min="1" max="3650" value="30"> days</label>
+        <label class="check"><input type="radio" name="spd-when" value="date"> From before <input type="date" id="spd-date" max="${iso}"></label>
+      </fieldset>
+      <div class="sp-preview" aria-live="polite"></div>
+      <p class="muted small">Never deleted here: what an Evidence Locker case holds, what is being recorded now, settings, cameras, people and learned states.</p>
+      <div class="actions"><button type="button" data-x>Cancel</button><button type="button" class="danger" id="spd-go" disabled>Delete</button></div></div>`;
+  const $d = (s) => dlg.querySelector(s), go = $d('#spd-go'), box = $d('.sp-preview');
+  const close = () => { dlg.close(); dlg.remove(); };
+  dlg.querySelectorAll('[data-x]').forEach(b => b.onclick = close);
+  dlg.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
+  // The size of each kind for the camera chosen (as last counted).
+  const sizes = () => {
+    const id = $d('#spd-cam').value, cs = cams.filter(c => !id || c.id === id);
+    for (const el of dlg.querySelectorAll('.sp-size')) { const b = cs.reduce((a, c) => a + ((c[el.dataset.k] || {}).bytes || 0), 0); el.textContent = b ? fmtBytes(b) : ''; }
+  };
+  const ask = () => {
+    const id = $d('#spd-cam').value, kinds = [...dlg.querySelectorAll('.sp-fs input[type=checkbox]:checked')].map(i => i.value);
+    const when = dlg.querySelector('input[name=spd-when]:checked').value;
+    let before = null;
+    if (when === 'days') before = new Date(Date.now() - Math.max(1, Math.round(+$d('#spd-days').value || 1)) * 86400000).toISOString();
+    if (when === 'date') { const v = $d('#spd-date').value; if (!v) return {kinds, none: 'Choose the date.'}; before = new Date(v + 'T00:00:00').toISOString(); }
+    return {cameras: id ? [id] : [], kinds, before};
+  };
+  let seq = 0, timer = null, last = null;
+  const preview = () => {
+    clearTimeout(timer); go.disabled = true; last = null;
+    timer = setTimeout(async () => {
+      const a = ask(), my = ++seq;
+      if (!a.kinds.length || a.none) { box.innerHTML = `<span class="muted">${esc(a.none || 'Choose what to delete.')}</span>`; go.textContent = 'Delete'; return; }
+      box.innerHTML = '<span class="muted">Counting…</span>';
+      let r; try { r = await api('api/storage/delete', {method: 'POST', json: {...a, dry_run: true}}); }
+      catch (e) { if (my === seq) box.innerHTML = `<span class="errc">${esc(e.message)}</span>`; return; }
+      if (my !== seq) return;
+      const kept = [r.locked ? `${r.locked.toLocaleString()} held by Evidence Locker cases` : '', r.open ? `${r.open.toLocaleString()} being recorded or still going on` : '', r.unreachable.length ? `deep storage of ${r.unreachable.join(', ')} (can’t be reached now)` : ''].filter(Boolean);
+      const some = r.files > 0 || r.alerts > 0;
+      box.innerHTML = some ? `Frees <b>${fmtBytes(r.bytes)}</b>: ${r.files.toLocaleString()} file${r.files === 1 ? '' : 's'}${r.alerts ? `, ${r.alerts.toLocaleString()} alert${r.alerts === 1 ? '' : 's'}` : ''}.${kept.length ? `<br><span class="muted">Kept: ${esc(kept.join(' · '))}.</span>` : ''}`
+        : `<span class="muted">Nothing to delete${kept.length ? ` (kept: ${esc(kept.join(' · '))})` : ''}.</span>`;
+      last = some ? a : null; go.disabled = !some;
+      go.textContent = some ? `Delete ${fmtBytes(r.bytes)}` : 'Delete';
+    }, 250);
+  };
+  dlg.querySelectorAll('select, input').forEach(el => { el.addEventListener('change', preview); el.addEventListener('input', preview); });
+  $d('#spd-cam').addEventListener('change', sizes);
+  // Typing a number or a date chooses that way.
+  $d('#spd-days').addEventListener('focus', () => { dlg.querySelector('input[name=spd-when][value=days]').checked = true; preview(); });
+  $d('#spd-date').addEventListener('focus', () => { dlg.querySelector('input[name=spd-when][value=date]').checked = true; preview(); });
+  go.onclick = async () => {
+    const a = last; if (!a) return;
+    const who = a.cameras.length ? camsText(new Set(a.cameras)) : 'every camera';
+    const what = SP_DEL.filter(([k]) => a.kinds.includes(k)).map(([, t]) => t.toLowerCase()).join(', ');
+    // All of a camera's recordings: asked once more.
+    if (!a.before && a.kinds.some(k => k === 'main' || k === 'sub' || k === 'deep') && !await askOk(`Delete all the ${what} of ${who}? This can’t be undone.`)) return;
+    go.disabled = true; go.textContent = 'Deleting…';
+    try {
+      const r = await api('api/storage/delete', {method: 'POST', json: a});
+      toast(`Deleted ${fmtBytes(r.bytes)}: ${r.files.toLocaleString()} file${r.files === 1 ? '' : 's'}${r.alerts ? `, ${r.alerts.toLocaleString()} alert${r.alerts === 1 ? '' : 's'}` : ''}${r.locked ? ` · ${r.locked} kept for Evidence Locker cases` : ''}`);
+      close(); showStorage(true);
+    } catch (e) { toast(e.message, true); go.disabled = false; go.textContent = 'Delete'; }
+  };
+  (document.fullscreenElement || document.body).appendChild(dlg); dlg.showModal();
+  sizes(); preview();
 }
 
 async function showHeat(camId) {

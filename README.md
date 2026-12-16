@@ -39,9 +39,10 @@ Assistant, or the API.
 (people, vehicles, known and unknown people, sounds …), with a picture and the HD clip. A daily report
 each morning.
 
-**Insights** — daily summaries (one short video of the day's people, vehicles, dogs and cats), a heat map
-of where things happen, a floor plan that follows people from camera to camera, and long-term time-lapses
-(one picture a day for months or years).
+**Insights** — daily summaries (one short video of the day's people, vehicles, dogs and cats), statistics
+(the alerts of all cameras, in numbers), a heat map of where things happen, a floor plan that follows people
+from camera to camera, long-term time-lapses (one picture a day for months or years), and storage: what is
+kept, where and for how long, in graphs, with an easy way to delete what you no longer need.
 
 **Evidence Locker** — cases that keep copies of important clips and pictures safe from clean-up, with notes,
 and an export that opens in any browser.

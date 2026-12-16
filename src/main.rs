@@ -74,6 +74,7 @@ mod signing;
 mod siren;
 mod smart;
 mod sound;
+mod space;
 mod states;
 mod stationary;
 mod stats;

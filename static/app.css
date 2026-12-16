@@ -12,6 +12,8 @@
   --tl-head: #fff; --tl-head-glow: rgba(255,255,255,.55); --tl-head-em-bg: #fff; --tl-head-em-fg: #0b0d12; --tl-hover-line: rgba(255,255,255,.35);
   --feed-shadow: 0 3px 14px rgba(0,0,0,.6), 0 1px 3px rgba(0,0,0,.5); --cat-person: #a78bfa; --cat-vehicle: #fbbf24; --cat-animal: #34d399; --cat-package: #f472b6; --cat-other: #60a5fa; --cat-motion: #94a3b8; --tl-lapse: #38bdf8; --tl-lapse2: #22d3ee; --tl-lapse-glow: rgba(56,189,248,.5);
   --tl-wait: rgba(255,255,255,.07); --gg-grid: rgba(255,255,255,.06); --gg-grid0: rgba(255,255,255,.14); --gg-cursor: rgba(255,255,255,.4); --gg-dot: #0f1218;
+  /* Insights → Storage: one colour per kind of footage (checked for colour-blind readers) */
+  --sp-sub: #3aa564; --sp-main: #9480f0; --sp-alerts: #d28e05; --sp-deep: #3d8ee8; --sp-made: #e8609f;
   --box-text: #fff; /* labels on the live AI boxes (over video: the same in both themes) */
   color-scheme: dark;
 }
@@ -30,6 +32,7 @@
   --tl-head: #1e293b; --tl-head-glow: rgba(30,41,59,.3); --tl-head-em-bg: #1e293b; --tl-head-em-fg: #ffffff; --tl-hover-line: rgba(30,41,59,.4);
   --feed-shadow: 0 3px 12px rgba(15,23,42,.2), 0 1px 3px rgba(15,23,42,.16); --cat-person: #7c3aed; --cat-vehicle: #d97706; --cat-animal: #059669; --cat-package: #db2777; --cat-other: #2563eb; --cat-motion: #64748b; --tl-lapse: #0284c7; --tl-lapse2: #0891b2; --tl-lapse-glow: rgba(2,132,199,.35);
   --tl-wait: rgba(15,23,42,.09); --gg-grid: rgba(15,23,42,.09); --gg-grid0: rgba(15,23,42,.2); --gg-cursor: rgba(15,23,42,.45); --gg-dot: #ffffff;
+  --sp-sub: #2f9a5a; --sp-main: #7c5fd0; --sp-alerts: #e09400; --sp-deep: #2a7fd6; --sp-made: #e0569a;
   color-scheme: light;
   --box-text: #fff;
 }
@@ -47,6 +50,7 @@
     --tl-head: #1e293b; --tl-head-glow: rgba(30,41,59,.3); --tl-head-em-bg: #1e293b; --tl-head-em-fg: #ffffff; --tl-hover-line: rgba(30,41,59,.4);
     --feed-shadow: 0 3px 12px rgba(15,23,42,.2), 0 1px 3px rgba(15,23,42,.16); --cat-person: #7c3aed; --cat-vehicle: #d97706; --cat-animal: #059669; --cat-package: #db2777; --cat-other: #2563eb; --cat-motion: #64748b; --tl-lapse: #0284c7; --tl-lapse2: #0891b2; --tl-lapse-glow: rgba(2,132,199,.35);
   --tl-wait: rgba(15,23,42,.09); --gg-grid: rgba(15,23,42,.09); --gg-grid0: rgba(15,23,42,.2); --gg-cursor: rgba(15,23,42,.45); --gg-dot: #ffffff;
+  --sp-sub: #2f9a5a; --sp-main: #7c5fd0; --sp-alerts: #e09400; --sp-deep: #2a7fd6; --sp-made: #e0569a;
     color-scheme: light;
   }
 }
@@ -898,7 +902,7 @@ table.nt .nt-all td { border-bottom: 2px solid var(--border); }
 .job .ji { width: 22px; }
 .job .bar { margin-top: 6px; }
 /* System → Downloads */
-.dl-row { display: flex; gap: 10px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); }
+.dl-row { display: flex; gap: 10px; align-items: center; padding: 8px 0; border-top: 1px solid var(--border); }
 .dl-row:first-child { border-top: 0; }
 .dl-row .dl-main { flex: 1; min-width: 0; }
 .dl-row.failed .ji { opacity: .5; }
@@ -2288,7 +2292,7 @@ dialog.syn-dlg { width: min(860px, 96vw); }
 /* Heat map page: a soft colour ramp over each camera's picture */
 #heat-root { --heat-min: 340px; --heat-op: .85; }
 /* Insights → Statistics */
-#stats-root, .sx-body { display: flex; flex-direction: column; gap: 14px; }
+#stats-root, #storage-root, .sx-body { display: flex; flex-direction: column; gap: 14px; }
 .sx-cams-pop { right: 0; top: calc(100% + 4px); min-width: 220px; }
 .sx-head { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 .sx-head h2 { margin: 0; }
@@ -2335,6 +2339,68 @@ dialog.syn-dlg { width: min(860px, 96vw); }
 .sx-list .it small { color: var(--muted); font-size: 11.5px; }
 .sx-chip { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 10px; background: var(--panel2); border: 1px solid var(--border); font-size: 12px; margin: 2px 4px 2px 0; }
 .sx-chip::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--stc); }
+/* Insights → Storage (it borrows the Statistics cards, tiles, legend and table above) */
+.sp-k-sub { --kc: var(--sp-sub); } .sp-k-main { --kc: var(--sp-main); } .sp-k-alerts { --kc: var(--sp-alerts); }
+.sp-k-deep { --kc: var(--sp-deep); } .sp-k-made { --kc: var(--sp-made); } .sp-low { --kc: var(--amber); }
+.sp-k-gaze { --kc: var(--accent); } .sp-k-other { --kc: color-mix(in srgb, var(--muted) 50%, var(--panel2)); } .sp-k-free { --kc: var(--panel3); }
+/* Footage by day: stacked columns on a scale of bytes */
+.sp-chart { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 8px; padding-top: 18px; }
+.sp-yax { position: relative; height: 180px; min-width: 40px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.sp-yax span { position: absolute; right: 0; transform: translateY(50%); white-space: nowrap; }
+.sp-plot { position: relative; height: 180px; display: flex; align-items: flex-end; gap: 2px; border-bottom: 1px solid var(--border); }
+.sp-grid { position: absolute; left: 0; right: 0; border-top: 1px solid var(--tl-grid); pointer-events: none; }
+.sp-slot { flex: 1 1 0; min-width: 0; height: 100%; display: flex; justify-content: center; cursor: default; }
+.sp-slot:hover { background: var(--accent2); }
+.sp-col { width: 100%; max-width: 24px; height: 100%; display: flex; flex-direction: column-reverse; gap: 2px; }
+.sp-col i { display: block; flex: none; min-height: 1px; background: var(--kc); }
+.sp-col i:last-child { border-radius: 4px 4px 0 0; }
+.sp-keep { position: absolute; top: 0; bottom: 0; border-left: 1.5px dashed var(--muted); pointer-events: none; }
+.sp-keep span { position: absolute; bottom: 100%; left: 4px; margin-bottom: 2px; font-size: 11px; color: var(--muted); white-space: nowrap; }
+.sp-keep.end span { left: auto; right: 4px; }
+.sp-xax { grid-column: 2; position: relative; height: 16px; margin-top: 4px; font-size: 11px; color: var(--muted); }
+.sp-xax span { position: absolute; top: 0; transform: translateX(-50%); white-space: nowrap; }
+.sp-xax .sp-x0 { left: 0; transform: none; }
+.sp-xax .sp-x1 { right: 0; transform: none; }
+.sp-table { max-height: 320px; display: block; overflow-y: auto; }
+.sp-table thead th { position: sticky; top: 0; background: var(--panel); }
+.sp-back { white-space: nowrap; }
+.sp-dls { max-height: 380px; overflow-y: auto; }
+/* Ranked lists: what takes the space, GAZE's own data */
+.sp-list { display: flex; flex-direction: column; gap: 9px; font-size: 13px; }
+/* A row: the name, then its bar, size and button; on a narrow card (a phone) the bar goes under the name. */
+.sp-list .it { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.sp-list .it > span { flex: 1 1 200px; min-width: 0; }
+.sp-rt { flex: 1 1 230px; display: flex; align-items: center; gap: 10px; }
+.sp-rt > :last-child { flex: 0 0 30px; text-align: center; }
+.sp-list .it small { display: block; color: var(--muted); font-size: 11.5px; line-height: 1.35; }
+.sp-rt > b { flex: 0 0 76px; font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+.sp-sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; background: var(--kc); margin-right: 6px; vertical-align: -1px; }
+.sp-rbar { flex: 1 1 0; height: 8px; }
+.sp-rbar i { display: block; height: 100%; min-width: 2px; background: var(--accent); border-radius: 0 4px 4px 0; }
+/* A camera's footage by kind: one thin bar, its length the camera's share */
+.sp-bar { display: flex; gap: 2px; height: 8px; min-width: 4px; }
+.sp-bar i { display: block; height: 100%; min-width: 2px; background: var(--kc); }
+.sp-bar i:last-child { border-radius: 0 4px 4px 0; }
+/* The disks */
+.sp-disk { display: flex; flex-direction: column; gap: 4px; padding: 10px 0; border-top: 1px solid var(--border); font-size: 13px; }
+.sx-legend + .sp-disk { border-top: 0; padding-top: 2px; }
+.sp-disk > b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sp-meter { display: flex; gap: 2px; height: 10px; border-radius: 4px; overflow: hidden; }
+.sp-meter i { display: block; height: 100%; flex: none; background: var(--kc); }
+.sp-meter i.sp-k-free { flex: 1 1 0; min-width: 0; }
+.sx-legend .sp-k-free i { box-shadow: inset 0 0 0 1px var(--border); }
+/* Delete footage: what, which, and what that frees */
+dialog.wn-dlg.sp-dlg { width: min(560px, 94vw); }
+dialog.wn-dlg.sp-dlg .actions { justify-content: flex-end; margin-top: 12px; }
+.sp-cam { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+.sp-cam select { flex: 1; }
+.sp-fs { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 8px; padding: 2px 12px 10px; margin: 0 0 12px; }
+.sp-fs legend { padding: 0 4px; color: var(--muted); font-size: 12px; }
+.sp-fs .check { align-items: flex-start; line-height: 1.35; }
+.sp-fs .check input[type=number] { width: 72px; height: auto; margin-top: -3px; }
+.sp-fs .check input[type=date] { width: auto; height: auto; margin-top: -3px; }
+.sp-size { font-variant-numeric: tabular-nums; }
+.sp-preview { min-height: 42px; padding: 9px 12px; border-radius: 8px; background: var(--panel2); font-size: 13px; line-height: 1.45; }
 .heat-ctl { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; }
 /* One camera open: the controls take less height, so its picture can be bigger */
 .heat-ctl.compact { flex-direction: row; flex-wrap: wrap; gap: 8px 28px; padding: 8px 14px; }

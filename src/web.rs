@@ -89,6 +89,8 @@ pub fn router(mgr: Arc<Manager>) -> Router {
         .route("/api/usage", get(usage))
         .route("/api/activity", get(activity))
         .route("/api/usage/kinds", get(usage_kinds))
+        .route("/api/storage", get(storage_overview))
+        .route("/api/storage/delete", post(storage_delete))
         .route("/api/logs", get(get_logs))
         .route("/api/playback-report", post(playback_report))
         .route("/api/restart", post(restart_server))
@@ -3565,6 +3567,30 @@ async fn usage_kinds(State(m): App, user: Option<axum::Extension<CurrentUser>>) 
     Json(list).into_response()
 }
 
+#[derive(Deserialize, Default)]
+struct StorageQuery {
+    /// Count again now (otherwise a count up to 3 minutes old).
+    #[serde(default)]
+    fresh: bool,
+}
+
+/// Insights → Storage: what GAZE keeps, where and since when (administrators: every camera).
+async fn storage_overview(State(m): App, Query(q): Query<StorageQuery>) -> Response {
+    match tokio::task::spawn_blocking(move || crate::space::cached(&m, q.fresh)).await {
+        Ok(o) => Json(&*o).into_response(),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+/// Insights → Storage: delete the footage chosen, or only say what would go (`dry_run`).
+async fn storage_delete(State(m): App, Json(ask): Json<crate::space::Ask>) -> Response {
+    match tokio::task::spawn_blocking(move || crate::space::delete(&m, &ask)).await {
+        Ok(Ok(o)) => Json(o).into_response(),
+        Ok(Err(e)) => bad(e),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
 #[derive(Deserialize)]
 struct HlsQuery {
     from: DateTime<chrono::FixedOffset>,
@@ -5606,7 +5632,7 @@ async fn delete_all_footage(State(m): App) -> Response {
                 }
             }
             for e in c.events.all() {
-                for f in e.thumb.iter().chain(e.clip.iter()).chain(e.faces.iter().map(|f| &f.file)) {
+                for f in e.files() {
                     keep.insert(c.events.dir().join(f));
                 }
             }
@@ -7317,6 +7343,7 @@ fn admin_path(path: &str) -> bool {
         "/api/webhooks",
         "/api/overview",
         "/api/smart",
+        "/api/storage",
     ];
     ADMIN_ONLY.iter().any(|p| path.starts_with(p))
         || path == "/api/cameras"

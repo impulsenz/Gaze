@@ -113,6 +113,12 @@ See the S-entries in `TECH-DEBT.md`.
 - [ ] `DELETE /api/downloads/{id}` on a download still being made cancels its task instead of deleting: the handler first checks the account may see it (`download_for` = `downloads::may_see`: its own, or an administrator; never a camera it can't see), so one account can't stop another's video.
 - [ ] Cancelling removes only what that task was making (its partial file, the pieces beside it in `nvr-data/downloads/`, its temporary copies); it never touches recordings, a kept download or a case's files.
 
+## Insights → Storage
+
+- [ ] `GET /api/storage` and `POST /api/storage/delete` are administrators only (`/api/storage` is in `admin_path`): the counts name every camera, and the delete reaches every camera's footage.
+- [ ] The delete takes no path from the request: cameras by id (an unknown one gives 400), kinds from a fixed list (`space::KINDS`), a time. It removes only files it listed itself: recordings (`storage::delete_recording`), alerts (`EventStore::remove_where`, with their files), day files under `nvr-data/heat|boxes/<camera id>` (only for an id that is one safe folder name, `storage::valid_folder`), push-to-talk files, the change records of learned states and parcel log lines (each through its own tidy), and left-overs (media files in the alerts folder that no alert and no log line names, older than an hour).
+- [ ] It never deletes what an Evidence Locker case holds (`cases::locks_time` for recordings, deep storage and learned-state changes; `locks_event` / `locks_time` for alerts and parcel log lines), a file changed in the last 20 s, an alert still going on, or a deep-storage file whose name is still on this computer (being moved there). A dry run changes nothing; a real delete is logged with what went and what was kept.
+
 ## Live AI boxes
 
 * `/api/live/boxes` takes camera ids from the query: each is checked against the account's cameras (`visible`) and skipped if not allowed, at most 64; it returns only boxes (label, score, position), no pictures.
