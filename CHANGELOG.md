@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## Unreleased
+## 1.0.35 — December 2026
 - **Learned states: the From recordings pop-up is quicker and tidier.** Moving through the footage now shows a light picture straight away (from the camera's sub-stream recording) and the full-quality one a moment after you stop; pictures already seen come back at once, and the next moments the buttons go to are fetched ahead. The window was reorganised: the time on the picture, the slider with its range, the step buttons and a date-and-time field in one row, the state's last changes, and **＋ Add as an example** at the bottom. Examples are still taken in full quality.
 - **Recordings: ◆ State example removed.** Adding learned-state examples from the footage is done in Learned states → **＋ From recordings**, which has its own pop-up.
 - **People & vehicles: the review views are easier to find.** **New**, **To check**, **Confirmed** and **All faces** are now a row of large tabs across the Review faces & plates card, under its title, instead of small buttons off to the side; counts show on New and To check.
