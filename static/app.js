@@ -5444,7 +5444,8 @@ async function refreshAlertList() {
   try {
     const before = rec.items.map(i => i.event ? i.event.id + i.event.end + (i.event.notes || []).length + i.seen + (i.thumb || '') : i.name).join();
     const r = await fetchRecordings().catch(() => null);
-    if (r && r.map(i => i.event ? i.event.id + i.event.end + (i.event.notes || []).length + i.seen + (i.thumb || '') : i.name).join() !== before) { rec.items = r; renderRecordings(); }
+    // (Not under the pointer: redrawing the cards would start its preview again; done when it leaves.)
+    if (r && r.map(i => i.event ? i.event.id + i.event.end + (i.event.notes || []).length + i.seen + (i.thumb || '') : i.name).join() !== before) { rec.items = r; if (HOVER_PV.on && HOVER_PV.on.isConnected) HOVER_PV.later = true; else renderRecordings(); }
   } finally { refreshAlertList.busy = false; }
 }
 setInterval(() => { if (!document.hidden) refreshAlertList(); }, 8000);
@@ -5839,11 +5840,21 @@ function renderRecordings() {
 // Resting the pointer on an alert card's picture plays the alert there: muted, twice as fast, from its start
 // and round again, a line along the bottom showing how far — until the pointer leaves (a click still opens
 // it). One at a time; not on touch screens or with the data saver; nothing shows if the video can't start.
-const HOVER_PV = {cur: null, timer: null};
+// While the pointer is on a picture (`on`), the list isn't redrawn behind it (`later`: when it leaves), so
+// moving about on the picture never starts the preview again.
+const HOVER_PV = {cur: null, timer: null, on: null, later: false};
 function hoverPreview(th, it) {
   if (!matchMedia('(hover: hover)').matches) return;
-  th.addEventListener('pointerenter', () => { clearTimeout(HOVER_PV.timer); HOVER_PV.timer = setTimeout(() => startHoverPreview(th, it), 350); });
-  th.addEventListener('pointerleave', () => { clearTimeout(HOVER_PV.timer); stopHoverPreview(th); });
+  th.addEventListener('pointerenter', () => {
+    HOVER_PV.on = th;
+    if (HOVER_PV.cur && HOVER_PV.cur.th === th) return;
+    clearTimeout(HOVER_PV.timer); HOVER_PV.timer = setTimeout(() => startHoverPreview(th, it), 350);
+  });
+  th.addEventListener('pointerleave', () => {
+    if (HOVER_PV.on === th) HOVER_PV.on = null;
+    clearTimeout(HOVER_PV.timer); stopHoverPreview(th);
+    if (HOVER_PV.later) { HOVER_PV.later = false; if (page === 'recordings' && rec.mode === 'list') renderRecordings(); }
+  });
 }
 function stopHoverPreview(th) {
   const p = HOVER_PV.cur; if (!p || (th && p.th !== th)) return;
@@ -5854,7 +5865,7 @@ function stopHoverPreview(th) {
 }
 function startHoverPreview(th, it) {
   const pl = it.play;
-  if (dataSaver || !pl || !th.isConnected || !th.matches(':hover') || noNativePlayback.has(playerKey({...pl, camera: it.camera}))) return;
+  if (dataSaver || !pl || !th.isConnected || !th.matches(':hover') || (HOVER_PV.cur && HOVER_PV.cur.th === th) || noNativePlayback.has(playerKey({...pl, camera: it.camera}))) return;
   stopHoverPreview();
   const from = pl.offset || 0, len = Math.max(6, (new Date(it.end) - new Date(it.start)) / 1000);
   const v = document.createElement('video');

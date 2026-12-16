@@ -1,5 +1,8 @@
 # What's new in GAZE
 
+## Unreleased
+- **Alerts: the preview under the pointer no longer starts over.** When an alert changed in the background (one still going on, a new one, a picture added), the list was drawn again, and moving the pointer on the alert you were watching started its preview from the beginning. The list now waits while the pointer is on an alert's picture and catches up when it moves off, so the preview only starts over when you leave the picture.
+
 ## 1.0.32 — December 2026
 - **Nothing changes in how GAZE works.** This version is 1.0.31 with two of GAZE's own automatic tests fixed: they could upset each other when they ran at the same moment, which made the checks of a new version fail now and then. Already on 1.0.31? There is nothing new to see, so this update can be skipped.
 
