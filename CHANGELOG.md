@@ -1,5 +1,10 @@
 # What's new in GAZE
 
+## Unreleased
+- **Alerts: the preview under the pointer plays faster.** Resting the pointer on an alert card's picture now plays the alert at four times normal speed (it was twice), so you see the whole alert sooner.
+- **Alerts: the preview plays the light footage.** The preview under the pointer now plays the camera's sub-stream (standard definition) recording of the alert where there is one, which loads faster; opening the alert still plays it in full quality.
+- **System → Server load: each graph's pop-up shows only its own readings.** Pointing at the load graph shows CPU, GPU and memory; pointing at the network graph shows download and upload.
+
 ## 1.0.34 — December 2026
 - **AI boxes keep up with what they follow.** The decoder that turns the camera's video into pictures for the AI held frames back to spread the work over the processor's cores, by about a third of a second on a 4-core computer and more on bigger ones. The AI so looked at older pictures than it thought, and its boxes trailed people and cars, in Live and in recorded video. Pictures now come out as soon as they are decoded (the same work, shared differently). Boxes already logged for older recordings keep their old timing.
 

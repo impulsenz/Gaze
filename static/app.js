@@ -5813,7 +5813,7 @@ function renderRecordings() {
     }
     card.title = `${it.camera_name} — ${fmtDate(it.start)}${it.size ? ' — ' + fmtBytes(it.size) : ''}${it.event && it.event.notes && it.event.notes.length ? '\n' + it.event.notes.join('\n') : ''}`;
     card.onclick = () => { stopHoverPreview(); playItem(it, card); };
-    if (it.play) hoverPreview(card.querySelector('.thumb'), it);
+    if (it.preview || it.play) hoverPreview(card.querySelector('.thumb'), it);
     card.querySelectorAll('[data-stop]').forEach(x => x.onclick = (e) => e.stopPropagation());
     // Top right, beside ✕ (the only download button on a card): the video in one click (the alert's own clip, or the
     // recordings of its time, a few seconds either side).
@@ -5840,12 +5840,13 @@ function renderRecordings() {
   $('rec-collapse').textContent = keys.some(k => !recFolded.has(k.key)) ? '− All' : '+ All';
   heatEmptyHint();
 }
-// Resting the pointer on an alert card's picture plays the alert there: muted, twice as fast, from its start
+// Resting the pointer on an alert card's picture plays the alert there, from the light sub-stream
+// footage when there is some (`preview`; opening the alert still plays full quality): muted, four times as fast (`HOVER_RATE`), from its start
 // and round again, a line along the bottom showing how far — until the pointer leaves (a click still opens
 // it). One at a time; not on touch screens or with the data saver; nothing shows if the video can't start.
 // While the pointer is on a picture (`on`), the list isn't redrawn behind it (`later`: when it leaves), so
 // moving about on the picture never starts the preview again.
-const HOVER_PV = {cur: null, timer: null, on: null, later: false};
+const HOVER_PV = {cur: null, timer: null, on: null, later: false}, HOVER_RATE = 4;
 function hoverPreview(th, it) {
   if (!matchMedia('(hover: hover)').matches) return;
   th.addEventListener('pointerenter', () => {
@@ -5867,15 +5868,17 @@ function stopHoverPreview(th) {
   p.v.remove(); p.bar.remove(); p.th.classList.remove('pv');
 }
 function startHoverPreview(th, it) {
-  const pl = it.play;
+  const pl = (!it.pvFailed && it.preview) || it.play;
   if (dataSaver || !pl || !th.isConnected || !th.matches(':hover') || (HOVER_PV.cur && HOVER_PV.cur.th === th) || noNativePlayback.has(playerKey({...pl, camera: it.camera}))) return;
   stopHoverPreview();
   const from = pl.offset || 0, len = Math.max(6, (new Date(it.end) - new Date(it.start)) / 1000);
   const v = document.createElement('video');
-  v.className = 'rc-pv'; v.muted = true; v.playsInline = true; v.defaultPlaybackRate = v.playbackRate = 2;
+  v.className = 'rc-pv'; v.muted = true; v.playsInline = true; v.defaultPlaybackRate = v.playbackRate = HOVER_RATE;
   const bar = document.createElement('i'); bar.className = 'rc-pvbar';
   const p = HOVER_PV.cur = {th, v, bar, hls: null};
-  const go = () => { v.currentTime = from; v.playbackRate = 2; v.play().catch(() => {}); };
+  const go = () => { v.currentTime = from; v.playbackRate = HOVER_RATE; v.play().catch(() => {}); };
+  // The light footage didn't play: the full-quality clip instead (for as long as the page shows this alert).
+  const fail = () => { if (HOVER_PV.cur !== p) return; stopHoverPreview(); if (pl === it.preview && it.play) { it.pvFailed = true; startHoverPreview(th, it); } };
   v.addEventListener('playing', () => { if (HOVER_PV.cur === p) th.classList.add('pv'); });
   v.addEventListener('timeupdate', () => {
     if (HOVER_PV.cur !== p || !th.isConnected) { if (HOVER_PV.cur === p) stopHoverPreview(); return; }
@@ -5883,16 +5886,16 @@ function startHoverPreview(th, it) {
     bar.style.width = (Math.min(1, Math.max(0, (v.currentTime - from) / len)) * 100).toFixed(1) + '%';
   });
   v.addEventListener('ended', () => { if (HOVER_PV.cur === p) go(); });
-  v.addEventListener('error', () => { if (HOVER_PV.cur === p) stopHoverPreview(); });
+  v.addEventListener('error', fail);
   th.querySelector('.zw, img') ? th.querySelector('.zw, img').after(v) : th.prepend(v);
   th.appendChild(bar);
   // A recording: streamed in pieces, as the player does (Player.load); an alert's own clip: the file.
   const hu = pl.kind !== 'clip' && hlsReady() && /^media\/[^/]+\/(rec|tl)\//.test(pl.url) && pl.url.replace(/^media\//, 'api/hls-file/');
   if (hu) {
-    const h = p.hls = new hlsLib({autoStartLoad: false, maxBufferLength: 12, startFragPrefetch: true, manifestLoadingMaxRetry: 0, levelLoadingMaxRetry: 0, fragLoadingMaxRetry: 1});
+    const h = p.hls = new hlsLib({autoStartLoad: false, maxBufferLength: 24, startFragPrefetch: true, manifestLoadingMaxRetry: 0, levelLoadingMaxRetry: 0, fragLoadingMaxRetry: 1});
     h.attachMedia(v);
     h.on(hlsLib.Events.MANIFEST_PARSED, () => { if (p.hls === h) { h.startLoad(from); go(); } });
-    h.on(hlsLib.Events.ERROR, (_, d) => { if (d.fatal && HOVER_PV.cur === p) stopHoverPreview(); });
+    h.on(hlsLib.Events.ERROR, (_, d) => { if (d.fatal) fail(); });
     h.loadSource(hu);
   } else {
     v.addEventListener('loadedmetadata', go, {once: true});
@@ -9694,9 +9697,10 @@ function graphTicks(t0, t1) {
   for (let t = m.getTime() / 1000; t <= t1; t += step) if (t >= t0) out.push([t, fmt(new Date(t * 1000))]);
   return out;
 }
-// The hover pop-up: every reading of that moment (each point is an average
-// over `step` seconds, with the peak), lines switched off included.
-function graphTip(p, step) {
+// The hover pop-up: the readings of that moment for the graph under the
+// pointer only (`net`: download and upload; otherwise CPU, GPU and memory),
+// lines switched off included. Each point is an average over `step` seconds, with the peak.
+function graphTip(p, step, net) {
   const pct = (v) => v == null ? '–' : v.toFixed(0) + '%';
   const when = fmtDate(new Date(p.t * 1000)) + (step >= 120 ? ` <span class="muted small">· average of ${step >= 3600 ? Math.round(step / 3600) + ' h' : Math.round(step / 60) + ' min'}</span>` : '');
   if (p.gap) return `<div class="tt">${when}</div><div class="muted">No readings: GAZE wasn't running</div>`;
@@ -9704,12 +9708,13 @@ function graphTip(p, step) {
   const row = (c, name, v, sub, cls = '') => `<div class="gr ${cls}"><i ${c ? `style="background:${c}"` : ''}></i><span>${name}</span><b>${v}</b>${sub ? `<small>${sub}</small>` : ''}</div>`;
   const peak = (v, m) => m != null && v != null && m > v + 1 ? `peak ${pct(m)}` : '';
   const join = (...a) => a.filter(Boolean).join(' · ');
+  if (net) return `<div class="tt">${when}</div>`
+    + row(netSeries()[0][2], '↓ Download', fmtBits(p.net_in), '', 'net')
+    + row(netSeries()[1][2], '↑ Upload', fmtBits(p.net_out), '', 'net');
   return `<div class="tt">${when}</div>`
     + row(cpuC, 'CPU', pct(p.cpu), join(`GAZE ${pct(p.nvr_cpu)}`, peak(p.cpu, p.cpu_max)))
     + (p.gpu != null ? row(gpuC, 'GPU', pct(p.gpu), join(peak(p.gpu, p.gpu_max), p.gpu_mem != null ? `memory ${pct(p.gpu_mem)}` : '')) : '')
-    + row(ramC, 'Memory', pct(p.ram), `GAZE ${pct(p.nvr_ram)}`)
-    + row(netSeries()[0][2], '↓ Download', fmtBits(p.net_in), '', 'net')
-    + row(netSeries()[1][2], '↑ Upload', fmtBits(p.net_out), '', 'net');
+    + row(ramC, 'Memory', pct(p.ram), `GAZE ${pct(p.nvr_ram)}`);
 }
 function drawGraph() {
   plotGraph({svg: $('sys-graph'), legend: $('sys-legend'), series: SERIES, H: 260, scale: pctScale, fmt: (v) => v.toFixed(0) + '%'});
@@ -9802,7 +9807,7 @@ function plotGraph({svg, legend, series, H, scale, fmt}) {
     const cur = svg.querySelector('#g-cursor'); cur.setAttribute('visibility', 'visible');
     cur.querySelector('line').setAttribute('x1', X(p.t)); cur.querySelector('line').setAttribute('x2', X(p.t));
     cur.querySelectorAll('circle').forEach(c => { const v = p[c.dataset.k]; c.setAttribute('cx', X(p.t)); c.setAttribute('cy', Y(v || 0)); c.setAttribute('visibility', p.gap || v == null ? 'hidden' : 'visible'); });
-    tip.innerHTML = graphTip(p, step);
+    tip.innerHTML = graphTip(p, step, svg.id === 'sys-net');
     tip.hidden = false;
     const px = X(p.t) / W * r.width, tw = tip.offsetWidth;
     tip.style.left = Math.min(r.width - tw - 4, Math.max(4, px + 14 > r.width - tw ? px - tw - 14 : px + 14)) + 'px';

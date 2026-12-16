@@ -48,6 +48,12 @@ pub struct Item {
     /// Alert already in the backup (Settings → Backup): its card shows ☁ as done.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub backed_up: bool,
+    /// An alert's footage from the camera's light (sub) stream, for the
+    /// preview played under the pointer on its card: lighter to load than
+    /// the full-quality clip, which still plays when the alert is opened.
+    /// None when there is none (the preview then plays `play`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview: Option<Play>,
 }
 
 pub struct Query {
@@ -148,6 +154,31 @@ pub fn play_at(rt: &CameraRuntime, recs: &[Recording], e: Option<&Event>, t: Dat
     })
 }
 
+/// Sub-stream footage at an alert's start, 3 s before it as `play_at` does:
+/// the light copy kept for the timeline (`tl`), else a continuous recording
+/// of the sub stream. `play` is what the alert plays already: kept when it is
+/// sub-stream footage itself. (`recs`: the local recordings, read only when
+/// there is no light copy: footage in deep storage is not previewed.)
+fn preview_at<'a>(rt: &CameraRuntime, tl: &[Recording], recs: impl FnOnce() -> &'a [Recording], e: &Event, play: Option<&Play>) -> Option<Play> {
+    let t = e.start;
+    let at = |r: &Recording, url: String| Play {
+        url,
+        offset: ((t - r.start).num_milliseconds() as f64 / 1000.0 - 3.0).max(0.0),
+        file_start: r.start,
+        kind: "recording",
+        name: r.name.clone(),
+    };
+    let covers = |r: &&Recording| r.start <= t && t <= r.end + CDuration::seconds(2);
+    if let Some(r) = tl.iter().find(covers) {
+        return Some(at(r, format!("media/{}/tl/{}", enc(&rt.cfg.id), enc(&r.name))));
+    }
+    if play.is_some_and(|p| p.kind == "recording") {
+        // (Already the continuous recording: if that is the sub stream, the preview is the same.)
+        return None;
+    }
+    recs().iter().find(covers).filter(|r| recording_stream(rt, &r.name) == "sub").map(|r| at(r, rec_url(&rt.cfg.id, &r.name)))
+}
+
 /// A camera's continuous recordings, newest first. The newest file of a camera
 /// that is recording right now is treated as running up to this moment (its
 /// modification time lags behind while it is being written).
@@ -194,6 +225,10 @@ pub fn search(mgr: &Manager, q: &Query) -> Vec<Item> {
         let backed = crate::cloud::has_destination(&cfg.cloud).then(|| crate::cloud::uploaded_cached(&cfg.camera_dir(&rt.cfg)));
         let recs_cell: std::cell::OnceCell<Vec<Recording>> = std::cell::OnceCell::new();
         let recs = || recs_cell.get_or_init(|| recordings_all(&rt));
+        let tl_cell: std::cell::OnceCell<Vec<Recording>> = std::cell::OnceCell::new();
+        let tl = || tl_cell.get_or_init(|| timeline_recordings(&rt));
+        let local_cell: std::cell::OnceCell<Vec<Recording>> = std::cell::OnceCell::new();
+        let local = || local_cell.get_or_init(|| recordings(&rt)).as_slice();
         // Looking for someone only finds alerts.
         if q.who.is_none() && q.events.is_empty() && (q.types.is_empty() || q.types.contains("recording")) {
             for r in recs().iter().filter(|r| r.end >= q.from && r.start <= q.to && in_tod(r.start, q.tod)) {
@@ -212,6 +247,7 @@ pub fn search(mgr: &Manager, q: &Query) -> Vec<Item> {
                     pending: false,
                     seen: true,
                     backed_up: false,
+                    preview: None,
                 });
             }
         }
@@ -236,6 +272,7 @@ pub fn search(mgr: &Manager, q: &Query) -> Vec<Item> {
                 continue;
             }
             let play = if e.clip.is_some() && e.clip_start.is_some() { play_at(&rt, &[], Some(&e), e.start) } else { play_at(&rt, recs(), Some(&e), e.start) };
+            let preview = preview_at(&rt, tl(), local, &e, play.as_ref());
             // Its full-quality clip is still to come (saved a few seconds
             // after the activity stops); meanwhile it plays from the
             // continuous recording, if there is one.
@@ -262,6 +299,7 @@ pub fn search(mgr: &Manager, q: &Query) -> Vec<Item> {
                 pending,
                 seen: mgr.seen.is_seen(&e.id, e.start),
                 backed_up: backed.as_ref().is_some_and(|b| crate::cloud::alert_backed_up(b, &e.id, e.clip.is_some())),
+                preview,
                 event: Some(e),
             });
         }
