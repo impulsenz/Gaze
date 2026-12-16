@@ -9,6 +9,9 @@
 //! few seconds, compares the camera's current picture with the examples:
 //! the closest label wins. A change must be seen twice in a row before it
 //! counts, so a passing shadow doesn't flip it.
+//! Changing what a state was taught (examples, labels, the area) can change
+//! its answer though the scene didn't: the next clear answer after that is a
+//! quiet new start (`teaching`), not logged or told.
 //!
 //! The result is shown on the page, sent to MQTT (so Home Assistant gets a
 //! sensor) and, if asked, notified when it changes. It never touches
@@ -250,6 +253,23 @@ pub fn classify(labels: &[(String, Vec<Vec<f32>>)], v: &[f32]) -> Verdict {
             Verdict { label: ok.then(|| best.0.to_string()), score: best.1, margin }
         }
     }
+}
+
+/// What a state's answer depends on besides the picture: its area, its
+/// labels and their examples (and the picture model they were made with).
+/// When this changes, the answer may change though the scene didn't.
+fn teaching(s: &State) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    s.region.map(|r| r.map(f32::to_bits)).hash(&mut h);
+    s.mask.hash(&mut h);
+    for l in &s.labels {
+        l.name.hash(&mut h);
+        for e in &l.examples {
+            (&e.thumb, &e.m).hash(&mut h);
+        }
+    }
+    h.finish()
 }
 
 /// A change counts once it has been seen `CONFIRM` times in a row.
@@ -981,6 +1001,11 @@ pub async fn run(mgr: Arc<crate::manager::Manager>) {
     tokio::time::sleep(Duration::from_secs(30)).await;
     let mut last: HashMap<String, Instant> = HashMap::new();
     let mut debounce: HashMap<String, Debounce> = HashMap::new();
+    // What each state was taught at its last look (`teaching`), and the
+    // states taught something new since: their next clear answer is a new
+    // starting point, not a change in the scene (not logged or told).
+    let mut taught: HashMap<String, u64> = HashMap::new();
+    let mut retaught: std::collections::HashSet<String> = std::collections::HashSet::new();
     loop {
         mgr.states.carry_on_from_history();
         let asked = mgr.states.take_asked();
@@ -1073,7 +1098,27 @@ pub async fn run(mgr: Arc<crate::manager::Manager>) {
             let prev = mgr.states.current(&s.id);
             let now = Local::now();
             let d = debounce.entry(s.id.clone()).or_default();
-            let switch = if now_asked && verdict.label.is_some() && verdict.label != prev.label {
+            let t = teaching(&s);
+            if taught.insert(s.id.clone(), t).is_some_and(|old| old != t) {
+                retaught.insert(s.id.clone());
+            }
+            let fresh_start = verdict.label.is_some() && retaught.contains(&s.id);
+            if fresh_start {
+                retaught.remove(&s.id);
+            }
+            let switch = if fresh_start {
+                // Examples or the area changed: the answer may differ though
+                // nothing in the scene did. It is taken as it is now, quietly.
+                *d = Debounce::default();
+                if verdict.label != prev.label {
+                    tracing::info!("learned states: {}: now {} (examples or area changed; not a change in the scene)", s.name, verdict.label.as_deref().unwrap_or(""));
+                    let mut cur = Current { label: verdict.label.clone(), score: verdict.score, checked: Some(now), since: Some(now), note: String::new(), hd, ..prev.clone() };
+                    cur.took_ms = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
+                    mgr.states.set_current(&s.id, cur);
+                    continue;
+                }
+                None
+            } else if now_asked && verdict.label.is_some() && verdict.label != prev.label {
                 // Asked for: a clear answer counts at once.
                 *d = Debounce::default();
                 verdict.label.clone()
@@ -1176,6 +1221,37 @@ fn change_picture(s: &State, new: &str, f: &crate::imgutil::Frame) -> Option<Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn teaching_changes_with_examples_and_area_but_not_with_other_settings() {
+        let ex = |t: &str| Example { v: String::new(), thumb: t.into(), m: String::new(), full: String::new() };
+        let s = State {
+            id: "a".into(),
+            camera: "front".into(),
+            name: "Door".into(),
+            region: Some([0.1, 0.1, 0.5, 0.5]),
+            mask: String::new(),
+            interval_secs: 10,
+            notify: false,
+            labels: vec![LabelSet { name: "open".into(), examples: vec![ex("1.jpg")] }, LabelSet { name: "closed".into(), examples: vec![ex("2.jpg")] }],
+        };
+        let t = super::teaching(&s);
+        let mut other = s.clone();
+        (other.name, other.interval_secs, other.notify) = ("Garage".into(), 30, true);
+        assert_eq!(super::teaching(&other), t, "name, interval and notifying don't change the answer");
+        let mut more = s.clone();
+        more.labels[0].examples.push(ex("3.jpg"));
+        assert_ne!(super::teaching(&more), t, "an example added");
+        let mut fewer = s.clone();
+        fewer.labels[1].examples.clear();
+        assert_ne!(super::teaching(&fewer), t, "an example removed");
+        let mut area = s.clone();
+        area.region = Some([0.2, 0.1, 0.5, 0.5]);
+        assert_ne!(super::teaching(&area), t, "the area moved");
+        let mut remade = s.clone();
+        remade.labels[0].examples[0].m = "other-model".into();
+        assert_ne!(super::teaching(&remade), t, "examples made again by another model");
+    }
 
     #[test]
     fn changes_are_logged_and_old_ones_dropped() {

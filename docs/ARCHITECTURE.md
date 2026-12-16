@@ -229,6 +229,10 @@ deep storage <archive dir>/<camera folder>/*.mp4     archive::retention (days, G
   counters) is found at start and again every minute while it gives no
   reading (`redetect_gpu`); a kept-running reader that nobody has read for
   2 minutes stops (`STREAM_UNUSED`).
+* System → Server load (`plotGraph` in `static/app.js`, readings from `sysmon.rs`):
+  two graphs over the same time, each with its own scale (never two scales on
+  one graph): CPU/GPU/memory in %, and the network's download and upload
+  (`net_in`, `net_out`, bytes/s, drawn in bit/s in `--g-net-in`/`--g-net-out`).
 * Recordings outlines (`srcMark` in `static/app.js`, kept up to date by
   `paintLoaded`): red *loading*, green *loaded* for 2 s then `src-quiet` (no
   outline), blue *time-lapse*. `srcSeeked` (slider let go) makes every camera

@@ -1,6 +1,8 @@
 # What's new in GAZE
 
 ## Unreleased
+- **System → Server load: network up and down.** A second graph under CPU and memory shows the computer's download (↓) and upload (↑), each in its own colour, with now, average and peak for the range shown; click either to hide it. The pop-up shows both for the moment under the pointer.
+- **Learned states: only real changes go on the timeline.** Adding or removing examples, renaming a state's choices or changing its area can make GAZE answer differently though nothing changed in front of the camera. That new answer is now taken quietly as the starting point: no ◆ on the timelines, no notification. Only a change in the scene itself is logged and told. (Marks logged this way before this version stay.)
 - **Updates: one button, one answer.** Settings → About → Updates shows just **Check for updates**; pressing it says ✓ Up to date or offers the new version (a new version found by the daily check still shows by itself).
 - **Install another version.** **Other versions…** in Settings → About → Updates lists GAZE's releases with the day each came out; choose one, older or newer, and install it. It is checked like an update, and GAZE restarts. Going back to an older version keeps your settings, though settings added after it are forgotten if you change settings while running it.
 - **☁ on alert cards: back an alert up in one click.** When a backup is set up in Settings → Backup (cloud or NAS), each alert card has ☁ next to ⇩: it copies that alert's clip and picture to the backup now, as ☁ Back up in an opened alert does (not for viewers). Without a backup set up, neither button shows.

@@ -9664,20 +9664,44 @@ function graphTip(p, step) {
     + row(cpuC, 'CPU', pct(p.cpu), join(`GAZE ${pct(p.nvr_cpu)}`, peak(p.cpu, p.cpu_max)))
     + (p.gpu != null ? row(gpuC, 'GPU', pct(p.gpu), join(peak(p.gpu, p.gpu_max), p.gpu_mem != null ? `memory ${pct(p.gpu_mem)}` : '')) : '')
     + row(ramC, 'Memory', pct(p.ram), `GAZE ${pct(p.nvr_ram)}`)
-    + row('', 'Network', `↓ ${fmtBits(p.net_in)}`, `↑ ${fmtBits(p.net_out)} out`, 'net');
+    + row(netSeries()[0][2], '↓ Download', fmtBits(p.net_in), '', 'net')
+    + row(netSeries()[1][2], '↑ Upload', fmtBits(p.net_out), '', 'net');
 }
 function drawGraph() {
-  const svg = $('sys-graph'), W = svg.clientWidth || 800, H = 260, h = sysHist;
+  plotGraph({svg: $('sys-graph'), legend: $('sys-legend'), series: SERIES, H: 260, scale: pctScale, fmt: (v) => v.toFixed(0) + '%'});
+  plotGraph({svg: $('sys-net'), legend: $('sys-net-legend'), series: netSeries(), H: 150, scale: bitScale, fmt: fmtBits});
+}
+// The load graph's scale: 0–100 %.
+function pctScale() { return {max: 100, marks: [0, 25, 50, 75, 100], label: (v) => v + '%'}; }
+// The network graph's scale: round steps of bits per second up to the busiest moment.
+function bitScale(live, keys) {
+  const top = Math.max(1, ...live.flatMap(p => keys.map(k => (p[k] || 0) * 8)));
+  const e = Math.pow(10, Math.floor(Math.log10(top / 4))), step = [1, 2, 2.5, 5, 10].map(m => m * e).find(x => x * 4 >= top);
+  const label = (v) => { const b = v * 8; return b >= 1e9 ? +(b / 1e9).toFixed(1) + 'G' : b >= 1e6 ? +(b / 1e6).toFixed(1) + 'M' : b >= 1e3 ? Math.round(b / 1e3) + 'k' : Math.round(b) + ''; };
+  return {max: step * 4 / 8, marks: [0, 1, 2, 3, 4].map(n => n * step / 8), label};
+}
+// Download and upload: their own colours, from the theme (--g-net-in, --g-net-out).
+function netSeries() {
+  const css = getComputedStyle(document.documentElement), c = (v, d) => css.getPropertyValue(v).trim() || d;
+  return [['net_in', '↓ Download', c('--g-net-in', '#2aa7c9'), null], ['net_out', '↑ Upload', c('--g-net-out', '#d9603a'), null]];
+}
+// One graph of readings over time (System → Server load): lines with a soft
+// fill, hatched gaps, a legend of now / average / peak that switches lines
+// on and off, and a pop-up with every reading of the moment under the pointer.
+function plotGraph({svg, legend, series, H, scale, fmt}) {
+  if (!svg) return;
+  const W = svg.clientWidth || 800, h = sysHist;
   const L = 40, R = 10, T = 12, B = 26;  // margins
   svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
   const live = h.filter(p => !p.gap);
-  if (live.length < 2) { svg.innerHTML = `<text class="gg-note" x="${W / 2}" y="${H / 2}" text-anchor="middle" font-size="13">Collecting data… (a reading every few seconds)</text>`; $('sys-legend').innerHTML = ''; return; }
+  if (live.length < 2) { svg.innerHTML = `<text class="gg-note" x="${W / 2}" y="${H / 2}" text-anchor="middle" font-size="13">Collecting data… (a reading every few seconds)</text>`; legend.innerHTML = ''; return; }
+  const sc = scale(live, series.filter(([k]) => !graphHidden.has(k)).map(([k]) => k));
   // The whole range asked for (not just where there's data).
   const t1 = h[h.length - 1].t, t0 = t1 - sysSpan;
-  const X = (t) => L + (t - t0) / Math.max(1, t1 - t0) * (W - L - R), Y = (v) => T + (1 - Math.min(100, Math.max(0, v)) / 100) * (H - T - B);
-  let g = '<defs>' + SERIES.map(([k, , c]) => `<linearGradient id="gg-${k}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${c}" stop-opacity=".38"/><stop offset="1" stop-color="${c}" stop-opacity="0"/></linearGradient>`).join('')
+  const X = (t) => L + (t - t0) / Math.max(1, t1 - t0) * (W - L - R), Y = (v) => T + (1 - Math.min(sc.max, Math.max(0, v)) / sc.max) * (H - T - B);
+  let g = '<defs>' + series.map(([k, , c]) => `<linearGradient id="gg-${k}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${c}" stop-opacity=".38"/><stop offset="1" stop-color="${c}" stop-opacity="0"/></linearGradient>`).join('')
     + '<pattern id="gg-gap" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect class="gg-gap" width="3" height="6"/></pattern></defs>';
-  for (const v of [0, 25, 50, 75, 100]) g += `<line x1="${L}" x2="${W - R}" y1="${Y(v)}" y2="${Y(v)}" class="${v ? 'gg-h' : 'gg-h0'}" ${v ? 'stroke-dasharray="3 4"' : ''}/><text x="${L - 8}" y="${Y(v) + 3.5}" fill="#8b93a3" font-size="10.5" text-anchor="end">${v}%</text>`;
+  for (const v of sc.marks) g += `<line x1="${L}" x2="${W - R}" y1="${Y(v)}" y2="${Y(v)}" class="${v ? 'gg-h' : 'gg-h0'}" ${v ? 'stroke-dasharray="3 4"' : ''}/><text x="${L - 8}" y="${Y(v) + 3.5}" fill="#8b93a3" font-size="10.5" text-anchor="end">${sc.label(v)}</text>`;
   for (const [t, lab] of graphTicks(t0, t1)) g += `<line x1="${X(t)}" x2="${X(t)}" y1="${T}" y2="${H - B}" class="gg-v"/><text x="${X(t)}" y="${H - 8}" fill="#8b93a3" font-size="10.5" text-anchor="middle">${lab}</text>`;
   // Runs of readings between gaps (no line drawn across a gap).
   const runs = []; let cur = [];
@@ -9689,7 +9713,7 @@ function drawGraph() {
   h.forEach((p, i) => { if (p.gap && gs == null) gs = p.t - w1; if ((!p.gap || i === h.length - 1) && gs != null) { const e = p.gap ? p.t : p.t - w1; g += `<rect x="${X(gs)}" y="${T}" width="${Math.max(0, X(e) - X(gs))}" height="${H - T - B}" fill="url(#gg-gap)"><title>No readings (GAZE wasn't running)</title></rect>`; gs = null; } });
   // Smooth line through the points (curves through the midpoints).
   const line = (pts) => pts.map((q, i) => i === 0 ? `M${q[0].toFixed(1)},${q[1].toFixed(1)}` : `Q${pts[i - 1][0].toFixed(1)},${pts[i - 1][1].toFixed(1)} ${((pts[i - 1][0] + q[0]) / 2).toFixed(1)},${((pts[i - 1][1] + q[1]) / 2).toFixed(1)}`).join('') + (pts.length > 1 ? `T${pts[pts.length - 1][0].toFixed(1)},${pts[pts.length - 1][1].toFixed(1)}` : '');
-  const shown = SERIES.filter(([k]) => !graphHidden.has(k) && live.some(p => p[k] != null));
+  const shown = series.filter(([k]) => !graphHidden.has(k) && live.some(p => p[k] != null));
   for (const [k, , c, peak] of shown) {
     // A stretch without this reading (the GPU not answering for a while) is a
     // break in its line, not a straight line drawn across it.
@@ -9713,11 +9737,11 @@ function drawGraph() {
   // Legend: now, the average and the peak over the range shown.
   const stat = (k, peak) => { const v = live.map(p => p[k]).filter(x => x != null); if (!v.length) return null;
     return {now: last[k], avg: v.reduce((a, b) => a + b, 0) / v.length, max: Math.max(...live.map(p => p[peak || k]).filter(x => x != null))}; };
-  $('sys-legend').innerHTML = SERIES.filter(([k]) => live.some(p => p[k] != null)).map(([k, n, c, peak]) => {
+  legend.innerHTML = series.filter(([k]) => live.some(p => p[k] != null)).map(([k, n, c, peak]) => {
     const st = stat(k, peak);
-    return `<span data-k="${k}" class="gl ${graphHidden.has(k) ? 'off' : ''}" title="Click to show or hide" style="--c:${c}"><i></i><b>${n}</b><em>${st.now != null ? st.now.toFixed(0) + '%' : '–'}</em><small>avg ${st.avg.toFixed(0)}% · peak ${st.max.toFixed(0)}%</small></span>`;
+    return `<span data-k="${k}" class="gl ${graphHidden.has(k) ? 'off' : ''}" title="Click to show or hide" style="--c:${c}"><i></i><b>${n}</b><em>${st.now != null ? fmt(st.now) : '–'}</em><small>avg ${fmt(st.avg)} · peak ${fmt(st.max)}</small></span>`;
   }).join('');
-  $('sys-legend').querySelectorAll('span').forEach(el => el.onclick = () => {
+  legend.querySelectorAll('span').forEach(el => el.onclick = () => {
     const k = el.dataset.k;
     if (graphHidden.has(k)) graphHidden.delete(k); else graphHidden.add(k);
     store.set('graph-hidden', [...graphHidden]);
