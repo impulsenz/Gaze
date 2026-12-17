@@ -1306,7 +1306,9 @@ dialog.wn-dlg ul { margin: 0; padding-left: 20px; display: grid; gap: 8px; line-
 .tlp i.s-ready { background: linear-gradient(90deg, var(--tl-lapse), var(--tl-lapse2)); opacity: 1; box-shadow: 0 0 6px var(--tl-lapse-glow); }
 .tlp i.s-loading { background: linear-gradient(90deg, color-mix(in srgb, var(--tl-lapse) 12%, transparent) 0%, color-mix(in srgb, var(--tl-lapse) 85%, transparent) 50%, color-mix(in srgb, var(--tl-lapse) 12%, transparent) 100%);
   background-size: 200% 100%; animation: tlp-shimmer 1.1s linear infinite; }
-.tlp i.s-server { background: color-mix(in srgb, var(--tl-lapse) 40%, transparent); animation: tlp-pulse 1.2s ease-in-out infinite; }
+/* On the server: still. Pulsing only while a page is really downloading (s-fetch). */
+.tlp i.s-server, .tlp i.s-fetch { background: color-mix(in srgb, var(--tl-lapse) 40%, transparent); }
+.tlp i.s-fetch { animation: tlp-pulse 1.2s ease-in-out infinite; }
 @keyframes tlp-pulse { 50% { opacity: .45; } }
 .tlp i.s-wait { background: var(--tl-wait); }
 .tlp i.s-none { background: rgba(239,68,68,.45); }
@@ -1951,7 +1953,8 @@ body.has-hw-bar main { padding-bottom: 52px; }
 .vtlp { position: absolute; left: 0; width: 10px; background: var(--tl-wait); top: 0; bottom: 0; }
 .vtlp i { position: absolute; left: 0; right: 0; }
 .vtlp i.s-ready { background: linear-gradient(90deg, var(--tl-lapse), var(--tl-lapse2)); box-shadow: 0 0 5px var(--tl-lapse-glow); } .vtlp i.s-loading { background: repeating-linear-gradient(135deg, var(--tl-lapse) 0 4px, color-mix(in srgb, var(--tl-lapse) 25%, transparent) 4px 8px); }
-.vtlp i.s-server { background: color-mix(in srgb, var(--tl-lapse) 40%, transparent); animation: tlp-pulse 1.2s ease-in-out infinite; }
+.vtlp i.s-server, .vtlp i.s-fetch { background: color-mix(in srgb, var(--tl-lapse) 40%, transparent); }
+.vtlp i.s-fetch { animation: tlp-pulse 1.2s ease-in-out infinite; }
 .vtlp i.s-wait { background: rgba(255,255,255,.1); } .vtlp i.s-none { background: rgba(239,68,68,.5); }
 .vbuf { position: absolute; left: 12px; right: 0; top: 0; bottom: 0; pointer-events: none; }
 .vbuf i { position: absolute; left: 0; right: 0; background: rgba(255,255,255,.28); }

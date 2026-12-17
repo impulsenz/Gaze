@@ -993,7 +993,7 @@ function legendHtml(kind, data) {
   const sts = new Map();
   for (const m of rows.flatMap(c => c.states || [])) { const o = sts.get(m.id) || {name: m.name, l: new Map()}; o.l.set(m.to, m.colour); if (m.from != null) o.l.set(m.from, m.from_colour); sts.set(m.id, o); }
   for (const o of sts.values()) bars.push([`<i class="lg-bar stl"></i>`, `${esc(o.name)}: ${[...o.l].map(([l, i]) => `<b class="lg-st" style="--stc:var(${ST_COLOURS[i == null ? ST_COLOURS.length - 1 : i % ST_COLOURS.length]})">${esc(l)}</b>`).join(' ')}`]);
-  if (TIMELAPSE) bars.push(['<i class="lg-bar tlr"></i>', 'Time-lapse in memory (instant)'], ['<i class="lg-bar tls"></i>', 'Time-lapse on the server (pulsing: loading from the drive or deep storage)'], ['<i class="lg-bar tlg"></i>', 'Time-lapse being generated (striped)']);
+  if (TIMELAPSE) bars.push(['<i class="lg-bar tlr"></i>', 'Time-lapse ready (instant)'], ['<i class="lg-bar tls"></i>', 'Time-lapse on the server (fetched when you scrub there; pulsing while it downloads)'], ['<i class="lg-bar tlg"></i>', 'Time-lapse being generated (striped)']);
   // (The strip under the footage: what's in the browser already.)
   bars.push(['<i class="lg-bar loaded" title="Footage already loaded into this browser: ahead of the playhead it plays without waiting; behind it, what was just played"></i>', 'Loaded']);
   return bars.map(([i, t]) => `<span>${i}${t}</span>`).join('')
@@ -2457,7 +2457,7 @@ function scrubPage(url, low) {
     // A page that failed to download is asked for afresh next time.
     im.addEventListener('error', () => { if (scrub.pages.get(url) === im) scrub.pages.delete(url); }, {once: true});
     im.addEventListener('load', () => stripsSoon(), {once: true});
-    im.src = url; scrub.pages.set(url, im);
+    im.src = url; scrub.pages.set(url, im); stripsSoon();
     // Scrubbing fast (a long stretch of time in one sweep) asks for a new page at almost every step. Pages nobody
     // is looking at any more only hold the browser's few connections: the newest few are kept coming, the
     // oldest still on their way are cancelled (asked for again if scrubbing returns there).
@@ -2787,8 +2787,19 @@ function cutScrubDownloads() {
   for (const [u, im] of scrub.pages) if (!im.complete) { scrub.pages.delete(u); im.src = ''; }
   scrub.busy = 0;
 }
-// A camera's time-lapse as lines of time (ms): the parts in this browser's
-// memory (instant to scrub: 's-ready') and those only on the server ('s-server').
+// A camera's time-lapse as lines of time (ms), by what scrubbing there does: 's-ready' — a picture is in this
+// browser at once (the page itself, or the day's overview picture that stands in while dragging and zoomed out);
+// 's-fetch' — the page is downloading now; 's-server' — it is fetched from the server when scrubbing reaches it.
+// (Before 1.0.39 only a downloaded page counted: most of a day scrubbed instantly from the overview but showed as
+// light blue, pulsing as if loading.)
+// Whether the day's overview picture is in this browser and has a picture between a and b (ms, within one day).
+function ovCovers(cam, a, b) {
+  const block = Math.floor(a / DAY_MS) * DAY_MS, st = scrub.ov.get(cam + '|' + block);
+  if (!st || st.st !== 'ready' || !st.im || !(st.im.complete && st.im.naturalWidth)) return false;
+  const j1 = Math.min(95, Math.floor((Math.min(b, block + DAY_MS) - 1 - block) / 900000));
+  for (let j = Math.max(0, Math.floor((a - block) / 900000)); j <= j1; j++) if (st.o.have[j]) return true;
+  return false;
+}
 function scrubRuns(cam, a, b) {
   const e = scrub.cams.get(cam), out = [];
   if (!e) return out;
@@ -2798,7 +2809,9 @@ function scrubRuns(cam, a, b) {
     for (const [s0, s1] of m.have) {
       for (let n = Math.floor(s0 / e.per); n <= Math.floor(s1 / e.per); n++) {
         const x0 = Math.max(s0, n * e.per), x1 = Math.min(s1, (n + 1) * e.per - 1);
-        out.push({a: m.h + x0 * step, b: m.h + (x1 + 1) * step, cls: scrubPageReady(scrubUrl(cam, m, n)) ? 's-ready' : 's-server'});
+        const a1 = m.h + x0 * step, b1 = m.h + (x1 + 1) * step, im = scrub.pages.get(scrubUrl(cam, m, n));
+        const cls = (im && im.complete && im.naturalWidth) || ovCovers(cam, a1, b1) ? 's-ready' : im && !im.complete ? 's-fetch' : 's-server';
+        out.push({a: a1, b: b1, cls});
       }
     }
   }
@@ -9105,7 +9118,7 @@ function drawVTimeline() {
 function paintVStrips() {
   const box = $('vtl'); if (!box || box.hidden || tl.winStart == null) return;
   const W0 = tl.winStart, span = tl.zoom * 1000, gap = 15000 / span * 100;
-  const rank = ['s-none', 's-wait', 's-loading', 's-server', 's-ready'];
+  const rank = ['s-none', 's-wait', 's-loading', 's-server', 's-fetch', 's-ready'];
   const merge = (pieces) => { const runs = []; for (const p of pieces.slice().sort((x, y) => x.a - y.a)) { const r = runs[runs.length - 1]; if (r && r.cls === p.cls && p.a - r.b <= gap) r.b = Math.max(r.b, p.b); else runs.push({...p}); } return runs; };
   for (const el of box.querySelectorAll('.vtlp')) {
     let runs;
@@ -9309,7 +9322,7 @@ function paintPreviewStrips() {
   for (const el of document.querySelectorAll('#tl .tlp')) {
     if (el.dataset.cam === '*') {
       // All cameras in one row: every camera's pictures, ready ones on top.
-      const rank = ['s-none', 's-wait', 's-loading', 's-server', 's-ready'];
+      const rank = ['s-none', 's-wait', 's-loading', 's-server', 's-fetch', 's-ready'];
       const all = tl.data.filter(x => !tl.onlyCam || x.camera === tl.onlyCam).flatMap(c => stripPieces(c.camera, W0, span, c.segments));
       el.innerHTML = rank.map(k => solidBars(all.filter(p => p.cls === k), 15000 / span * 100, 'i')).join('');
       continue;
@@ -9320,10 +9333,10 @@ function paintPreviewStrips() {
   paintVStrips();
   if (typeof camTl !== 'undefined' && page === 'live') camTl.paintStrip();
 }
-// The camera's time-lapse as {a, b, cls} in percent of the window: pictures in
-// this browser's memory ('s-ready'), on the server and arriving ('s-server': it
-// pulses while it loads from the drive or deep storage), and footage the server
-// has not made pictures of yet ('s-loading': the animated stripes mean it is being generated).
+// The camera's time-lapse as {a, b, cls} in percent of the window: a picture ready in this browser ('s-ready'),
+// on the server ('s-server', fetched when scrubbing reaches it; 's-fetch' while it downloads, pulsing — see
+// scrubRuns), and footage the server has not made pictures of yet ('s-loading': the animated stripes mean it is
+// being generated).
 function stripPieces(cam, W0, span, segs) {
   const h = [], pc = (t) => (t - W0) / span * 100, runs = scrubRuns(cam, W0, W0 + span), W1 = W0 + span;
   for (const r of runs) {
