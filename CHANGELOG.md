@@ -1,6 +1,7 @@
 # What's new in GAZE
 
 ## Unreleased
+- **Opened alerts: ⇩ Download.** An alert opened from the Alerts list or the timeline has a Download button beside ☁ Back up: it downloads the alert's video, as ⇩ on its card does. **🗑 Delete** moved to the left of ◀, away from ✕ (close), so it isn't pressed by mistake.
 - **Insights menu: new order.** Statistics, Storage, Summaries, Heat map, Plan.
 - **Alerts: the preview starts at once.** Putting the pointer on an alert card's picture starts its preview straight away (it waited a third of a second first), and the footage is asked for as the pointer reaches the card, so it is ready sooner.
 - **Alerts: four across by default.** The alerts list now shows four cards per row unless you have picked another number (or Auto) in its Columns choice.

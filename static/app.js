@@ -5817,11 +5817,7 @@ function renderRecordings() {
     card.querySelectorAll('[data-stop]').forEach(x => x.onclick = (e) => e.stopPropagation());
     // Top right, beside ✕ (the only download button on a card): the video in one click (the alert's own clip, or the
     // recordings of its time, a few seconds either side).
-    card.querySelector('.rc-dl').onclick = (e) => {
-      e.stopPropagation();
-      if (it.download) { const l = document.createElement('a'); l.href = it.download; l.download = ''; document.body.appendChild(l); l.click(); l.remove(); }
-      else exportVideo(it.camera, new Date(it.start).getTime() - 5000, Math.max(new Date(it.end).getTime(), new Date(it.start).getTime() + 10000) + 5000);
-    };
+    card.querySelector('.rc-dl').onclick = (e) => { e.stopPropagation(); downloadItem(it); };
     // ☁ beside it: this alert's clip and picture to the cloud backup now (as ☁ Back up in an opened alert).
     const bk = card.querySelector('.rc-bk');
     if (bk) { bk.onclick = (e) => { e.stopPropagation(); backupAlert(it, bk); }; bkShow(bk, it); }
@@ -5839,6 +5835,12 @@ function renderRecordings() {
   });
   $('rec-collapse').textContent = keys.some(k => !recFolded.has(k.key)) ? '− All' : '+ All';
   heatEmptyHint();
+}
+// ⇩ on an alert card and in an opened alert: the alert's own clip, or the recordings of its time, a few seconds either side.
+function downloadItem(it) {
+  if (!it) return;
+  if (it.download) { const l = document.createElement('a'); l.href = it.download; l.download = ''; document.body.appendChild(l); l.click(); l.remove(); }
+  else exportVideo(it.camera, new Date(it.start).getTime() - 5000, Math.max(new Date(it.end).getTime(), new Date(it.start).getTime() + 10000) + 5000);
 }
 // Putting the pointer on an alert card's picture plays (at once; its list of pieces is asked for when the pointer reaches the card) the alert there, from the light sub-stream
 // footage when there is some (`preview`; opening the alert still plays full quality): muted, four times as fast (`HOVER_RATE`), from its start
@@ -6049,6 +6051,7 @@ async function playItem(it, card) {
   $('ad-title').textContent = `${it.camera_name} — ${fmtDate(it.start)}`;
   $('ad-sharebox').hidden = true;
   $('ad-share').hidden = !it.thumb;
+  $('ad-dl').title = it.download ? 'Download this alert\'s video' : 'Download the video of this alert from the recordings';
   $('ad-backup').hidden = !e || !(status && status.cloud_backup);
   if (e) { $('ad-backup').dataset.bk = it.camera + '/' + e.id; bkShow($('ad-backup'), it); }
   $('ad-prev').disabled = alertIdx <= 0; $('ad-next').disabled = alertIdx < 0 || alertIdx >= rec.items.length - 1;
@@ -6687,6 +6690,7 @@ async function backupAlert(it, b) {
   }
 }
 $('ad-backup').onclick = () => backupAlert(rec.items[alertIdx], $('ad-backup'));
+$('ad-dl').onclick = () => downloadItem(rec.items[alertIdx]);
 $('ad-share').onclick = () => { const b = $('ad-sharebox'); if (!b.hidden && shareIt === rec.items[alertIdx]) { b.hidden = true; return; } const it = rec.items[alertIdx]; if (it) openShare(it); };
 
 function closeAlert() {
