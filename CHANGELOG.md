@@ -1,5 +1,8 @@
 # What's new in GAZE
 
+## Unreleased
+- **Alert pop-up: "Length" is now "Activity", with the video's length under it.** The number was how long movement or the detected thing was seen (2 s, say), while the video also keeps recording from before and after it (30 s), so it looked wrong next to the player.
+
 ## 1.0.41 — December 2026
 - **Evidence Locker: exporting straight after adding a clip includes the clip.** A clip added to a case is copied in the background; exporting the case before that copy finished made a ZIP without the clip, and said nothing. The export now waits for items still being copied (the task says so, and can be cancelled), then includes them.
 - **Camera settings: the connection check shows a camera's reported video format as plain text.** It was put into the page as it came from the camera.

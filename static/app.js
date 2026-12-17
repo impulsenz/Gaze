@@ -6259,11 +6259,14 @@ async function playItem(it, card, keep = false) {
       <select class="who face-only" data-face="${i}" ${f.name ? 'hidden' : ''}><option value="">${f.name ? `Not ${esc(f.name)}? Who is it?` : 'Who is this?'}</option>${knownPeople.filter(k => k.name !== f.name).map(k => `<option value="${esc(k.id)}">${esc(k.name)}</option>`).join('')}<option value="+">New person…</option>${f.name ? '<option value="none">Not anyone I know</option>' : ''}<option value="discard">? Unknown — discard this face</option></select></div>`).join('')}</div>` : ''}
     ${e && e.items && e.items.length ? `<div class="items">${e.items.map(x => `<div class="item"><div class="muted small">${esc(x.zone)}: before → after</div><div class="row"><img src="media/${enc(it.camera)}/events/${enc(x.before)}" alt=""><span>→</span><img src="media/${enc(it.camera)}/events/${enc(x.after)}" alt=""></div></div>`).join('')}</div>` : ''}
     ${e && e.plates && e.plates.length ? `<div class="plates">${e.plates.map(p => `<span class="plate">${esc(p)}</span>`).join('')}</div>` : ''}
-    <dl><dt>Camera</dt><dd>${esc(it.camera_name)}</dd><dt>Time</dt><dd>${fmtDate(it.start)}</dd><dt>Length</dt><dd>${fmtDur(dur)}</dd>
+    <dl><dt>Camera</dt><dd>${esc(it.camera_name)}</dd><dt>Time</dt><dd>${fmtDate(it.start)}</dd><dt title="How long movement, or what was detected, was seen. The video also keeps some recording from before and after.">Activity</dt><dd>${fmtDur(dur)}</dd><dt>Video length</dt><dd class="ad-vlen">…</dd>
     ${e ? `<dt>Detected</dt><dd>${labelTags(e.labels, e.motion) || '–'}</dd><dt>Video</dt><dd>${e.clip ? 'Full-quality clip' : it.pending ? 'Standard quality until its full-quality clip is saved' : 'From continuous recording'}</dd>` : ''}
     ${it.size ? `<dt>Size</dt><dd>${fmtBytes(it.size)}</dd>` : ''}</dl>
     <div class="actions"><a class="btn small" href="#recordings/${enc(it.camera)}/timeline" data-at="${esc(it.start)}" title="This camera's recording on the timeline, playing from just before the alert">Open in timeline</a>
       ${e && (e.labels || []).some(l => l.label === 'person') && (!settings || (settings.ai && (settings.ai.faces || settings.ai.plates))) ? `<button type="button" class="small op-only ad-look" title="Look through the full-quality video again for faces (and number plates), also when some were found already">🧑 Look for faces again</button>` : ''}</div>`;
+  // The video's own length (it starts before the activity and goes on after it), once the player knows it.
+  const vlen = () => { const el = $('rp-info').querySelector('.ad-vlen'); const d = recPlayer.dur(); if (el && rec.items[alertIdx] === it && d > 0) el.textContent = fmtDur(d); };
+  recPlayer.video.ondurationchange = vlen; vlen();
   $('rp-info').querySelectorAll('[data-at]').forEach(a => a.onclick = (ev) => { ev.preventDefault(); closeAlert(); openFootageAt(it.camera, new Date(a.dataset.at).getTime(), {lead: 3000}); });
   // A camera watching a parcel spot: what the parcel watch decided after this visit, and why.
   const pc = cam(it.camera);
