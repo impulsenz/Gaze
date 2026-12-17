@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## Unreleased
+## 1.0.42 — December 2026
 - **Alert pop-up: "Length" is now "Activity", with the video's length under it.** The number was how long movement or the detected thing was seen (2 s, say), while the video also keeps recording from before and after it (30 s), so it looked wrong next to the player.
 
 ## 1.0.41 — December 2026
