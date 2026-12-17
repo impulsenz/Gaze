@@ -4290,9 +4290,10 @@ document.addEventListener('fullscreenchange', () => setTimeout(replacePtzPad, 10
 // Time marks for a window: labels, small ticks between, and grid lines.
 // The time scale shared by every timeline: labels and ticks, faint bands
 // for every other interval, a line at midnight and the "now" line.
-function timeMarks(a, span, pct) {
+// `view`: the length of time the view shows, when the marks are drawn for more than it (drawTimeline's `slide`): the steps suit the view.
+function timeMarks(a, span, pct, view = span) {
   const steps = [60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400].map(x => x * 1000);
-  const step = steps.find(x => span / x <= 12) || 86400000;
+  const step = steps.find(x => view / x <= 12) || 86400000;
   const minor = step / ([120000, 600000, 1800000, 7200000].includes(step) ? 4 : [10800000, 43200000].includes(step) ? 3 : step === 86400000 ? 4 : 5);
   let axis = '', grid = '';
   // Bands: every other major interval slightly lighter.
@@ -4320,16 +4321,36 @@ function timeMarks(a, span, pct) {
 }
 // Hide time-scale labels that would run into each other (dates win over
 // whole hours, whole hours over the rest).
-function declutterAxis(axis) {
+// `width`: the axis's width in pixels when the caller knows it. Then nothing is measured on the page: a label's
+// place is its left (a percentage) and its width is worked out from its text (kept, `AXIS_W`), so redrawing the
+// timeline while it slides doesn't make the browser lay the page out first.
+const AXIS_W = new Map();
+let axisCtx = null, axisFont = '';
+function declutterAxis(axis, width) {
   if (!axis) return;
   const rank = (el) => el.classList.contains('day') ? 2 : el.classList.contains('hr') ? 1 : 0;
+  const spans = [...axis.querySelectorAll('span')];
+  for (const el of spans) el.style.visibility = '';
+  let all;
+  if (width > 0 && spans.length) {
+    if (!axisFont) { const cs = getComputedStyle(spans[0]); axisFont = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`; axisCtx = document.createElement('canvas').getContext('2d'); axisCtx.font = axisFont; }
+    all = spans.map(el => {
+      const t = el.textContent;
+      let w = AXIS_W.get(t); if (w == null) { w = axisCtx.measureText(t).width; AXIS_W.set(t, w); }
+      const x = parseFloat(el.style.left) / 100 * width, tr = el.style.transform;
+      const l = tr === 'translateX(0)' ? x : tr === 'translateX(-100%)' ? x - w : x - w / 2;
+      return {el, l, r: l + w};
+    });
+  } else all = spans.map(el => { const r = el.getBoundingClientRect(); return {el, l: r.left, r: r.right}; });
+  all.sort((a, b) => a.l - b.l);
+  const hide = [];
   let prev = null;
-  for (const el of [...axis.querySelectorAll('span')].sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left)) {
-    el.style.visibility = '';
-    if (prev && el.getBoundingClientRect().left < prev.getBoundingClientRect().right + 8) {
-      if (rank(el) > rank(prev)) { prev.style.visibility = 'hidden'; prev = el; } else el.style.visibility = 'hidden';
-    } else prev = el;
+  for (const x of all) {
+    if (prev && x.l < prev.r + 8) {
+      if (rank(x.el) > rank(prev.el)) { hide.push(prev.el); prev = x; } else hide.push(x.el);
+    } else prev = x;
   }
+  for (const el of hide) el.style.visibility = 'hidden';
 }
 // What kind of alert, for its colour on the timeline.
 function evCat(e) {
@@ -4344,27 +4365,32 @@ function evCat(e) {
 // alerts of each picture (for the click).
 function evMarks(events, pct, attrs = '', cam = '', lanePx = 800, groups = [], thumbW = 52) {
   let out = '';
+  // (Times read once per alert, `segMs`: the timeline is drawn every frame while it slides.)
+  const shown = [];
   for (const e of events) {
-    const a = pct(new Date(e.start).getTime()), b = pct(new Date(e.end).getTime());
+    segMs(e);
+    const a = pct(e._a), b = pct(e._b);
     if (b < 0 || a > 100) continue;
+    shown.push(e);
     const x = Math.max(0, a);
     const tip = e.labels.length ? e.labels.map(l => `${l.label} ${Math.round(l.score * 100)}%`).join(', ') : 'motion';
-    out += `<div class="ev cat-${evCat(e)}" style="left:${x}%;width:${Math.max(0.25, Math.min(100, b) - x)}%" title="${esc(tip)} · ${fmtTime(e.start)} — click to watch" data-t="${new Date(e.start).getTime()}" ${e._cam ? `data-cam="${esc(e._cam)}"` : attrs}></div>`;
+    out += `<div class="ev cat-${evCat(e)}" style="left:${x}%;width:${Math.max(0.25, Math.min(100, b) - x)}%" title="${esc(tip)} · ${fmtTime(e.start)} — click to watch" data-t="${e._a}" ${e._cam ? `data-cam="${esc(e._cam)}"` : attrs}></div>`;
   }
   // Pictures of AI alerts at a fixed size; alerts whose pictures would overlap share one card (their
-  // thumbnails and how many). Kept inside the lane at both ends (a card pushed back from the end that would
-  // then touch the one before joins it).
-  const L = Math.max(200, lanePx), step = thumbW;
+  // thumbnails and how many). Grouped by time, from the first alert of all, not from the edge of the
+  // view: scrolling along keeps every card as it is (from the view's edge, cards split and joined as it
+  // moved). Cards at either end are kept inside the lane.
+  const L = Math.max(200, lanePx), step = thumbW, p0 = pct(0);
   const cards = [];
-  for (const e of events.filter(e => e.labels.length && e.thumb).sort((p, q) => new Date(p.start) - new Date(q.start))) {
-    const x = pct(new Date(e.start).getTime()) / 100 * L;
-    if (x < 0 || x > L) continue;
+  for (const e of events.filter(e => e.labels.length && e.thumb).map(e => segMs(e)).sort((p, q) => p._a - q._a)) {
+    const xa = (pct(e._a) - p0) / 100 * L;
     const g = cards[cards.length - 1];
-    if (g && x - g.x < step) g.evs.push(e); else cards.push({x, evs: [e]});
+    if (g && xa - g.xa < step) g.evs.push(e); else cards.push({xa, evs: [e]});
   }
   for (let i = cards.length - 1; i >= 0; i--) {
-    cards[i].x = Math.min(cards[i].x, L - (thumbW - 6));
-    if (i > 0 && cards[i].x - cards[i - 1].x < step) { cards[i - 1].evs.push(...cards[i].evs); cards.splice(i, 1); }
+    const x = cards[i].xa + p0 / 100 * L;
+    if (x < -step || x > L) { cards.splice(i, 1); continue; }
+    cards[i].x = Math.max(0, Math.min(x, L - (thumbW - 6)));
   }
   for (const g of cards) {
     const e0 = g.evs[0], gi = groups.push({cam: e0._cam || cam, evs: g.evs}) - 1;
@@ -4391,8 +4417,10 @@ const stateLead = (every) => Math.min(60, (every || 10) + 5) * 1000;
 // One card's pictures: one alert's picture and its kind, or the thumbnails of up to four with how many there are.
 function alertTileHtml(evs, cam) {
   const src = (e) => `media/${enc(e._cam || cam)}/events/${enc(e.thumb)}`, e0 = evs[0], n = evs.length;
-  if (n === 1) return `<img loading="lazy" decoding="async" fetchpriority="low" src="${src(e0)}" alt="" title="${esc(e0.labels.map(l => l.label).join(', '))} · ${fmtTime(e0.start)} — click to watch"><span class="ic">${labelIcon(e0.labels[0].label)}</span>`;
-  return `<div class="mosaic m${Math.min(4, n)}" title="${n} alerts, ${fmtTime(e0.start)}–${fmtTime(evs[n - 1].start)} — click to choose">${evs.slice(0, 4).map(e => `<img loading="lazy" decoding="async" fetchpriority="low" src="${src(e)}" alt="">`).join('')}</div><b class="n">${n}</b>`;
+  // (Not lazy, decoded with the page: the timeline is drawn again as it moves, and a picture made again
+  // that way showed blank for a moment.)
+  if (n === 1) return `<img fetchpriority="low" src="${src(e0)}" alt="" title="${esc(e0.labels.map(l => l.label).join(', '))} · ${fmtTime(e0.start)} — click to watch"><span class="ic">${labelIcon(e0.labels[0].label)}</span>`;
+  return `<div class="mosaic m${Math.min(4, n)}" title="${n} alerts, ${fmtTime(e0.start)}–${fmtTime(evs[n - 1].start)} — click to choose">${evs.slice(0, 4).map(e => `<img fetchpriority="low" src="${src(e)}" alt="">`).join('')}</div><b class="n">${n}</b>`;
 }
 // The alert pictures of one stacked marker, to choose from.
 function openAlertPicker(anchor, g, pick) {
@@ -5076,11 +5104,15 @@ async function loadActivity() {
   const f = $('focus-filter').value;
   const ai = allAlertTypes().filter(t => t !== 'motion');
   const types = f === 'ai' ? ai.join(',') : f === 'motion' ? 'motion' : ['motion', ...ai].join(',');
-  const from = new Date(Date.now() - 7 * 86400000).toISOString();
+  // The last 24 hours, every alert (the list scrolls; refreshing it keeps where it was scrolled to).
+  const from = new Date(Date.now() - 86400000).toISOString();
   let items = [];
-  try { items = await api(`api/recordings?cameras=${enc(id)}&from=${enc(from)}&limit=80${types ? '&types=' + enc(types) : ''}`); } catch (e) {}
+  try { items = await api(`api/recordings?cameras=${enc(id)}&from=${enc(from)}&limit=1000${types ? '&types=' + enc(types) : ''}`); } catch (e) {}
   if (focusId !== id) return;
-  box.innerHTML = items.length ? '' : '<div class="empty" style="padding:20px">No alerts in the last 7 days. Recordings are on the timeline.</div>';
+  const keep = box.dataset.cam === id ? box.scrollTop : 0, act = box.querySelector('.act.active img');
+  const actSrc = act && act.getAttribute('src');
+  box.dataset.cam = id;
+  box.innerHTML = items.length ? '' : '<div class="empty" style="padding:20px">No alerts in the last 24 hours. Recordings are on the timeline.</div>';
   for (const it of items) {
     const row = document.createElement('div');
     row.className = 'act';
@@ -5090,8 +5122,10 @@ async function loadActivity() {
       <div class="muted">${fmtDate(it.start)} · ${fmtDur(dur)}</div></div>`;
     row.onclick = () => { box.querySelectorAll('.act').forEach(a => a.classList.remove('active')); row.classList.add('active'); playInFocus(it); };
     if (!it.play && !it.pending) row.style.opacity = .5;
+    if (actSrc && it.thumb === actSrc) row.classList.add('active');
     box.appendChild(row);
   }
+  box.scrollTop = keep;
 }
 $('focus-filter').onchange = loadActivity;
 setInterval(() => { if (page === 'live' && focusId && !focusPlayback) loadActivity(); }, 30000);
@@ -5193,7 +5227,7 @@ $('focus-back').onclick = () => location.hash = '#live';
 // browser). Asked for 4 times a second while shown; asking also makes the AI
 // follow those cameras closely (/api/live/boxes, Detector::live_boxes). Each
 // box has the number of the thing it follows (boxes.rs), so two people never
-// swap boxes, and its speed: the AI looks at pictures about a second old, so
+// swap boxes, and its speed: the AI looks at pictures about half a second old (while boxes are shown), so
 // each box is moved on to where its thing is in the picture being shown.
 let liveBoxesOn = !!store.get('live-boxes', false), liveBoxTimer = 0;
 // Seconds a box takes to glide to its next place (the CSS transition of .live-boxes .lb; one ask apart).
@@ -6024,7 +6058,9 @@ let knownPeople = [];
 async function loadKnownPeople() { knownPeople = (await api('api/known').catch(() => [])).filter(k => k.kind === 'person'); }
 // Alerts open in a pop-up; the list stays where it is.
 let alertIdx = -1;
-async function playItem(it, card) {
+// `keep`: the same alert drawn again after a change to it (a face confirmed or corrected, faces found):
+// the video carries on where it was instead of starting again.
+async function playItem(it, card, keep = false) {
   if (!it.play) return noVideo(it);
   if (it.event && it.event.faces && it.event.faces.length) await loadKnownPeople();
   alertIdx = rec.items.indexOf(it);
@@ -6034,8 +6070,10 @@ async function playItem(it, card) {
   if (!dlg.open) dlg.showModal();
   if (!recPlayer) recPlayer = new Player($('rp-video'), $('rp-controls'), $('rp-msg'), {boxes: true});
   recPlayer.setHidden(false);
-  recPlayer.load({...it.play, camera: it.camera, marks: alertMarks(it.event)});
-  recBoxesStart();
+  if (!(keep && rec.items[alertIdx] === it && dlg._dzKey === it.camera + '|' + it.start)) {
+    recPlayer.load({...it.play, camera: it.camera, marks: alertMarks(it.event)});
+    recBoxesStart();
+  }
   // Another alert starts with the whole picture (the same one stays zoomed in).
   const dzKey = it.camera + '|' + it.start;
   if (dlg._dzKey !== dzKey) { dlg._dzKey = dzKey; if (window.dzReset) dzReset(recPlayer.surface); }
@@ -6099,7 +6137,7 @@ async function playItem(it, card) {
         if (n && n.event.identified) {
           Object.assign(e, n.event); refreshCardWho(e);
           toast(e.faces && e.faces.length ? `Found ${e.faces.length} face${e.faces.length === 1 ? '' : 's'}` : 'No face found in the video');
-          if ($('alert-dialog').open && rec.items[alertIdx] === it) playItem(it, card);
+          if ($('alert-dialog').open && rec.items[alertIdx] === it) playItem(it, card, true);
           return;
         }
       } catch (_) {}
@@ -6121,7 +6159,7 @@ async function playItem(it, card) {
     if (!k) { toast(`${f.name} isn't in People & vehicles any more`, true); return; }
     try {
       const r = await api(`api/known/${enc(k.id)}/learn`, {method: 'POST', json: {camera: it.camera, event: e.id, face: +b.dataset.face}});
-      toast(r.message); f.confirmed = true; if (r.notes) e.notes = r.notes; refreshCardWho(e); playItem(it, card);
+      toast(r.message); f.confirmed = true; if (r.notes) e.notes = r.notes; refreshCardWho(e); playItem(it, card, true);
     } catch (err) { toast(err.message, true); }
   });
   $('rp-info').querySelectorAll('.who').forEach(sel => sel.onchange = async () => {
@@ -6138,7 +6176,7 @@ async function playItem(it, card) {
       // Keep the alert's notes in step (what the server now has).
       if (r.notes) e.notes = r.notes;
       refreshCardWho(e);
-      playItem(it, card);
+      playItem(it, card, true);
     } catch (err) { toast(err.message, true); }
   });
   // Viewed.
@@ -8036,14 +8074,21 @@ function tlAllCameras() {
 function selStyle(pct) {
   return `left:calc(var(--tl-label) + (100% - var(--tl-label)) * ${pct(tl.inT) / 100});width:calc((100% - var(--tl-label)) * ${(pct(tl.outT) - pct(tl.inT)) / 100})`;
 }
-function drawTimeline() {
-  const box = $('tl'), W0 = tl.winStart, span = tl.zoom * 1000;
-  const pct = (t) => ((t - W0) / span * 100);
+// `slide` (tlSlideFrame, while the timeline is dragged or wheeled along): the lines and the scale are drawn a
+// whole view wider on each side (`.lw` and `.axw` three views wide, clipped by the lane), so in the frames
+// after it they are only moved (`--slide`) and the time coming into view is already there; drawn again when
+// half of that is used up. Everything else (the playhead, the clip, the blue line) keeps to the view.
+function drawTimeline(slide) {
+  const box = $('tl'), W0r = tl.winStart, span0 = tl.zoom * 1000;
+  const W0 = slide ? W0r - span0 : W0r, span = slide ? span0 * 3 : span0;
+  const pct = (t) => ((t - W0) / span * 100), pctR = (t) => ((t - W0r) / span0 * 100);
   paintQualityChoice();
-  const {axis, grid} = timeMarks(W0, span, pct);
+  const {axis, grid} = timeMarks(W0, span, pct, span0);
   paintTlZoomBtns();
   box.classList.toggle('nolabel', tlMerged() && !tl.solo && tl.data.filter(x => !tl.onlyCam || x.camera === tl.onlyCam).length > 1);
-  const lw = parseFloat(getComputedStyle(box).getPropertyValue('--tl-label')), lanePx = box.clientWidth - (isNaN(lw) ? 160 : lw);
+  const lw = parseFloat(getComputedStyle(box).getPropertyValue('--tl-label')), viewPx = box.clientWidth - (isNaN(lw) ? 160 : lw), lanePx = slide ? viewPx * 3 : viewPx;
+  tl.slid = slide ? {W0: W0r, zoom: tl.zoom, px: viewPx} : null;
+  box.classList.toggle('slide', !!slide); box.style.setProperty('--slide', '0px');
   tl.groups = [];
   let rows = '';
   // In full screen: only the camera shown (more room for the picture).
@@ -8061,12 +8106,12 @@ function drawTimeline() {
         const a = Math.max(0, pct(new Date(s.start).getTime())), b = Math.min(100, pct(live ? Date.now() : new Date(s.end).getTime()));
         if (b > 0 && a < 100 && b > a) pieces.push({a, b, cls: (streamOf(s) === 'main' ? 'clip' : 'rec') + (s.archived ? ' arch' : ''), live});
       }
-      for (const e of c.events) evs.push({...e, _cam: c.camera});
+      for (const e of c.events) { e._cam = c.camera; evs.push(e); }
       const st = cam(c.camera); if (st && st.recorder && st.recorder.state === 'recording') recOn = true;
     }
-    const nEv = evs.filter(e => { const t = new Date(e.start).getTime(); return t >= W0 && t <= W0 + span; }).length;
+    const nEv = evs.filter(e => { const t = segMs(e)._a; return t >= W0r && t <= W0r + span0; }).length;
     const lane = solidBars(pieces, 15000 / span * 100, 'div', 'seg') + stateMarks(shownCams.flatMap(c => (c.states || []).map(m => ({...m, _cam: c.camera}))), pct) + evMarks(evs, pct, '', '', lanePx, tl.groups, 184);
-    rows = `<div class="tl-row merged"><span class="label"><i class="dot ${recOn ? 'on' : ''}" title="${recOn ? 'Recording' : 'Not recording'}"></i><span class="nm">All cameras</span>${nEv ? `<span class="n" title="Alerts in view">${nEv}</span>` : ''}</span><div class="lanes"><div class="lane"><div class="tl-grid">${grid}</div>${lane}<div class="tl-buf"></div></div><div class="tlp" data-cam="*" title="Time-lapse previews of the cameras shown — blue: ready to scrub · striped: loading · grey: not loaded yet"></div></div></div>`;
+    rows = `<div class="tl-row merged"><span class="label"><i class="dot ${recOn ? 'on' : ''}" title="${recOn ? 'Recording' : 'Not recording'}"></i><span class="nm">All cameras</span>${nEv ? `<span class="n" title="Alerts in view">${nEv}</span>` : ''}</span><div class="lanes"><div class="lane"><div class="lw"><div class="tl-grid">${grid}</div>${lane}</div><div class="tl-buf"></div></div><div class="tlp" data-cam="*" title="Time-lapse previews of the cameras shown — blue: ready to scrub · striped: loading · grey: not loaded yet"></div></div></div>`;
   }
   for (const c of mergedNow ? [] : shownCams) {
     let lane = '';
@@ -8087,23 +8132,23 @@ function drawTimeline() {
     lane += stateMarks(c.states, pct, c.camera);
     lane += evMarks(c.events, pct, `data-cam="${esc(c.camera)}"`, c.camera, lanePx, tl.groups);
     const st = cam(c.camera), recOn = !!(st && st.recorder && st.recorder.state === 'recording');
-    const nEv = c.events.filter(e => { const t = new Date(e.start).getTime(); return t >= W0 && t <= W0 + span; }).length;
-    rows += `<div class="tl-row"><button type="button" class="label" data-cam="${esc(c.camera)}" title="${esc(c.name)} — show just this camera"><i class="dot ${recOn ? 'on' : ''}" title="${recOn ? 'Recording' : 'Not recording'}"></i><span class="nm">${esc(c.name)}</span>${nEv ? `<span class="n" title="Alerts in view">${nEv}</span>` : ''}</button><div class="lanes"><div class="lane" data-cam="${esc(c.camera)}"><div class="tl-grid">${grid}</div>${lane}<div class="tl-buf"></div></div>
+    const nEv = c.events.filter(e => { const t = segMs(e)._a; return t >= W0r && t <= W0r + span0; }).length;
+    rows += `<div class="tl-row"><button type="button" class="label" data-cam="${esc(c.camera)}" title="${esc(c.name)} — show just this camera"><i class="dot ${recOn ? 'on' : ''}" title="${recOn ? 'Recording' : 'Not recording'}"></i><span class="nm">${esc(c.name)}</span>${nEv ? `<span class="n" title="Alerts in view">${nEv}</span>` : ''}</button><div class="lanes"><div class="lane" data-cam="${esc(c.camera)}"><div class="lw"><div class="tl-grid">${grid}</div>${lane}</div><div class="tl-buf"></div></div>
       <div class="tlp" data-cam="${esc(c.camera)}" title="Time-lapse previews — blue: ready to scrub · striped: loading · grey: not loaded yet · red: couldn't be made"></div></div></div>`;
   }
   // A clip mark shows as soon as it's set (one alone: an orange line).
-  const sel = tl.inT != null && tl.outT != null ? `<div class="tl-sel" style="${selStyle(pct)}"><div class="tl-h in" title="Drag to change the clip start"></div><div class="tl-h out" title="Drag to change the clip end"></div></div>`
+  const sel = tl.inT != null && tl.outT != null ? `<div class="tl-sel" style="${selStyle(pctR)}"><div class="tl-h in" title="Drag to change the clip start"></div><div class="tl-h out" title="Drag to change the clip end"></div></div>`
     // Only a start or an end so far: the same orange edge and handle as a
     // whole clip has, in the same place.
-    : tl.inT != null || tl.outT != null ? `<div class="tl-sel tl-sel1 ${tl.inT != null ? 'only-in' : 'only-out'}" style="left:calc(var(--tl-label) + (100% - var(--tl-label)) * ${pct(tl.inT ?? tl.outT) / 100});width:0" title="${tl.inT != null ? 'Clip start' : 'Clip end'}"><div class="tl-h1"></div></div>` : '';
-  box.innerHTML = `<div class="tl-axis">${axis}</div>${rows}${sel}<div class="tl-head" id="tl-head"><em></em></div><div class="tl-hover" id="tl-hover" hidden><em></em></div>`;
-  declutterAxis(box.querySelector('.tl-axis'));
+    : tl.inT != null || tl.outT != null ? `<div class="tl-sel tl-sel1 ${tl.inT != null ? 'only-in' : 'only-out'}" style="left:calc(var(--tl-label) + (100% - var(--tl-label)) * ${pctR(tl.inT ?? tl.outT) / 100});width:0" title="${tl.inT != null ? 'Clip start' : 'Clip end'}"><div class="tl-h1"></div></div>` : '';
+  box.innerHTML = `<div class="tl-axis"><div class="axw">${axis}</div></div>${rows}${sel}<div class="tl-head" id="tl-head"><em></em></div><div class="tl-hover" id="tl-hover" hidden><em></em></div>`;
+  declutterAxis(box.querySelector('.tl-axis'), lanePx);
   box.querySelectorAll('.tl-row').forEach((r, i) => r.classList.toggle('solo', !r.classList.contains('merged') && tl.solo === (tl.data[i] || {}).camera));
   box.querySelectorAll('.tl-row .label[data-cam]').forEach(b => {
     b.onpointerdown = (e) => e.stopPropagation();
     b.onclick = (e) => { e.stopPropagation(); tlOnlyCamera(b.dataset.cam); };
   });
-  document.querySelector('#rec-timeline .legend').innerHTML = legendHtml('tl', tl.data);
+  { const lg = document.querySelector('#rec-timeline .legend'), h = legendHtml('tl', tl.data); if (lg._h !== h) { lg._h = h; lg.innerHTML = h; } }
   paintPreviewStrips();
   // Clip export
   const has = tl.inT != null && tl.outT != null;
@@ -8557,9 +8602,19 @@ function slideDraw() {
   slideQ = requestAnimationFrame(() => {
     slideQ = 0;
     const v = $('vtl');
-    if (v && !v.hidden) drawVTimeline(); else drawTimeline();
+    if (v && !v.hidden) drawVTimeline(); else tlSlideFrame();
     tlExtendBack();
   });
+}
+// One frame of the timeline sliding along: what was drawn (drawTimeline(true)) is moved, and drawn again only
+// once the time coming into view gets near the edge of what was drawn, or the zoom changed. (Rebuilding it
+// every frame, with every alert picture, took longer than a frame with many cameras and alerts: it juddered.)
+function tlSlideFrame() {
+  const box = $('tl'), s = tl.slid, span = tl.zoom * 1000;
+  if (!s || s.zoom !== tl.zoom || Math.abs(tl.winStart - s.W0) > span * 0.5 || !box.querySelector('.lw')) { drawTimeline(true); return; }
+  box.style.setProperty('--slide', ((s.W0 - tl.winStart) / span * s.px).toFixed(1) + 'px');
+  paintPreviewStrips(); drawHead();
+  const sel = box.querySelector('.tl-sel:not(.tl-sel1)'); if (sel) sel.style.cssText = selStyle((x) => (x - tl.winStart) / span * 100);
 }
 // Scrubbing the timeline shows sprite previews on every camera.
 // Right-click on the timeline: set the clip's start or end at that moment
@@ -8750,6 +8805,7 @@ async function tlOpenAt(camId, T) {
     if (handle) { handle = null; drawTimeline(); tlSync(true); hideSpritesWhenReady(); return; }
     if (!drag) return; drag = false; tl.dragging = false; srcSeeked();
     cancelAnimationFrame(edgeRaf); edgeRaf = 0; lastX = null;
+    if (tl.slid || slideQ) { cancelAnimationFrame(slideQ); slideQ = 0; drawTimeline(); }
     document.querySelectorAll('#tl-videos video').forEach(v => { v._want = null; });
     // Let go: the videos come first. Dragging asked for the time-lapse of
     // every file passed over (each can take a while to make), and those
@@ -15400,7 +15456,7 @@ applyDataSaver();
 // Digital zoom: Ctrl + wheel (or a touchpad pinch) zooms into any camera
 // picture (live, an alert, a recording) around the pointer, as Ctrl + wheel
 // zooms a timeline; drag, or the wheel alone, to move around while zoomed
-// in; zoom all the way out (or double-click) to go back. Only the picture
+// in (in an opened alert the wheel alone zooms); zoom all the way out (or double-click) to go back. Only the picture
 // is enlarged: names, clocks and buttons stay where they are. Not zoomed
 // in, the wheel scrolls the page as usual. Pan / tilt / zoom cameras zoom
 // the camera itself on the wheel alone.
@@ -15424,7 +15480,7 @@ applyDataSaver();
       b.addEventListener('pointerdown', (e) => e.stopPropagation());
       s.appendChild(b);
     }
-    b.querySelector('span').textContent = `🔍 ${z.s.toFixed(1)}×` + (s.clientWidth > 520 ? ' · Ctrl + wheel to zoom, drag to move' : '');
+    b.querySelector('span').textContent = `🔍 ${z.s.toFixed(1)}×` + (s.clientWidth > 520 ? (wheelZooms(s) ? ' · wheel to zoom, drag to move' : ' · Ctrl + wheel to zoom, drag to move') : '');
   };
   const apply = (s) => {
     const z = s._zoom;
@@ -15436,11 +15492,13 @@ applyDataSaver();
     badge(s, z);
   };
   // Back to the whole picture (an alert dialog moving to another alert).
+  const wheelZooms = (s) => !!s.closest('#alert-dialog');
   window.dzReset = (s) => { if (s && s._zoom) { s._zoom = null; apply(s); } };
   document.addEventListener('wheel', (e) => {
     if (e.defaultPrevented) return;
     const s = surfaceOf(e.target); if (!s) return;
-    if (!zoomKey(e)) {
+    // (In an opened alert the wheel alone zooms: nothing there scrolls.)
+    if (!zoomKey(e) && !wheelZooms(s)) {
       // The wheel alone: moves around a zoomed-in picture; otherwise the page scrolls as usual.
       if (!s._zoom) return;
       e.preventDefault();

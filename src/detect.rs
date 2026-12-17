@@ -30,6 +30,10 @@ const MAX_EVENT_SECONDS: i64 = 600;
 const ANALYSIS_WIDTH: u32 = 640;
 /// How long a frame waits before analysis, so late damage reports still apply.
 const ANALYSIS_DELAY: Duration = Duration::from_millis(700);
+/// The same while someone watches the live AI boxes (`watched`): their boxes are this much fresher, so they
+/// keep up with people walking. A damage report later than this is missed for those frames; the colour-cast
+/// check (`tint`) still catches most broken frames at once. Recording is not affected either way.
+const ANALYSIS_DELAY_WATCHED: Duration = Duration::from_millis(300);
 
 /// Spots broken frames. Damaged H.264/H.265 frames keep most of their
 /// brightness but get wrong colours (green, pink, smeared colour blocks):
@@ -849,7 +853,8 @@ impl Detector {
             // Frames are analysed a moment after they arrive: the decoder
             // reports damage on a separate channel, sometimes after the
             // broken frame itself has come out.
-            while pending.front().is_some_and(|(_, at)| at.elapsed() >= ANALYSIS_DELAY) {
+            let delay = if self.watched.locked().is_some_and(|t| t.elapsed() < Duration::from_secs(FOLLOW_SECS)) { ANALYSIS_DELAY_WATCHED } else { ANALYSIS_DELAY };
+            while pending.front().is_some_and(|(_, at)| at.elapsed() >= delay) {
                 let (frame, at) = pending.pop_front().unwrap();
                 let damaged = damaged_at.locked().is_some_and(|t| t + Duration::from_millis(1500) >= at);
                 if damaged {

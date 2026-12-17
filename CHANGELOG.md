@@ -1,6 +1,12 @@
 # What's new in GAZE
 
 ## Unreleased
+- **Recordings timeline: smoother when it slides along.** Dragging past the timeline's edge or turning the wheel no longer rebuilds the whole timeline every frame: it is drawn a view wider on each side and moved, and drawn again only as new time comes near the edge. Drawing it got quicker too (alert times read once, the time scale's labels placed without measuring the page). Alert pictures on the timeline no longer split and join as you scroll (cards are grouped by time, not from the edge of the view) and no longer flash blank as it redraws.
+- **Recordings: the playback outline's tags have no icons.** TIME-LAPSE, LOADING, LOADED and LOADED · HD.
+- **Alert window: the wheel zooms into the video.** Turn the wheel over an opened alert's video to zoom in about the pointer (drag to move around, double-click for the whole picture again); elsewhere it is still Ctrl + wheel.
+- **Alert window: confirming or correcting a face keeps the video playing** where it was (it started again).
+- **Live: AI boxes keep up better.** While the boxes are shown, the AI looks at pictures 0.3 s after they arrive instead of 0.7 s, so the boxes are fresher and need less guessing to follow someone walking.
+- **Camera view: Recent alerts shows the last 24 hours** (it was the last 7 days, at most 80), in a list as tall as the window that scrolls on its own; refreshing it keeps where you had scrolled to.
 - **Opened alerts: ⇩ Download.** An alert opened from the Alerts list or the timeline has a Download button beside ☁ Back up: it downloads the alert's video, as ⇩ on its card does. **🗑 Delete** moved to the left of ◀, away from ✕ (close), so it isn't pressed by mistake.
 - **Insights menu: new order.** Statistics, Storage, Summaries, Heat map, Plan.
 - **Alerts: the preview starts at once.** Putting the pointer on an alert card's picture starts its preview straight away (it waited a third of a second first), and the footage is asked for as the pointer reaches the card, so it is ready sooner.

@@ -255,6 +255,14 @@ deep storage <archive dir>/<camera folder>/*.mp4     archive::retention (days, G
   sub-stream continuous recording) and falls back to `play` (the HD clip); opening
   the alert always plays `play`. Recordings' 🗄️ Picture to case shows only when
   `tlCaseCams()` is one camera (`tlSolo`).
+* Recordings timeline drawing (`drawTimeline`): while it slides (drag past the edge, wheel), `slideDraw` →
+  `tlSlideFrame` moves a drawing three views wide (`drawTimeline(true)`: `.lw` / `.axw`, `--slide`) and redraws
+  only when half the margin is used; the drag's end draws it normally. Alert cards (`evMarks`) are grouped by
+  absolute time so scrolling doesn't regroup them. `declutterAxis(axis, width)` places labels by arithmetic.
+* Live AI boxes: `detect.rs` analyses frames after `ANALYSIS_DELAY_WATCHED` (0.3 s) instead of
+  `ANALYSIS_DELAY` (0.7 s) while `/api/live/boxes` is being asked (`watched`).
+* Alert window: `playItem(it, card, keep)` redraws the panel without reloading the video (face confirmed);
+  the digital zoom takes the wheel alone there (`wheelZooms`).
 * Evidence Locker (`cases.rs`): copies of footage in `nvr-data/cases/`;
   protected items block every delete path (`locks_time`, `locks_event`).
   File names in a case are plain names only (`cases::plain_file_name`): a

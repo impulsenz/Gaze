@@ -10,7 +10,8 @@
 //! of swapping them. How fast each one moves is measured over about the last
 //! second, so the page can move a box on to where the thing is by the time
 //! the picture shows it: the AI looks at pictures about a second old
-//! (`ANALYSIS_DELAY` in detect.rs, plus the look itself). A thing that one
+//! (`ANALYSIS_DELAY` in detect.rs, plus the look itself; about half that while
+//! the live boxes are watched, `ANALYSIS_DELAY_WATCHED`). A thing that one
 //! look misses keeps its box for a moment.
 //!
 //! **The log**: every look's boxes, with the moment of the picture they were
