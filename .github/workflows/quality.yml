@@ -6,6 +6,9 @@
 #   script errors (tools/e2e/smoke.js, with Playwright's Chromium);
 # - the timeline scroll test: moving back along the Recordings timeline loads
 #   older days and stops where the footage ends (tools/e2e/timeline-scroll.js);
+# - the evidence export test (a ZIP made in the background; its H.265 clip
+#   plays, or says why not: tools/e2e/case-export.js) and the floor plan test
+#   (tools/e2e/plan.js);
 # - the Settings search list has every setting on the pages
 #   (tools/e2e/settings-index.js --check);
 # - a Windows compile check: the service, tray, watchdog and updater code only
