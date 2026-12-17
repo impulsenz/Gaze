@@ -1,5 +1,8 @@
 # What's new in GAZE
 
+## 1.0.38 — December 2026
+- **No changes to the app.** The automatic checks now include a Recordings timeline test: moving back along the timeline loads older days and stops where the footage ends. That test had stopped working when the vertical-timeline setting was renamed, and it works again.
+
 ## 1.0.37 — December 2026
 - **Recordings: smoother time-lapse scrubbing when zoomed out.** The time-lapse pictures are now decoded in the background and drawn on a canvas, instead of being decoded on the page's own thread as each new page came into view (zoomed out, that happened at almost every step). Zoomed out past 3 hours they are decoded at half size, which uses a quarter of the memory.
 - **Recordings: dragging fast no longer waits for pictures it would pass anyway.** While the pointer moves fast, the nearest picture already in the browser stands in (the day's overview picture, or the nearest page already decoded). The real picture is fetched where the pointer slows or stops, and the 4 to 8 pages a sweep used to request become a few.
