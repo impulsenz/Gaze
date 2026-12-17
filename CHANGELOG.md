@@ -1,5 +1,10 @@
 # What's new in GAZE
 
+## 1.0.37 — December 2026
+- **Recordings: smoother time-lapse scrubbing when zoomed out.** The time-lapse pictures are now decoded in the background and drawn on a canvas, instead of being decoded on the page's own thread as each new page came into view (zoomed out, that happened at almost every step). Zoomed out past 3 hours they are decoded at half size, which uses a quarter of the memory.
+- **Recordings: dragging fast no longer waits for pictures it would pass anyway.** While the pointer moves fast, the nearest picture already in the browser stands in (the day's overview picture, or the nearest page already decoded). The real picture is fetched where the pointer slows or stops, and the 4 to 8 pages a sweep used to request become a few.
+- **Recordings: the last 24 hours are ready to scrub.** When Recordings opens, the overview pictures of the last 24 hours (one small page per camera per day) are fetched in the background, at low priority and never while a video is loading. A drag anywhere in the last day then shows a picture straight away.
+
 ## 1.0.36 — December 2026
 - **Recordings timeline: smoother when it slides along.** Dragging past the timeline's edge or turning the wheel no longer rebuilds the whole timeline every frame: it is drawn a view wider on each side and moved, and drawn again only as new time comes near the edge. Drawing it got quicker too (alert times read once, the time scale's labels placed without measuring the page). Alert pictures on the timeline no longer split and join as you scroll (cards are grouped by time, not from the edge of the view) and no longer flash blank as it redraws.
 - **Recordings: the playback outline's tags have no icons.** TIME-LAPSE, LOADING, LOADED and LOADED · HD.

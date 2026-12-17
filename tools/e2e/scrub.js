@@ -70,15 +70,17 @@ const fail = (m) => { console.error('FAIL: ' + m); process.exitCode = 1; };
   const kinds = await page.$$eval('#tl .tlp i', (els) => els.map((e) => e.className));
   console.log('blue line pieces:', kinds.length, [...new Set(kinds)].join(','));
   // Scrub to a moment with a picture, then one inside the missing 20 minutes of the second hour.
+  // (The pictures are drawn on a canvas inside the sprite, which names the page it shows: app.js bmDraw.)
+  const pics = () => page.$$eval('#tl-videos .surface .sprite', (els) => els.map((e) => (e.hidden ? '' : e._cv && !e._cv.hidden ? e._cv.dataset.src : e.style.backgroundImage)));
   const shows = async (T) => {
     await page.evaluate((T) => { tl.T = T; previewAll(); }, T);
     // (The page has to arrive first: a few seconds at most.)
     for (let i = 0; i < 20; i++) {
       await page.waitForTimeout(250);
       await page.evaluate(() => previewAll());  // (dragging calls it on every pointer move)
-      if (await page.$$eval('#tl-videos .surface .sprite', (els) => els.some((e) => !e.hidden && /\/scrub\//.test(e.style.backgroundImage)))) break;
+      if ((await pics()).some((x) => /\/scrub\//.test(x))) break;
     }
-    return page.$$eval('#tl-videos .surface .sprite', (els) => els.map((e) => (e.hidden ? '' : e.style.backgroundImage)));
+    return pics();
   };
   const a = await shows(h0 + 30 * 60000);
   if (!a.some((x) => /\/scrub\//.test(x))) fail('no scrub picture while scrubbing: ' + JSON.stringify(a));

@@ -321,6 +321,8 @@ button.dayhead.fold:active { transform: none; background: var(--panel3); }
 .pov-scrubv { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 2; background: #000; pointer-events: none; }
 .tl-videos .sprite { position: absolute; inset: 0; background-repeat: no-repeat; z-index: 1; transition: opacity .2s ease; }
 .tl-videos .sprite.fading { opacity: 0; }
+/* Time-lapse pictures decoded in the background are drawn here (app.js bmDraw). */
+.sprite > .sp-cv { position: absolute; inset: 0; width: 100%; height: 100%; }
 .tl-axis { position: relative; height: 30px; margin-left: var(--tl-label); border-bottom: 1px solid var(--border); font-size: 11.5px; color: var(--muted); }
 .tl-axis span { position: absolute; top: 3px; transform: translateX(-50%); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .tl-axis i { position: absolute; bottom: 0; width: 1px; background: var(--muted); }

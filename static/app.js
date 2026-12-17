@@ -2502,7 +2502,7 @@ function ovVersion(cam, block) {
   }
   return n ? v + 1 : 0;
 }
-function ovAsk(cam, block) {
+function ovAsk(cam, block, low) {
   const key = cam + '|' + block, v = ovVersion(cam, block), cur = scrub.ov.get(key);
   if (!v) return cur;
   if (cur && (cur.v === v || cur.asking) && (cur.st !== 'none' || Date.now() - cur.at < 60000)) return cur;
@@ -2511,26 +2511,155 @@ function ovAsk(cam, block) {
   api(`media/${enc(cam)}/scrub-ov/${block}-${v}.json`, {signal: pageNet.signal}).then(o => {
     st.o = o; st.asking = false; st.st = 'ready';
     st.url = `media/${enc(cam)}/scrub-ov/${o.name}`;
-    st.im = new Image(); st.im.src = st.url;
-    st.im.addEventListener('load', () => stripsSoon(), {once: true});
+    st.im = new Image(); if (low) st.im.fetchPriority = 'low';
+    st.im.src = st.url;
+    st.im.addEventListener('load', () => {
+      stripsSoon();
+      // (Decoded at once: small, and it stands in for every page of its day while scrubbing fast.)
+      scrubBitmap(st.url, 1, {cam, ov: true});
+    }, {once: true});
   }).catch(() => { st.asking = false; st.st = 'none'; });
   return st;
 }
+// ---- Decoded pictures, drawn on a canvas ----
+// A page shown as a CSS background is decoded on the page's own thread when it is first painted (15–35 ms for a
+// 2560×1440 page, every time a new page comes into view): scrubbing across hours meets a new page at almost every
+// step, and that was the stutter. The timeline's pictures (`.sprite`: Recordings and the camera view) are instead
+// decoded in the background — createImageBitmap of the downloaded file, which the browser does off the main
+// thread — and drawn on a canvas, the previous picture staying until the next is ready. Zoomed out, or drawn
+// small, a page is decoded at half size (a quarter of the memory). The decoded pages share a memory budget; the
+// least recently used go first.
+scrub.bm = new Map();
+scrub.bmBytes = 0;
+// (Up to 320 MB; less on a device with little memory, such as a phone.)
+const SCRUB_BM_BUDGET = Math.min(320, 40 * (navigator.deviceMemory || 8)) * 1e6;
+const bmCanvas = (el) => el.classList.contains('sprite');
+const scrubDragging = () => (page === 'recordings' && tl.dragging) || (page === 'live' && typeof camTl !== 'undefined' && !!camTl.dragging);
+const scrubScale = (dw) => ((page === 'recordings' && tl.zoom > 10800) || dw * (devicePixelRatio || 1) <= 140 ? 0.5 : 1);
+// The decoded page {bm, …} of url (downloaded already: read from the browser's cache), or null while it's being
+// decoded (`then` runs once it is).
+function scrubBitmap(url, scale, info, then) {
+  const key = url + '|' + scale;
+  let b = scrub.bm.get(key);
+  if (b) { b.use = performance.now(); if (b.bm) return b; if (then) b.then.push(then); return null; }
+  b = {use: performance.now(), then: then ? [then] : [], info: info || {}, url};
+  scrub.bm.set(key, b);
+  bmDecode(url, scale < 1 && b.info.w ? Math.round(b.info.w * scale) : 0)
+    .then(bm => {
+      if (scrub.bm.get(key) !== b) { bm.close(); return; }
+      b.bm = bm; b.bytes = bm.width * bm.height * 4; scrub.bmBytes += b.bytes;
+      bmTrim(b);
+      const t = b.then; b.then = []; t.forEach(f => f());
+    })
+    .catch(() => { if (scrub.bm.get(key) === b) scrub.bm.delete(key); });
+  return null;
+}
+// Decoding (and making smaller) happens in a worker: createImageBitmap shrinks a picture on the page's own thread,
+// which was slower than the CSS background it replaces. Without workers, decoded here at full size.
+const BM_WORKER = `self.onmessage = async (ev) => {
+  const {id, url, w} = ev.data;
+  try {
+    const r = await fetch(url, {cache: 'force-cache', credentials: 'same-origin'});
+    if (!r.ok) throw new Error(r.status);
+    let bm = await createImageBitmap(await r.blob());
+    if (w && w < bm.width) {
+      const c = new OffscreenCanvas(w, Math.max(1, Math.round(bm.height * w / bm.width))), g = c.getContext('2d');
+      g.imageSmoothingQuality = 'medium'; g.drawImage(bm, 0, 0, c.width, c.height); bm.close(); bm = c.transferToImageBitmap();
+    }
+    self.postMessage({id, bm}, [bm]);
+  } catch (e) { self.postMessage({id, err: String(e)}); }
+};`;
+function bmDecode(url, w) {
+  const abs = new URL(url, location.href).href;
+  if (!bmDecode.w && bmDecode.w !== false) {
+    try {
+      if (typeof OffscreenCanvas === 'undefined') throw 0;
+      bmDecode.w = new Worker(URL.createObjectURL(new Blob([BM_WORKER], {type: 'text/javascript'})));
+      bmDecode.wait = new Map(); bmDecode.id = 0;
+      bmDecode.w.onmessage = (ev) => { const p = bmDecode.wait.get(ev.data.id); if (!p) return; bmDecode.wait.delete(ev.data.id); if (ev.data.bm) p[0](ev.data.bm); else p[1](new Error(ev.data.err)); };
+    } catch (_) { bmDecode.w = false; }
+  }
+  if (!bmDecode.w) return fetch(abs, {cache: 'force-cache', signal: pageNet.signal}).then(r => { if (!r.ok) throw new Error(r.status); return r.blob(); }).then(x => createImageBitmap(x));
+  return new Promise((ok, no) => { const id = ++bmDecode.id; bmDecode.wait.set(id, [ok, no]); bmDecode.w.postMessage({id, url: abs, w}); });
+}
+function bmTrim(keep) {
+  if (scrub.bmBytes <= SCRUB_BM_BUDGET) return;
+  const ready = [...scrub.bm].filter(x => x[1].bm && x[1] !== keep).sort((x, y) => x[1].use - y[1].use);
+  for (const [k, b] of ready) {
+    if (scrub.bmBytes <= SCRUB_BM_BUDGET * 0.8) break;
+    scrub.bm.delete(k); scrub.bmBytes -= b.bytes; b.bm.close();
+  }
+}
+function bmClear() { for (const b of scrub.bm.values()) if (b.bm) b.bm.close(); scrub.bm.clear(); scrub.bmBytes = 0; }
+// Draw picture k of a decoded page (cols × rows pictures) in the W×H box: dw×dh at ox, oy, black around it
+// (`src`: the page's address, kept on the canvas as data-src for the page tests).
+function bmDraw(el, bm, cols, rows, k, W, H, dw, dh, ox, oy, src) {
+  let cv = el._cv;
+  if (!cv) { cv = el._cv = document.createElement('canvas'); cv.className = 'sp-cv'; el.prepend(cv); }
+  const r = Math.min(2, devicePixelRatio || 1), cw = Math.max(1, Math.round(W * r)), ch = Math.max(1, Math.round(H * r));
+  if (cv.width !== cw || cv.height !== ch) { cv.width = cw; cv.height = ch; }
+  const g = cv.getContext('2d'), tw = bm.width / cols, th = bm.height / rows;
+  g.fillStyle = '#000'; g.fillRect(0, 0, cw, ch);
+  g.drawImage(bm, (k % cols) * tw, Math.floor(k / cols) * th, tw, th, ox * r, oy * r, dw * r, dh * r);
+  cv.hidden = false; cv.dataset.src = src || '';
+  el.style.border = '0'; el.style.backgroundImage = 'none';
+}
+// Scrubbing faster than about a page every 150 ms: the page under the pointer is not asked for (it would be passed
+// before it arrived, holding the browser's few connections); what's already decoded stands in, and the page is
+// asked for once the pointer slows or stops.
+// A picture that arrives after the slider was let go doesn't bring Recordings' time-lapse back over a video
+// (previewAll decides that there; hideSpritesWhenReady may already have hidden it).
+const spriteMayShow = (el) => scrubDragging() || !el.closest('#tl-videos');
+function scrubFast(el, T, f) {
+  const now = performance.now(), last = el._mv;
+  el._mv = {T, at: now};
+  if (!scrubDragging() || !last) return false;
+  return Math.abs(T - last.T) / Math.max(now - last.at, 1) > (f.e.per * f.m.interval * 1000) / 150;
+}
+// While dragging: the day's overview picture at T, else the nearest page already decoded (within 3 hours).
+function scrubStandIn(el, cam, T, W, H, fill) {
+  const r = ovStyle(el, cam, T, W, H, fill, true); if (r) return r;
+  let best = null;
+  for (const b of scrub.bm.values()) {
+    const i = b.info;
+    if (!b.bm || i.ov || i.cam !== cam) continue;
+    const d = T < i.t0 ? i.t0 - T : T > i.t1 ? T - i.t1 : 0;
+    if (d < 3 * HOUR_MS && (!best || d < best.d)) best = {b, d};
+  }
+  if (!best) return null;
+  const i = best.b.info, f = scrubFind(cam, Math.max(i.t0, Math.min(T, i.t1)));
+  if (!f || f.m.h !== i.h || f.n !== i.n) return null;
+  return scrubDrawPage(el, best.b.bm, f, W, H, fill, best.b.url);
+}
+function scrubDrawPage(el, bm, f, W, H, fill, src) {
+  const {m, e} = f, rows = Math.ceil(Math.min(e.per, m.slots - f.n * e.per) / e.cols);
+  const a = m.aspect || m.tw / m.th, dw = fill ? W : Math.min(W, H * a), dh = fill ? H : Math.min(H, W / a), ox = (W - dw) / 2, oy = (H - dh) / 2;
+  bmDraw(el, bm, e.cols, rows, f.k, W, H, dw, dh, ox, oy, src);
+  return {ox, oy};
+}
 // Draw the overview's picture for moment T (like scrubStyle). Null: not ready, or no picture near T here.
-function ovStyle(el, cam, T, W, H, fill) {
-  const block = Math.floor(T / DAY_MS) * DAY_MS, st = ovAsk(cam, block);
+// `standIn`: only if it's here and decoded already (nothing asked for).
+function ovStyle(el, cam, T, W, H, fill, standIn) {
+  const block = Math.floor(T / DAY_MS) * DAY_MS, st = standIn ? scrub.ov.get(cam + '|' + block) : ovAsk(cam, block);
   if (!st || st.st !== 'ready') return null;
   const o = st.o, j0 = Math.max(0, Math.min(95, Math.floor((T - block) / 900000)));
   const j = o.have[j0] ? j0 : o.have[j0 + 1] ? j0 + 1 : o.have[j0 - 1] ? j0 - 1 : -1;
   if (j < 0) return null;
-  const im = st.im;
-  el._want = [cam, T, W, H, fill];
-  if (!(im.complete && im.naturalWidth)) {
-    im.addEventListener('load', () => { const w = el._want; if (w && w[0] === cam && w[1] === T && scrubStyle(el, ...w)) el.hidden = false; }, {once: true});
-    return null;
-  }
+  const im = st.im, loaded = im.complete && im.naturalWidth;
   const col = j % 10, row = Math.floor(j / 10), a = o.aspect || o.tw / o.th;
   const dw = fill ? W : Math.min(W, H * a), dh = fill ? H : Math.min(H, W / a), ox = (W - dw) / 2, oy = (H - dh) / 2;
+  const redraw = () => { const w = el._want; if (w && w[0] === cam && w[1] === T && scrubStyle(el, ...w) && spriteMayShow(el)) el.hidden = false; };
+  if (bmCanvas(el)) {
+    const b = loaded ? scrubBitmap(st.url, 1, {cam, ov: true}, standIn ? null : redraw) : null;
+    if (b) { bmDraw(el, b.bm, 10, 10, j, W, H, dw, dh, ox, oy, st.url); return {ox, oy}; }
+    if (standIn) return null;
+    el._want = [cam, T, W, H, fill];
+    if (!loaded) im.addEventListener('load', redraw, {once: true});
+    return null;
+  }
+  if (standIn) return null;
+  el._want = [cam, T, W, H, fill];
+  if (!loaded) { im.addEventListener('load', redraw, {once: true}); return null; }
   el.style.boxSizing = 'border-box';
   el.style.border = 'solid #000';
   el.style.borderWidth = `${Math.floor(oy)}px ${Math.floor(ox)}px`;
@@ -2542,10 +2671,23 @@ function ovStyle(el, cam, T, W, H, fill) {
 function scrubStyle(el, cam, T, W, H, fill) {
   if (page === 'recordings' && tl.zoom > OV_ZOOM) { const r = ovStyle(el, cam, T, W, H, fill); if (r) return r; }
   const f = scrubFind(cam, T); if (!f) return null;
-  const {m, e} = f, url = scrubUrl(cam, m, f.n), im = scrubPage(url);
+  const {m, e} = f, url = scrubUrl(cam, m, f.n);
   el._want = [cam, T, W, H, fill];
+  const redraw = () => { const w = el._want; if (w && w[0] === cam && w[1] === T && scrubStyle(el, ...w) && spriteMayShow(el)) el.hidden = false; };
+  if (bmCanvas(el)) {
+    const a = m.aspect || m.tw / m.th, dw = fill ? W : Math.min(W, H * a), scale = scrubScale(dw), fast = scrubFast(el, T, f);
+    const step = m.interval * 1000, t0 = m.h + f.n * e.per * step;
+    const info = {cam, h: m.h, n: f.n, t0, t1: t0 + e.per * step - 1, w: e.cols * m.tw};
+    const im = fast ? scrub.pages.get(url) : scrubPage(url), loaded = im && im.complete && im.naturalWidth;
+    const b = loaded ? scrubBitmap(url, scale, info, redraw) : null;
+    if (b) { if (!fast) scrubNear(cam, f); return scrubDrawPage(el, b.bm, f, W, H, fill, url); }
+    if (im && !loaded) im.addEventListener('load', () => { if (el._want && el._want[1] === T) scrubBitmap(url, scale, info, redraw); }, {once: true});
+    if (fast) { clearTimeout(el._settle); el._settle = setTimeout(() => { const w = el._want; if (w && w[1] === T) scrubStyle(el, ...w); }, 120); }
+    return scrubDragging() ? scrubStandIn(el, cam, T, W, H, fill) : null;
+  }
+  const im = scrubPage(url);
   if (!(im.complete && im.naturalWidth)) {
-    im.addEventListener('load', () => { const w = el._want; if (w && w[0] === cam && w[1] === T && scrubStyle(el, ...w)) el.hidden = false; }, {once: true});
+    im.addEventListener('load', redraw, {once: true});
     return null;
   }
   scrubNear(cam, f);
@@ -9235,9 +9377,25 @@ async function prefetchSprites() {
   await Promise.all(tl.data.map(c => scrubLoad(c.camera, a, b)));
   if (gen !== tl.pfGen) return;
   paintPreviewStrips();
-  if (tl.zoom > OV_ZOOM) for (const c of tl.data) for (let d = Math.floor(a / DAY_MS) * DAY_MS; d < b; d += DAY_MS) ovAsk(c.camera, d);
+  // (From 3 hours of zoom the day's overview is also what stands in while scrubbing fast: see scrubStandIn.)
+  if (tl.zoom >= 10800) for (const c of tl.data) for (let d = Math.floor(a / DAY_MS) * DAY_MS; d < b; d += DAY_MS) ovAsk(c.camera, d, tl.zoom <= OV_ZOOM);
   // (Zoomed out past a day: pictures are fetched as they are hovered, not all warmed.)
   if (tl.zoom <= 86400) for (const c of tl.data) scrubWarm(c.camera, a, b, tl.T ?? (a + b) / 2);
+  ovWarm24();
+}
+// The last 24 hours' overview pictures (one small page per camera per day) of the cameras shown are fetched in
+// the background when Recordings opens, and again every few minutes: scrubbing anywhere in the last day, at any
+// zoom, then has a picture at once, replaced by the real one where the pointer slows or stops. Low priority,
+// and not while a camera's video is loading.
+function ovWarm24() {
+  if (!TIMELAPSE || page !== 'recordings' || document.hidden) return;
+  if (videosLoading() || tl.dragging) { clearTimeout(ovWarm24.t); ovWarm24.t = setTimeout(ovWarm24, 2000); return; }
+  const now = Date.now(), a = now - DAY_MS, cams = tl.data.map(c => c.camera).join('|');
+  if (ovWarm24.cams === cams && now - (ovWarm24.at || 0) < 300000) return;
+  ovWarm24.cams = cams; ovWarm24.at = now;
+  // (The hours of the whole first day are asked for: an overview's version is made from all of its day's hours.)
+  const d0 = Math.floor(a / DAY_MS) * DAY_MS;
+  for (const c of tl.data) scrubLoad(c.camera, d0, now).then(() => { for (let d = d0; d < now; d += DAY_MS) ovAsk(c.camera, d, true); });
 }
 // What the server has made so far is asked for again every 15 s while a timeline is shown (the newest hour keeps growing).
 setInterval(() => {
@@ -9251,7 +9409,7 @@ function liveStill(sp, cam) {
   if (sp._liveAt && now - sp._liveAt < 2000 && sp._liveCam === cam) return;
   sp._liveAt = now; sp._liveCam = cam; sp._want = null;
   const url = `live/${enc(cam)}/frame.jpg?t=${now}`, im = new Image();
-  im.onload = () => { if (!sp._want) { sp.style.backgroundImage = `url("${url}")`; sp.style.backgroundSize = '100% 100%'; sp.style.backgroundPosition = '0 0'; } };
+  im.onload = () => { if (!sp._want) { if (sp._cv) sp._cv.hidden = true; sp.style.backgroundImage = `url("${url}")`; sp.style.backgroundSize = '100% 100%'; sp.style.backgroundPosition = '0 0'; } };
   im.src = url;
 }
 // After scrubbing: keep the preview up until the video shows the new time
@@ -9624,7 +9782,7 @@ $('wipe-btn').onclick = async () => {
   try {
     const r = await api('api/maintenance/delete-footage', {method: 'POST'});
     toast(r.message);
-    scrub.cams.clear(); scrub.pages.clear(); scrub.ov.clear();
+    scrub.cams.clear(); scrub.pages.clear(); scrub.ov.clear(); bmClear();
     // What this page remembers of the footage goes too (otherwise the timeline shows the old pieces, and the time-lapse
     // line under them, until it is next loaded in full).
     tl.data = []; tl.key = null; tl.fullAt = 0; tl.floor = null; tl.emptySteps = 0;
