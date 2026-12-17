@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## Unreleased
+## 1.0.41 — December 2026
 - **Evidence Locker: exporting straight after adding a clip includes the clip.** A clip added to a case is copied in the background; exporting the case before that copy finished made a ZIP without the clip, and said nothing. The export now waits for items still being copied (the task says so, and can be cancelled), then includes them.
 - **Camera settings: the connection check shows a camera's reported video format as plain text.** It was put into the page as it came from the camera.
 - The automatic checks now also run the evidence export test and the floor plan test. The export test had stopped working when exports moved to the background, and works again.
