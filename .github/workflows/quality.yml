@@ -4,6 +4,8 @@
 #   on Linux;
 # - the page smoke test: every page and settings section in both themes, no
 #   script errors (tools/e2e/smoke.js, with Playwright's Chromium);
+# - the timeline scroll test: moving back along the Recordings timeline loads
+#   older days and stops where the footage ends (tools/e2e/timeline-scroll.js);
 # - the Settings search list has every setting on the pages
 #   (tools/e2e/settings-index.js --check);
 # - a Windows compile check: the service, tray, watchdog and updater code only
@@ -45,6 +47,10 @@ jobs:
           npm install --no-save --no-package-lock playwright@1
           npx playwright install --with-deps chromium
           node tools/e2e/smoke.js
+      - name: Timeline scroll test (older days load, stops at the end of the footage)
+        run: |
+          command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+          node tools/e2e/timeline-scroll.js
       - name: Settings search covers every setting
         run: node tools/e2e/settings-index.js --check
 
