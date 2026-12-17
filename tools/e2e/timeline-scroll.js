@@ -38,7 +38,9 @@ const fail = (m) => { console.error('FAIL: ' + m); process.exitCode = 1; };
   await page.goto(`${BASE}/#recordings/timeline`);
   await page.waitForSelector('#tl-videos .surface', { timeout: 20000 });
   await page.waitForTimeout(1500);
-  await page.evaluate(() => { store.set('tl-vertical', true); applyTlOrient(); });
+  // (The vertical timeline is the `tl-vertical2` setting: horizontal is the default since it was renamed.)
+  await page.evaluate(() => { store.set('tl-vertical2', true); applyTlOrient(); });
+  if (!(await page.$eval('#vtl', (e) => e.getBoundingClientRect().height))) fail('the vertical timeline is not shown');
   await page.evaluate(() => { $('tl-zoom').value = '86400'; $('tl-zoom').dispatchEvent(new Event('change')); });
   await page.waitForTimeout(1200);
   const from0 = await page.evaluate(() => rec.from.getTime());
@@ -62,7 +64,9 @@ const fail = (m) => { console.error('FAIL: ' + m); process.exitCode = 1; };
   if (r.floor != null && r.win < r.floor - 1) fail('the window went past the floor');
   console.log('days loaded back:', ((from0 - r.from) / 864e5).toFixed(1), 'floor set:', r.floor != null, 'label:', r.label, 'segments:', r.segs.length);
   if (errs.length) fail(errs.join('\n'));
-  await browser.close(); stop();
-  fs.rmSync(dir, { recursive: true, force: true });
+  await browser.close();
+  // (The server is still writing its data folder until it has exited.)
+  await new Promise((r) => { server.once('exit', r); stop(); setTimeout(r, 5000); });
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   if (!process.exitCode) console.log('timeline scroll e2e ok');
 })();
