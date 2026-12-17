@@ -1818,10 +1818,11 @@ impl CameraConfig {
 
     /// Whether going from `old` to `self` needs the camera restarted.
     /// Display, live-view and PTZ settings apply without a restart.
-    /// The stream addresses are streaming addresses (see `stream_url_ok`).
+    /// The stream addresses are streaming addresses (see `stream_url_ok`). The talk address may also be a Tapo
+    /// camera's speaker (`talk_url_ok`).
     pub fn check_urls(&self) -> Result<()> {
         for (what, u) in [("main stream", &self.url), ("sub-stream", &self.live_url), ("talk address", &self.talk_url)] {
-            if !stream_url_ok(u) {
+            if !(stream_url_ok(u) || (what == "talk address" && talk_url_ok(u))) {
                 bail!("the {what} address must be a streaming address such as rtsp://, rtsps://, http:// or rtmp://");
             }
         }
@@ -2360,6 +2361,13 @@ pub fn stream_url_ok(url: &str) -> bool {
         && !rest.chars().any(|c| c.is_control())
 }
 
+/// A Tapo speaker address (`tapo://admin:PASSWORD@camera`, see `tapo.rs`): only ever opened by `talk::Talk::open`,
+/// which speaks Tapo's own protocol to it, never handed to ffmpeg or go2rtc.
+pub fn talk_url_ok(url: &str) -> bool {
+    let u = url.trim();
+    crate::tapo::is_tapo(u) && u.len() > "tapo://".len() && !u.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
 /// Hide the password in a URL like `rtsp://user:pass@host/...`.
 /// Only the owner may read this file (Unix; on Windows the user's own
 /// folders already are).
@@ -2747,6 +2755,17 @@ mod tests {
         let mut c = CameraConfig { url: "rtsp://10.0.0.5/s".into(), ..Default::default() };
         assert!(c.check_urls().is_ok());
         c.live_url = "exec:evil".into();
+        assert!(c.check_urls().is_err());
+        // A Tapo speaker is a talk address only (saving it said "must be a streaming address").
+        c.live_url.clear();
+        c.talk_url = "tapo://admin:secret@192.168.5.158".into();
+        assert!(c.check_urls().is_ok());
+        for bad in ["tapo://", "tapo://a\nb", "tapo://a b"] {
+            c.talk_url = bad.into();
+            assert!(c.check_urls().is_err(), "{bad}");
+        }
+        c.talk_url.clear();
+        c.url = "tapo://admin:secret@192.168.5.158".into();
         assert!(c.check_urls().is_err());
     }
 

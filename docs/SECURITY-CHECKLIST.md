@@ -35,7 +35,7 @@ the page. Findings and history: `AUDIT-2026-11.md` (section E).
 
 ## Anything that reaches ffmpeg, go2rtc or a URL
 
-- [ ] Stream addresses: `config::stream_url_ok` (streaming schemes only).
+- [ ] Stream addresses: `config::stream_url_ok` (streaming schemes only); the talk address may also be a Tapo speaker, `config::talk_url_ok` (`tapo://…`, only ever opened by `talk::Talk::open`, never given to ffmpeg or go2rtc).
 - [ ] Addresses from discovery or from another device are *untrusted input*.
 - [ ] Outbound requests to user-set URLs (webhooks, ntfy, remote GAZE) are
       admin-set; don't add one an operator can set.
