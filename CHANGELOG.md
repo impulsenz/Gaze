@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## Unreleased
+## 1.0.39 — December 2026
 - **Recordings: the blue time-lapse line matches the legend again.** Dark blue now means scrubbing there shows a picture at once, from the page itself or from the day's overview picture, which since 1.0.37 is fetched for the last 24 hours when Recordings opens. Before, only pages downloaded one by one counted, so most of a day that scrubbed instantly showed as light blue, pulsing as if loading. Light blue now means the picture is fetched from the server when you scrub there, and it pulses only while it is really downloading. The legend says so.
 
 ## 1.0.38 — December 2026
