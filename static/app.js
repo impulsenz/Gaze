@@ -336,7 +336,7 @@ document.addEventListener('error', (e) => {
   if (t.dataset.err === 'hide') t.style.visibility = 'hidden';
   else if (t.parentElement) t.parentElement.remove();
 }, true);
-// Insights ▾: Summaries, Heat map and Plan, under one entry of the top bar.
+// Insights ▾: Statistics, Storage, Summaries, Heat map and Plan, under one entry of the top bar.
 $('ins-btn').onclick = (e) => {
   e.preventDefault(); e.stopPropagation(); closeOtherPops($('ins-pop'));
   const p = $('ins-pop'), b = $('ins-btn').getBoundingClientRect(), h = p.parentElement.getBoundingClientRect();
@@ -5840,7 +5840,7 @@ function renderRecordings() {
   $('rec-collapse').textContent = keys.some(k => !recFolded.has(k.key)) ? '− All' : '+ All';
   heatEmptyHint();
 }
-// Resting the pointer on an alert card's picture plays the alert there, from the light sub-stream
+// Putting the pointer on an alert card's picture plays (at once; its list of pieces is asked for when the pointer reaches the card) the alert there, from the light sub-stream
 // footage when there is some (`preview`; opening the alert still plays full quality): muted, four times as fast (`HOVER_RATE`), from its start
 // and round again, a line along the bottom showing how far — until the pointer leaves (a click still opens
 // it). One at a time; not on touch screens or with the data saver; nothing shows if the video can't start.
@@ -5852,7 +5852,13 @@ function hoverPreview(th, it) {
   th.addEventListener('pointerenter', () => {
     HOVER_PV.on = th;
     if (HOVER_PV.cur && HOVER_PV.cur.th === th) return;
-    clearTimeout(HOVER_PV.timer); HOVER_PV.timer = setTimeout(() => startHoverPreview(th, it), 350);
+    clearTimeout(HOVER_PV.timer); startHoverPreview(th, it);
+  });
+  // The pointer is on its way: ask for the recording's list of pieces now, so the server has it ready.
+  th.closest('.rc')?.addEventListener('pointerenter', () => {
+    const pl = (!it.pvFailed && it.preview) || it.play;
+    if (it.pvWarm || dataSaver || !pl || pl.kind === 'clip' || !/^media\/[^/]+\/(rec|tl)\//.test(pl.url)) return;
+    it.pvWarm = true; fetch(pl.url.replace(/^media\//, 'api/hls-file/'), {priority: 'low'}).catch(() => {});
   });
   th.addEventListener('pointerleave', () => {
     if (HOVER_PV.on === th) HOVER_PV.on = null;
@@ -5995,10 +6001,10 @@ function groupOf(t, by) {
 }
 $('rec-group').value = recGroup;
 $('rec-group').onchange = (e) => { recGroup = e.target.value; store.set('rec-group', recGroup); renderRecordings(); };
-// Alerts side by side: Auto (as many as fit, 40 % bigger than before) or
+// Alerts side by side: 4 columns unless chosen otherwise, Auto (as many as fit) or
 // 2–10 columns — fewer columns, bigger pictures (remembered).
 function applyRecCols() {
-  const n = +store.get('rec-cols', 0) || 0, box = $('rec-cards');
+  const n = +store.get('rec-cols', 4) || 0, box = $('rec-cards');
   box.style.setProperty('--rec-cols', n ? String(n) : 'auto-fill');
   box.style.setProperty('--rec-min', n ? '0px' : '308px');
   $('rec-cols').value = n ? String(n) : '';
@@ -7914,6 +7920,8 @@ function tlSolo(camId) {
     const b = el.querySelector('.solo-off'); if (b) b.hidden = el.dataset.cam !== tl.solo;
   });
   $('tl').querySelectorAll('.tl-row').forEach((r, i) => r.classList.toggle('solo', !r.classList.contains('merged') && tl.solo === (tl.data[i] || {}).camera));
+  // A picture for a case: only with one camera on screen (one picture, of the camera you're looking at).
+  $('tl-case-pic').hidden = tlCaseCams().length !== 1;
   layoutSoon(); drawVTimeline();
   // (The others stop loading, and "Automatic" picks HD for the one shown.)
   if (was !== tl.solo && tl.T != null) tlSync(true);
@@ -15713,13 +15721,13 @@ $('ad-case').onclick = () => {
   else addToCase([{kind: 'clip', camera: it.camera, from: new Date(it.start).toISOString(), to: new Date(it.end).toISOString()}]);
 };
 // Recordings: the clip marked, or the picture at the playhead, of each camera shown.
-const tlCaseCams = () => tl.solo ? tl.data.filter(c => c.camera === tl.solo) : tl.data;
+function tlCaseCams() { return tl.solo ? tl.data.filter(c => c.camera === tl.solo) : tl.data; }
 $('tl-case-clip').onclick = () => {
   if (tl.inT == null || tl.outT == null) return;
   addToCase(tlCaseCams().map(c => ({kind: 'clip', camera: c.camera, from: new Date(tl.inT).toISOString(), to: new Date(tl.outT).toISOString()})));
 };
 $('tl-case-pic').onclick = () => {
-  if (tl.T == null) return;
+  if (tl.T == null || tlCaseCams().length !== 1) return;
   addToCase(tlCaseCams().map(c => ({kind: 'image', camera: c.camera, at: new Date(tl.T).toISOString()})));
 };
 // Tasks: the pictures a preview job just made go by, one after another,

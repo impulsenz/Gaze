@@ -250,10 +250,11 @@ deep storage <archive dir>/<camera folder>/*.mp4     archive::retention (days, G
   (`backupAlert`, `bkMark`). Alert list items carry `backed_up`, from the
   camera's `.cloud-uploaded` list (`uploaded_cached`, read again only when it
   changes). The status JSON says only whether a backup is set up (`cloud_backup`).
-* An alert card's hover preview (`hoverPreview`, 4× speed) plays the alert's
+* An alert card's hover preview (`hoverPreview`, 4× speed, starting on `pointerenter`; the card's own `pointerenter` warms the HLS playlist) plays the alert's
   `preview` (`library::preview_at`: the sub-stream timeline copy, else a local
   sub-stream continuous recording) and falls back to `play` (the HD clip); opening
-  the alert always plays `play`.
+  the alert always plays `play`. Recordings' 🗄️ Picture to case shows only when
+  `tlCaseCams()` is one camera (`tlSolo`).
 * Evidence Locker (`cases.rs`): copies of footage in `nvr-data/cases/`;
   protected items block every delete path (`locks_time`, `locks_event`).
   File names in a case are plain names only (`cases::plain_file_name`): a

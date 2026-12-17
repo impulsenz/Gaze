@@ -1,5 +1,11 @@
 # What's new in GAZE
 
+## Unreleased
+- **Insights menu: new order.** Statistics, Storage, Summaries, Heat map, Plan.
+- **Alerts: the preview starts at once.** Putting the pointer on an alert card's picture starts its preview straight away (it waited a third of a second first), and the footage is asked for as the pointer reaches the card, so it is ready sooner.
+- **Alerts: four across by default.** The alerts list now shows four cards per row unless you have picked another number (or Auto) in its Columns choice.
+- **Recordings: 🗄️ Picture to case only with one camera on screen.** The button shows when a single camera is shown (or enlarged), so the case gets the one picture you're looking at.
+
 ## 1.0.35 — December 2026
 - **Learned states: the From recordings pop-up is quicker and tidier.** Moving through the footage now shows a light picture straight away (from the camera's sub-stream recording) and the full-quality one a moment after you stop; pictures already seen come back at once, and the next moments the buttons go to are fetched ahead. The window was reorganised: the time on the picture, the slider with its range, the step buttons and a date-and-time field in one row, the state's last changes, and **＋ Add as an example** at the bottom. Examples are still taken in full quality.
 - **Recordings: ◆ State example removed.** Adding learned-state examples from the footage is done in Learned states → **＋ From recordings**, which has its own pop-up.
