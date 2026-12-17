@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## Unreleased
+## 1.0.40 — December 2026
 - **Tapo cameras: the talk address saves.** Settings for a camera with a Tapo speaker address (`tapo://admin:…@camera`, filled in by Use for talking) said "Not saved: the talk address must be a streaming address", although its Test button worked. It now saves, as the talk address only; the stream addresses still accept only streaming addresses.
 
 ## 1.0.39 — December 2026
