@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## Unreleased
+## 1.0.36 — December 2026
 - **Recordings timeline: smoother when it slides along.** Dragging past the timeline's edge or turning the wheel no longer rebuilds the whole timeline every frame: it is drawn a view wider on each side and moved, and drawn again only as new time comes near the edge. Drawing it got quicker too (alert times read once, the time scale's labels placed without measuring the page). Alert pictures on the timeline no longer split and join as you scroll (cards are grouped by time, not from the edge of the view) and no longer flash blank as it redraws.
 - **Recordings: the playback outline's tags have no icons.** TIME-LAPSE, LOADING, LOADED and LOADED · HD.
 - **Alert window: the wheel zooms into the video.** Turn the wheel over an opened alert's video to zoom in about the pointer (drag to move around, double-click for the whole picture again); elsewhere it is still Ctrl + wheel.
