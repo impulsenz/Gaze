@@ -1,5 +1,10 @@
 # What's new in GAZE
 
+## Unreleased
+- **Evidence Locker: exporting straight after adding a clip includes the clip.** A clip added to a case is copied in the background; exporting the case before that copy finished made a ZIP without the clip, and said nothing. The export now waits for items still being copied (the task says so, and can be cancelled), then includes them.
+- **Camera settings: the connection check shows a camera's reported video format as plain text.** It was put into the page as it came from the camera.
+- The automatic checks now also run the evidence export test and the floor plan test. The export test had stopped working when exports moved to the background, and works again.
+
 ## 1.0.40 — December 2026
 - **Tapo cameras: the talk address saves.** Settings for a camera with a Tapo speaker address (`tapo://admin:…@camera`, filled in by Use for talking) said "Not saved: the talk address must be a streaming address", although its Test button worked. It now saves, as the talk address only; the stream addresses still accept only streaming addresses.
 

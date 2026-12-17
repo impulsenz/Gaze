@@ -11618,7 +11618,7 @@ async function testCamera() {
       img.src = pv.url; previewImgs.push(img);
       const v = r.streams.find(s => s.kind === 'video'), a = r.streams.find(s => s.kind === 'audio');
       const hevc = v && /hevc|h265/i.test(v.codec);
-      info.innerHTML = `<b>${label}</b> <span class="ok">✓ connected</span><br>${v ? `${String(v.codec).toUpperCase()} ${v.width}×${v.height}${v.fps ? ' @ ' + v.fps + ' fps' : ''}` : ''}${a ? ' · audio ' + esc(a.codec) : ' · no audio'}`
+      info.innerHTML = `<b>${label}</b> <span class="ok">✓ connected</span><br>${v ? `${esc(String(v.codec).toUpperCase())} ${+v.width || 0}×${+v.height || 0}${v.fps ? ' @ ' + v.fps + ' fps' : ''}` : ''}${a ? ' · audio ' + esc(a.codec) : ' · no audio'}`
         + (hevc && i === 0 ? '<br><span class="warnc">H.265: many browsers cannot play it. Consider “Convert recordings to H.264” or setting the camera to H.264.</span>' : '');
     } catch (e) { $('pv-msg-' + i).innerHTML = `<span class="err">${esc(e.message)}</span>`; }
   }

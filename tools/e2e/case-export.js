@@ -32,8 +32,19 @@ const fail = (m) => { console.error('FAIL: ' + m); process.exitCode = 1; };
   const it = await ctx.request.post(`${BASE}/api/cases/${c.id}/items`, { data: { kind: 'clip', camera: 'front', from: new Date(start.getTime() + 1000).toISOString(), to: new Date(start.getTime() + 6000).toISOString(), title: 'Clip' } });
   if (!it.ok()) { fail('adding the clip: ' + (await it.text())); stop(); process.exit(1); }
   const run = async (form, label) => {
-    const r = await ctx.request.post(`${BASE}/api/cases/${c.id}/export`, { form, timeout: 120000 });
-    if (!r.ok()) { fail(label + ': export ' + r.status()); return null; }
+    // The export is a background job (System → Tasks); its ZIP appears in Downloads when it is ready.
+    const st = await ctx.request.post(`${BASE}/api/cases/${c.id}/export`, { data: form });
+    if (!st.ok()) { fail(label + ': export ' + st.status() + ' ' + (await st.text())); return null; }
+    const { id } = await st.json();
+    let d = null;
+    for (let i = 0; i < 240; i++) {
+      d = ((await (await ctx.request.get(`${BASE}/api/downloads`)).json()).downloads || []).find((x) => x.id === id);
+      if (!d || d.state !== 'making') break;
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    if (!d || d.state !== 'ready') { fail(label + ': export ' + (d ? d.state + ' ' + (d.error || '') : 'missing from Downloads')); return null; }
+    const r = await ctx.request.get(`${BASE}/api/downloads/${id}`, { timeout: 120000 });
+    if (!r.ok()) { fail(label + ': download ' + r.status()); return null; }
     const out = path.join(dir, label);
     fs.mkdirSync(out);
     fs.writeFileSync(out + '.zip', await r.body());
@@ -48,14 +59,14 @@ const fail = (m) => { console.error('FAIL: ' + m); process.exitCode = 1; };
     await page.goto('file://' + path.join(out, 'index.html'));
     await page.click('.card');
     await page.waitForTimeout(2500);
-    const st = await page.evaluate(() => { const v = document.querySelector('#pv video'); return v ? { w: v.videoWidth, ready: v.readyState, err: !!v.error, note: !!document.querySelector('.noplay') } : null; });
+    const st = await page.evaluate(() => { const v = document.querySelector('#screen video'); return v ? { w: v.videoWidth, ready: v.readyState, err: !!v.error, note: !!document.querySelector('.noplay') } : null; });
     console.log(label, JSON.stringify(st), 'files:', files.filter((n) => /\.mp4$/.test(n)).join(', '));
     if (!st) fail(label + ': no video element');
     else if (expectPlay && !(st.w > 0 && !st.err)) fail(label + ': the video did not play ' + JSON.stringify(st));
     else if (!expectPlay && !st.note) fail(label + ': no explanation shown for a video that cannot play ' + JSON.stringify(st));
     await page.close();
   };
-  const a = await run({ playable: '1' }, 'with-copy'); if (a) await check(a, 'with copy', true);
+  const a = await run({ playable: true }, 'with-copy'); if (a) await check(a, 'with copy', true);
   const b = await run({}, 'original-only'); if (b) await check(b, 'original only', false);
   await browser.close(); stop();
   fs.rmSync(dir, { recursive: true, force: true });

@@ -4820,7 +4820,20 @@ async fn cases_export_start(m: &Manager, user: &Option<axum::Extension<CurrentUs
         job.can_cancel();
         crate::downloads::set_job(&id2, job.id());
         let locked = password.is_some();
-        let res = make_evidence_zip(ffmpeg_path, tmpdir, vis, cases, out, password, o.playable, &job, Some(&id2)).await;
+        // An item added a moment ago may still be copying into its case (`case_copy`), and the ZIP leaves such
+        // items out: wait for them to finish (or fail), then read the cases again.
+        let ids: Vec<String> = cases.iter().map(|c| c.id.clone()).collect();
+        let mut cases = cases;
+        loop {
+            let busy = cases.iter().flat_map(|c| &c.items).filter(|i| i.copying).count();
+            if busy == 0 || job.cancelled() {
+                break;
+            }
+            job.step(format!("Waiting for {busy} item{} still being copied into the case", if busy == 1 { "" } else { "s" }));
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            cases = ids.iter().filter_map(|id| crate::cases::get(id)).collect();
+        }
+        let res = if job.cancelled() { Err(CANCELLED.to_string()) } else { make_evidence_zip(ffmpeg_path, tmpdir, vis, cases, out, password, o.playable, &job, Some(&id2)).await };
         match &res {
             Ok(()) => tracing::info!("Evidence Locker: exported “{name}”{}", if locked { " (password protected)" } else { "" }),
             Err(e) if e == CANCELLED => tracing::info!("Evidence Locker: exporting “{name}” was cancelled"),

@@ -51,6 +51,10 @@ jobs:
         run: |
           command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
           node tools/e2e/timeline-scroll.js
+      - name: Evidence export test (ZIP made in the background, H.265 clip plays or says why not)
+        run: node tools/e2e/case-export.js
+      - name: Floor plan test
+        run: node tools/e2e/plan.js
       - name: Settings search covers every setting
         run: node tools/e2e/settings-index.js --check
 
