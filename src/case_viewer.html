@@ -69,9 +69,9 @@ body.noinfo .app{grid-template-columns:330px minmax(0,1fr)}body.noinfo .side-r{d
 .stage:fullscreen{border-radius:0}
 .clock{position:absolute;left:12px;top:12px;background:var(--glass);color:var(--on-media);border-radius:7px;padding:4px 10px;font:600 14px/1.3 ui-monospace,Consolas,monospace;pointer-events:none;white-space:pre}
 .bigplay{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:76px;height:76px;border-radius:50%;background:var(--shade);display:grid;place-items:center;font-size:32px;color:var(--on-media);pointer-events:none}
-.guide{position:absolute;inset:0;display:flex;pointer-events:none}.guide i{position:relative;border-left:1px solid var(--glass)}.guide i:first-child{border-left:0}
-.guide i.mid{background:var(--glass);opacity:.5}.guide i.on{background:linear-gradient(180deg,transparent 55%,var(--glass));opacity:1}
-.guide b{position:absolute;left:0;right:0;bottom:10px;text-align:center;font:600 13px system-ui,sans-serif;color:var(--on-media);opacity:.45;white-space:nowrap;overflow:hidden}.guide i.mid b{display:none}.guide i.on b{opacity:1}
+.guide{position:absolute;left:0;right:0;bottom:0;height:22px;display:flex;pointer-events:none;background:var(--glass)}.guide i{position:relative;border-left:1px solid var(--glass)}.guide i:first-child{border-left:0}
+.guide i.mid{background:var(--glass)}.guide i.on{background:var(--glass);box-shadow:inset 0 2px 0 var(--on-media)}
+.guide b{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font:600 13px system-ui,sans-serif;color:var(--on-media);opacity:.45;white-space:nowrap;overflow:hidden}.guide i.mid b{display:none}.guide i.on b{opacity:1}
 .flash{position:absolute;inset:0;background:var(--flash);opacity:0;pointer-events:none;transition:opacity .25s}
 .toast{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);background:var(--glass2);color:var(--on-media);border-radius:8px;padding:8px 14px;font-size:14px;max-width:90%;pointer-events:none}
 .noplay{position:absolute;left:12px;right:12px;bottom:12px;background:var(--glass2);color:var(--on-media);border-radius:8px;padding:10px 12px;font-size:13px;cursor:default}
@@ -170,7 +170,7 @@ dialog.ask{width:min(420px,92vw)}dialog.ask p{margin:0;white-space:pre-line}dial
    <section class="welcome" id="welcome"><button class="x" id="hidewelcome" title="Hide these steps (❓ Help shows them again)">✕</button>
     <b>Reviewing this evidence</b>
     <ol><li><b>Pick an item</b> here, or click a bar on the timeline under the player.</li>
-     <li><b>Watch it closely</b>: pause, slow down, step a frame at a time. <b>Press and hold</b> the video to wind it: the right side goes forward, the left side back, 1×, 2× or 3× by how far out you hold.</li>
+     <li><b>Watch it closely</b>: pause, slow down, step a frame at a time. <b>Press and hold</b> the video to wind it: the right side goes forward, the left side back, 1×, 5× or 10× by how far out you hold.</li>
      <li><b>Keep what matters</b>: take pictures, write notes at the exact moment and save short clips. <b>📝 My notes &amp; pictures</b> gathers them into a report.</li></ol></section>
    <div id="groups"></div>
   </div>
@@ -388,12 +388,12 @@ function seekBy(s){const v=V();if(!v)return;v.pause();v.currentTime=Math.max(0,M
 function playPause(){const v=V();if(!v)return;v.paused?v.play().catch(()=>{}):v.pause()}
 function fullscreen(){if(document.fullscreenElement)document.exitFullscreen();else $('stage').requestFullscreen&&$('stage').requestFullscreen().catch(()=>{})}
 // ---- press and hold the video to wind it, as in GAZE: whole speeds only. The middle 5% is 1× forward; each side of it is split in
-// three, 1× 2× 3× forward to the right and 1× 2× 3× back to the left, shown by a faint overlay while held. A tap plays or pauses. ----
-const MID=.025,BAND=(.5-MID)/3;
-const scrubSpeed=(x,w)=>{const d=Math.max(0,Math.min(1,x/w))-.5;if(Math.abs(d)<=MID)return[1,3];const k=Math.min(2,Math.floor((Math.abs(d)-MID)/BAND));return d<0?[-(k+1),2-k]:[k+1,4+k]};
+// three, 1× 5× 10× forward to the right and 1× 5× 10× back to the left, shown by a faint bar along the bottom while held. A tap plays or pauses. ----
+const MID=.025,BAND=(.5-MID)/3,HOLD_SPEEDS=[1,5,10];
+const scrubSpeed=(x,w)=>{const d=Math.max(0,Math.min(1,x/w))-.5;if(Math.abs(d)<=MID)return[1,3];const k=Math.min(2,Math.floor((Math.abs(d)-MID)/BAND));return d<0?[-HOLD_SPEEDS[k],2-k]:[HOLD_SPEEDS[k],4+k]};
 let hold=null;
 function guide(){let g=$('screen').querySelector('.guide');if(g)return g;g=document.createElement('div');g.className='guide';
- g.innerHTML=['⏪ 3×','⏪ 2×','⏪ 1×','▶','1×','2× ⏩','3× ⏩'].map((t,i)=>`<i style="flex:0 0 ${i===3?MID*200:BAND*100}%"${i===3?' class="mid"':''}><b>${t}</b></i>`).join('');$('screen').appendChild(g);return g}
+ g.innerHTML=['⏪ 10×','⏪ 5×','⏪ 1×','▶','1×','5× ⏩','10× ⏩'].map((t,i)=>`<i style="flex:0 0 ${i===3?MID*200:BAND*100}%"${i===3?' class="mid"':''}><b>${t}</b></i>`).join('');$('screen').appendChild(g);return g}
 function scrubStep(ts){if(!hold||!hold.on)return;const v=V();if(!v){hold=null;return}
  const r=$('screen').getBoundingClientRect(),[s,zone]=scrubSpeed(hold.x-r.left,r.width);
  const g=guide();g.hidden=false;[...g.children].forEach((el,i)=>el.classList.toggle('on',i===zone));

@@ -70,6 +70,7 @@ pub fn router(mgr: Arc<Manager>) -> Router {
         .route("/api/auth/setup", post(auth_setup))
         .route("/api/auth/login", post(auth_login))
         .route("/api/auth/logout", post(auth_logout))
+        .route("/api/auth/wipe", post(auth_wipe))
         .route("/api/auth/password", post(auth_password))
         .route("/api/auth/two-step/start", post(two_step_start))
         .route("/api/auth/tokens", get(tokens_list).post(tokens_new))
@@ -378,6 +379,8 @@ async fn index(h: axum::http::HeaderMap) -> Response {
         for f in ["logo.png", "icon.png", "favicon.png", "icon-192.png"] {
             page = page.replace(&format!("=\"{f}\""), &format!("=\"{f}?v={v}\""));
         }
+        // Which build this page is: a browser that last ran another one wipes what it kept (app.js, `wipeAfterUpdate`).
+        page = page.replacen("<html lang=\"en\">", &format!("<html lang=\"en\" data-build=\"{v}\">"), 1);
         pack(&page)
     });
     static_text(&h, &PAGE, "text/html; charset=utf-8", "no-cache")
@@ -7597,6 +7600,7 @@ async fn check_access(m: Arc<Manager>, mut req: Request, next: Next) -> Response
             | "/api/auth/state"
             | "/api/auth/login"
             | "/api/auth/setup"
+            | "/api/auth/wipe"
     );
     if open {
         return next.run(req).await;
@@ -7911,6 +7915,33 @@ async fn auth_logout(State(m): App, headers: axum::http::HeaderMap) -> Response 
         Json(json!({ "ok": true })),
     )
         .into_response()
+}
+
+/// After an update the page wipes this browser's data for GAZE (`wipeAfterUpdate` in app.js): this ends its
+/// sign-in, expires both sign-in cookies and asks the browser to clear its cache, cookies and storage for this
+/// address (`Clear-Site-Data`, honoured over https and on the GAZE computer itself; over plain http the page clears
+/// what it can reach itself). Open without signing in (it only affects the browser that asks), but only with the
+/// page's own header, which another site can't send without the browser asking GAZE first, so a link elsewhere
+/// can't sign anyone out.
+async fn auth_wipe(State(m): App, headers: axum::http::HeaderMap) -> Response {
+    if headers.get("x-gaze-wipe").and_then(|v| v.to_str().ok()) != Some("1") {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if let Some(t) = session_token(&headers) {
+        if let Some(u) = m.users.session_user(&t) {
+            tracing::info!(target: "access", "{:?} signed out (browser data wiped after an update)", u.username);
+        }
+        m.users.logout(&t);
+    }
+    let mut r = Json(json!({ "ok": true })).into_response();
+    let h = r.headers_mut();
+    h.append(header::SET_COOKIE, HeaderValue::from_static("gaze_session=; Path=/; Max-Age=0"));
+    if secure_request(&headers) {
+        h.append(header::SET_COOKIE, HeaderValue::from_static("gaze_session_s=; Path=/; Max-Age=0; Secure"));
+    }
+    h.insert("clear-site-data", HeaderValue::from_static("\"cache\", \"cookies\", \"storage\""));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r
 }
 
 #[derive(Deserialize)]

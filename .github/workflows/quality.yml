@@ -9,6 +9,8 @@
 # - the evidence export test (a ZIP made in the background; its H.265 clip
 #   plays, or says why not: tools/e2e/case-export.js) and the floor plan test
 #   (tools/e2e/plan.js);
+# - a browser that last ran another build is wiped and signed out
+#   (tools/e2e/update-wipe.js);
 # - the Settings search list has every setting on the pages
 #   (tools/e2e/settings-index.js --check);
 # - a Windows compile check: the service, tray, watchdog and updater code only
@@ -58,6 +60,8 @@ jobs:
         run: node tools/e2e/case-export.js
       - name: Floor plan test
         run: node tools/e2e/plan.js
+      - name: Browser wiped after an update (storage, cookies, sign-in)
+        run: node tools/e2e/update-wipe.js
       - name: Settings search covers every setting
         run: node tools/e2e/settings-index.js --check
 

@@ -8,7 +8,9 @@ exist for tests and the build (`GAZE_UPDATE_REPO`, `GAZE_UPDATE_WEB`,
 (`nvr-data/watchdog/settings.toml`, 19 settings, edited from Settings →
 Watchdog). Per-browser preferences (theme, layout, picture size, timeline
 orientation …) are in the browser's `localStorage` through `store.get/set` in
-`app.js` and are never sent to the server. (1.0.44 removed the per-browser data saver,
+`app.js` and are never sent to the server. Since 1.0.45 they last until the next
+update only: each update wipes this browser's data for GAZE and signs it out
+(`wipeAfterUpdate`), so they start again from their defaults. (1.0.44 removed the per-browser data saver,
 `nvr-data-saver`, and the "Live view on this device" choice, `nvr-live-video`:
 both keys are deleted once when the page loads, and live view is always smooth
 video where the browser can play it.)

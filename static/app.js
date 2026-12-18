@@ -1,5 +1,54 @@
 'use strict';
 // ======================================================================
+// After an update: a complete wipe of what this browser kept for GAZE
+// ======================================================================
+// The page carries the build it is (`data-build`, set by the server). A browser that last ran another build (or
+// none, with something left from before this was added) clears everything first — local and session storage, IndexedDB,
+// the page's caches and service worker, cookies — and the server ends its sign-in and sends Clear-Site-Data
+// (`/api/auth/wipe`); then it reloads to the sign-in screen. The rest of this script doesn't run meanwhile.
+// The version it came from rides along in the address, so What's new still shows after signing in again.
+(function wipeAfterUpdate() {
+  const build = document.documentElement.dataset.build;
+  if (!build) return;
+  const u = new URL(location.href), done = u.searchParams.get('wiped');
+  let had = null; try { had = localStorage.getItem('gaze-build'); } catch (_) {}
+  if (done === build || had === build) {
+    if (done) {
+      const from = u.searchParams.get('from');
+      try {
+        localStorage.setItem('gaze-build', build);
+        if (from) localStorage.setItem('nvr-seen-version', JSON.stringify(from));
+      } catch (_) {}
+      u.searchParams.delete('wiped'); u.searchParams.delete('from');
+      history.replaceState(null, '', u.pathname + u.search + u.hash);
+    }
+    return;
+  }
+  // (A loop guard: if storage can't keep the marker, wipe once per address visit only.)
+  if (done) return;
+  // A browser that never ran GAZE has nothing to clear: it only remembers the build.
+  let left = false;
+  try { for (let i = 0; i < localStorage.length; i++) if (/^(nvr-|gaze-)/.test(localStorage.key(i) || '')) { left = true; break; } } catch (_) {}
+  if (!left && had === null && !document.cookie) { try { localStorage.setItem('gaze-build', build); } catch (_) {} return; }
+  let from = ''; try { from = JSON.parse(localStorage.getItem('nvr-seen-version') || '""') || ''; } catch (_) {}
+  document.documentElement.classList.add('wiping');
+  const cover = () => { if (document.body) document.body.innerHTML = '<div style="position:fixed;inset:0;display:flex;align-items:center;justify-content:center;font:16px system-ui,sans-serif">GAZE was updated — clearing this browser’s saved data…</div>'; };
+  if (document.body) cover(); else document.addEventListener('DOMContentLoaded', cover, {once: true});
+  const soon = (p) => Promise.race([Promise.resolve(p).catch(() => {}), new Promise(r => setTimeout(r, 3000))]);
+  (async () => {
+    await soon(fetch('api/auth/wipe', {method: 'POST', headers: {'x-gaze-wipe': '1'}, cache: 'no-store', credentials: 'same-origin'}));
+    try { localStorage.clear(); } catch (_) {}
+    try { sessionStorage.clear(); } catch (_) {}
+    if (window.indexedDB && indexedDB.databases) await soon(indexedDB.databases().then(ds => Promise.all(ds.map(d => d.name && new Promise(r => { const q = indexedDB.deleteDatabase(d.name); q.onsuccess = q.onerror = q.onblocked = r; })))));
+    if (window.caches) await soon(caches.keys().then(ks => Promise.all(ks.map(k => caches.delete(k)))));
+    if (navigator.serviceWorker) await soon(navigator.serviceWorker.getRegistrations().then(rs => Promise.all(rs.map(r => r.unregister()))));
+    for (const c of document.cookie.split(';')) { const n = c.split('=')[0].trim(); if (n) document.cookie = n + '=; Max-Age=0; Path=/'; }
+    const q = new URLSearchParams({wiped: build}); if (from) q.set('from', from);
+    location.replace(location.pathname + '?' + q + (location.hash || '#live'));
+  })();
+  throw new Error('GAZE: clearing this browser’s data after an update');
+})();
+// ======================================================================
 // Core helpers
 // ======================================================================
 const $ = (id) => document.getElementById(id);
@@ -2954,20 +3003,20 @@ function alertMarks(ev) {
 // Start a video playing. A browser refuses to start sound without a click on the page (an alert opened from a
 // notification's link, say): then it plays muted (the 🔇 button turns the sound on) instead of sitting still.
 // Scrubbing by pointer position across a picture `w` wide: [backwards, speed, zone]. Whole speeds only:
-// the middle 5% is plain 1× forward; outside it each half is split in three, 1× 2× 3× forward to the right
-// and 1× 2× 3× backwards to the left (zone 0–6 from the left edge, 3 the middle; `scrubGuide` draws them).
-const SCRUB_MID = 0.025, SCRUB_BAND = (0.5 - SCRUB_MID) / 3;
+// the middle 5% is plain 1× forward; outside it each half is split in three, 1× 5× 10× forward to the right
+// and 1× 5× 10× backwards to the left (zone 0–6 from the left edge, 3 the middle; `scrubGuide` draws them).
+const SCRUB_MID = 0.025, SCRUB_BAND = (0.5 - SCRUB_MID) / 3, SCRUB_STEPS = [1, 5, 10];
 function scrubSpeed(x, w) {
   const f = Math.max(0, Math.min(1, w > 0 ? x / w : 0.5)), d = f - 0.5;
   if (Math.abs(d) <= SCRUB_MID) return [false, 1, 3];
   const k = Math.min(2, Math.floor((Math.abs(d) - SCRUB_MID) / SCRUB_BAND));
-  return d < 0 ? [true, k + 1, 2 - k] : [false, k + 1, 4 + k];
+  return d < 0 ? [true, SCRUB_STEPS[k], 2 - k] : [false, SCRUB_STEPS[k], 4 + k];
 }
-// A faint overlay of those zones on a picture, the one under the pointer lit (`paintScrubGuide`).
+// A thin bar of those zones along the bottom of a picture, the one under the pointer lit (`paintScrubGuide`).
 function scrubGuide(host) {
   const g = document.createElement('div'); g.className = 'scrub-guide'; g.hidden = true;
   const w = (SCRUB_BAND * 100).toFixed(3) + '%';
-  g.innerHTML = ['\u23ea 3\u00d7', '\u23ea 2\u00d7', '\u23ea 1\u00d7', '\u25b6', '1\u00d7', '2\u00d7 \u23e9', '3\u00d7 \u23e9']
+  g.innerHTML = ['\u23ea 10\u00d7', '\u23ea 5\u00d7', '\u23ea 1\u00d7', '\u25b6', '1\u00d7', '5\u00d7 \u23e9', '10\u00d7 \u23e9']
     .map((t, i) => `<i style="flex:0 0 ${i === 3 ? SCRUB_MID * 200 + '%' : w}"${i === 3 ? ' class="mid"' : ''}><b>${t}</b></i>`).join('');
   host.appendChild(g); return g;
 }
@@ -3036,7 +3085,7 @@ class Player {
     if (opts.hold) this.holdToSpeed();
   }
   // Press and hold the picture (opts.hold: the alert window) to scrub: the
-  // speed follows the pointer in whole steps (scrubSpeed: 1× in the middle, 2× and 3× towards the edges),
+  // speed follows the pointer in whole steps (scrubSpeed: 1× in the middle, 5× and 10× towards the edges),
   // forwards on the right half and backwards on the left. Letting go goes
   // back to how it was playing; a tap still plays / pauses. Not while the
   // picture is zoomed in (dragging moves it then).
@@ -6243,8 +6292,8 @@ function downloadItem(it) {
 // Putting the pointer on an alert card's picture plays (at once; its list of pieces is asked for when the pointer reaches the card) the alert there, from the light sub-stream
 // footage when there is some (`preview`; opening the alert still plays full quality): muted, from its start to its end
 // and round again, a line along the bottom showing how far. Where the pointer is sets the speed, as holding in an opened
-// alert does (`scrubSpeed`, shown by a faint overlay of the zones): 1× in the middle, 2× and 3× forward towards the right,
-// 1× to 3× backwards towards the left (back through the start goes round to the end) — until the pointer leaves (a click still opens
+// alert does (`scrubSpeed`, shown by a thin bar of the zones along the bottom): 1× in the middle, 5× and 10× forward towards the right,
+// 1×, 5× and 10× backwards towards the left (back through the start goes round to the end) — until the pointer leaves (a click still opens
 // it). One at a time; not on touch screens; nothing shows if the video can't start.
 // While the pointer is on a picture (`on`), the list isn't redrawn behind it (`later`: when it leaves), so
 // moving about on the picture never starts the preview again.
