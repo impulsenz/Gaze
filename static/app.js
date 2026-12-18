@@ -7390,7 +7390,7 @@ function hlsWait(el, text) {
 // to the moment it starts, so switching to it is instant.
 function tlPreload(el, c, from) {
   const nx = segAt(c, from);
-  if (!nx || nx.kind !== 'clip') return;
+  if (!nx || (nx.kind !== 'clip' && streamOf(nx) === tlQ(c.camera))) return;
   const other = el._vids[1 - el._active];
   const at = Math.max(0, (from - new Date(nx.start).getTime()) / 1000);
   // HD this browser can't show: converted, started at that moment.
@@ -7403,16 +7403,32 @@ function tlPreload(el, c, from) {
   other.dataset.url = nx.url; other.preload = 'auto'; other.src = nx.url;
   other.addEventListener('loadedmetadata', () => { other.currentTime = at; }, {once: true});
 }
+// The next footage that starts playing within `ahead` ms after T in place of `cur`
+// (an alert's clip, or in Automatic the other stream, when `cur` ends or the preferred one comes back): {at, seg}.
+function nextSwitch(c, T, cur, ahead) {
+  let best = null;
+  // (What follows the end of this file, if that's the other stream.)
+  const e = segMs(cur)._b;
+  if (e > T && e - T < ahead) { const x = segAt(c, e + 100); if (x && x.url !== cur.url) best = {at: e + 100, seg: x}; }
+  for (const x of c.segments) {
+    const a = segMs(x)._a;
+    if (a > T && a - T < ahead && x !== cur && x.url !== cur.url && (!best || a + 100 < best.at) && !(x.kind === 'clip' && tl.badClips.has(x.url)) && segAt(c, a + 100) === x) best = {at: a + 100, seg: x};
+  }
+  return best;
+}
 // Play camera `el` at tl.T with the continuous stream; false: play the file.
 function tlHls(el, c, s, force) {
   const hd = tl.hd && tl.hd.camera === c.camera && tl.T >= tl.hd.from - 2000 && tl.T < tl.hd.until;
+  // An alert's clip, or (Automatic) footage of the other stream: played as a file over the
+  // stream, which is kept in step out of sight to carry on from at once.
+  const over = s.kind === 'clip' || streamOf(s) !== tlQ(c.camera);
   // (Converted playback is for files this browser can't play, e.g. H.265
   // HD clips: the stream is tried for the rest; it says if it can't.)
-  if (s.kind === 'clip' && !hd && hlsReady() && !(el._noHls && Date.now() - el._noHls < 60000)) { leaveHls(el, true); return false; }
+  if (over && !hd && hlsReady() && !(el._noHls && Date.now() - el._noHls < 60000)) { leaveHls(el, true); return false; }
   // The stream player is still loading (a moment, on opening the page; it
   // syncs again once it's there): wait for it rather than read whole files.
-  if (!hlsReady() && hlsLib === 0 && s.kind !== 'clip' && !hd && !el._tc) { el._vids.forEach(v => { if (!v.paused) v.pause(); }); return true; }
-  if ((el._noHls && Date.now() - el._noHls < 60000) || s.kind === 'clip' || hd || !hlsReady()) { leaveHls(el); return false; }
+  if (!hlsReady() && hlsLib === 0 && !over && !hd && !el._tc) { el._vids.forEach(v => { if (!v.paused) v.pause(); }); return true; }
+  if ((el._noHls && Date.now() - el._noHls < 60000) || over || hd || !hlsReady()) { leaveHls(el); return false; }
   // The stream failed a moment ago: tried again shortly (see hlsFor).
   if (el._hlsRetry && Date.now() < el._hlsRetry) { hlsWait(el, 'Couldn\u2019t load this footage \u2014 trying again\u2026'); return true; }
   el._hlsRetry = 0;
@@ -7446,10 +7462,9 @@ function tlHls(el, c, s, force) {
   if (tl.playing && !at.gap && v.paused) v.play().catch(() => {});
   if ((!tl.playing || at.gap) && !v.paused) v.pause();
   if (v.style.visibility === 'hidden' && v.readyState >= 2 && !v.seeking) showHls(el);
-  // An alert's HD clip coming up: have it ready.
-  const ahead = 6000 * Math.max(1, tl.speed);
-  const nextClip = c.segments.find(x => x.kind === 'clip' && !tl.badClips.has(x.url) && segMs(x)._a > T && segMs(x)._a - T < ahead);
-  if (nextClip) tlPreload(el, c, segMs(nextClip)._a + 50);
+  // An alert's HD clip (or, Automatic, the other stream) coming up: have it ready.
+  const up = nextSwitch(c, T, s, 6000 * Math.max(1, tl.speed));
+  if (up) tlPreload(el, c, up.at);
   return true;
 }
 // Footage in deep storage (a NAS, a slow drive) takes a while to open: its
@@ -7582,6 +7597,15 @@ $('tl-live').onclick = () => tl.live ? (tlLeaveLive(), tlSync(true)) : tlGoLive(
 // Bars on a timeline: pieces of the same kind that follow each other (a
 // recording is saved as a file every few minutes, with a second or two
 // between) are drawn as one solid bar. pieces: {a, b (%), cls, live}.
+// The newest recording file of each stream (each reaches up to now while it's being recorded).
+const lastPerStream = (shown) => new Set(['main', 'sub'].map(q => shown.filter(x => x.kind !== 'clip' && streamOf(x) === q).slice(-1)[0]));
+// Automatic shows both streams (tlShows): drawn in two layers, the stream that plays where both
+// were recorded (tlPref; HD bars are class "clip") on top.
+function layered(pieces, draw) {
+  if (tl.quality !== 'auto') return draw(pieces);
+  const top = tlPref() === 'main' ? 'clip' : 'rec', isTop = (p) => p.cls.split(' ')[0] === top;
+  return draw(pieces.filter(p => !isTop(p))) + draw(pieces.filter(isTop));
+}
 function solidBars(pieces, gap, tag = 'div', base = '') {
   const runs = [];
   for (const p of pieces.slice().sort((x, y) => x.a - y.a)) {
@@ -7607,11 +7631,16 @@ function tlStreams() {
 // camera: where it has no footage, that camera says so (the time-lapse
 // while scrubbing works whichever is chosen).
 // "Automatic" (the default): one camera on screen plays HD, several play
-// the sub-stream (a fraction of the data each), as other recorders do. A
-// camera with no footage of that stream plays the one it has.
+// the sub-stream (a fraction of the data each), as other recorders do
+// (`tlPref`) — moment by moment: where that stream wasn't recorded the other
+// one plays, and it switches back as soon as there is some again (segAt; the
+// switch is loaded ahead in the spare player, at the same moment, and shown
+// once it has a picture, so only the sharpness changes). tlQ is the stream
+// played as one continuous stream underneath (tlHls): the one with most footage.
+const tlPref = () => tl.solo || document.querySelectorAll('#tl-videos .surface').length <= 1 ? 'main' : 'sub';
 function tlQ(cam) {
   if (tl.quality !== 'auto') return tl.quality === 'main' ? 'main' : 'sub';
-  const want = tl.solo || document.querySelectorAll('#tl-videos .surface').length <= 1 ? 'main' : 'sub';
+  const want = tlPref();
   if (!cam) return want;
   const c = tl.data.find(x => x.camera === cam);
   if (!c) return want;
@@ -7648,8 +7677,9 @@ function pickRecordedStream() {
 // sub-stream recording.
 // (Give the camera: what a camera without footage of the chosen stream
 // shows depends on it, tlQ.)
-function tlShows(s, cam) { return tlQ(cam) === 'main' ? streamOf(s) === 'main' : streamOf(s) === 'sub'; }
-const noFootageMsg = (cam) => tlQ(cam) === 'main' ? 'No main-stream (HD) recording at this time' : 'No sub-stream recording at this time';
+// (Automatic: both, see tlQ.)
+function tlShows(s, cam) { return tl.quality === 'auto' || (tlQ(cam) === 'main' ? streamOf(s) === 'main' : streamOf(s) === 'sub'); }
+const noFootageMsg = (cam) => tl.quality === 'auto' ? 'No recording at this time' : tlQ(cam) === 'main' ? 'No main-stream (HD) recording at this time' : 'No sub-stream recording at this time';
 // The stream choice shows what's recorded: a stream with no footage here
 // can't be picked.
 function paintQualityChoice() {
@@ -7680,6 +7710,14 @@ function segAt(c, T, force) {
   // An alert you clicked plays its full-quality clip whichever stream is
   // chosen (until the alert is over); otherwise only the chosen stream.
   const hd = tl.hd && tl.hd.camera === c.camera && T >= tl.hd.from - 2000 && T < tl.hd.until;
+  // Automatic: the preferred stream where there is some at T (HD: an alert's clip first), else the other
+  // (footage that runs on past T before a file in the second after its end).
+  if (tl.quality === 'auto' && !force && !hd) {
+    const pref = tlPref(), rank = (x) => (T >= x._b ? 4 : 0) + (streamOf(x) === pref ? 0 : 2) + (x.kind === (pref === 'main' ? 'clip' : 'sub') ? 0 : 1);
+    let best = null;
+    for (const x of c.segments) if (hit(x) && !(x.kind === 'clip' && tl.badClips.has(x.url)) && (!best || rank(x) < rank(best))) best = x;
+    return best;
+  }
   const order = force === 'main' ? ['clip', 'recording', 'sub'] : force === 'sub' ? ['sub', 'recording', 'clip']
     : hd ? ['clip', 'recording', 'sub'] : tlQ(c.camera) === 'main' ? ['clip', 'recording'] : ['sub', 'recording'];
   const ok = force ? () => true : hd ? (x) => x.kind === 'clip' || tlShows(x, c.camera) : (x) => tlShows(x, c.camera);
@@ -7787,12 +7825,15 @@ function tlSync(force) {
     // Near the end of this file (or of the alert's HD part): load what comes
     // next in the other player, at the right moment, for a seamless switch.
     const segEnd = new Date(s.end).getTime();
-    const boundary = tl.hd && tl.hd.camera === c.camera && s.kind !== 'sub' ? Math.min(segEnd, tl.hd.until) : segEnd;
+    let boundary = tl.hd && tl.hd.camera === c.camera && s.kind !== 'sub' ? Math.min(segEnd, tl.hd.until) : segEnd;
+    // (Automatic: the preferred stream starting again before this file ends.)
+    const up = tl.quality === 'auto' && nextSwitch(c, tl.T, s, 10000 * Math.max(1, tl.speed));
+    if (up && up.at - 100 < boundary) boundary = up.at - 100;
     const left = (boundary - tl.T) / 1000;
     const nx = left < 10 * Math.max(1, tl.speed) && segAt(c, boundary + 100);
     const other = el._vids[1 - el._active];
-    // (Back to the stream after an alert's clip: nothing to load.)
-    const streamNext = nx && nx.kind !== 'clip' && el._hlsBehind;
+    // (Back to the stream after an alert's clip or the other stream: nothing to load.)
+    const streamNext = nx && nx.kind !== 'clip' && streamOf(nx) === tlQ(c.camera) && el._hlsBehind;
     if (nx && !streamNext && nx.url !== s.url && other.dataset.url !== nx.url) {
       other.dataset.url = nx.url; other.preload = filePreload(nx); other.src = nx.url;
       const at = Math.max(0, (boundary - new Date(nx.start).getTime()) / 1000);
@@ -8373,9 +8414,9 @@ function drawTimeline(slide) {
     const pieces = [], evs = [];
     let recOn = false;
     for (const c of shownCams) {
-      const shown = c.segments.filter(s => tlShows(s, c.camera)), lastRec = shown.filter(x => x.kind !== 'clip').slice(-1)[0];
+      const shown = c.segments.filter(s => tlShows(s, c.camera)), lastRec = lastPerStream(shown);
       for (const s of shown) {
-        const live = s === lastRec && isGrowing(s);
+        const live = lastRec.has(s) && isGrowing(s);
         const a = Math.max(0, pct(new Date(s.start).getTime())), b = Math.min(100, pct(live ? Date.now() : new Date(s.end).getTime()));
         if (b > 0 && a < 100 && b > a) pieces.push({a, b, cls: (streamOf(s) === 'main' ? 'clip' : 'rec') + (s.archived ? ' arch' : ''), live});
       }
@@ -8383,20 +8424,20 @@ function drawTimeline(slide) {
       const st = cam(c.camera); if (st && st.recorder && st.recorder.state === 'recording') recOn = true;
     }
     const nEv = evs.filter(e => { const t = segMs(e)._a; return t >= W0r && t <= W0r + span0; }).length;
-    const lane = solidBars(pieces, 15000 / span * 100, 'div', 'seg') + stateMarks(shownCams.flatMap(c => (c.states || []).map(m => ({...m, _cam: c.camera}))), pct) + evMarks(evs, pct, '', '', lanePx, tl.groups, 184);
+    const lane = layered(pieces, (ps) => solidBars(ps, 15000 / span * 100, 'div', 'seg')) + stateMarks(shownCams.flatMap(c => (c.states || []).map(m => ({...m, _cam: c.camera}))), pct) + evMarks(evs, pct, '', '', lanePx, tl.groups, 184);
     rows = `<div class="tl-row merged"><span class="label"><i class="dot ${recOn ? 'on' : ''}" title="${recOn ? 'Recording' : 'Not recording'}"></i><span class="nm">All cameras</span>${nEv ? `<span class="n" title="Alerts in view">${nEv}</span>` : ''}</span><div class="lanes"><div class="lane"><div class="lw"><div class="tl-grid">${grid}</div>${lane}</div><div class="tl-buf"></div></div><div class="tlp" data-cam="*" title="Time-lapse previews of the cameras shown — blue: ready to scrub · striped: loading · grey: not loaded yet"></div></div></div>`;
   }
   for (const c of mergedNow ? [] : shownCams) {
     let lane = '';
     // The newest recording, still being made, reaches up to now (and shows
     // it's still being recorded).
-    const shown = c.segments.filter(s => tlShows(s, c.camera)), lastRec = shown.filter(x => x.kind !== 'clip').slice(-1)[0], pieces = [];
+    const shown = c.segments.filter(s => tlShows(s, c.camera)), lastRec = lastPerStream(shown), pieces = [];
     for (const s of shown) {
-      const live = s === lastRec && isGrowing(s);
+      const live = lastRec.has(s) && isGrowing(s);
       const a = Math.max(0, pct(new Date(s.start).getTime())), b = Math.min(100, pct(live ? Date.now() : new Date(s.end).getTime()));
       if (b > 0 && a < 100 && b > a) pieces.push({a, b, cls: (streamOf(s) === 'main' ? 'clip' : 'rec') + (s.archived ? ' arch' : ''), live});
     }
-    lane += solidBars(pieces, 15000 / span * 100, 'div', 'seg');
+    lane += layered(pieces, (ps) => solidBars(ps, 15000 / span * 100, 'div', 'seg'));
     // The oldest footage being deleted to keep room free on the disk.
     if (c.pruning && shown.length) {
       const a = pct(new Date(shown[0].start).getTime());
@@ -9174,9 +9215,9 @@ function drawVTimeline() {
   lanes.forEach((ln, li) => {
     const pcs = [];
     for (const c of ln.list) {
-      const shown = c.segments.filter(s => tlShows(s, c.camera)), lastRec = shown.filter(x => x.kind !== 'clip').slice(-1)[0];
+      const shown = c.segments.filter(s => tlShows(s, c.camera)), lastRec = lastPerStream(shown);
       for (const sg of shown) {
-        const live = sg === lastRec && isGrowing(sg);
+        const live = lastRec.has(sg) && isGrowing(sg);
         const a = Math.max(0, pct(new Date(sg.start).getTime())), b = Math.min(100, pct(live ? Date.now() : new Date(sg.end).getTime()));
         if (b > a && a < 100) pcs.push({a, b, live, cls: (streamOf(sg) === 'main' ? 'clip' : 'rec') + (sg.archived ? ' arch' : '')});
       }
@@ -9188,7 +9229,7 @@ function drawVTimeline() {
       if (c.pruning && shown.length) { const a = pct(new Date(shown[0].start).getTime()); if (a >= -2 && a < 100) prune += `<div class="vprune" style="top:${Math.max(0, a)}%" title="The oldest footage is being deleted to keep room free on the disk">🗑</div>`; }
     }
     const marks = stateMarks(ln.list.flatMap(c => (c.states || []).map(m => ({...m, _cam: c.camera}))), pct, '', true);
-    laneHtml += `<div class="vlane" data-cam="${esc(ln.camera)}" style="left:${58 + li * (LW + 4)}px;width:${LW}px"><div class="vtlp" data-cam="${merged ? '*' : esc(ln.camera)}" title="Time-lapse previews — blue: ready to scrub · striped: loading · grey: not loaded yet · red: couldn\u2019t be made"></div>${vBars(pcs, gap)}<div class="vbuf"></div>${marks}${evBars}${prune}</div>`;
+    laneHtml += `<div class="vlane" data-cam="${esc(ln.camera)}" style="left:${58 + li * (LW + 4)}px;width:${LW}px"><div class="vtlp" data-cam="${merged ? '*' : esc(ln.camera)}" title="Time-lapse previews — blue: ready to scrub · striped: loading · grey: not loaded yet · red: couldn\u2019t be made"></div>${layered(pcs, (ps) => vBars(ps, gap))}<div class="vbuf"></div>${marks}${evBars}${prune}</div>`;
     const c0 = ln.list[0], st = c0 && cam(c0.camera), recOn = !!(st && st.recorder && st.recorder.state === 'recording');
     heads += `<button type="button" class="vlab" ${merged ? '' : `data-cam="${esc(ln.camera)}"`} style="left:${58 + li * (LW + 4)}px;width:${LW}px" title="${esc(ln.name)}${merged ? '' : ' — show just this camera'}"><i class="dot ${recOn ? 'on' : ''}"></i><span>${esc(ln.name.length > 15 ? ln.name.slice(0, 14) + '…' : ln.name)}</span></button>`;
     for (const c of ln.list) for (const e of c.events) if (e.labels.length && e.thumb) { const y = pct(new Date(e.start).getTime()); if (y >= 0 && y <= 100) thumbs.push({y, cam: c.camera, e: {...e, _cam: c.camera}}); }
