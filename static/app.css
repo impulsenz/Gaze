@@ -1857,9 +1857,11 @@ body.has-hw-bar main { padding-bottom: 52px; }
 
 /* Evidence Locker */
 .ev-items { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 10px; margin-top: 10px; }
-.ev-item { display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--border); border-radius: 8px; padding: 8px; background: var(--panel2); }
+.ev-item { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--panel2); }
+.ev-meta { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; flex: 1; min-width: 0; }
+.ev-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ev-item.prot { border-color: var(--amber); }
-.ev-acts { gap: 6px; flex-wrap: wrap; margin-top: 4px; }
+.ev-acts { gap: 6px; flex-wrap: wrap; margin-top: auto; padding-top: 6px; }
 .ev-pick { width: min(520px, calc(100vw - 16px)); }
 .ev-pick-list { display: grid; gap: 4px; max-height: 50vh; overflow: auto; }
 .ev-pick-list .check { display: flex; align-items: center; gap: 6px; }
@@ -1899,7 +1901,8 @@ body.has-hw-bar main { padding-bottom: 52px; }
 .ev-notes label { display: flex; gap: 8px; align-items: center; }
 .ev-ta { width: 100%; min-height: 64px; resize: vertical; font: inherit; box-sizing: border-box; }
 .ev-case-notes { padding: 4px 4px 10px; }
-.ev-media video, .ev-media img { width: 100%; aspect-ratio: 16/9; object-fit: contain; border-radius: 6px; display: block; background: #000; }
+/* Filling the frame, stretched like the alert cards' pictures (no black bars). */
+.ev-media video, .ev-media img { width: 100%; aspect-ratio: 16/9; object-fit: fill; display: block; background: var(--pic-glass); }
 
 /* Recordings: the timeline down the side */
 .vtl, .vtl-col { display: none; }
@@ -2551,13 +2554,17 @@ dialog.wn-dlg.sp-dlg .actions { justify-content: flex-end; margin-top: 12px; }
 .ev-filter { margin: 8px 0; }
 .ev-media { position: relative; }
 /* An item still being copied into its case, or whose copy failed (showEvidence). */
-.ev-busy { aspect-ratio: 16/9; border-radius: 6px; background: var(--panel2); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 10px; text-align: center; font-weight: 600; }
+.ev-busy { aspect-ratio: 16/9; background: var(--panel); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 10px; text-align: center; font-weight: 600; }
 .ev-busy .spinner { width: 26px; height: 26px; border-width: 3px; border-color: var(--border); border-top-color: var(--accent); }
 .ev-busy.ev-failed { color: var(--red); }
 .ev-busy.ev-failed .small { color: var(--text); font-weight: 400; }
-.ev-lock { position: absolute; top: 6px; right: 6px; width: 32px; height: 32px; padding: 0; border-radius: 50%; background: rgba(10, 12, 16, .72); border: 1px solid rgba(255, 255, 255, .25); font-size: 15px; }
+.ev-lock { position: absolute; top: 6px; right: 6px; width: 30px; height: 30px; padding: 0; border-radius: 50%; background: var(--pic-glass); border: 1px solid var(--pic-glass); font-size: 14px; }
 .ev-lock.on { background: var(--amber); border-color: var(--amber); }
-.ev-note summary { cursor: pointer; font-size: 12.5px; color: var(--muted); }
+.ev-note summary { cursor: pointer; font-size: 12.5px; color: var(--muted); padding: 2px 0; display: flex; min-width: 0; }
+.ev-note .ev-notes { margin: 4px 0 0; }
+/* A note folded: its first line, cut to the card's width (cards stay the same height). */
+.ev-note-pv { color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.ev-note[open] .ev-note-pv { white-space: normal; }
 .ev-empty { text-align: center; padding: 34px 16px; }
 .ev-empty-ic { font-size: 40px; }
 @media (max-width: 900px) { .ev-layout { grid-template-columns: minmax(0, 1fr); } .ev-side { position: static; max-height: 240px; } }
