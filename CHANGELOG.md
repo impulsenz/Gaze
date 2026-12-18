@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## Unreleased
+## 1.0.45 — December 2026
 - **Every update starts each browser clean.** The first time a browser opens GAZE after an update, it clears everything it kept for GAZE: saved choices, stored pictures and notes, the app's cached files, its background helper and its cookies. It also signs out, so you sign in again. Nothing old can mix with the new version. Choices kept in the browser (theme, layouts, timeline direction, sound volume and so on) go back to their defaults. What's new still shows after you sign in.
 - **Alerts: scrubbing speeds are now 1×, 5× and 10×, shown in a thin bar along the bottom of the picture.** The guide no longer covers the whole alert: a slim bar at the bottom shows the bands (10×, 5×, 1× backwards on the left; 1×, 5×, 10× forwards on the right, with plain forwards in the middle) and lights the one you're in. The same applies to pressing and holding the video in the alert window and in the exported evidence viewer.
 
