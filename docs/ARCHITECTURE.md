@@ -332,6 +332,10 @@ Locker ZIPs, daily summaries (through `synopsis::Progress::cancel`), video
 shares, sharper alert pictures, the first-install model task (not tried again
 until the next start) and downloads (`jobs::download`, the model and update
 downloads). Background work that comes back by itself has Pause instead.
+The page shows the tasks someone waits for (kinds `export`, `files`, `download`
+but GAZE's own update, `scan`: `TASKBAR_KINDS`) in a bar like the update notice
+(`pollTaskBar` / `paintTaskBar`, `/api/jobs` every 5 s, every 2 s while one shows);
+clicking it hides that task's notice (kept per task in the browser), never the task.
 
 ## Page (`static/`)
 

@@ -1653,6 +1653,12 @@ dialog.copy-dlg .checks { display: grid; gap: 8px; }
 @property --ub-pct { syntax: '<percentage>'; inherits: true; initial-value: 0%; }
 @property --upd-pct { syntax: '<percentage>'; inherits: true; initial-value: 0%; }
 .upd-bar { transition: --ub-pct 2s linear, max-height .35s ease, padding .35s ease; }
+/* The task notice (paintTaskBar): the update notice's look, under it; the icon is the task's own. Click to hide. */
+.task-bar { z-index: 18; cursor: pointer; }
+.task-bar .ub-icon { font-size: 16px; font-weight: normal; }
+.task-bar.tb-indet .ub-prog i { width: 30% !important; animation: tb-slide 1.4s ease-in-out infinite; }
+@keyframes tb-slide { from { margin-left: -30%; } to { margin-left: 100%; } }
+@media (prefers-reduced-motion: reduce) { .task-bar.tb-indet .ub-prog i { animation: none; } }
 #upd-btn { display: inline-flex; align-items: center; gap: 6px; transition: --upd-pct 2s linear; }
 
 /* Settings search */

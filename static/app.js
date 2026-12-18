@@ -9808,6 +9808,63 @@ async function loadJobs() {
   target.querySelectorAll('.job-cancel').forEach(b => b.onclick = () => cancelJob(b.dataset.job, b.closest('.job').querySelector('b').textContent));
 }
 
+// ---------- task notice ----------
+// Work someone started and waits for (an Evidence Locker ZIP, a copy into a case, a
+// time-lapse or clip export, recordings being moved, a model download, a camera
+// scan) shows in a bar like the update notice: what it's doing, how far, about how
+// long is left. Clicking it (or ✕) hides the notice; the task carries on (System →
+// Background tasks). Each task's notice is hidden for good once dismissed; a new task
+// shows again. Background work that runs by itself (AI, previews, backups, upkeep)
+// isn't shown here, nor GAZE's own update (the update notice shows that).
+const TASKBAR_KINDS = new Set(['export', 'files', 'download', 'scan']);
+const taskBar = {timer: 0, hidden: new Set(store.get('task-bar-hidden', [])), shown: [], doneAt: new Map()};
+const taskKey = (j) => j.id + '@' + j.started;
+async function pollTaskBar() {
+  clearTimeout(taskBar.timer);
+  let next = 5000;
+  if (me && !document.hidden && !document.body.classList.contains('popout')) {
+    try {
+      const r = await api('api/jobs');
+      const mine = r.jobs.filter(j => TASKBAR_KINDS.has(j.kind) && !/^Downloading GAZE /.test(j.title) && !taskBar.hidden.has(taskKey(j)));
+      // Running ones, and ones that just finished (shown as done for a few seconds).
+      const now = Date.now();
+      const show = mine.filter(j => !j.finished || (now - new Date(j.finished).getTime() < 6000 && taskBar.shown.includes(taskKey(j))));
+      paintTaskBar(show);
+      if (show.length) next = 2000;
+    } catch (_) { /* signed out or offline: tried again later */ }
+  }
+  taskBar.timer = setTimeout(pollTaskBar, next);
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) pollTaskBar(); });
+function paintTaskBar(jobs) {
+  const bar = $('task-bar'); if (!bar) return;
+  taskBar.shown = jobs.map(taskKey);
+  if (!jobs.length) { bar.classList.remove('show'); bar.hidden = true; return; }
+  const j = jobs.find(x => !x.finished) || jobs[0], more = jobs.length - 1;
+  const pct = j.total ? Math.min(100, 100 * j.done / j.total) : null;
+  const left = !j.finished && pct != null && pct > 2 ? (Date.now() - new Date(j.started)) / 1000 * (100 - pct) / pct : null;
+  const prog = j.bytes ? `${fmtBytes(j.done)}${j.total ? ' of ' + fmtBytes(j.total) : ''}` : j.total ? `${j.done} of ${j.total}` : '';
+  const sub = j.state === 'failed' ? `<span class="ub-err">Didn't finish${j.error ? ': ' + esc(j.error) : ''}</span>`
+    : j.finished ? (j.state === 'cancelled' ? 'Cancelled' : '✓ Done')
+    : [j.state === 'waiting' ? 'Waiting for spare CPU' : j.state === 'paused' ? '⏸ Paused' : esc(j.detail), pct != null ? Math.round(pct) + '%' : '', prog, left != null && left > 5 ? 'about ' + fmtTook(0, left * 1000) + ' left' : ''].filter(Boolean).join(' · ');
+  const admin = me && me.role === 'admin';
+  bar.style.setProperty('--ub-pct', (j.finished ? 100 : pct || 0) + '%');
+  bar.classList.toggle('tb-indet', pct == null && !j.finished);
+  bar.innerHTML = `<div class="ub-icon" aria-hidden="true">${JOB_ICON[j.kind] || '•'}</div>
+    <div class="ub-text"><b>${esc(j.title)}${more ? ` <span class="muted">and ${more} more</span>` : ''}</b><small>${sub}</small></div>
+    <div class="ub-actions">${admin ? '<a class="btn small ub-later" href="#settings/tasks" data-tb="open">Details</a>' : ''}<button type="button" class="small ub-later" data-tb="x" title="Hide this notice (the task carries on)">✕</button></div>
+    <div class="ub-prog"><i style="width:${j.finished ? 100 : pct || 0}%"></i></div>`;
+  bar.title = 'Click to hide this notice: the task carries on';
+  bar.hidden = false; requestAnimationFrame(() => bar.classList.add('show'));
+}
+$('task-bar')?.addEventListener('click', (e) => {
+  if (e.target.closest('[data-tb="open"]')) return;
+  // Hidden: these tasks don't show again (the list kept short: tasks don't outlive a few hours).
+  for (const k of taskBar.shown) taskBar.hidden.add(k);
+  store.set('task-bar-hidden', [...taskBar.hidden].slice(-50));
+  const bar = $('task-bar'); bar.classList.remove('show'); setTimeout(() => { if (!bar.classList.contains('show')) bar.hidden = true; }, 400);
+});
+
 // ---------- update notice ----------
 // A bar under the header when a newer GAZE is out (admins), until updated
 // or dismissed for that version.
@@ -13650,6 +13707,7 @@ async function boot() {
     Live.connect();
     // Asked for only while the live socket isn't bringing it.
     setInterval(() => { if (!Live.statusFresh()) refreshStatus(); }, 2000);
+    pollTaskBar();
   } else Live.ws && Live.ws.close();
   settings = null;
   await refreshStatus();
