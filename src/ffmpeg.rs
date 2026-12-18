@@ -144,6 +144,8 @@ pub fn encoder_args(encoder: &str, hw: &HardwareConfig, frames_on_gpu: bool) -> 
         "h264_videotoolbox" => s(&["-c:v", "h264_videotoolbox", "-b:v", "4M"]),
         "h264_amf" => s(&["-c:v", "h264_amf", "-quality", "balanced", "-rc", "cqp", "-qp_i", "23", "-qp_p", "23"]),
         "h264_mf" => s(&["-c:v", "h264_mf", "-b:v", "4M"]),
+        "h264_rkmpp" => s(&["-c:v", "h264_rkmpp", "-b:v", "4M"]),
+        "h264_v4l2m2m" => s(&["-c:v", "h264_v4l2m2m", "-pix_fmt", "yuv420p", "-b:v", "4M"]),
         _ => s(&["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p"]),
     };
     // Regular keyframes so files split cleanly and seeking is fast.
@@ -272,6 +274,18 @@ pub struct Capabilities {
     pub hwaccels: Vec<String>,
     /// H.264 encoders compiled into ffmpeg.
     pub encoders: Vec<String>,
+    /// Linux graphics devices (/dev/dri/renderD*): several on a computer
+    /// with two graphics cards, or a Proxmox host sharing one (SR-IOV).
+    pub render_nodes: Vec<String>,
+}
+
+/// The Linux graphics devices VAAPI can use, in order (renderD128 first).
+pub fn render_nodes() -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir("/dev/dri")
+        .map(|d| d.flatten().filter_map(|e| e.file_name().to_str().filter(|n| n.starts_with("renderD")).map(|n| format!("/dev/dri/{n}"))).collect())
+        .unwrap_or_default();
+    v.sort_by_key(|n| (n.len(), n.clone()));
+    v
 }
 
 pub async fn capabilities(ffmpeg: &str) -> Capabilities {
@@ -286,6 +300,9 @@ pub async fn capabilities(ffmpeg: &str) -> Capabilities {
         let text = String::from_utf8_lossy(&o.stdout);
         caps.encoders =
             crate::config::ENCODERS.iter().filter(|e| **e != "auto").filter(|e| text.lines().any(|l| l.split_whitespace().nth(1) == Some(**e))).map(|e| e.to_string()).collect();
+    }
+    if cfg!(target_os = "linux") {
+        caps.render_nodes = render_nodes();
     }
     caps
 }
@@ -454,30 +471,31 @@ pub async fn auto_hardware(ffmpeg: &str, caps: &Capabilities, cur: &HardwareConf
     if have {
         let cpu_big = decode_cost(ffmpeg, &HardwareConfig { hwaccel: "none".into(), ..cur.clone() }, &big).await;
         let cpu_small = decode_cost(ffmpeg, &HardwareConfig { hwaccel: "none".into(), ..cur.clone() }, &small).await;
-        let mut best: Option<(String, f64, Option<f64>)> = None;
-        for d in decoders.iter().filter(|d| caps.hwaccels.iter().any(|h| h == *d)) {
-            let t = HardwareConfig { hwaccel: d.to_string(), encoder: "libx264".into(), ..cur.clone() };
+        let mut best: Option<(HardwareConfig, f64, Option<f64>)> = None;
+        for t in candidates(caps, decoders, cur) {
+            let d = if t.hwaccel == "vaapi" { format!("vaapi ({})", t.vaapi_device()) } else { t.hwaccel.clone() };
             let Some(cost) = decode_cost(ffmpeg, &t, &big).await else { continue };
             tracing::info!("GPU test: {d} decoding uses {:.2}s of processor time (processor alone: {:.2}s)", cost, cpu_big.unwrap_or(f64::NAN));
             if best.as_ref().is_none_or(|b| cost < b.1) {
                 let sm = decode_cost(ffmpeg, &t, &small).await;
-                best = Some((d.to_string(), cost, sm));
+                best = Some((t, cost, sm));
             }
         }
-        if let Some((d, cost, sm)) = best
+        if let Some((t, cost, sm)) = best
             && cpu_big.is_none_or(|c| cost < c * 0.9)
         {
-            hw.hwaccel = d;
+            hw.hwaccel = t.hwaccel;
+            hw.device = t.device;
             // Sub-streams on the card too when that's cheaper there.
             hw.gpu_substreams = matches!((sm, cpu_small), (Some(g), Some(c)) if g < c * 0.9);
             tracing::info!("GPU test: chose {} (sub-streams on the {})", hw.hwaccel, if hw.gpu_substreams { "graphics card" } else { "processor" });
         }
     } else {
         // No test clips (no libx264): the first decoder that works.
-        for d in decoders.iter().filter(|d| caps.hwaccels.iter().any(|h| h == *d)) {
-            let t = HardwareConfig { hwaccel: d.to_string(), encoder: "libx264".into(), ..cur.clone() };
+        for t in candidates(caps, decoders, cur) {
             if test_hardware(ffmpeg, &t).await.decoder.ok {
-                hw.hwaccel = d.to_string();
+                hw.hwaccel = t.hwaccel;
+                hw.device = t.device;
                 hw.gpu_substreams = true;
                 break;
             }
@@ -485,17 +503,48 @@ pub async fn auto_hardware(ffmpeg: &str, caps: &Capabilities, cur: &HardwareConf
     }
     let _ = std::fs::remove_file(&big);
     let _ = std::fs::remove_file(&small);
-    for e in ["h264_nvenc", "h264_amf", "h264_qsv", "h264_videotoolbox", "h264_mf"] {
+    // Encoders, best first; each is tried before it's used. VAAPI encodes on
+    // the device chosen for decoding, else on the first that works.
+    'enc: for e in ["h264_nvenc", "h264_amf", "h264_qsv", "h264_vaapi", "h264_rkmpp", "h264_videotoolbox", "h264_mf", "h264_v4l2m2m"] {
         if !caps.encoders.iter().any(|x| x == e) {
             continue;
         }
-        let t = HardwareConfig { hwaccel: "none".into(), encoder: e.into(), ..cur.clone() };
-        if test_hardware(ffmpeg, &t).await.encoder.ok {
-            hw.encoder = e.into();
-            break;
+        let devices: Vec<String> = if e != "h264_vaapi" || hw.hwaccel == "vaapi" || !cur.device.trim().is_empty() || caps.render_nodes.is_empty() {
+            vec![hw.device.clone()]
+        } else {
+            caps.render_nodes.clone()
+        };
+        for device in devices {
+            let t = HardwareConfig { hwaccel: "none".into(), encoder: e.into(), device: device.clone(), ..hw.clone() };
+            if test_hardware(ffmpeg, &t).await.encoder.ok {
+                hw.encoder = e.into();
+                if e == "h264_vaapi" {
+                    hw.device = device;
+                }
+                break 'enc;
+            }
         }
     }
+    // The default device needs no setting.
+    if hw.device == "/dev/dri/renderD128" && cur.device.trim().is_empty() {
+        hw.device.clear();
+    }
     hw
+}
+
+/// The decoders to try: each one this ffmpeg has; VAAPI once per graphics
+/// device (unless one is set), so a second card or a shared one is found.
+fn candidates(caps: &Capabilities, decoders: &[&str], cur: &HardwareConfig) -> Vec<HardwareConfig> {
+    let mut v = Vec::new();
+    for d in decoders.iter().filter(|d| caps.hwaccels.iter().any(|h| h == *d)) {
+        let base = HardwareConfig { hwaccel: d.to_string(), encoder: "libx264".into(), ..cur.clone() };
+        if *d == "vaapi" && cur.device.trim().is_empty() && caps.render_nodes.len() > 1 {
+            v.extend(caps.render_nodes.iter().map(|n| HardwareConfig { device: n.clone(), ..base.clone() }));
+        } else {
+            v.push(base);
+        }
+    }
+    v
 }
 
 // ---------- camera probe ----------
@@ -1410,6 +1459,29 @@ mod tests {
         assert_eq!(clean_line("[h264_nvenc @ 0x5560a47] Cannot load libcuda.so.1"), "Cannot load libcuda.so.1");
         assert_eq!(clean_line("[tcp] x"), "[tcp] x");
         assert_eq!(clean_line("[hevc @ 000002138f332440] First slice in a frame missing."), "First slice in a frame missing.");
+    }
+
+    #[test]
+    fn vaapi_tried_on_each_graphics_device() {
+        let caps = super::Capabilities {
+            hwaccels: vec!["vaapi".into(), "qsv".into()],
+            render_nodes: vec!["/dev/dri/renderD128".into(), "/dev/dri/renderD129".into()],
+            ..Default::default()
+        };
+        let cur = HardwareConfig::default();
+        let c = super::candidates(&caps, &["cuda", "qsv", "vaapi"], &cur);
+        let got: Vec<(String, String)> = c.iter().map(|h| (h.hwaccel.clone(), h.device.clone())).collect();
+        assert_eq!(got, [("qsv".into(), "".into()), ("vaapi".into(), "/dev/dri/renderD128".into()), ("vaapi".into(), "/dev/dri/renderD129".into())]);
+        // A device chosen in the settings is the only one tried.
+        let cur = HardwareConfig { device: "/dev/dri/renderD129".into(), ..Default::default() };
+        let c = super::candidates(&caps, &["vaapi"], &cur);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].vaapi_device(), "/dev/dri/renderD129");
+        // New encoders have arguments of their own.
+        for e in ["h264_rkmpp", "h264_v4l2m2m"] {
+            let (_, out) = super::encoder_args(e, &cur, false);
+            assert!(out.windows(2).any(|w| w[0] == "-c:v" && w[1] == e), "{e}: {out:?}");
+        }
     }
 
     #[test]

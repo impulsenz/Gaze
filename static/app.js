@@ -13152,7 +13152,8 @@ function renderAi(body) {
 const DEC_LABELS = {none: 'Off (CPU)', auto: 'Automatic (use any GPU found)', cuda: 'NVIDIA (CUDA/NVDEC)', qsv: 'Intel Quick Sync (QSV)',
   vaapi: 'VAAPI – Intel/AMD on Linux', videotoolbox: 'Apple VideoToolbox (macOS)', d3d11va: 'Direct3D 11 (Windows, any GPU)', dxva2: 'DXVA2 (older Windows)'};
 const ENC_LABELS = {auto: 'Automatic', libx264: 'CPU (libx264)', h264_nvenc: 'NVIDIA NVENC', h264_qsv: 'Intel Quick Sync',
-  h264_vaapi: 'VAAPI (Linux Intel/AMD)', h264_videotoolbox: 'Apple VideoToolbox', h264_amf: 'AMD AMF (Windows)', h264_mf: 'Windows Media Foundation'};
+  h264_vaapi: 'VAAPI (Linux Intel/AMD)', h264_videotoolbox: 'Apple VideoToolbox', h264_amf: 'AMD AMF (Windows)', h264_mf: 'Windows Media Foundation',
+  h264_rkmpp: 'Rockchip MPP (RK3588 and other Rockchip boards)', h264_v4l2m2m: 'V4L2 (Raspberry Pi 4 and other boards)'};
 // Live card: which GPU, what it's used for, how busy it is.
 let gpuTimer = null;
 async function paintGpuNow() {
@@ -13187,7 +13188,7 @@ async function renderHardware(body) {
         <div class="hint">“Automatic” picks the encoder that matches the decoder.</div></div>
       <span></span><div><label class="check"><input type="checkbox" id="h-bal" ${h.balance !== false ? 'checked' : ''}> Share the work between graphics card and processor${tip('When the graphics card is busy (85% or more, e.g. a game) and the processor has room, new live views, conversions and exports run on the processor instead, and motion detection moves to whichever has room — and back when the graphics card is free again.')}</label>
         <div class="hint">Keeps GAZE smooth while you game or edit video on this computer.</div></div>
-      <label for="h-dev" class="vaapi">Graphics card device</label><div class="vaapi"><input type="text" id="h-dev" value="${esc(h.device)}" placeholder="/dev/dri/renderD128"><div class="hint">Linux only, for computers with more than one graphics card. Leave empty to use the default.</div></div>
+      <label for="h-dev" class="vaapi">Graphics card device</label><div class="vaapi"><input type="text" id="h-dev" value="${esc(h.device)}" placeholder="/dev/dri/renderD128" list="h-dev-list"><datalist id="h-dev-list">${(caps.render_nodes || []).map(n => `<option value="${esc(n)}">`).join('')}</datalist><div class="hint">Linux only, for a computer with more than one graphics device (two cards, or a Proxmox host sharing one). Leave empty: the automatic choice tries each one${(caps.render_nodes || []).length ? ` (found here: ${esc(caps.render_nodes.join(', '))})` : ''}.</div></div>
     </div>
     <div class="actions"><button class="primary">Save</button><button type="button" id="h-test">Test selected options</button></div>
     <div id="h-result" style="margin-top:12px"></div></form>`;

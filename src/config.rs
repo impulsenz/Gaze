@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 pub const HWACCELS: &[&str] = &["none", "auto", "cuda", "qsv", "vaapi", "videotoolbox", "d3d11va", "dxva2"];
-pub const ENCODERS: &[&str] = &["auto", "libx264", "h264_nvenc", "h264_qsv", "h264_vaapi", "h264_videotoolbox", "h264_amf", "h264_mf"];
+/// (`h264_rkmpp`: Rockchip boards such as RK3588, with ffmpeg-rockchip or
+/// jellyfin-ffmpeg; `h264_v4l2m2m`: Raspberry Pi 4 and other V4L2 encoders.)
+pub const ENCODERS: &[&str] = &["auto", "libx264", "h264_nvenc", "h264_qsv", "h264_vaapi", "h264_videotoolbox", "h264_amf", "h264_mf", "h264_rkmpp", "h264_v4l2m2m"];
 pub const AI_PROVIDERS: &[&str] = &["none", "builtin"];
 /// Accelerators for the AI ("auto": DirectML on Windows; on Linux CUDA when
 /// an NVIDIA card with its libraries is there, else OpenVINO) and the
@@ -549,7 +551,8 @@ pub struct HardwareConfig {
     pub hwaccel: String,
     /// H.264 encoder used when recordings are converted.
     pub encoder: String,
-    /// GPU device (VAAPI only), e.g. /dev/dri/renderD128.
+    /// GPU device (VAAPI only), e.g. /dev/dri/renderD128. Empty: the first
+    /// that works (the automatic choice tries each, `ffmpeg::render_nodes`).
     pub device: String,
     /// Also decode the low-resolution sub-streams on the GPU. Usually not
     /// worth it: copying frames back from the GPU costs more than decoding
