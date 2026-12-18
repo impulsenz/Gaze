@@ -2946,6 +2946,12 @@ function alertMarks(ev) {
 
 // Start a video playing. A browser refuses to start sound without a click on the page (an alert opened from a
 // notification's link, say): then it plays muted (the 🔇 button turns the sound on) instead of sitting still.
+// Scrubbing by pointer position across a picture `w` wide: [backwards, speed],
+// 1× at the middle rising evenly to 10× at either edge (right forwards).
+function scrubSpeed(x, w) {
+  const d = Math.max(-1, Math.min(1, w > 0 ? (x / w) * 2 - 1 : 0));
+  return [d < 0, 1 + 9 * Math.abs(d)];
+}
 function playOrMuted(v) {
   const p = v.play();
   if (p && p.catch) p.catch((e) => { if (e && e.name === 'NotAllowedError' && !v.muted) { v.muted = true; v.play().catch(() => {}); } });
@@ -2984,6 +2990,67 @@ class Player {
     for (const ev of ['pointermove', 'pointerdown', 'keydown']) this.surface.addEventListener(ev, wake);
     this.surface.addEventListener('pointerleave', () => { if (!this.video.paused) this.surface.classList.add('pov-idle'); });
     for (const v of [video, this.alt]) { v.addEventListener('pause', wake); v.addEventListener('play', wake); }
+    if (opts.hold) this.holdToSpeed();
+  }
+  // Press and hold the picture (opts.hold: the alert window) to scrub: the
+  // speed follows the pointer, 1× in the middle rising to 10× at the edges,
+  // forwards on the right half and backwards on the left. Letting go goes
+  // back to how it was playing; a tap still plays / pauses. Not while the
+  // picture is zoomed in (dragging moves it then).
+  // A brief, faint ▶ or ❚❚ in the middle of the picture (a tap played / paused it).
+  flash(sym) {
+    let f = this.surface.querySelector(':scope > .pov-flash');
+    if (!f) { f = document.createElement('div'); f.className = 'pov-flash'; this.surface.appendChild(f); }
+    f.textContent = sym; f.classList.remove('on'); void f.offsetWidth; f.classList.add('on');
+  }
+  holdToSpeed() {
+    const s = this.surface;
+    const tag = document.createElement('div'); tag.className = 'pov-hold'; tag.hidden = true; s.appendChild(tag);
+    let timer = null, hold = null, start = null;
+    const set = (x) => {
+      const v = this.video, r = s.getBoundingClientRect();
+      const [back, speed] = scrubSpeed(x - r.left, r.width);
+      // (A converted stream starts afresh at every jump: no going backwards there.)
+      const goBack = back && !this.tc;
+      if (goBack) {
+        if (!hold.back) { v.pause(); hold.back = setInterval(() => { v.currentTime = Math.max(0, v.currentTime - hold.speed * 0.1); if (v.currentTime <= 0) end(); }, 100); }
+      } else {
+        if (hold.back) { clearInterval(hold.back); hold.back = null; }
+        v.playbackRate = speed; if (v.paused) v.play().catch(() => {});
+      }
+      hold.speed = speed;
+      const x1 = `${speed.toFixed(speed < 9.95 ? 1 : 0)}\u00d7`;
+      // ▶ about normal speed, ⏩ faster forwards, ⏪ backwards.
+      tag.textContent = goBack ? `\u23ea ${x1}` : speed < 1.5 ? `\u25b6 ${x1}` : `${x1} \u23e9`;
+      tag.classList.toggle('back', goBack);
+    };
+    const end = () => {
+      clearTimeout(timer); timer = null;
+      if (!hold) return;
+      const v = this.video;
+      clearInterval(hold.back);
+      v.playbackRate = hold.rate;
+      if (hold.wasPaused) v.pause(); else v.play().catch(() => {});
+      tag.hidden = true; hold = null; this._heldAt = Date.now();
+    };
+    s.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || e.target.tagName !== 'VIDEO' || s._zoom || !this.item) return;
+      start = [e.clientX, e.clientY];
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        const v = this.video;
+        hold = {rate: v.playbackRate, wasPaused: v.paused, back: null, speed: 1, x: start[0]};
+        set(hold.x); tag.hidden = false;
+      }, 350);
+    });
+    s.addEventListener('pointermove', (e) => {
+      if (hold) { hold.x = e.clientX; set(e.clientX); return; }
+      // Moving off while pressed, before the hold starts (dragging): no scrubbing.
+      if (timer && start && Math.hypot(e.clientX - start[0], e.clientY - start[1]) > 10) { clearTimeout(timer); timer = null; }
+    });
+    for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) s.addEventListener(ev, end);
+    window.addEventListener('blur', end);
   }
   // The camera's on-screen display: its name, and the clock showing the
   // time in the recording.
@@ -3041,7 +3108,13 @@ class Player {
       if (!this.tc && this.item && video.videoWidth === 0 && convertedUrl(this.item.url)) this.useConverted();
     });
     on('playing', () => { if (this.msg) this.msg.hidden = true; if (video.videoWidth > 0) this._pic = true; });
-    video.addEventListener('click', singleClick(() => { if (video === this.video) video.paused ? video.play() : video.pause(); }));
+    video.addEventListener('click', singleClick(() => {
+      // (Letting go after holding the picture for fast play isn't a tap.)
+      if (this._heldAt && Date.now() - this._heldAt < 600) return;
+      if (video !== this.video) return;
+      video.paused ? video.play() : video.pause();
+      if (this.opts.hold) this.flash(video.paused ? '\u275a\u275a' : '\u25b6');
+    }));
   }
   setHidden(h) { for (const v of [this.video, this.alt]) v.hidden = h; }
   // In the last seconds of a file, find and load the next one in the hidden player.
@@ -3089,11 +3162,15 @@ class Player {
     q('.p-out').onclick = () => { this.outT = this.cur(); if (this.inT == null || this.inT >= this.outT) this.inT = Math.max(0, this.outT - 30); this.paint(); };
     const vol = q('.p-vol'), mute = q('.p-mute');
     const paintVol = () => { const m = this.video.muted || this.video.volume === 0; mute.textContent = m ? '🔇' : this.video.volume < 0.5 ? '🔉' : '🔊'; vol.value = this.video.muted ? 0 : this.video.volume; };
-    // Starts muted every time (the volume is remembered, the sound isn't on).
-    const v0 = store.get('volume', 1);
-    for (const v of [this.video, this.alt]) { v.volume = v0; v.muted = true; }
-    mute.onclick = () => { const m = !this.video.muted; for (const v of [this.video, this.alt]) v.muted = m; if (!m && this.video.volume === 0) this.video.volume = this.alt.volume = 0.5; paintVol(); };
-    vol.oninput = () => { for (const v of [this.video, this.alt]) { v.volume = +vol.value; v.muted = +vol.value === 0; } store.set('volume', +vol.value); paintVol(); };
+    // The volume is remembered. Recordings start muted every time; the alert
+    // window (opts.rememberSound) starts with the sound on, or as it was last
+    // left (muted stays muted until unmuted). If the browser won't play sound
+    // straight away it starts muted that once (playOrMuted), not remembered.
+    const v0 = store.get('volume', 1), keep = !!this.opts.rememberSound;
+    for (const v of [this.video, this.alt]) { v.volume = v0; v.muted = keep ? store.get('alert-muted', false) : true; }
+    const remember = () => { if (keep) store.set('alert-muted', this.video.muted); };
+    mute.onclick = () => { const m = !this.video.muted; for (const v of [this.video, this.alt]) v.muted = m; if (!m && this.video.volume === 0) { this.video.volume = this.alt.volume = 0.5; store.set('volume', 0.5); } remember(); paintVol(); };
+    vol.oninput = () => { for (const v of [this.video, this.alt]) { v.volume = +vol.value; v.muted = +vol.value === 0; } store.set('volume', +vol.value); remember(); paintVol(); };
     // (Muted by the page too: playOrMuted, when the browser wouldn't start the sound.)
     for (const v of [this.video, this.alt]) v.addEventListener('volumechange', () => { if (v === this.video) paintVol(); });
     paintVol();
@@ -6164,8 +6241,8 @@ async function loadNewFaces() {
   if (!n) { box.innerHTML = `<div class="empty" style="grid-column:1/-1">No new faces or number plates for these days. (Turn on faces and plates in Settings → People &amp; vehicles.)</div>`; return; }
   const pick = (face, i) => `<select class="nf-who op-only" data-face="${face ? 1 : 0}" data-i="${i}"><option value="">${face ? 'Who is this?' : 'Whose vehicle?'}</option>${(face ? people : cars).map(k => `<option value="${esc(k.id)}">${esc(k.name)}</option>`).join('')}<option value="+">${face ? 'New person…' : 'New vehicle…'}</option></select>`;
   box.innerHTML = `<div class="nf-grid" style="grid-column:1/-1">`
-    + inbox.faces.map((g, i) => `<div class="ib">${ibFace(g, i)}${pick(true, i)}<button type="button" class="small nf-hide op-only" data-face="1" data-i="${i}">Hide</button></div>`).join('')
-    + inbox.plates.map((g, i) => `<div class="ib">${ibPlate(g, i)}${pick(false, i)}<button type="button" class="small nf-hide op-only" data-face="0" data-i="${i}">Hide</button></div>`).join('')
+    + inbox.faces.map((g, i) => `<div class="ib">${ibFace(g, i)}${pick(true, i)}<button type="button" class="small nf-hide op-only" data-face="1" data-i="${i}">Dismiss</button></div>`).join('')
+    + inbox.plates.map((g, i) => `<div class="ib">${ibPlate(g, i)}${pick(false, i)}<button type="button" class="small nf-hide op-only" data-face="0" data-i="${i}">Dismiss</button></div>`).join('')
     + `</div>`;
   ibLinks(box, inbox, () => loadRecordings());
   box.querySelectorAll('.nf-who').forEach(sel => sel.onchange = async () => {
@@ -6233,9 +6310,11 @@ async function playItem(it, card, keep = false) {
   if (card) card.classList.add('active');
   const dlg = $('alert-dialog');
   if (!dlg.open) dlg.showModal();
-  if (!recPlayer) recPlayer = new Player($('rp-video'), $('rp-controls'), $('rp-msg'), {boxes: true});
+  if (!recPlayer) recPlayer = new Player($('rp-video'), $('rp-controls'), $('rp-msg'), {boxes: true, hold: true, rememberSound: true});
   recPlayer.setHidden(false);
   if (!(keep && rec.items[alertIdx] === it && dlg._dzKey === it.camera + '|' + it.start)) {
+    // Sound as last left in the alert window (a browser that refused sound once doesn't keep it off).
+    for (const v of [recPlayer.video, recPlayer.alt]) v.muted = store.get('alert-muted', false);
     recPlayer.load({...it.play, camera: it.camera, marks: alertMarks(it.event)});
     recBoxesStart();
   }
@@ -13734,8 +13813,8 @@ function renderReview(box, d, refresh) {
     const pick = (kind, i) => `<select class="ib-who" data-kind="${kind}" data-i="${i}"><option value="">${kind === 'face' ? 'Who is this?' : 'Whose vehicle?'}</option>${(kind === 'face' ? people : vehicles).map(k => `<option value="${esc(k.id)}">${esc(k.name)}</option>`).join('')}<option value="+">${kind === 'face' ? 'New person…' : 'New vehicle…'}</option></select>`;
     box.innerHTML = head + `<p class="muted" style="margin-top:0">Faces GAZE couldn't name and number plates of no known vehicle, from the last 30 days. The same person seen in several alerts is shown once.</p>
       ${nNew ? '' : `<div class="hint">${a.faces || a.plates ? `Nothing new. ${toCheck ? `<a href="#" id="rv-go-check">${toCheck} named face${toCheck === 1 ? '' : 's'} to check</a>.` : 'New faces and plates appear here as alerts come in.'}` : 'Turn on faces and/or number plates above first.'}</div>`}
-      <div class="ib-grid">${inbox.faces.map((g, i) => `<div class="ib">${ibFace(g, i)}${pick('face', i)}<button type="button" class="small ib-hide" data-kind="face" data-i="${i}">Hide</button></div>`).join('')}
-      ${inbox.plates.map((g, i) => `<div class="ib">${ibPlate(g, i)}${pick('plate', i)}<button type="button" class="small ib-hide" data-kind="plate" data-i="${i}">Hide</button></div>`).join('')}</div>`;
+      <div class="ib-grid">${inbox.faces.map((g, i) => `<div class="ib">${ibFace(g, i)}${pick('face', i)}<button type="button" class="small ib-hide" data-kind="face" data-i="${i}">Dismiss</button></div>`).join('')}
+      ${inbox.plates.map((g, i) => `<div class="ib">${ibPlate(g, i)}${pick('plate', i)}<button type="button" class="small ib-hide" data-kind="plate" data-i="${i}">Dismiss</button></div>`).join('')}</div>`;
     ibLinks(box, inbox, refresh);
     const go = $('rv-go-check'); if (go) go.onclick = (e) => { e.preventDefault(); v.show = 'check'; store.set('faces-show', v.show); renderReview(box, d, refresh); };
     box.querySelectorAll('.ib-who').forEach(sel => sel.onchange = async () => {

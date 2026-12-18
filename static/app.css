@@ -2,6 +2,8 @@
   --bg: #0e1014; --panel: #161920; --panel2: #1d212a; --panel3: #252a35; --border: #2a2f3a;
   --text: #e6e8ec; --muted: #8b93a3; --accent: #4f8cff; --accent2: rgba(79,140,255,.16);
   --red: #ef4444; --amber: #f59e0b; --green: #22c55e; --purple: #a78bfa;
+  /* On a camera picture: dark glass and white text in both themes (the picture decides). */
+  --pic-glass: rgba(0,0,0,.6); --pic-text: #fff;
   --heat-1: #3b4fd8; --heat-2: #19b5c9; --heat-3: #4ade80; --heat-4: #facc15; --heat-5: #ef4444;
   --auth-bg: radial-gradient(ellipse at 50% 30%, #1d2533 0%, #0e1014 70%);
   /* timelines and graphs: lanes, scale, playhead, grid (day values below) */
@@ -318,6 +320,13 @@ button.dayhead.fold:active { transform: none; background: var(--panel3); }
 .tl-videos { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
 .tl-videos .surface { aspect-ratio: 16/9; }
 .pov-tlap { position: absolute; inset: 0; background-repeat: no-repeat; z-index: 2; pointer-events: none; }
+/* Fast play while the picture is held (alert window): on the side it goes. */
+.pov-hold { position: absolute; top: 50%; right: 24px; transform: translateY(-50%); z-index: 6; padding: 4px 12px; border-radius: 999px; background: var(--pic-glass); color: var(--pic-text); font-size: 14px; font-weight: 600; opacity: .8; pointer-events: none; font-variant-numeric: tabular-nums; }
+/* Tap to play / pause: a faint symbol in the middle that fades away. */
+.pov-flash { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 6; width: 64px; height: 64px; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: var(--pic-glass); color: var(--pic-text); font-size: 24px; opacity: 0; pointer-events: none; }
+.pov-flash.on { animation: pov-flash .6s ease-out; }
+@keyframes pov-flash { from { opacity: .8; transform: translate(-50%, -50%) scale(.9); } to { opacity: 0; transform: translate(-50%, -50%) scale(1.2); } }
+.pov-hold.back { right: auto; left: 24px; }
 .pov-scrubv { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 2; background: #000; pointer-events: none; }
 .tl-videos .sprite { position: absolute; inset: 0; background-repeat: no-repeat; z-index: 1; transition: opacity .2s ease; }
 .tl-videos .sprite.fading { opacity: 0; }
