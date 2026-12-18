@@ -10998,6 +10998,7 @@ async function openCameraDialog(id, clone) {
     if (panes.includes('log')) startCamLog(id); else stopCamLog();
   });
   deviceLoaded = false; deviceDirty = new Set(); saveDevice = null;
+  deviceApplied = new Set(); deviceBase = new Map(); deviceFlush = deviceRevert = deviceKeep = null;
   setupRestartButton(id && !clone ? id : null);
   setupPrivacy(c, id && !clone ? id : null);
   // The fisheye view's sliders only while it's on.
@@ -11188,7 +11189,12 @@ async function tryCloseCamera() {
   if (!camDirty) { closeCameraDialog(); return; }
   const name = ($('c-name') && val('c-name').trim()) || 'this camera';
   const a = await askChoice('Unsaved changes', `Save the changes to ${esc(name)}?`, [['stay', 'Keep editing'], ['discard', 'Don\u2019t save'], ['save', 'Save', true]]);
-  if (a === 'discard') { camDirty = false; closeCameraDialog(); }
+  if (a === 'discard') {
+    camDirty = false;
+    // The camera's own settings changed here go back to what they were.
+    if (deviceRevert && deviceApplied.size) { const n = await deviceRevert(); if (n) toast('The camera\u2019s settings were put back as they were'); }
+    closeCameraDialog();
+  }
   else if (a === 'save') saveCamera({preventDefault() {}, submitter: $('c-save')});
 }
 $('cam-dialog').addEventListener('cancel', (e) => { if (camDirty) { e.preventDefault(); tryCloseCamera(); } });
@@ -11645,10 +11651,15 @@ async function saveCamera(ev) {
   const err = (m) => { $('c-err').hidden = false; $('c-err').textContent = m; };
   if (body.schedule_enabled && !days.length) return err('Choose at least one day for the schedule.');
   if (body.detect.ai && !objects.length) return err('Choose at least one object to alert on.');
-  // ONVIF tab changes not yet applied: sent to the camera first.
-  if (editingId && deviceLoaded && saveDevice && deviceDirty.size) {
+  // The camera's own settings (ONVIF tab): changes still on their way sent
+  // now, network changes not sent yet asked about and sent; then kept.
+  if (editingId && deviceLoaded && deviceFlush) {
     const btn = $('c-save'); btn.disabled = true; btn.textContent = 'Saving to the camera…';
-    try { const done = await saveDevice(); if (done.length) toast('On the camera: ' + done.join(', ') + ' changed'); }
+    try {
+      await deviceFlush();
+      if (saveDevice && deviceDirty.size) { const done = await saveDevice(); if (done.length) toast('On the camera: ' + done.join(', ') + ' changed'); }
+      deviceKeep();
+    }
     catch (e) { return err('The camera refused: ' + e.message); }
     finally { btn.disabled = false; btn.textContent = 'Save and close'; }
   }
@@ -11727,7 +11738,7 @@ async function loadDeviceTab() {
   const r = deviceReport = res.report, er = r.errors || {};
   const na = (k) => er[k] ? `<div class="hint">Not available on this camera: ${esc(er[k])}</div>` : '';
   const intro = `<div class="hint" style="margin-bottom:10px">These are the camera's own settings, changed directly on the camera over ONVIF (${esc(res.address)}).
-    The address, port and login come from the <b>Pan / tilt / zoom</b> tab (blank there = from the stream URL). Changes are sent to the camera with <b>Apply to the camera</b> at the bottom (or when you press <b>Save</b>).
+    The address, port and login come from the <b>Pan / tilt / zoom</b> tab (blank there = from the stream URL). A change goes to the camera as soon as you make it; closing the window with <b>Don’t save</b> puts the camera back as it was. Network changes go with <b>Change network settings</b> (the camera can move to a new address).
     <button type="button" class="small" id="dv-reload" style="margin-left:6px">↻ Reload</button></div>`;
   if (er.connection) {
     box.innerHTML = intro + `<div class="err">Could not reach the camera: ${esc(er.connection)}</div>
@@ -11751,10 +11762,11 @@ async function loadDeviceTab() {
     <label for="dv-host">Host name</label><div><input type="text" id="dv-host" value="${esc(n.hostname)}"></div>
     <span></span><div><label class="check"><input type="checkbox" id="dv-upd" checked> Also change this camera's stream addresses in the NVR</label>
       <div class="hint">Changing the address makes the camera reconnect (some restart). Make sure the new address is free and on your network, or you'll have to find the camera again.</div></div>
+    <span></span><div class="row"><button type="button" id="dv-net-apply" disabled>Change network settings</button></div>
     </div>`;
   h += '</div>';
   // Time
-  h += `<div class="dv-sec" data-sec="time"><h3>Date &amp; time</h3>${na('time')}`;
+  h += `<div class="dv-sec" data-sec="time"><h3>Date &amp; time <span class="dv-st muted"></span></h3>${na('time')}`;
   if (t) {
     const cam = t.utc ? new Date(t.utc) : null, diff = cam ? Math.round((cam - new Date(res.computer_utc)) / 1000) : null;
     h += `<div class="form">
@@ -11768,7 +11780,7 @@ async function loadDeviceTab() {
   }
   h += '</div>';
   // Video
-  h += `<div class="dv-sec"><h3>Video streams</h3>${na('video')}`;
+  h += `<div class="dv-sec"><h3>Video streams <span class="dv-st muted"></span></h3>${na('video')}`;
   (r.video || []).forEach((v, k) => {
     const res2 = v.resolutions.length ? v.resolutions : [[v.width, v.height]];
     const fpsOpts = v.fps_options.length ? v.fps_options : Array.from(new Set([1, 2, 5, 8, 10, 12, 15, 20, 25, 30, v.fps])).filter(x => !v.fps_max || (x >= (v.fps_min || 1) && x <= v.fps_max)).sort((a, b) => a - b);
@@ -11783,7 +11795,7 @@ async function loadDeviceTab() {
   });
   h += '</div>';
   // Picture
-  h += `<div class="dv-sec" data-sec="imaging"><h3>Picture</h3>${na('imaging')}`;
+  h += `<div class="dv-sec" data-sec="imaging"><h3>Picture <span class="dv-st muted"></span></h3>${na('imaging')}`;
   if (im) {
     const sl = (key, label) => im[key] == null ? '' : (() => { const [lo, hi] = (im.ranges || {})[key] || [0, 100]; return `<label>${label}</label><div class="row"><input type="range" id="dv-${key}" min="${lo}" max="${hi}" value="${im[key]}" style="flex:1"><span class="muted" style="width:40px" id="dv-${key}-v">${im[key]}</span></div>`; })();
     const irName = {AUTO: 'Automatic day / night', ON: 'Day (colour)', OFF: 'Night (black & white, infrared)'};
@@ -11795,7 +11807,6 @@ async function loadDeviceTab() {
       </div>`;
   }
   h += '</div>';
-  h += '<div class="row dv-apply"><span class="spacer"></span><button type="button" class="primary" id="dv-apply" disabled>Apply to the camera</button></div>';
   box.innerHTML = h;
   const busy = async (btn, fn) => { const t0 = btn.textContent; btn.disabled = true; btn.textContent = 'Saving…'; try { await fn(); } catch (e) { toast(e.message, true); } finally { btn.disabled = false; btn.textContent = t0; } };
   const url = (p) => `api/cameras/${enc(editingId)}/device/${p}`;
@@ -11805,18 +11816,84 @@ async function loadDeviceTab() {
   box.querySelectorAll('input[type=range]').forEach(el => el.oninput = () => { const v = $(el.id + '-v'); if (v) v.textContent = el.value; });
   const syncDhcp = () => { const d = document.querySelector('input[name=dv-dhcp]:checked'); if (!d) return; ['dv-ip', 'dv-prefix', 'dv-gw', 'dv-dns'].forEach(x => $(x).disabled = d.value === '1'); };
   box.querySelectorAll('input[name=dv-dhcp]').forEach(x => x.onchange = syncDhcp); syncDhcp();
-  // Remember which parts were changed; "Save" sends only those.
+  // Each change goes to the camera at once (half a second after the last one,
+  // so a slider sends once). What each part was when the window opened is
+  // kept: closing with "Don't save" sends it back (deviceRevert), Save keeps
+  // the camera as it is now (deviceKeep). Network changes wait for their own
+  // button: sent field by field, a new address would lose the camera halfway.
+  const timeBody = () => ({mode: val('dv-mode'), tz: val('dv-tz').trim(), ntp_dhcp: false, ntp: val('dv-ntp').split(/[,\s]+/).filter(Boolean)});
+  const streamBody = (k) => {
+    const el = box.querySelector(`.dv-stream[data-k="${k}"]`), v = r.video[k], [w, hh] = el.querySelector('.dv-res').value.split('x').map(Number), enc2 = el.querySelector('.dv-enc');
+    return {token: v.token, width: w, height: hh, fps: +el.querySelector('.dv-fps').value, bitrate: Math.round(+el.querySelector('.dv-br').value),
+      gov: Math.round(+el.querySelector('.dv-gov').value) || 0, encoding: enc2 ? enc2.value : ''};
+  };
+  const imagingBody = () => {
+    const g = (k) => $('dv-' + k) ? +$('dv-' + k).value : null;
+    const m = (k) => $('dv-' + k) ? $('dv-' + k).value : null;
+    return {brightness: g('brightness'), contrast: g('contrast'), saturation: g('saturation'), sharpness: g('sharpness'), ir_cut: m('ir'),
+      backlight: m('backlight'), backlight_level: g('backlight_level'), wdr: m('wdr'), wdr_level: g('wdr_level'), white_balance: m('white_balance')};
+  };
+  // [address, settings now] of a part: 'time', 'imaging' or 'video:<stream>'.
+  const partNow = (key) => key === 'time' ? ['time', timeBody()] : key === 'imaging' ? ['imaging', imagingBody()] : ['video', streamBody(+key.split(':')[1])];
+  const parts = [...(t ? ['time'] : []), ...(im ? ['imaging'] : []), ...(r.video || []).map((_, k) => 'video:' + k)];
+  // (Kept across ↻ Reload: what the camera was before this window changed it.)
+  for (const key of parts) if (!deviceBase.has(key)) deviceBase.set(key, partNow(key));
+  const status = (key, text, bad) => {
+    const sec = key.startsWith('video') ? (box.querySelector('.dv-stream') || box).closest('.dv-sec') : box.querySelector(`.dv-sec[data-sec="${key}"]`);
+    const st = sec && sec.querySelector('.dv-st'); if (!st) return;
+    st.textContent = text; st.classList.toggle('err', !!bad);
+  };
+  const timers = {}, running = {};
+  const send = async (key) => {
+    if (running[key]) { running[key] = 'again'; return; }
+    running[key] = true;
+    try {
+      do {
+        running[key] = true;
+        status(key, 'saving to the camera…');
+        const [path, body] = partNow(key);
+        await api(url(path), {method: 'PUT', json: body});
+        deviceApplied.add(key);
+        status(key, '✓ saved to the camera');
+      } while (running[key] === 'again');
+    } catch (e) { status(key, 'the camera refused: ' + e.message, true); toast('The camera refused the change: ' + e.message, true); }
+    finally { running[key] = false; }
+  };
+  const later = (key) => { clearTimeout(timers[key]); timers[key] = setTimeout(() => { delete timers[key]; send(key); }, 500); };
+  const settle = async () => { while (Object.values(running).some(Boolean)) await new Promise(res => setTimeout(res, 100)); };
+  // Changes not sent yet (Save straight after a change): sent now.
+  deviceFlush = async () => {
+    for (const key of Object.keys(timers)) { clearTimeout(timers[key]); delete timers[key]; send(key); }
+    await settle();
+  };
+  // Every part this window changed on the camera, back as it was.
+  deviceRevert = async () => {
+    for (const key of Object.keys(timers)) { clearTimeout(timers[key]); delete timers[key]; }
+    await settle();
+    let back = 0;
+    for (const key of deviceApplied) {
+      const [path, body] = deviceBase.get(key);
+      try { await api(url(path), {method: 'PUT', json: body}); back++; } catch (e) { toast('The camera could not be put back: ' + e.message, true); }
+    }
+    deviceApplied.clear();
+    return back;
+  };
+  deviceKeep = () => { for (const key of deviceApplied) deviceBase.set(key, partNow(key)); deviceApplied.clear(); };
   deviceDirty = new Set();
   box.querySelectorAll('[data-sec]').forEach(sec => {
-    const mark = () => deviceDirty.add(sec.dataset.sec === 'video' ? 'video:' + sec.dataset.k : sec.dataset.sec);
-    sec.addEventListener('input', mark); sec.addEventListener('change', mark);
-    const on = () => { $('dv-apply').disabled = false; };
-    sec.addEventListener('input', on); sec.addEventListener('change', on);
+    const key = sec.dataset.sec === 'video' ? 'video:' + sec.dataset.k : sec.dataset.sec;
+    if (key === 'network') {
+      const on = () => { deviceDirty.add('network'); $('dv-net-apply').disabled = false; };
+      sec.addEventListener('input', on); sec.addEventListener('change', on);
+      return;
+    }
+    // Sent when a slider is let go of or a box is left (change), not at every step.
+    sec.addEventListener('change', () => later(key));
   });
   $('dv-web').onclick = () => openCameraPage(res.address.replace(/:\d+$/, ''));
-  $('dv-apply').onclick = () => busy($('dv-apply'), async () => { const done = await saveDevice(); toast(done.length ? 'On the camera: ' + done.join(', ') + ' changed' : 'Nothing to change'); $('dv-apply').disabled = true; });
-  const timeBody = () => ({mode: val('dv-mode'), tz: val('dv-tz').trim(), ntp_dhcp: false, ntp: val('dv-ntp').split(/[,\s]+/).filter(Boolean)});
+  if ($('dv-net-apply')) $('dv-net-apply').onclick = () => busy($('dv-net-apply'), async () => { const done = await saveDevice(); toast(done.length ? 'On the camera: ' + done.join(', ') + ' changed' : 'Nothing to change'); });
   if ($('dv-time-sync')) $('dv-time-sync').onclick = () => busy($('dv-time-sync'), async () => { await api(url('time'), {method: 'PUT', json: {...timeBody(), sync_clock: true}}); toast("The camera's clock now matches this computer."); loadDeviceTab(); });
+  // Network changes (asked first when the address changes); the rest is sent as it's changed.
   saveDevice = async () => {
     const done = [];
     if (deviceDirty.has('network') && n) {
@@ -11828,28 +11905,16 @@ async function loadDeviceTab() {
         : `Change the camera's address from ${n.ip} to ${body.ip}?`) + '\n\nSome cameras restart to apply a new address; that is done automatically.')) {
         const r2 = await api(url('network'), {method: 'PUT', json: body});
         done.push('network' + (r2.nvr_updated ? ' (the NVR now uses the new address)' : '') + (r2.restarted ? ' — the camera is restarting' : ''));
+        deviceDirty.delete('network');
       }
     }
-    if (deviceDirty.has('time') && t) { await api(url('time'), {method: 'PUT', json: timeBody()}); done.push('date & time'); }
-    for (const el of box.querySelectorAll('.dv-stream')) {
-      if (!deviceDirty.has('video:' + el.dataset.k)) continue;
-      const v = r.video[+el.dataset.k], [w, hh] = el.querySelector('.dv-res').value.split('x').map(Number), enc2 = el.querySelector('.dv-enc');
-      await api(url('video'), {method: 'PUT', json: {token: v.token, width: w, height: hh, fps: +el.querySelector('.dv-fps').value, bitrate: Math.round(+el.querySelector('.dv-br').value),
-        gov: Math.round(+el.querySelector('.dv-gov').value) || 0, encoding: enc2 ? enc2.value : ''}});
-      done.push(`stream ${+el.dataset.k + 1}`);
-    }
-    if (deviceDirty.has('imaging') && im) {
-      const g = (k) => $('dv-' + k) ? +$('dv-' + k).value : null;
-      const m = (k) => $('dv-' + k) ? $('dv-' + k).value : null;
-      await api(url('imaging'), {method: 'PUT', json: {brightness: g('brightness'), contrast: g('contrast'), saturation: g('saturation'), sharpness: g('sharpness'), ir_cut: m('ir'),
-        backlight: m('backlight'), backlight_level: g('backlight_level'), wdr: m('wdr'), wdr_level: g('wdr_level'), white_balance: m('white_balance')}});
-      done.push('picture');
-    }
-    deviceDirty.clear();
     return done;
   };
 }
 let deviceDirty = new Set(), saveDevice = null;
+// The camera's own settings changed from this window (sent at once) and what
+// they were before it changed them; see loadDeviceTab.
+let deviceApplied = new Set(), deviceBase = new Map(), deviceFlush = null, deviceRevert = null, deviceKeep = null;
 // The camera's own web page (its settings), in a new tab.
 function openCameraPage(host) {
   if (!host) return toast('Enter the camera’s IP address first', true);
@@ -13351,7 +13416,15 @@ function mdLite(md) {
 
 // ---------- signing in ----------
 let me = null, started = false;
+let authShown = '';
 function showAuth(mode, damaged, codeFile) {
+  // Already showing this screen: left as it is. (Background requests that
+  // find the session gone call this again and again; each call used to move
+  // the cursor to the password once a user name was typed, and to hide the
+  // two-step code box while it was being filled in.)
+  const shownAs = mode + '|' + !!damaged;
+  if (!$('auth').hidden && authShown === shownAs) return;
+  authShown = shownAs;
   $('auth').hidden = false;
   document.body.classList.add('signed-out');
   const setup = mode === 'setup';
@@ -13394,7 +13467,8 @@ function showAuth(mode, damaged, codeFile) {
       boot();
     } catch (err) { fail(err.message); } finally { $('auth-go').disabled = false; }
   };
-  setTimeout(() => (val('auth-user') ? $('auth-pass') : $('auth-user')).focus(), 50);
+  // The cursor goes to the first empty box, unless the person is already typing in one.
+  setTimeout(() => { if (!$('auth-form').contains(document.activeElement)) (val('auth-user') ? $('auth-pass') : $('auth-user')).focus(); }, 50);
   let idleOut = null; try { idleOut = sessionStorage.getItem('gaze-idle-out'); sessionStorage.removeItem('gaze-idle-out'); } catch (_) {}
   if (idleOut) { $('auth-err').hidden = false; $('auth-err').textContent = `Signed out after ${idleOut} minute${idleOut === '1' ? '' : 's'} with no activity. Sign in again to carry on.`; }
 }
