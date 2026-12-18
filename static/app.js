@@ -6150,7 +6150,9 @@ function renderRecordings() {
       if (hit && hit.why && hit.why.length) card.insertAdjacentHTML('beforeend', `<div class="rc-desc" title="Why this alert fits the search"><span class="rc-why">${hit.why.map(w => `<i>${esc(w)}</i>`).join('')}</span></div>`);
     }
     card.title = `${it.camera_name} — ${fmtDate(it.start)}${it.size ? ' — ' + fmtBytes(it.size) : ''}${it.event && it.event.notes && it.event.notes.length ? '\n' + it.event.notes.join('\n') : ''}`;
-    card.onclick = () => { stopHoverPreview(); playItem(it, card); };
+    // On a phone a tap plays the alert here on its card (phonePlay); elsewhere it opens the alert.
+    card._it = it;
+    card.onclick = () => { if (isPhone() && (it.preview || it.play)) { phonePlay(card, it); return; } stopHoverPreview(); playItem(it, card); };
     if (it.preview || it.play) hoverPreview(card.querySelector('.thumb'), it);
     card.querySelectorAll('[data-stop]').forEach(x => x.onclick = (e) => e.stopPropagation());
     // Top right, beside ✕ (the only download button on a card): the video in one click (the alert's own clip, or the
@@ -6215,18 +6217,26 @@ function stopHoverPreview(th) {
   clearInterval(p.back);
   if (p.hls) p.hls.destroy();
   p.v.pause(); p.v.removeAttribute('src'); p.v.load();
-  p.v.remove(); p.bar.remove(); p.tag.remove(); p.th.classList.remove('pv');
+  p.v.remove(); p.bar.remove(); p.tag.remove(); if (p.ctl) p.ctl.remove(); p.th.classList.remove('pv');
+  if (p.tap) {
+    if (HOVER_PV.on === p.th) HOVER_PV.on = null;
+    // A redraw held back while it played, once nothing plays (not when moving on to the next alert).
+    setTimeout(() => { if (HOVER_PV.later && !HOVER_PV.on) { HOVER_PV.later = false; if (page === 'recordings' && rec.mode === 'list') renderRecordings(); } }, 0);
+  }
 }
-function startHoverPreview(th, it) {
+// tap: played on a phone by tapping the card (phonePlay): at normal speed, with the sound as the alert
+// window last had it, controls on the picture; the data saver doesn't stop it (it was asked for).
+function startHoverPreview(th, it, tap = false) {
   const pl = (!it.pvFailed && it.preview) || it.play;
-  if (dataSaver || !pl || !th.isConnected || !th.matches(':hover') || (HOVER_PV.cur && HOVER_PV.cur.th === th) || noNativePlayback.has(playerKey({...pl, camera: it.camera}))) return;
+  if (!pl || !th.isConnected || (!tap && (dataSaver || !th.matches(':hover'))) || (HOVER_PV.cur && HOVER_PV.cur.th === th) || noNativePlayback.has(playerKey({...pl, camera: it.camera}))) return;
   stopHoverPreview();
   const from = pl.offset || 0, len = Math.max(6, (new Date(it.end) - new Date(it.start)) / 1000);
   const v = document.createElement('video');
-  v.className = 'rc-pv'; v.muted = true; v.playsInline = true;
+  v.className = 'rc-pv'; v.playsInline = true;
+  v.muted = tap ? store.get('alert-muted', false) : true; v.volume = store.get('volume', 1);
   const bar = document.createElement('i'); bar.className = 'rc-pvbar';
   const tag = document.createElement('div'); tag.className = 'pov-hold'; tag.hidden = true;
-  const p = HOVER_PV.cur = {th, v, bar, tag, hls: null, back: null, speed: 1, ready: false, steer: () => {}};
+  const p = HOVER_PV.cur = {th, v, bar, tag, tap, ctl: null, hls: null, back: null, speed: 1, ready: false, steer: () => {}, paint: () => {}};
   // Forward: the playing speed; backward: paused, stepped back ten times a second.
   const drive = () => {
     if (!p.ready || HOVER_PV.cur !== p) return;
@@ -6234,9 +6244,11 @@ function startHoverPreview(th, it) {
       if (!p.back) { v.pause(); p.back = setInterval(() => { let t = v.currentTime - p.speed * 0.1; if (t < from) t = from + len; v.currentTime = t; }, 100); }
     } else {
       if (p.back) { clearInterval(p.back); p.back = null; }
-      v.playbackRate = p.speed; if (v.paused) v.play().catch(() => {});
+      v.playbackRate = p.speed; if (v.paused && !p.held) playOrMute();
     }
   };
+  // Sound refused (no tap on the page yet): muted, that once.
+  const playOrMute = () => v.play().catch(() => { if (HOVER_PV.cur === p && !v.muted) { v.muted = true; p.paint(); v.play().catch(() => {}); } });
   p.steer = (e) => {
     const r = th.getBoundingClientRect(), [b, speed] = scrubSpeed(e.clientX - r.left, r.width);
     p.goBack = b; p.speed = Math.round(speed * 10) / 10;
@@ -6245,12 +6257,13 @@ function startHoverPreview(th, it) {
     tag.textContent = p.goBack ? `\u23ea ${x1}` : `${x1} \u23e9`;
     drive();
   };
-  const go = () => { v.currentTime = from; p.ready = true; if (!p.goBack) v.play().catch(() => {}); drive(); };
+  const go = () => { v.currentTime = from; p.ready = true; drive(); };
   // The light footage didn't play: the full-quality clip instead (for as long as the page shows this alert).
   const fail = () => { if (HOVER_PV.cur !== p) return; stopHoverPreview(); if (pl === it.preview && it.play) { it.pvFailed = true; startHoverPreview(th, it); } };
   v.addEventListener('playing', () => { if (HOVER_PV.cur === p) th.classList.add('pv'); });
   v.addEventListener('timeupdate', () => {
-    if (HOVER_PV.cur !== p || !th.isConnected) { if (HOVER_PV.cur === p) stopHoverPreview(); return; }
+    // Gone from the page, or the page left (hidden): stop.
+    if (HOVER_PV.cur !== p || !th.isConnected || !th.offsetParent) { if (HOVER_PV.cur === p) stopHoverPreview(); return; }
     if (v.currentTime > from + len + 1) v.currentTime = from;
     bar.style.width = (Math.min(1, Math.max(0, (v.currentTime - from) / len)) * 100).toFixed(1) + '%';
   });
@@ -6258,7 +6271,21 @@ function startHoverPreview(th, it) {
   v.addEventListener('error', fail);
   th.querySelector('.zw, img') ? th.querySelector('.zw, img').after(v) : th.prepend(v);
   th.appendChild(bar); th.appendChild(tag);
-  if (HOVER_PV.at) p.steer(HOVER_PV.at);
+  if (tap) {
+    const c = p.ctl = document.createElement('div'); c.className = 'rc-tctl';
+    c.innerHTML = `<button type="button" data-t="prev" title="Previous alert" aria-label="Previous alert">⏮</button><button type="button" data-t="play" aria-label="Pause">⏸</button><button type="button" data-t="next" title="Next alert" aria-label="Next alert">⏭</button><button type="button" data-t="mute" aria-label="Sound"></button><button type="button" data-t="open" title="Open the alert" aria-label="Open the alert">⤢</button>`;
+    p.paint = () => { const b = c.querySelector('[data-t=play]'); b.textContent = p.held ? '▶' : '⏸'; b.setAttribute('aria-label', p.held ? 'Play' : 'Pause'); c.querySelector('[data-t=mute]').textContent = v.muted ? '🔇' : '🔊'; };
+    c.onclick = (e) => {
+      e.stopPropagation();
+      const t = e.target.closest('[data-t]')?.dataset.t, card = th.closest('.rc');
+      if (t === 'play') { p.held = !p.held; p.held ? v.pause() : playOrMute(); p.paint(); }
+      else if (t === 'mute') { v.muted = !v.muted; if (!v.muted && v.volume === 0) { v.volume = 0.5; store.set('volume', 0.5); } store.set('alert-muted', v.muted); p.paint(); }
+      else if (t === 'prev' || t === 'next') phoneStep(card, t === 'next' ? 1 : -1);
+      else if (t === 'open') { stopHoverPreview(); playItem(it, card); }
+    };
+    th.appendChild(c); p.paint();
+  }
+  if (HOVER_PV.at && !tap) p.steer(HOVER_PV.at);
   // A recording: streamed in pieces, as the player does (Player.load); an alert's own clip: the file.
   const hu = pl.kind !== 'clip' && hlsReady() && /^media\/[^/]+\/(rec|tl)\//.test(pl.url) && pl.url.replace(/^media\//, 'api/hls-file/');
   if (hu) {
@@ -6271,6 +6298,35 @@ function startHoverPreview(th, it) {
     v.addEventListener('loadedmetadata', go, {once: true});
     v.src = pl.url;
   }
+}
+// On a phone, a tap on an alert card plays the alert on the card instead of opening it (startHoverPreview
+// with tap); a tap on the playing picture pauses or plays, ⏮ ⏭ or a swipe across it go to the alert before
+// or after (scrolled to and played), ⤢ opens it. The list isn't redrawn under it while it plays (HOVER_PV.on).
+function phonePlay(card, it) {
+  const th = card.querySelector('.thumb'), p = HOVER_PV.cur;
+  if (!th) return;
+  if (p && p.th === th) { p.held = !p.held; p.held ? p.v.pause() : p.v.play().catch(() => {}); p.paint(); return; }
+  HOVER_PV.at = null;
+  startHoverPreview(th, it, true);
+  if (!HOVER_PV.cur || HOVER_PV.cur.th !== th) { playItem(it, card); return; }  // (can't play here: opened, as before)
+  HOVER_PV.on = th;
+  if (!th._swipe) {
+    th._swipe = true;
+    let x0 = null, y0 = 0;
+    th.addEventListener('touchstart', (e) => { const t = e.touches[0]; x0 = t.clientX; y0 = t.clientY; }, {passive: true});
+    th.addEventListener('touchend', (e) => {
+      const t = e.changedTouches[0]; if (x0 == null || !HOVER_PV.cur || HOVER_PV.cur.th !== th) return;
+      const dx = t.clientX - x0, dy = t.clientY - y0; x0 = null;
+      if (Math.abs(dx) > 50 && Math.abs(dx) > 1.5 * Math.abs(dy)) { e.preventDefault(); phoneStep(th.closest('.rc'), dx < 0 ? 1 : -1); }
+    });
+  }
+}
+function phoneStep(card, dir) {
+  const all = [...document.querySelectorAll('#rec-cards .rc')].filter(c => c._it && (c._it.preview || c._it.play) && c.offsetParent);
+  const next = all[all.indexOf(card) + dir];
+  if (!next) { toast(dir > 0 ? 'That was the last alert in the list' : 'That was the first alert in the list'); return; }
+  next.scrollIntoView({block: 'center', behavior: 'smooth'});
+  phonePlay(next, next._it);
 }
 // Opened from the heat map and nothing here: the heat map counts everything the AI saw or that moved,
 // and an alert is only made for some of it (a size, a time, a kind that is watched for), so say so.

@@ -606,6 +606,10 @@ button.label { background: none; border: 0; border-radius: 4px; color: inherit; 
 .rc:hover .thumb.pv .play { opacity: 0; }
 .rc .thumb .rc-pvbar { position: absolute; left: 0; bottom: 0; z-index: 1; height: 3px; width: 0; background: var(--accent); pointer-events: none; }
 .rc .thumb .pov-hold { right: 8px; padding: 2px 8px; font-size: 11px; }
+/* A phone plays an alert on its card (phonePlay): previous, pause, next, sound, open — along the bottom of the picture. */
+.rc .thumb .rc-tctl { position: absolute; left: 0; right: 0; bottom: 8px; z-index: 6; display: flex; justify-content: center; gap: 8px; }
+.rc .thumb:has(.rc-tctl) .cap { opacity: 0; }  /* (the name and time come back when it stops) */
+.rc .thumb .rc-tctl button { min-width: 42px; min-height: 36px; padding: 0 8px; font-size: 16px; background: var(--pic-glass); color: var(--pic-text); border-color: transparent; border-radius: 999px; }
 .rc .thumb .pov-hold.back { right: auto; left: 8px; }
 .rc .thumb .dur { bottom: auto; top: auto; }
 /* recordings full screen */
