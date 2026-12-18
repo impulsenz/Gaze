@@ -2947,10 +2947,12 @@ function alertMarks(ev) {
 // Start a video playing. A browser refuses to start sound without a click on the page (an alert opened from a
 // notification's link, say): then it plays muted (the 🔇 button turns the sound on) instead of sitting still.
 // Scrubbing by pointer position across a picture `w` wide: [backwards, speed],
-// 1× at the middle rising evenly to 10× at either edge (right forwards).
+// 1× in a narrow band at the middle, rising evenly to 10× at either edge (right forwards).
 function scrubSpeed(x, w) {
   const d = Math.max(-1, Math.min(1, w > 0 ? (x / w) * 2 - 1 : 0));
-  return [d < 0, 1 + 9 * Math.abs(d)];
+  // A band in the middle is plain 1× forward, so a pointer a hair left of centre doesn't play backwards.
+  if (Math.abs(d) < 0.06) return [false, 1];
+  return [d < 0, 1 + 9 * (Math.abs(d) - 0.06) / 0.94];
 }
 function playOrMuted(v) {
   const p = v.play();
@@ -6119,16 +6121,18 @@ function downloadItem(it) {
   else exportVideo(it.camera, new Date(it.start).getTime() - 5000, Math.max(new Date(it.end).getTime(), new Date(it.start).getTime() + 10000) + 5000);
 }
 // Putting the pointer on an alert card's picture plays (at once; its list of pieces is asked for when the pointer reaches the card) the alert there, from the light sub-stream
-// footage when there is some (`preview`; opening the alert still plays full quality): muted, four times as fast (`HOVER_RATE`), from its start
-// and round again, a line along the bottom showing how far — until the pointer leaves (a click still opens
+// footage when there is some (`preview`; opening the alert still plays full quality): muted, from its start to its end
+// and round again, a line along the bottom showing how far. Where the pointer is sets the speed, as holding in an opened
+// alert does (`scrubSpeed`): 1× in the middle, faster forward towards the right up to 10×, backwards towards the left
+// up to 10× (back through the start goes round to the end) — until the pointer leaves (a click still opens
 // it). One at a time; not on touch screens or with the data saver; nothing shows if the video can't start.
 // While the pointer is on a picture (`on`), the list isn't redrawn behind it (`later`: when it leaves), so
 // moving about on the picture never starts the preview again.
-const HOVER_PV = {cur: null, timer: null, on: null, later: false}, HOVER_RATE = 4;
+const HOVER_PV = {cur: null, timer: null, on: null, later: false, at: null};
 function hoverPreview(th, it) {
   if (!matchMedia('(hover: hover)').matches) return;
-  th.addEventListener('pointerenter', () => {
-    HOVER_PV.on = th;
+  th.addEventListener('pointerenter', (e) => {
+    HOVER_PV.on = th; HOVER_PV.at = {clientX: e.clientX};
     if (HOVER_PV.cur && HOVER_PV.cur.th === th) return;
     clearTimeout(HOVER_PV.timer); startHoverPreview(th, it);
   });
@@ -6138,6 +6142,7 @@ function hoverPreview(th, it) {
     if (it.pvWarm || dataSaver || !pl || pl.kind === 'clip' || !/^media\/[^/]+\/(rec|tl)\//.test(pl.url)) return;
     it.pvWarm = true; fetch(pl.url.replace(/^media\//, 'api/hls-file/'), {priority: 'low'}).catch(() => {});
   });
+  th.addEventListener('pointermove', (e) => { HOVER_PV.at = {clientX: e.clientX}; const p = HOVER_PV.cur; if (p && p.th === th) p.steer(e); });
   th.addEventListener('pointerleave', () => {
     if (HOVER_PV.on === th) HOVER_PV.on = null;
     clearTimeout(HOVER_PV.timer); stopHoverPreview(th);
@@ -6147,9 +6152,10 @@ function hoverPreview(th, it) {
 function stopHoverPreview(th) {
   const p = HOVER_PV.cur; if (!p || (th && p.th !== th)) return;
   HOVER_PV.cur = null;
+  clearInterval(p.back);
   if (p.hls) p.hls.destroy();
   p.v.pause(); p.v.removeAttribute('src'); p.v.load();
-  p.v.remove(); p.bar.remove(); p.th.classList.remove('pv');
+  p.v.remove(); p.bar.remove(); p.tag.remove(); p.th.classList.remove('pv');
 }
 function startHoverPreview(th, it) {
   const pl = (!it.pvFailed && it.preview) || it.play;
@@ -6157,10 +6163,29 @@ function startHoverPreview(th, it) {
   stopHoverPreview();
   const from = pl.offset || 0, len = Math.max(6, (new Date(it.end) - new Date(it.start)) / 1000);
   const v = document.createElement('video');
-  v.className = 'rc-pv'; v.muted = true; v.playsInline = true; v.defaultPlaybackRate = v.playbackRate = HOVER_RATE;
+  v.className = 'rc-pv'; v.muted = true; v.playsInline = true;
   const bar = document.createElement('i'); bar.className = 'rc-pvbar';
-  const p = HOVER_PV.cur = {th, v, bar, hls: null};
-  const go = () => { v.currentTime = from; v.playbackRate = HOVER_RATE; v.play().catch(() => {}); };
+  const tag = document.createElement('div'); tag.className = 'pov-hold'; tag.hidden = true;
+  const p = HOVER_PV.cur = {th, v, bar, tag, hls: null, back: null, speed: 1, ready: false, steer: () => {}};
+  // Forward: the playing speed; backward: paused, stepped back ten times a second.
+  const drive = () => {
+    if (!p.ready || HOVER_PV.cur !== p) return;
+    if (p.goBack) {
+      if (!p.back) { v.pause(); p.back = setInterval(() => { let t = v.currentTime - p.speed * 0.1; if (t < from) t = from + len; v.currentTime = t; }, 100); }
+    } else {
+      if (p.back) { clearInterval(p.back); p.back = null; }
+      v.playbackRate = p.speed; if (v.paused) v.play().catch(() => {});
+    }
+  };
+  p.steer = (e) => {
+    const r = th.getBoundingClientRect(), [b, speed] = scrubSpeed(e.clientX - r.left, r.width);
+    p.goBack = b; p.speed = Math.round(speed * 10) / 10;
+    const x1 = p.speed.toFixed(1).replace(/\.0$/, '') + '\u00d7';
+    tag.hidden = !p.goBack && p.speed < 1.5; tag.classList.toggle('back', p.goBack);
+    tag.textContent = p.goBack ? `\u23ea ${x1}` : `${x1} \u23e9`;
+    drive();
+  };
+  const go = () => { v.currentTime = from; p.ready = true; if (!p.goBack) v.play().catch(() => {}); drive(); };
   // The light footage didn't play: the full-quality clip instead (for as long as the page shows this alert).
   const fail = () => { if (HOVER_PV.cur !== p) return; stopHoverPreview(); if (pl === it.preview && it.play) { it.pvFailed = true; startHoverPreview(th, it); } };
   v.addEventListener('playing', () => { if (HOVER_PV.cur === p) th.classList.add('pv'); });
@@ -6172,7 +6197,8 @@ function startHoverPreview(th, it) {
   v.addEventListener('ended', () => { if (HOVER_PV.cur === p) go(); });
   v.addEventListener('error', fail);
   th.querySelector('.zw, img') ? th.querySelector('.zw, img').after(v) : th.prepend(v);
-  th.appendChild(bar);
+  th.appendChild(bar); th.appendChild(tag);
+  if (HOVER_PV.at) p.steer(HOVER_PV.at);
   // A recording: streamed in pieces, as the player does (Player.load); an alert's own clip: the file.
   const hu = pl.kind !== 'clip' && hlsReady() && /^media\/[^/]+\/(rec|tl)\//.test(pl.url) && pl.url.replace(/^media\//, 'api/hls-file/');
   if (hu) {

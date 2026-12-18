@@ -592,6 +592,8 @@ button.label { background: none; border: 0; border-radius: 4px; color: inherit; 
 .rc .thumb.pv .rc-pv { opacity: 1; }
 .rc:hover .thumb.pv .play { opacity: 0; }
 .rc .thumb .rc-pvbar { position: absolute; left: 0; bottom: 0; z-index: 1; height: 3px; width: 0; background: var(--accent); pointer-events: none; }
+.rc .thumb .pov-hold { right: 8px; padding: 2px 8px; font-size: 11px; }
+.rc .thumb .pov-hold.back { right: auto; left: 8px; }
 .rc .thumb .dur { bottom: auto; top: auto; }
 /* recordings full screen */
 
