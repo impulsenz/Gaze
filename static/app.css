@@ -367,17 +367,17 @@ button.dayhead.fold:active { transform: none; background: var(--panel3); }
 /* settings */
 .settings { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 16px; align-items: start; }
 @media (max-width: 800px) { .settings { grid-template-columns: minmax(0, 1fr); } }
-.side { display: flex; flex-direction: column; gap: 2px; position: sticky; top: 68px; max-height: calc(100vh - 80px); overflow-y: auto; }
+.side { display: flex; flex-direction: column; gap: 1px; position: sticky; top: 68px; max-height: calc(100vh - 80px); overflow-y: auto; }
 body.has-hw-bar .side { max-height: calc(100vh - 120px); }
 @media (max-width: 800px) { .side, body.has-hw-bar .side { flex-direction: row; flex-wrap: wrap; position: static; max-height: none; } .side-h { flex-basis: 100%; } }
-.side a { color: var(--muted); text-decoration: none; padding: 8px 12px; border-radius: 6px; border-left: 3px solid transparent; }
+.side a { color: var(--muted); text-decoration: none; padding: 4px 12px; border-radius: 6px; border-left: 3px solid transparent; }
 .side a:hover { color: var(--text); background: var(--panel); }
 /* The page open now: plainly marked (accent bar, tint, bold). */
 .side a.active { color: var(--accent); background: var(--accent2); border-left-color: var(--accent); font-weight: 600; }
 .side a[hidden] { display: none; }
 /* Group headings in the side list (Cameras, Detection & AI …). */
 /* Each group: a line above, then its name in bold (bigger than the pages under it, which are indented). */
-.side-h { display: flex; align-items: center; gap: 8px; margin: 10px 0 2px; padding: 12px 12px 4px; border-top: 1px solid var(--border); font-size: 15px; font-weight: 700; color: var(--text); }
+.side-h { display: flex; align-items: center; gap: 8px; margin: 5px 0 1px; padding: 6px 12px 2px; border-top: 1px solid var(--border); font-size: 15px; font-weight: 700; color: var(--text); }
 .side-h i { font-style: normal; font-size: 16px; width: 20px; text-align: center; }
 .side-h ~ a { padding-left: 40px; font-size: 14px; }
 @media (max-width: 800px) { .side-h ~ a { padding-left: 12px; } }
@@ -1654,7 +1654,7 @@ dialog.copy-dlg .checks { display: grid; gap: 8px; }
 #upd-btn { display: inline-flex; align-items: center; gap: 6px; transition: --upd-pct 2s linear; }
 
 /* Settings search */
-.set-search { position: relative; margin-bottom: 10px; }
+.set-search { position: relative; margin-bottom: 5px; }
 .set-search input { width: 100%; }
 .set-res { position: absolute; left: 0; right: -60px; top: calc(100% + 4px); z-index: 50; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 10px 30px rgba(0,0,0,.35); max-height: 60vh; overflow: auto; padding: 4px; }
 .set-res button { display: block; width: 100%; text-align: left; background: none; border: 0; padding: 7px 10px; border-radius: 6px; height: auto; white-space: normal; }
