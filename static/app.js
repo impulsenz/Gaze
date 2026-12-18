@@ -16142,59 +16142,131 @@ $('ev-new').onclick = async () => {
   try { const c = await api('api/cases', {method: 'POST', json: {name, notes: ''}}); evSel = c.id; store.set('ev-sel', evSel); evShow = 'all'; showEvidence(); toast('Case made'); } catch (e) { toast(e.message, true); }
 };
 // Choose a case (or make one) and add footage to it: `items` are request
-// bodies (kind, camera, event / from+to / at).
-async function addToCase(items) {
+// bodies (kind, camera, event / from+to / at); `previews` the pictures of what is
+// added ({src, label}). A large window: what is being added along the top; the cases
+// as cards with pictures of what's in them, searched by name, notes, camera or what's
+// in them, filtered by camera, sorted; the case clicked is outlined (double-click adds).
+async function addToCase(items, previews = []) {
   if (!items.length) return;
   let cases = [];
   try { cases = await api('api/cases'); } catch (e) { return toast(e.message, true); }
+  const addCams = new Set(items.map(i => i.camera));
+  const camName = (id) => (cam(id) || {}).name || id;
+  const allCams = [...new Set(cases.flatMap(c => c.items.map(i => i.camera)))];
+  const last = (c) => Math.max(new Date(c.created).getTime(), ...c.items.map(i => new Date(i.added || c.created).getTime()));
+  const st = {q: '', cam: '', sort: store.get('evc-sort', 'recent'), sel: store.get('ev-sel', '') && cases.some(c => c.id === store.get('ev-sel', '')) ? store.get('ev-sel', '') : (cases.slice().sort((a, b) => last(b) - last(a))[0] || {}).id || ''};
   const dlg = document.createElement('dialog');
   dlg.className = 'ev-pick';
+  const what = items.length === 1 ? (items[0].kind === 'image' ? 'This picture is' : items[0].kind === 'alert' ? 'This alert is' : 'This clip is') : `These ${items.length} are`;
   dlg.innerHTML = `<form method="dialog"><div class="head"><h2>🗄️ Add to a case</h2><span class="spacer"></span><button type="button" class="small" data-x>✕</button></div>
-    <div class="body"><p class="muted" style="margin-top:0">${items.length === 1 ? 'This is' : `These ${items.length} are`} copied into the case and protected: the footage can't be deleted elsewhere until it's unprotected in the case.</p>
-      <div class="ev-pick-list">${cases.map((c, n) => `<label class="check"><input type="radio" name="evc" value="${esc(c.id)}" ${n === 0 ? 'checked' : ''}> ${esc(c.name)} <span class="muted small">(${c.items.length})</span></label>`).join('')}
-      <label class="check"><input type="radio" name="evc" value="" ${cases.length ? '' : 'checked'}> New case: <input type="text" id="evc-name" placeholder="e.g. Break-in 12 March" style="flex:1"></label></div>
-      <label class="small" style="display:block;margin-top:8px">Notes (optional)<input type="text" id="evc-notes" style="width:100%"></label>
-      <div class="err" id="evc-err" hidden style="margin-top:8px"></div></div>
-    <div class="foot"><button type="button" data-x>Cancel</button><button class="primary" id="evc-go">Add to case</button></div></form>`;
+    <div class="body">
+      <div class="evc-adding">${previews.map(p => `<figure>${p.src ? `<img src="${esc(p.src)}" alt="" data-err="hide">` : '<span class="evc-noimg">🎞</span>'}<figcaption>${esc(p.label || '')}</figcaption></figure>`).join('')}
+        <p class="muted small">${what} copied into the case and protected: the footage can't be deleted anywhere in GAZE until it's unprotected in the case.</p></div>
+      <div class="evc-tools"><input type="search" id="evc-q" placeholder="🔍 Search cases: name, notes, camera, what's in them" autocomplete="off">
+        <select id="evc-cam" title="Only cases with footage from this camera"><option value="">All cameras</option>${allCams.map(c => `<option value="${esc(c)}">${addCams.has(c) ? '★ ' : ''}${esc(camName(c))}</option>`).join('')}</select>
+        <select id="evc-sort" title="Order"><option value="recent">Recently added to</option><option value="new">Newest case</option><option value="name">Name</option><option value="items">Most items</option></select></div>
+      <div class="evc-grid" id="evc-grid"></div>
+      <div class="evc-foot-row"><label class="small">Notes for what's added (optional)<input type="text" id="evc-notes" placeholder="e.g. Person climbing the side fence"></label></div>
+      <div class="err" id="evc-err" hidden></div></div>
+    <div class="foot"><span class="muted small" id="evc-sel-txt"></span><span class="spacer"></span><button type="button" data-x>Cancel</button><button class="primary" id="evc-go">Add to case</button></div></form>`;
   document.body.appendChild(dlg);
+  dlg.querySelector('#evc-sort').value = st.sort;
+  const grid = dlg.querySelector('#evc-grid'), goBtn = dlg.querySelector('#evc-go');
+  const f = (c, n) => `api/cases/${enc(c.id)}/files/${enc(n)}`;
+  const matches = (c) => {
+    if (st.cam && !c.items.some(i => i.camera === st.cam)) return false;
+    if (!st.q) return true;
+    const hay = [c.name, c.notes, ...c.items.flatMap(i => [i.title, i.notes, i.camera_name, i.camera])].join(' ').toLowerCase();
+    return st.q.toLowerCase().split(/\s+/).filter(Boolean).every(w => hay.includes(w));
+  };
+  const order = {recent: (a, b) => last(b) - last(a), new: (a, b) => new Date(b.created) - new Date(a.created), name: (a, b) => a.name.localeCompare(b.name), items: (a, b) => b.items.length - a.items.length};
+  const draw = () => {
+    const list = cases.filter(matches).sort(order[st.sort] || order.recent);
+    const card = (c) => {
+      const pics = c.items.filter(i => i.picture).slice(-4).reverse(), more = c.items.length - pics.length;
+      const prot = c.items.filter(i => i.protected).length, cams = [...new Set(c.items.map(i => i.camera_name || i.camera))];
+      const ts = c.items.map(i => new Date(i.from).getTime()).filter(x => x), span = ts.length ? `${fmtDate(new Date(Math.min(...ts)), 'D MMM')}${Math.max(...ts) - Math.min(...ts) > 86400000 ? ' – ' + fmtDate(new Date(Math.max(...ts)), 'D MMM') : ''}` : '';
+      const same = c.items.some(i => addCams.has(i.camera));
+      return `<button type="button" class="evc-card ${c.id === st.sel ? 'on' : ''}" data-id="${esc(c.id)}" aria-pressed="${c.id === st.sel}">
+        <div class="evc-pics n${Math.max(1, pics.length)}">${pics.length ? pics.map(i => `<img loading="lazy" src="${f(c, i.picture)}" alt="" data-err="hide">`).join('') : '<span class="evc-noimg">🗂</span>'}${more > 0 && pics.length ? `<span class="evc-more">+${more}</span>` : ''}</div>
+        <div class="evc-info"><b>${esc(c.name)}</b>
+          <span class="muted small">${c.items.length} item${c.items.length === 1 ? '' : 's'}${prot ? ` · 🔒 ${prot}` : ''}${span ? ` · ${esc(span)}` : ''}</span>
+          ${cams.length ? `<span class="muted small evc-cams">📹 ${esc(cams.join(', '))}</span>` : ''}
+          ${c.notes ? `<span class="muted small evc-notes">${esc(c.notes.split('\n')[0])}</span>` : ''}
+          ${same ? '<span class="evc-tag">★ same camera</span>' : ''}</div></button>`;
+    };
+    grid.innerHTML = `<div class="evc-card evc-new ${st.sel === '' ? 'on' : ''}" data-id="" tabindex="0"><div class="evc-pics n1"><span class="evc-noimg">＋</span></div>
+        <div class="evc-info"><b>New case</b><input type="text" id="evc-name" placeholder="Name, e.g. Break-in 12 March" maxlength="120"></div></div>`
+      + list.map(card).join('')
+      + (cases.length && !list.length ? '<div class="muted evc-none">No case matches. Clear the search, or make a new case.</div>' : '');
+    grid.querySelectorAll('.evc-card').forEach(b => {
+      b.onclick = (e) => { if (st.sel === b.dataset.id) return; st.sel = b.dataset.id; grid.querySelectorAll('.evc-card').forEach(x => { x.classList.toggle('on', x === b); if (x.tagName === 'BUTTON') x.setAttribute('aria-pressed', x === b); }); paintSel(); if (!st.sel && e.target.id !== 'evc-name') dlg.querySelector('#evc-name').focus(); };
+      if (b.dataset.id) b.ondblclick = () => dlg.querySelector('form').requestSubmit();
+    });
+    const nm = dlg.querySelector('#evc-name');
+    nm.value = st.newName || ''; nm.oninput = () => { st.newName = nm.value; paintSel(); };
+    nm.onfocus = () => { if (st.sel !== '') grid.querySelector('.evc-new').click(); };
+    nm.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); dlg.querySelector('form').requestSubmit(); } };
+    paintSel();
+  };
+  const paintSel = () => {
+    const c = cases.find(x => x.id === st.sel);
+    dlg.querySelector('#evc-sel-txt').textContent = c ? `Into “${c.name}”` : st.newName ? `Into a new case “${st.newName.trim()}”` : 'Name the new case';
+    goBtn.disabled = !c && !(st.newName || '').trim();
+  };
+  if (!cases.length) st.sel = '';
+  draw();
+  const q = dlg.querySelector('#evc-q');
+  q.oninput = () => { st.q = q.value.trim(); draw(); };
+  dlg.querySelector('#evc-cam').onchange = (e) => { st.cam = e.target.value; draw(); };
+  dlg.querySelector('#evc-sort').onchange = (e) => { st.sort = e.target.value; store.set('evc-sort', st.sort); draw(); };
   const close = () => { dlg.close(); dlg.remove(); };
   dlg.querySelectorAll('[data-x]').forEach(b => b.onclick = close);
-  dlg.querySelector('#evc-name').onfocus = () => { dlg.querySelector('input[name=evc][value=""]').checked = true; };
   dlg.querySelector('form').onsubmit = async (e) => {
     e.preventDefault();
-    const go = dlg.querySelector('#evc-go'), errEl = dlg.querySelector('#evc-err');
-    let id = (dlg.querySelector('input[name=evc]:checked') || {}).value || '';
-    go.disabled = true; go.textContent = 'Adding…'; errEl.hidden = true;
+    const errEl = dlg.querySelector('#evc-err');
+    let id = st.sel;
+    goBtn.disabled = true; goBtn.textContent = 'Adding…'; errEl.hidden = true;
     try {
       if (!id) {
-        const name = dlg.querySelector('#evc-name').value.trim();
+        const name = (st.newName || '').trim();
         if (!name) throw new Error('Give the new case a name.');
         id = (await api('api/cases', {method: 'POST', json: {name, notes: ''}})).id;
       }
       const notes = dlg.querySelector('#evc-notes').value;
       let ok = 0;
       for (const it of items) { await api(`api/cases/${enc(id)}/items`, {method: 'POST', json: {...it, notes}}); ok++; }
+      store.set('ev-sel', id);
       // The copying carries on in the background (System → Tasks); the
       // Evidence Locker shows each item as "Copying…" until it's done.
       close(); toast(`Added to the case (${ok}) and protected. Copying in the background: the Evidence Locker shows it when it's ready.`);
-    } catch (err) { errEl.hidden = false; errEl.textContent = err.message; go.disabled = false; go.textContent = 'Add to case'; }
+    } catch (err) { errEl.hidden = false; errEl.textContent = err.message; goBtn.disabled = false; goBtn.textContent = 'Add to case'; }
   };
   dlg.showModal();
+  (cases.length > 6 ? q : grid.querySelector('.evc-card.on') || q).focus();
+}
+// The picture on screen in a Recordings camera (for the Add to case window), or null.
+function framePic(el) {
+  const v = el && activeVideo(el);
+  if (!v || !(v.readyState >= 2) || !v.videoWidth) return null;
+  try { const c = document.createElement('canvas'); c.width = 320; c.height = 180; c.getContext('2d').drawImage(v, 0, 0, 320, 180); return c.toDataURL('image/jpeg', 0.8); } catch (_) { return null; }
 }
 $('ad-case').onclick = () => {
   const it = rec.items[alertIdx]; if (!it) return;
-  if (it.event) addToCase([{kind: 'alert', camera: it.camera, event: it.event.id}]);
-  else addToCase([{kind: 'clip', camera: it.camera, from: new Date(it.start).toISOString(), to: new Date(it.end).toISOString()}]);
+  const pv = [{src: it.thumb || '', label: `${camName(it.camera)} · ${fmtDate(new Date(it.start), 'D MMM HH:mm:ss')}`}];
+  if (it.event) addToCase([{kind: 'alert', camera: it.camera, event: it.event.id}], pv);
+  else addToCase([{kind: 'clip', camera: it.camera, from: new Date(it.start).toISOString(), to: new Date(it.end).toISOString()}], pv);
 };
 // Recordings: the clip marked, or the picture at the playhead, of each camera shown.
 function tlCaseCams() { return tl.solo ? tl.data.filter(c => c.camera === tl.solo) : tl.data; }
+const tlCasePreviews = (when) => tlCaseCams().map(c => ({src: framePic(document.querySelector(`#tl-videos .surface[data-cam="${CSS.escape(c.camera)}"]`)), label: `${c.name || c.camera} · ${when}`}));
 $('tl-case-clip').onclick = () => {
   if (tl.inT == null || tl.outT == null) return;
-  addToCase(tlCaseCams().map(c => ({kind: 'clip', camera: c.camera, from: new Date(tl.inT).toISOString(), to: new Date(tl.outT).toISOString()})));
+  addToCase(tlCaseCams().map(c => ({kind: 'clip', camera: c.camera, from: new Date(tl.inT).toISOString(), to: new Date(tl.outT).toISOString()})), tlCasePreviews(`${fmtTime(new Date(tl.inT))} – ${fmtTime(new Date(tl.outT))}`));
 };
 $('tl-case-pic').onclick = () => {
   if (tl.T == null || tlCaseCams().length !== 1) return;
-  addToCase(tlCaseCams().map(c => ({kind: 'image', camera: c.camera, at: new Date(tl.T).toISOString()})));
+  addToCase(tlCaseCams().map(c => ({kind: 'image', camera: c.camera, at: new Date(tl.T).toISOString()})), tlCasePreviews(fmtDate(new Date(tl.T), 'D MMM HH:mm:ss')));
 };
 // Tasks: the pictures a preview job just made go by, one after another,
 // with the time each one shows.

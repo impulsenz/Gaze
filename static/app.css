@@ -1864,7 +1864,34 @@ body.has-hw-bar main { padding-bottom: 52px; }
 .ev-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ev-item.prot { border-color: var(--amber); }
 .ev-acts { gap: 6px; flex-wrap: wrap; margin-top: auto; padding-top: 6px; }
-.ev-pick { width: min(520px, calc(100vw - 16px)); }
+/* Add to a case (addToCase): a large window, the cases as cards with pictures, the chosen one outlined. */
+.ev-pick { width: min(1060px, calc(100vw - 16px)); }
+.ev-pick .body { display: flex; flex-direction: column; gap: 10px; }
+.evc-adding { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel2); }
+.evc-adding figure { margin: 0; display: flex; flex-direction: column; gap: 2px; width: 150px; }
+.evc-adding img, .evc-adding .evc-noimg { width: 150px; aspect-ratio: 16/9; object-fit: fill; border-radius: 6px; background: var(--pic-glass); display: flex; align-items: center; justify-content: center; }
+.evc-adding figcaption { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.evc-adding p { flex: 1; min-width: 200px; margin: 0; }
+.evc-tools { display: flex; gap: 8px; flex-wrap: wrap; }
+.evc-tools input[type=search] { flex: 1; min-width: 200px; }
+.evc-grid { flex: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; max-height: min(52vh, 560px); overflow-y: auto; padding: 3px; align-content: start; align-items: start; }
+.evc-card { display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; text-align: left; padding: 0; border: 2px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--panel2); color: var(--text); cursor: pointer; font: inherit; }
+.evc-card:hover { border-color: var(--muted); }
+.evc-card.on { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent2); }
+.evc-pics { position: relative; display: grid; aspect-ratio: 16/9; background: var(--pic-glass); gap: 1px; }
+.evc-pics.n2 { grid-template-columns: 1fr 1fr; }
+.evc-pics.n3, .evc-pics.n4 { grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; }
+.evc-pics.n3 img:first-child { grid-row: span 2; }
+.evc-pics img { width: 100%; height: 100%; object-fit: fill; display: block; min-height: 0; }
+.evc-noimg { display: flex; align-items: center; justify-content: center; font-size: 30px; color: var(--pic-text); opacity: .7; }
+.evc-more { position: absolute; right: 6px; bottom: 6px; padding: 1px 7px; border-radius: 999px; background: var(--pic-glass); color: var(--pic-text); font-size: 12px; font-weight: 600; }
+.evc-info { display: flex; flex-direction: column; align-items: stretch; gap: 2px; padding: 7px 9px 9px; min-width: 0; }
+.evc-info b, .evc-cams, .evc-notes { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.evc-info input { margin-top: 4px; width: 100%; }
+.evc-tag { align-self: flex-start; margin-top: 2px; padding: 0 6px; border-radius: 999px; font-size: 11px; background: var(--accent2); color: var(--accent); }
+.evc-none { grid-column: 1 / -1; padding: 12px; }
+.evc-foot-row label { display: flex; flex-direction: column; gap: 3px; }
+@media (max-width: 760px) { .evc-grid { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); max-height: none; overflow: visible; } .evc-adding figure, .evc-adding img, .evc-adding .evc-noimg { width: 110px; } .evc-adding p { display: none; } .evc-tools input[type=search] { flex-basis: 100%; } .evc-tools select { flex: 1 1 40%; min-width: 0; } }
 .ev-pick-list { display: grid; gap: 4px; max-height: 50vh; overflow: auto; }
 .ev-pick-list .check { display: flex; align-items: center; gap: 6px; }
 
