@@ -1,6 +1,7 @@
 # What's new in GAZE
 
 ## Unreleased
+- **Live: Esc on an opened camera goes back to all the cameras.** It works however the camera was opened (a tile, an alert, a notification). A menu open on the camera closes first, and an open window, such as an alert or the camera's settings, closes only itself.
 - **Signing in: the cursor no longer jumps to the password box while you type the user name.** Background requests that found you signed out reopened the sign-in screen each time, and each time the cursor went to the password once the user name box had a letter in it (and a half-typed two-step code box was hidden). The screen is now left alone while it's showing.
 - **Camera settings → Camera control → Camera settings (ONVIF): changes go to the camera as you make them.** The Apply to the camera button is gone: a slider is sent when you let go of it, a box when you leave it, and each part shows "✓ saved to the camera". Closing the window with **Don't save** puts the camera back as it was when the window opened; **Save** keeps the changes. Network changes (address, gateway, DNS, host name) still wait for their own **Change network settings** button, because sending a new address halfway through typing it would lose the camera.
 

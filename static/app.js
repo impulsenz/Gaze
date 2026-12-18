@@ -4089,6 +4089,16 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === 'ArrowLeft') stepGroup(-1);
   else if (e.key === 'Escape') { if (wallSolo) { wallSolo = null; renderDash(); updateSubscriptions(); } else exitWall(); }
 });
+// A camera opened on Live (#live/<camera>, from a tile, an alert or anywhere
+// else): Esc goes back to all the cameras. A menu open on it closes first, and
+// an open window (an alert, a camera's settings) handles Esc itself.
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || e.defaultPrevented || wall || !location.hash.startsWith('#live/')) return;
+  if (e.target.matches('input, select, textarea') || document.querySelector('dialog[open]')) return;
+  const pops = [...document.querySelectorAll('.popover')].filter(p => !p.hidden);
+  if (pops.length) { pops.forEach(p => { p.hidden = true; }); return; }
+  location.hash = '#live'; route();
+});
 let cycleTimer = null;
 function stopCycle() { clearInterval(cycleTimer); cycleTimer = null; }
 function startCycle() {
