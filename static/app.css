@@ -825,6 +825,8 @@ body.role-viewer #focus-surface.has-ptz { cursor: default; }
 .pop-menu .pm-row { display: flex; gap: 6px; align-items: center; }
 .pop-menu .pm-open { flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 body.popout > header, body.popout .pop-main-only, body.popout #hw-bar, body.popout #hw-drawer { display: none !important; }
+/* Phones and touch screens: no keyboard and mouse controls to explain (⌨), and no second screen to pop cameras out to. */
+@media (max-width: 760px), (hover: none) and (pointer: coarse) { .ctl-help-btn, #focus-pop, .dropdown:has(> #pop-btn) { display: none !important; } }
 .user-menu .popover { right: 0; left: auto; min-width: 230px; display: flex; flex-direction: column; gap: 6px; padding: 10px; }
 .user-menu .popover button { justify-content: flex-start; }
 
