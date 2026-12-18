@@ -397,7 +397,10 @@ fn viewer_html(cases: &[ViewCase]) -> Result<String> {
     });
     // (No "</script>" can end the data early.)
     let json = serde_json::to_string(&data)?.replace('<', "\\u003c");
-    Ok(include_str!("case_viewer.html").replacen("/*DATA*/", &json, 1))
+    // GAZE's logo in the top bar, carried in the page (it is opened from a folder, with nothing else to load).
+    use base64::Engine;
+    let icon = format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(include_bytes!("../static/favicon.png")));
+    Ok(include_str!("case_viewer.html").replacen("/*ICON*/", &icon, 1).replacen("/*DATA*/", &json, 1))
 }
 
 /// What the export prepared beforehand (see `web::cases_zip`): each video's format and the browser-playable

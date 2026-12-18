@@ -1368,7 +1368,8 @@ pub struct OsdConfig {
     pub states_corner: String,
     pub show_fps: bool,
     pub fps_corner: String,
-    /// Resolution and video format of the stream shown.
+    /// Resolution and video format of the stream shown: no longer offered or shown (removed in 1.0.44 as not
+    /// needed); kept so settings files that have it still load.
     pub show_res: bool,
     pub res_corner: String,
     /// Extra text, e.g. "Driveway – north".

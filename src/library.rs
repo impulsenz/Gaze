@@ -477,6 +477,7 @@ pub fn timeline(mgr: &Manager, cameras: &[String], from: DateTime<Local>, to: Da
 pub struct CalendarDay {
     /// The day (YYYY-MM-DD, this computer's time).
     pub day: String,
+    /// HD recorded full-time on this day (`HdDay::full_time`): HD kept only around alerts doesn't count.
     pub main: bool,
     pub sub: bool,
     pub alerts: usize,
@@ -490,10 +491,8 @@ pub fn calendar(mgr: &Manager, cameras: &[String], from: DateTime<Local>, to: Da
     let mut settling = false;
     let mut days: std::collections::BTreeMap<chrono::NaiveDate, CalendarDay> = std::collections::BTreeMap::new();
     let (first, last) = (from.date_naive(), to.date_naive());
-    let mut mark = |a: DateTime<Local>, b: DateTime<Local>, f: &dyn Fn(&mut CalendarDay)| {
-        for d in days_of(a, b, first, last) {
-            f(days.entry(d).or_insert_with(|| CalendarDay { day: d.format("%Y-%m-%d").to_string(), ..Default::default() }));
-        }
+    let mark_day = |days: &mut std::collections::BTreeMap<chrono::NaiveDate, CalendarDay>, d: chrono::NaiveDate, f: fn(&mut CalendarDay)| {
+        f(days.entry(d).or_insert_with(|| CalendarDay { day: d.format("%Y-%m-%d").to_string(), ..Default::default() }));
     };
     for rt in mgr.cameras() {
         if !cameras.is_empty() && !cameras.contains(&rt.cfg.id) {
@@ -504,9 +503,24 @@ pub fn calendar(mgr: &Manager, cameras: &[String], from: DateTime<Local>, to: Da
         let local = recordings(&rt).into_iter().map(|r| (r, rt.dir.clone()));
         let moved = deep.iter().flat_map(|d| storage::list_archived(&rt.dir).into_iter().map(move |r| (r, d.clone())));
         let mut names: std::collections::HashMap<PathBuf, Vec<String>> = std::collections::HashMap::new();
+        // HD counts on a day only where it was recorded full-time (`full_time_hd`), not just around alerts.
+        let mut hd: std::collections::BTreeMap<chrono::NaiveDate, HdDay> = std::collections::BTreeMap::new();
         for (r, dir) in local.chain(moved).filter(|(r, _)| r.end >= from && r.start <= to) {
-            let main = recording_stream_in(&rt, &dir, &r.name) == "main";
-            mark(r.start, r.end, &|d| if main { d.main = true } else { d.sub = true });
+            if recording_stream_in(&rt, &dir, &r.name) == "main" {
+                for (d, a, b) in day_parts(r.start, r.end, first, last) {
+                    let h = hd.entry(d).or_default();
+                    h.main += (b - a).num_seconds().max(0);
+                    h.first = Some(h.first.map_or(a, |f| f.min(a)));
+                    h.last = Some(h.last.map_or(b, |l| l.max(b)));
+                }
+            } else {
+                for d in days_of(r.start, r.end, first, last) {
+                    mark_day(&mut days, d, |x| x.sub = true);
+                }
+                for (d, a, b) in day_parts(r.start, r.end, first, last) {
+                    hd.entry(d).or_default().sub += (b - a).num_seconds().max(0);
+                }
+            }
             names.entry(dir).or_default().push(r.name);
         }
         for (dir, mut n) in names {
@@ -520,13 +534,59 @@ pub fn calendar(mgr: &Manager, cameras: &[String], from: DateTime<Local>, to: Da
             }
         }
         for r in timeline_recordings(&rt).into_iter().filter(|r| r.end >= from && r.start <= to) {
-            mark(r.start, r.end, &|d| d.sub = true);
+            for d in days_of(r.start, r.end, first, last) {
+                mark_day(&mut days, d, |x| x.sub = true);
+            }
+            for (d, a, b) in day_parts(r.start, r.end, first, last) {
+                hd.entry(d).or_default().sub += (b - a).num_seconds().max(0);
+            }
+        }
+        for (d, h) in hd {
+            if h.full_time() {
+                mark_day(&mut days, d, |x| x.main = true);
+            }
         }
         for e in rt.events.between(from, to) {
-            mark(e.start, e.start, &|d| d.alerts += 1);
+            for d in days_of(e.start, e.start, first, last) {
+                mark_day(&mut days, d, |x| x.alerts += 1);
+            }
         }
     }
     (days.into_values().collect(), settling)
+}
+
+/// One camera's day of recordings, for the calendar's HD mark: seconds of HD and of sub-stream footage,
+/// and when that day's HD began and ended.
+#[derive(Default)]
+struct HdDay {
+    main: i64,
+    sub: i64,
+    first: Option<DateTime<Local>>,
+    last: Option<DateTime<Local>>,
+}
+
+impl HdDay {
+    /// HD recorded full-time that day, not only around alerts: it fills at least half the stretch from its first
+    /// to its last minute, and is either an hour or more, or at least half as long as the day's sub-stream footage
+    /// (so the first half hour of today counts, and one alert's clip on its own does not).
+    fn full_time(&self) -> bool {
+        let (Some(a), Some(b)) = (self.first, self.last) else { return false };
+        let span = (b - a).num_seconds().max(1);
+        self.main * 2 >= span && (self.main >= 3600 || (self.sub > 0 && self.main * 2 >= self.sub))
+    }
+}
+
+/// `a`..`b` cut at midnights (this computer's time): each day it touches within `first`..=`last`, with the part on that day.
+fn day_parts(a: DateTime<Local>, b: DateTime<Local>, first: chrono::NaiveDate, last: chrono::NaiveDate) -> Vec<(chrono::NaiveDate, DateTime<Local>, DateTime<Local>)> {
+    let midnight = |d: chrono::NaiveDate| d.and_hms_opt(0, 0, 0).and_then(|t| t.and_local_timezone(Local).earliest());
+    days_of(a, b, first, last)
+        .into_iter()
+        .filter_map(|d| {
+            let start = midnight(d).map_or(a, |m| m.max(a));
+            let end = d.succ_opt().and_then(midnight).map_or(b, |m| m.min(b));
+            (end > start).then_some((d, start, end))
+        })
+        .collect()
 }
 
 /// The days (this computer's time) that `a`..`b` touches, kept within `first`..=`last`: a recording
@@ -1172,5 +1232,29 @@ mod calendar_tests {
         assert!(super::days_of(at(1, 1), at(2, 1), day(7), day(31)).is_empty());
         // An end before the start (a clock change): the start's day.
         assert_eq!(super::days_of(at(5, 9), at(5, 8), day(1), day(31)), vec![day(5)]);
+    }
+
+    #[test]
+    fn hd_marks_a_day_only_when_recorded_full_time() {
+        let at = |h: u32, m: u32| Local.with_ymd_and_hms(2026, 12, 5, h, m, 0).unwrap();
+        let day = |h: super::HdDay| h.full_time();
+        let hd = |main: i64, sub: i64, a, b| super::HdDay { main, sub, first: Some(a), last: Some(b) };
+        // 24/7 HD (with or without the sub-stream).
+        assert!(day(hd(86_000, 86_000, at(0, 0), at(23, 59))));
+        assert!(day(hd(86_000, 0, at(0, 0), at(23, 59))));
+        // The first half hour of today, HD and sub-stream both recording.
+        assert!(day(hd(1_800, 1_800, at(0, 0), at(0, 30))));
+        // HD only around alerts: a few minutes spread over the day, with or without sub-stream footage.
+        assert!(!day(hd(1_200, 86_000, at(1, 0), at(22, 0))));
+        assert!(!day(hd(1_200, 0, at(1, 0), at(22, 0))));
+        // A single alert's HD clip.
+        assert!(!day(hd(60, 86_000, at(9, 0), at(9, 1))));
+        assert!(!day(hd(60, 0, at(9, 0), at(9, 1))));
+        assert!(!day(super::HdDay::default()));
+        // Cut at midnight.
+        let p = super::day_parts(Local.with_ymd_and_hms(2026, 12, 4, 23, 0, 0).unwrap(), at(1, 0), at(0, 0).date_naive().pred_opt().unwrap(), at(0, 0).date_naive());
+        assert_eq!(p.len(), 2);
+        assert_eq!((p[0].2 - p[0].1).num_seconds(), 3600);
+        assert_eq!((p[1].2 - p[1].1).num_seconds(), 3600);
     }
 }

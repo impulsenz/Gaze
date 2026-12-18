@@ -72,10 +72,6 @@
         </div>
       </div>
       <div class="muted small" id="um-role"></div>
-      <label class="small muted" style="display:block;margin:6px 0 2px">Data saver on this device</label>
-      <select id="um-ds"><option value="auto">Automatic (on for phones)</option><option value="on">Always on</option><option value="off">Off</option></select>
-      <label class="small muted" style="display:block;margin:6px 0 2px" for="um-video" title="Smooth video plays the camera's own video at its full frame rate and uses less of this computer. Pictures: a few still images a second. Data saver always uses pictures.">Live view on this device</label>
-      <select id="um-video"><option value="1">Smooth video (recommended)</option><option value="0">Pictures</option></select>
       <label class="small muted" style="display:block;margin:6px 0 2px">Colours on this device</label>
       <select id="um-theme"><option value="auto">Automatic (follow this device)</option><option value="light">☀️ Day (light)</option><option value="dark">🌙 Night (dark)</option></select>
       <button type="button" id="um-install" hidden title="Add GAZE to this device's home screen or Start menu, like an app">📲 Install GAZE as an app</button>
@@ -222,7 +218,7 @@
     <div class="filters">
       <h2 class="page-title" id="rec-title">Alerts</h2>
       <div class="tl-backrow"><button id="tl-back" hidden title="Back to the cameras you were looking at">← Back</button><button id="tl-allcams" hidden title="Show every camera again">▦ All cameras</button></div>
-      <select id="f-seen" class="list-only" title="Show new (not yet viewed) or viewed alerts, or only the alerts the cameras themselves reported (ONVIF)"><option value="">All alerts</option><option value="new">New only</option><option value="viewed">Viewed only</option><option value="src:camera">Camera’s own (ONVIF) only</option><option value="src:gaze">Without camera’s own (ONVIF)</option></select>
+      <select id="f-seen" class="list-only" title="Show new (not yet viewed) or viewed alerts, or only the alerts the cameras themselves reported (ONVIF)"><option value="">All alerts</option><option value="new">New only</option><option value="viewed">Viewed only</option><option value="src:camera">Camera’s own (ONVIF)</option><option value="src:gaze">Not camera’s own</option></select>
       <button id="f-seen-all" class="list-only" title="Mark every new alert as viewed">✓ Dismiss all new</button>
       <select id="f-who" class="list-only" title="Only alerts with this person or vehicle (People &amp; vehicles)" hidden><option value="">Anyone</option></select>
       <span class="spacer"></span>
@@ -246,13 +242,14 @@
       <button id="f-refresh" class="list-only" title="Load the list again">↻ <span class="rf-t">Refresh</span></button>
       <button id="f-tlx" class="tl-only" title="Download a sped-up video of a camera's day (or any time), made from its time-lapse pictures">🎞 <span class="rf-t">Time-lapse video</span></button>
     </div>
-    <div class="chips" id="f-types" style="margin-bottom:12px"></div>
-
-
     <div id="rec-list">
-      <form class="row ds-bar" id="ds-bar" hidden><input type="search" id="ds-q" placeholder="🔎 Describe what you're looking for — e.g. a red car, someone carrying a box, a dog at night" autocomplete="off"><button class="primary" id="ds-go">Search</button><button type="button" id="ds-clear" hidden>✕ Clear</button><span class="muted small" id="ds-info"></span></form>
-      <div class="row rec-grouping" style="margin-bottom:8px"><span class="muted" id="rec-count"></span><span class="spacer"></span>
-        <button type="button" class="small" id="rec-collapse" title="Fold every group away (−) or open them all (+)">− All</button></div>
+      <!-- Alerts: what to show, the search by description, the count and fold-all, on one row (wrapping on narrow screens). -->
+      <div class="al-bar">
+        <div class="chips" id="f-types"></div>
+        <form class="ds-bar" id="ds-bar" hidden><input type="search" id="ds-q" placeholder="🔎 Describe what you're looking for — e.g. a red car, someone carrying a box" autocomplete="off"><button class="primary small" id="ds-go">Search</button><button type="button" class="small" id="ds-clear" hidden>✕ Clear</button><span class="muted small" id="ds-info"></span></form>
+        <span class="muted small" id="rec-count"></span>
+        <button type="button" class="small" id="rec-collapse" title="Fold every group away (−) or open them all (+)">− All</button>
+      </div>
       <div class="cards" id="rec-cards"></div>
     </div>
 

@@ -280,6 +280,7 @@ document.addEventListener('dblclick', (e) => {
   const s = e.target.closest('.surface');
   if (!s || e.target.closest('button, a, input, select, .rz') || (typeof editing !== 'undefined' && editing)) return;
   e.preventDefault();
+  cancelSingleClicks();
   window.getSelection && window.getSelection().removeAllRanges();
   if (document.fullscreenElement === s) document.exitFullscreen().catch(() => {});
   else goFullscreen(s);
@@ -302,14 +303,19 @@ function offlineAfter(msg, img, secs = 30) {
   }, 1000);
 }
 // A single click that isn't the first half of a double-click.
-function singleClick(fn, delay = 260) {
+// (A double-click or double tap cancels them all: some phones count each tap as a first
+// click, and a slow double tap otherwise opened the camera under the first tap meanwhile.)
+const pendingClicks = new Set();
+function singleClick(fn, delay = matchMedia('(pointer: coarse)').matches ? 350 : 260) {
   let t = null;
   return (e) => {
-    clearTimeout(t);
+    clearTimeout(t); pendingClicks.delete(t);
     if (e.detail > 1) return;
-    t = setTimeout(() => fn(e), delay);
+    const me = t = setTimeout(() => { pendingClicks.delete(me); fn(e); }, delay);
+    pendingClicks.add(t);
   };
 }
+function cancelSingleClicks() { for (const t of pendingClicks) clearTimeout(t); pendingClicks.clear(); }
 // Zoom a whole-picture thumbnail into the recognized object (the box stays the same size).
 // Boxes around what was detected in an alert picture, for review. The
 // picture is the whole camera view, so boxes are placed in % of it.
@@ -639,7 +645,8 @@ function paintSnooze(c) {
 // buffer that smooths out Wi-Fi gaps. The picture (JPEG) stream shows first
 // and stays as the fallback; while the video plays it isn't sent at all.
 const MSE = window.ManagedMediaSource || window.MediaSource;
-const liveVideoOn = () => !!MSE && !dataSaver && store.get('live-video', true) !== false;
+// Live is always smooth video where the browser can play it (still pictures only when it can't: Live.noMse).
+const liveVideoOn = () => !!MSE;
 Live.mse = new Set();
 Live.noMse = new Set();
 // Every live video connection on the page (to pause them with the tab).
@@ -935,12 +942,8 @@ function updateSubscriptions() {
   for (const c of status.cameras) {
     if (!c.enabled) continue;
     const v = c.view || {};
-    // Data saver: at most 2 pictures a second in the grid and 4 when a camera is open.
-    const gridFps = dataSaver ? Math.min(2, v.grid_fps || l.fps) : (v.grid_fps || l.fps);
-    const hdFps = dataSaver ? Math.min(4, v.hd_fps || l.hd_fps) : (v.hd_fps || l.hd_fps);
+    const gridFps = v.grid_fps || l.fps, hdFps = v.hd_fps || l.hd_fps;
     const focused = page === 'live' && ((focusId === c.id && !focusPlayback) || (wall && wallSolo === c.id));
-    // Data saver: only pictures that are on screen (the grid isn't kept
-    // running in the background).
     const shown = page === 'live' && !focusId
       || (page === 'settings' && typeof section !== 'undefined' && section === 'cameras')
       || ($('cam-dialog').open && editingId === c.id);
@@ -955,7 +958,7 @@ function updateSubscriptions() {
     if (focused) {
       add(focusQ, hdFps);
       // The sub-stream stands in while the full-quality picture loads.
-      if (focusQ === 'main' && !dataSaver) add('sub', gridFps);
+      if (focusQ === 'main') add('sub', gridFps);
     }
     // A settings page or check that shows this camera live (wantLive).
     if (liveExtra.get(c.id)) add('sub', gridFps);
@@ -964,7 +967,6 @@ function updateSubscriptions() {
     if (recLive) add(tl.quality === 'main' ? 'main' : 'sub', gridFps);
     for (const [q, fps] of want) subs.push({camera: c.id, q, fps});
   }
-  if (dataSaver) subs.forEach(x => x.lite = true);
   // Pictures that play as video don't need the picture stream.
   Live.setWanted(subs.filter(x => !Live.mse.has(Live.key(x.camera, x.q))));
 }
@@ -1115,7 +1117,6 @@ function overlayHtml(c, q, noFs, opts = {}) {
   if (o.show_clock) parts[o.clock_corner].push(rec ? `<span class="ovtext ov-rclock tl-t p-clock" data-fmt="${esc(fmt)}"></span>`
     : `<span class="ovtext ov-clock" data-osd="clock" data-cam="${esc(c.id)}" data-fmt="${esc(fmt)}">${esc(fmtDate(new Date(), fmt || undefined))}</span>`);
   if (o.show_fps && !rec) parts[o.fps_corner].push('<span class="ovtext ov-fps" data-osd="fps"></span>');
-  if (o.show_res && !rec) parts[o.res_corner || 'tl'].push('<span class="ovtext ov-res" data-osd="res"></span>');
   // The buttons: live, bottom right (the top right is the recording state's:
   // REC there on its own); a recording, top right (its bottom corners hold
   // the loading outline's label and the LIVE tag).
@@ -1141,7 +1142,7 @@ function ovBox(k, inner, extra = '') {
   return `<div class="ov ${k} ${extra}">${inner}</div>`;
 }
 // The on-screen display items and their places, as form rows (`px`: id prefix).
-const OSD_ITEMS = [['name', 'Camera name'], ['clock', 'Date &amp; time'], ['status', 'Recording status (REC / armed / offline)'], ['detections', 'Alert type (motion, 🚶 person, 🚗 car …)'], ['states', 'Learned states (Garage door: open)'], ['fps', 'Frame rate'], ['res', 'Resolution and video format']];
+const OSD_ITEMS = [['name', 'Camera name'], ['clock', 'Date &amp; time'], ['status', 'Recording status (REC / armed / offline)'], ['detections', 'Alert type (motion, 🚶 person, 🚗 car …)'], ['states', 'Learned states (Garage door: open)'], ['fps', 'Frame rate']];
 // Streaming live: the service's address is filled in, so only the stream
 // key is pasted ("other": the whole rtmp:// address).
 const RTMP_SERVICES = [['youtube', 'YouTube', 'rtmp://a.rtmp.youtube.com/live2/'], ['facebook', 'Facebook', 'rtmps://live-api-s.facebook.com:443/rtmp/'], ['twitch', 'Twitch', 'rtmp://live.twitch.tv/app/'], ['other', 'Other (full address)', '']];
@@ -1287,11 +1288,6 @@ function updateOverlay(surface, c, q) {
     const info = c.info && (q === 'main' ? c.info.main : c.info.sub);
     const shown = Live.fps(c.id, q) || (q === 'main' ? Live.fps(c.id, 'sub') : 0);
     fps.textContent = shown ? `${shown.toFixed(1)} fps` : '– fps';
-  }
-  const res = surface.querySelector('.ov-res');
-  if (res) {
-    const info = c.info && (q === 'main' ? c.info.main : c.info.sub);
-    res.textContent = info ? `${info.width}×${info.height} ${String(info.codec).toUpperCase()}` : '–';
   }
   const a = surface.querySelector('.ov-alert');
   if (a) {
@@ -2617,6 +2613,7 @@ function bmDraw(el, bm, cols, rows, k, W, H, dw, dh, ox, oy, src) {
   g.fillStyle = '#000'; g.fillRect(0, 0, cw, ch);
   g.drawImage(bm, (k % cols) * tw, Math.floor(k / cols) * th, tw, th, ox * r, oy * r, dw * r, dh * r);
   cv.hidden = false; cv.dataset.src = src || '';
+  el._drawn = {ox, oy};
   el.style.border = '0'; el.style.backgroundImage = 'none';
 }
 // Scrubbing faster than about a page every 150 ms: the page under the pointer is not asked for (it would be passed
@@ -2631,15 +2628,21 @@ function scrubFast(el, T, f) {
   if (!scrubDragging() || !last) return false;
   return Math.abs(T - last.T) / Math.max(now - last.at, 1) > (f.e.per * f.m.interval * 1000) / 150;
 }
-// While dragging: the day's overview picture at T, else the nearest page already decoded (within 3 hours).
+// While dragging: the nearest page already decoded (within an hour); else the picture on screen stays; only
+// when nothing is shown yet, the day's overview picture (128 px wide: blurred over a big picture, so it was the
+// "very low quality" frame that flashed up now and then while scrubbing fast), then a decoded page within 3 hours.
 function scrubStandIn(el, cam, T, W, H, fill) {
-  const r = ovStyle(el, cam, T, W, H, fill, true); if (r) return r;
+  const near = scrubStandInPage(el, cam, T, W, H, fill, HOUR_MS); if (near) return near;
+  if (el._cv && !el._cv.hidden && el._drawn) return el._drawn;
+  return ovStyle(el, cam, T, W, H, fill, true) || scrubStandInPage(el, cam, T, W, H, fill, 3 * HOUR_MS);
+}
+function scrubStandInPage(el, cam, T, W, H, fill, within) {
   let best = null;
   for (const b of scrub.bm.values()) {
     const i = b.info;
     if (!b.bm || i.ov || i.cam !== cam) continue;
     const d = T < i.t0 ? i.t0 - T : T > i.t1 ? T - i.t1 : 0;
-    if (d < 3 * HOUR_MS && (!best || d < best.d)) best = {b, d};
+    if (d < within && (!best || d < best.d)) best = {b, d};
   }
   if (!best) return null;
   const i = best.b.info, f = scrubFind(cam, Math.max(i.t0, Math.min(T, i.t1)));
@@ -2684,7 +2687,8 @@ function ovStyle(el, cam, T, W, H, fill, standIn) {
   return {ox, oy};
 }
 function scrubStyle(el, cam, T, W, H, fill) {
-  if (page === 'recordings' && tl.zoom > OV_ZOOM) { const r = ovStyle(el, cam, T, W, H, fill); if (r) return r; }
+  // Zoomed out past half a day: the day's overview, but only for a picture small enough for its 128 px pictures.
+  if (page === 'recordings' && tl.zoom > OV_ZOOM && W * (devicePixelRatio || 1) <= 260) { const r = ovStyle(el, cam, T, W, H, fill); if (r) return r; }
   const f = scrubFind(cam, T); if (!f) return null;
   const {m, e} = f, url = scrubUrl(cam, m, f.n);
   el._want = [cam, T, W, H, fill];
@@ -2843,38 +2847,26 @@ function convertedUrl(url) {
   const m = String(url).match(/^media\/([^/]+)\/(rec|events)\/([^?]+)/);
   return m ? `media/${m[1]}/play/${m[2] === 'events' ? 'clip' : 'rec'}/${m[3]}` : null;
 }
-// URL of the converted stream starting at `t` seconds (small and light with the data saver).
+// URL of the converted stream starting at `t` seconds.
 // (A camera whose video is H.264 keeps its picture as it is: only the
 // sound is converted — what browsers can't play in some cameras' recordings.)
 function convertedAt(url, t) {
   const m = String(url).match(/^media\/([^/]+)\//), cam = m ? decodeURIComponent(m[1]) : '';
   const h264 = cam && ['main', 'sub'].every(q => { const c = streamCodec(cam + '|' + q); return !c || /h264|avc/i.test(c); }) && /h264|avc/i.test(streamCodec(cam + '|main') + streamCodec(cam + '|sub'));
-  return convertedUrl(url) + '?t=' + t.toFixed(2) + (dataSaver ? '&lite=true' : h264 ? '&copy=true' : '');
+  return convertedUrl(url) + '?t=' + t.toFixed(2) + (h264 ? '&copy=true' : '');
 }
 // (1.0.9–1.0.11 had a playback quality choice that converted every recording
 // as it played: its saved choice is forgotten, so playback is direct again.)
 try { localStorage.removeItem('nvr-play-quality'); localStorage.removeItem('nvr-play-quality-auto'); } catch (_) {}
 
-// ---------- data saver ----------
-// Smaller live pictures, fewer frames per second, and recordings streamed
-// as small low-bitrate video. Settings → Live view & display, per browser:
-// "auto" is on for phone browsers (mobile data), off on computers.
-let dataSaver = false, dsMode = store_get('data-saver', 'auto');
+// (Until 1.0.44 a per-device data saver and a "pictures instead of video" choice: live is always smooth video now.
+// Their saved choices are cleared once.)
+try { localStorage.removeItem('nvr-data-saver'); localStorage.removeItem('nvr-live-video'); } catch (_) {}
 // The phone layout (the CSS's max-width: 760px).
 const narrow = () => matchMedia('(max-width: 760px)').matches;
 const isPhone = () => matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 820;
 // Live picture bytes received (for the bandwidth shown in the header).
 let liveBytes = 0;
-function applyDataSaver() {
-  const was = dataSaver;
-  dataSaver = dsMode === 'on' || (dsMode === 'auto' && isPhone());
-  if (was !== dataSaver && typeof updateSubscriptions === 'function') updateSubscriptions();
-}
-function setDataSaver(mode) {
-  dsMode = mode;
-  try { localStorage.setItem('nvr-data-saver', JSON.stringify(mode)); } catch (err) {}
-  applyDataSaver();
-}
 function fmtRate(bps) { const m = bps * 8 / 1e6; return m >= 1 ? m.toFixed(1) + ' Mbit/s' : Math.round(bps * 8 / 1000) + ' kbit/s'; }
 // Bandwidth this page is using: live pictures plus video/pictures loaded.
 const bw = {bytes: 0, since: performance.now()};
@@ -2893,7 +2885,7 @@ setInterval(() => {
   const el = $('bw');
   if (el) {
     el.textContent = '⇣ ' + fmtRate(rate);
-    el.title = `Data streaming from GAZE to this device right now (live video, recordings, pictures)${dataSaver ? ' — data saver is on' : ''}`;
+    el.title = `Data streaming from GAZE to this device right now (live video, recordings, pictures)`;
   }
 }, 3000);
 // Cameras' streams ("camera|main" / "camera|sub") this browser can't play
@@ -2961,13 +2953,47 @@ function alertMarks(ev) {
 
 // Start a video playing. A browser refuses to start sound without a click on the page (an alert opened from a
 // notification's link, say): then it plays muted (the 🔇 button turns the sound on) instead of sitting still.
-// Scrubbing by pointer position across a picture `w` wide: [backwards, speed],
-// 1× in a narrow band at the middle, rising evenly to 10× at either edge (right forwards).
+// Scrubbing by pointer position across a picture `w` wide: [backwards, speed, zone]. Whole speeds only:
+// the middle 5% is plain 1× forward; outside it each half is split in three, 1× 2× 3× forward to the right
+// and 1× 2× 3× backwards to the left (zone 0–6 from the left edge, 3 the middle; `scrubGuide` draws them).
+const SCRUB_MID = 0.025, SCRUB_BAND = (0.5 - SCRUB_MID) / 3;
 function scrubSpeed(x, w) {
-  const d = Math.max(-1, Math.min(1, w > 0 ? (x / w) * 2 - 1 : 0));
-  // A band in the middle is plain 1× forward, so a pointer a hair left of centre doesn't play backwards.
-  if (Math.abs(d) < 0.06) return [false, 1];
-  return [d < 0, 1 + 9 * (Math.abs(d) - 0.06) / 0.94];
+  const f = Math.max(0, Math.min(1, w > 0 ? x / w : 0.5)), d = f - 0.5;
+  if (Math.abs(d) <= SCRUB_MID) return [false, 1, 3];
+  const k = Math.min(2, Math.floor((Math.abs(d) - SCRUB_MID) / SCRUB_BAND));
+  return d < 0 ? [true, k + 1, 2 - k] : [false, k + 1, 4 + k];
+}
+// A faint overlay of those zones on a picture, the one under the pointer lit (`paintScrubGuide`).
+function scrubGuide(host) {
+  const g = document.createElement('div'); g.className = 'scrub-guide'; g.hidden = true;
+  const w = (SCRUB_BAND * 100).toFixed(3) + '%';
+  g.innerHTML = ['\u23ea 3\u00d7', '\u23ea 2\u00d7', '\u23ea 1\u00d7', '\u25b6', '1\u00d7', '2\u00d7 \u23e9', '3\u00d7 \u23e9']
+    .map((t, i) => `<i style="flex:0 0 ${i === 3 ? SCRUB_MID * 200 + '%' : w}"${i === 3 ? ' class="mid"' : ''}><b>${t}</b></i>`).join('');
+  host.appendChild(g); return g;
+}
+function paintScrubGuide(g, zone) {
+  g.hidden = false;
+  g.querySelectorAll(':scope > i').forEach((el, i) => el.classList.toggle('on', i === zone));
+}
+// Steps a paused video backwards at `speed`× from wall-clock time, seeking again only once the last seek has
+// landed (so the picture keeps up instead of queueing seeks). Returns a stop function. `wrap(t)`: where to go
+// before 0 / the start (null: stop there).
+function playBackwards(v, getSpeed, wrap) {
+  let last = performance.now(), on = true;
+  const step = (now) => {
+    if (!on) return;
+    const dt = Math.min(0.25, (now - last) / 1000);
+    if (!v.seeking) {
+      last = now;
+      let t = v.currentTime - getSpeed() * dt;
+      const w = wrap(t);
+      if (w === null) { on = false; return; }
+      v.currentTime = w;
+    }
+    requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+  return () => { on = false; };
 }
 function playOrMuted(v) {
   const p = v.play();
@@ -3010,7 +3036,7 @@ class Player {
     if (opts.hold) this.holdToSpeed();
   }
   // Press and hold the picture (opts.hold: the alert window) to scrub: the
-  // speed follows the pointer, 1× in the middle rising to 10× at the edges,
+  // speed follows the pointer in whole steps (scrubSpeed: 1× in the middle, 2× and 3× towards the edges),
   // forwards on the right half and backwards on the left. Letting go goes
   // back to how it was playing; a tap still plays / pauses. Not while the
   // picture is zoomed in (dragging moves it then).
@@ -3023,29 +3049,33 @@ class Player {
   holdToSpeed() {
     const s = this.surface;
     const tag = document.createElement('div'); tag.className = 'pov-hold'; tag.hidden = true; s.appendChild(tag);
+    const guide = scrubGuide(s);
     let timer = null, hold = null, start = null;
     const set = (x) => {
       const v = this.video, r = s.getBoundingClientRect();
-      const [back, speed] = scrubSpeed(x - r.left, r.width);
+      const [back, speed, zone] = scrubSpeed(x - r.left, r.width);
       // (A converted stream starts afresh at every jump: no going backwards there.)
       const goBack = back && !this.tc;
+      paintScrubGuide(guide, goBack || !back ? zone : 3);
+      if (hold.zone === zone) return;
+      hold.zone = zone; hold.speed = speed;
       if (goBack) {
-        if (!hold.back) { v.pause(); hold.back = setInterval(() => { v.currentTime = Math.max(0, v.currentTime - hold.speed * 0.1); if (v.currentTime <= 0) end(); }, 100); }
+        if (!hold.back) { v.pause(); hold.back = playBackwards(v, () => hold ? hold.speed : 0, (t) => (t <= 0 ? (setTimeout(end), null) : t)); }
       } else {
-        if (hold.back) { clearInterval(hold.back); hold.back = null; }
-        v.playbackRate = speed; if (v.paused) v.play().catch(() => {});
+        if (hold.back) { hold.back(); hold.back = null; }
+        if (v.playbackRate !== speed) v.playbackRate = speed;
+        if (v.paused) v.play().catch(() => {});
       }
-      hold.speed = speed;
-      const x1 = `${speed.toFixed(speed < 9.95 ? 1 : 0)}\u00d7`;
-      // ▶ about normal speed, ⏩ faster forwards, ⏪ backwards.
-      tag.textContent = goBack ? `\u23ea ${x1}` : speed < 1.5 ? `\u25b6 ${x1}` : `${x1} \u23e9`;
+      // ▶ normal speed, ⏩ faster forwards, ⏪ backwards.
+      tag.textContent = goBack ? `\u23ea ${speed}\u00d7` : speed < 2 ? `\u25b6 1\u00d7` : `${speed}\u00d7 \u23e9`;
       tag.classList.toggle('back', goBack);
     };
     const end = () => {
       clearTimeout(timer); timer = null;
       if (!hold) return;
       const v = this.video;
-      clearInterval(hold.back);
+      if (hold.back) hold.back();
+      guide.hidden = true;
       v.playbackRate = hold.rate;
       if (hold.wasPaused) v.pause(); else v.play().catch(() => {});
       tag.hidden = true; hold = null; this._heldAt = Date.now();
@@ -3237,7 +3267,7 @@ class Player {
     if (this.msg) this.msg.hidden = true;
     const start = item.offset || 0;
     // Known not to play here: go straight to the converted stream.
-    this.tc = (dataSaver || noNativePlayback.has(playerKey(item))) && !!convertedUrl(item.url);
+    this.tc = noNativePlayback.has(playerKey(item)) && !!convertedUrl(item.url);
     this.base = 0;
     if (this.tc) {
       this.dropHls();
@@ -3262,13 +3292,19 @@ class Player {
     const v = this.video;
     // Setting src always starts a fresh load (readyState can still read the
     // old file's value for a moment), so seek once the new file's metadata is in.
-    const seek = () => { v.currentTime = start; if (autoplay) playOrMuted(v); };
+    const seek = () => { if (this._metaSeek === seek) this._metaSeek = null; v.currentTime = start; if (autoplay) playOrMuted(v); };
+    this.dropMetaSeek();
+    this._metaSeek = seek;
     v.addEventListener('loadedmetadata', seek, {once: true});
     v.src = item.url;
     v.playbackRate = +this.box.querySelector('.p-speed').value;
   }
+  // A file's seek still waiting for its metadata: dropped when something else opens
+  // (it otherwise moved the next video to the earlier file's position, often with nothing there).
+  dropMetaSeek() { if (this._metaSeek) { this.video.removeEventListener('loadedmetadata', this._metaSeek); this._metaSeek = null; } }
   openHls(url, item, start, autoplay) {
     const v = this.video;
+    this.dropMetaSeek();
     const h = this._hls = new hlsLib({autoStartLoad: false, maxBufferLength: 20, backBufferLength: 30, startFragPrefetch: true,
       manifestLoadingMaxRetry: 1, levelLoadingMaxRetry: 1, fragLoadingMaxRetry: 2});
     h.attachMedia(v);
@@ -3344,7 +3380,7 @@ class Player {
     this.paint();
   }
   stop() {
-    this.dropHls();
+    this.dropHls(); this.dropMetaSeek();
     for (const v of [this.video, this.alt]) { v.pause(); v.removeAttribute('src'); v.load(); }
     this.item = null; this.nextSeg = null;
     if (this.tlap) this.tlap.hidden = true;
@@ -4313,8 +4349,12 @@ function bindFocusImage(c) {
   const vol = snd.parentElement.querySelector('.snd-vol');
   vol.value = soundVolume(); vol.oninput = () => setSoundVolume(+vol.value);
   paintSound();
-  if (focusUnbind) focusUnbind();
+  if (focusUnbind) { focusUnbind(); focusUnbind = null; }
   const img = $('focus-img');
+  // Nothing of the camera shown before stays on the picture (a video left
+  // behind sat on top of the new camera, frozen).
+  surf.querySelectorAll(':scope > video.live-v').forEach(v => v.remove());
+  surf.classList.remove('mse');
   img.removeAttribute('src');
   $('focus-msg').hidden = false; $('focus-msg').textContent = 'Connecting…';
   img.onload = () => { $('focus-msg').hidden = true; };
@@ -4702,7 +4742,9 @@ const camTl = {
   id: null, data: null, zoom: 21600, end: null, loadedAt: 0, pv: new Map(), pfGen: 0, inT: null, outT: null,
   open(id) {
     hlsReady();  // for playing recordings (see Player.openHls)
-    if (id !== this.id) this.inT = this.outT = null;
+    // Another camera: its footage list goes at once (a drop before the new
+    // one arrived played the previous camera's file at the wrong place).
+    if (id !== this.id) { this.inT = this.outT = null; this.data = null; this.pfGen++; const l = $('ctl-lane'); if (l) l.querySelectorAll('.seg, .evt, .stm, .prune, .ctl-sel').forEach(x => x.remove()); }
     this.id = id; this.zoom = +$('ctl-zoom').value; this.end = null;
     this.load();
   },
@@ -4715,7 +4757,7 @@ const camTl = {
       if (id !== this.id) return;
       this.data = t || {segments: [], events: []}; this.loadedAt = Date.now();
       this.draw(); this.prefetch();
-    } catch (e) {}
+    } catch (e) { if (id === this.id && !this.data) setTimeout(() => { if (id === this.id && !this.data) this.load(); }, 3000); }
   },
   // The files the time-lapse comes from (the light stream 2 copies when kept).
   draw() {
@@ -4934,10 +4976,10 @@ function paintSound() {
 // opens or the pointer comes to its speaker, so the speaker only unmutes it (starting it on the click
 // meant waiting for GAZE to start converting it and for the browser to build up a cushion). One
 // camera is got ready at a time; it stops a minute later if the speaker isn't used. Not for cameras
-// without sound, nor with the data saver on.
+// without sound.
 function warmSound(camId) {
   const c = cam(camId);
-  if (!c || c.sound === false || c.has_sound === false || dataSaver) return;
+  if (!c || c.sound === false || c.has_sound === false) return;
   const p = livePlayers.get(camId);
   if (p) { if (!p.loud) { clearTimeout(p.warm); p.warm = setTimeout(() => stopSound(camId), 60000); } return; }
   for (const [id, q] of [...livePlayers]) if (!q.loud) dropPlayer(id);
@@ -5770,18 +5812,22 @@ $('f-refresh').onclick = () => loadRecordings();
 // untick one to leave it out, or "Only" to see just that one. A search box with many cameras. Ticking
 // doesn't redraw the menu (the search and the scroll stay). chosen: the cameras chosen (empty: all);
 // apply(set) gets each new choice (empty: all).
-// Camera pictures for the cameras menu: one sub-stream frame each (light on
-// the server), kept for 5 minutes, fetched three at a time.
-const CAM_PICS = {map: new Map(), queue: [], busy: 0};
+// Camera pictures for the cameras menu: one sub-stream frame each (light on the server), fetched three at a
+// time. They are fetched ahead, a few seconds after the page opens and again every 30 minutes while it is in
+// view (`camPicsWarm`), so the menu opens with its pictures already there; a picture older than that is
+// shown at once and replaced when the new one arrives.
+const CAM_PICS = {map: new Map(), queue: [], busy: 0}, CAM_PIC_AGE = 30 * 60000;
 function camPic(id, img) {
-  const have = CAM_PICS.map.get(id), tile = img.closest('.fc-tile');
-  if (have && Date.now() - have.at < 300000 && !have.loading) {
-    if (have.url) { img.src = have.url; return; }
+  const have = CAM_PICS.map.get(id), tile = img && img.closest('.fc-tile');
+  if (have && have.url && img) img.src = have.url;
+  if (have && (have.loading || Date.now() - have.at < CAM_PIC_AGE)) {
+    if (have.loading) { if (img) have.loading.push(img); return; }
+    if (have.url) return;
     if (have.failed) { tile?.classList.add('fc-nopic'); return; }
   }
   CAM_PICS.queue.push([id, img]); camPicNext();
 }
-// Pictures load only once the menu is open and the tile is in sight.
+// The menu's pictures fill in as tiles come into sight (anything not fetched ahead yet).
 const camPicSeen = 'IntersectionObserver' in window ? new IntersectionObserver((list) => {
   for (const e of list) if (e.isIntersecting) { camPicSeen.unobserve(e.target); camPic(e.target.closest('.fc-tile').dataset.id, e.target); }
 }) : null;
@@ -5789,22 +5835,35 @@ function camPicNext() {
   while (CAM_PICS.busy < 3 && CAM_PICS.queue.length) {
     const [id, img] = CAM_PICS.queue.shift();
     const have = CAM_PICS.map.get(id);
-    if (have && Date.now() - have.at < 300000 && (have.url || have.failed || have.loading)) {
-      if (have.url) img.src = have.url; else if (have.loading) have.loading.push(img); else img.closest('.fc-tile')?.classList.add('fc-nopic');
+    if (have && (have.loading || (Date.now() - have.at < CAM_PIC_AGE && (have.url || have.failed)))) {
+      if (!img) continue;
+      if (have.loading) have.loading.push(img); else if (have.url) img.src = have.url; else img.closest('.fc-tile')?.classList.add('fc-nopic');
       continue;
     }
-    const entry = {at: Date.now(), loading: [img]};
+    const entry = {at: Date.now(), loading: img ? [img] : []};
     if (have && have.url) entry.url = have.url;
     CAM_PICS.map.set(id, entry); CAM_PICS.busy++;
-    fetch(`snapshot/${enc(id)}?q=sub`).then(r => r.ok ? r.blob() : Promise.reject())
-      .then(b => { if (entry.url) URL.revokeObjectURL(entry.url); entry.url = URL.createObjectURL(b); })
+    fetch(`snapshot/${enc(id)}?q=sub`, {priority: 'low'}).then(r => r.ok ? r.blob() : Promise.reject())
+      .then(b => { const old = entry.url; entry.url = URL.createObjectURL(b); if (old) setTimeout(() => URL.revokeObjectURL(old), 1000); })
       .catch(() => { if (!entry.url) entry.failed = true; })
       .finally(() => {
-        for (const i of entry.loading) { if (entry.url) i.src = entry.url; else i.closest('.fc-tile')?.classList.add('fc-nopic'); }
+        // Every picture of this camera on the page, the ones asked for and any already showing the old one.
+        const all = new Set(entry.loading);
+        document.querySelectorAll(`.fc-tile[data-id="${CSS.escape(id)}"] img`).forEach(i => all.add(i));
+        for (const i of all) { if (entry.url) { i.src = entry.url; i.closest('.fc-tile')?.classList.remove('fc-nopic'); } else i.closest('.fc-tile')?.classList.add('fc-nopic'); }
         entry.loading = null; entry.at = Date.now(); CAM_PICS.busy--; camPicNext();
       });
   }
 }
+// Fetches every camera's picture ahead of the menu (not while the page is hidden).
+function camPicsWarm() {
+  if (document.hidden || !status || !status.cameras) return;
+  for (const c of status.cameras) camPic(c.id, null);
+}
+// The first time: a few seconds after the camera list has arrived (signing in may come first).
+(function firstWarm() { if (status && status.cameras) setTimeout(camPicsWarm, 3000); else setTimeout(firstWarm, 2000); })();
+setInterval(camPicsWarm, CAM_PIC_AGE);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) camPicsWarm(); });
 // The cameras menu (Recordings, Alerts, Statistics, Storage): a picture of
 // each camera, chosen ones outlined in colour; search, All / Swap, Only.
 function camsMenu(pop, chosen, apply) {
@@ -6149,7 +6208,6 @@ function renderRecordings() {
       const hit = rec.describe && it.event && rec.describe.hits.find(h => h.id === it.event.id);
       if (hit && hit.why && hit.why.length) card.insertAdjacentHTML('beforeend', `<div class="rc-desc" title="Why this alert fits the search"><span class="rc-why">${hit.why.map(w => `<i>${esc(w)}</i>`).join('')}</span></div>`);
     }
-    card.title = `${it.camera_name} — ${fmtDate(it.start)}${it.size ? ' — ' + fmtBytes(it.size) : ''}${it.event && it.event.notes && it.event.notes.length ? '\n' + it.event.notes.join('\n') : ''}`;
     // On a phone a tap plays the alert here on its card (phonePlay); elsewhere it opens the alert.
     card._it = it;
     card.onclick = () => { if (isPhone() && (it.preview || it.play)) { phonePlay(card, it); return; } stopHoverPreview(); playItem(it, card); };
@@ -6185,9 +6243,9 @@ function downloadItem(it) {
 // Putting the pointer on an alert card's picture plays (at once; its list of pieces is asked for when the pointer reaches the card) the alert there, from the light sub-stream
 // footage when there is some (`preview`; opening the alert still plays full quality): muted, from its start to its end
 // and round again, a line along the bottom showing how far. Where the pointer is sets the speed, as holding in an opened
-// alert does (`scrubSpeed`): 1× in the middle, faster forward towards the right up to 10×, backwards towards the left
-// up to 10× (back through the start goes round to the end) — until the pointer leaves (a click still opens
-// it). One at a time; not on touch screens or with the data saver; nothing shows if the video can't start.
+// alert does (`scrubSpeed`, shown by a faint overlay of the zones): 1× in the middle, 2× and 3× forward towards the right,
+// 1× to 3× backwards towards the left (back through the start goes round to the end) — until the pointer leaves (a click still opens
+// it). One at a time; not on touch screens; nothing shows if the video can't start.
 // While the pointer is on a picture (`on`), the list isn't redrawn behind it (`later`: when it leaves), so
 // moving about on the picture never starts the preview again.
 const HOVER_PV = {cur: null, timer: null, on: null, later: false, at: null};
@@ -6201,7 +6259,7 @@ function hoverPreview(th, it) {
   // The pointer is on its way: ask for the recording's list of pieces now, so the server has it ready.
   th.closest('.rc')?.addEventListener('pointerenter', () => {
     const pl = (!it.pvFailed && it.preview) || it.play;
-    if (it.pvWarm || dataSaver || !pl || pl.kind === 'clip' || !/^media\/[^/]+\/(rec|tl)\//.test(pl.url)) return;
+    if (it.pvWarm || !pl || pl.kind === 'clip' || !/^media\/[^/]+\/(rec|tl)\//.test(pl.url)) return;
     it.pvWarm = true; fetch(pl.url.replace(/^media\//, 'api/hls-file/'), {priority: 'low'}).catch(() => {});
   });
   th.addEventListener('pointermove', (e) => { HOVER_PV.at = {clientX: e.clientX}; const p = HOVER_PV.cur; if (p && p.th === th) p.steer(e); });
@@ -6214,10 +6272,10 @@ function hoverPreview(th, it) {
 function stopHoverPreview(th) {
   const p = HOVER_PV.cur; if (!p || (th && p.th !== th)) return;
   HOVER_PV.cur = null;
-  clearInterval(p.back);
+  if (p.back) p.back();
   if (p.hls) p.hls.destroy();
   p.v.pause(); p.v.removeAttribute('src'); p.v.load();
-  p.v.remove(); p.bar.remove(); p.tag.remove(); if (p.ctl) p.ctl.remove(); p.th.classList.remove('pv');
+  p.v.remove(); p.bar.remove(); p.tag.remove(); p.th.querySelector(':scope > .scrub-guide')?.remove(); if (p.ctl) p.ctl.remove(); p.th.classList.remove('pv');
   if (p.tap) {
     if (HOVER_PV.on === p.th) HOVER_PV.on = null;
     // A redraw held back while it played, once nothing plays (not when moving on to the next alert).
@@ -6225,10 +6283,10 @@ function stopHoverPreview(th) {
   }
 }
 // tap: played on a phone by tapping the card (phonePlay): at normal speed, with the sound as the alert
-// window last had it, controls on the picture; the data saver doesn't stop it (it was asked for).
+// window last had it, controls on the picture.
 function startHoverPreview(th, it, tap = false) {
   const pl = (!it.pvFailed && it.preview) || it.play;
-  if (!pl || !th.isConnected || (!tap && (dataSaver || !th.matches(':hover'))) || (HOVER_PV.cur && HOVER_PV.cur.th === th) || noNativePlayback.has(playerKey({...pl, camera: it.camera}))) return;
+  if (!pl || !th.isConnected || (!tap && !th.matches(':hover')) || (HOVER_PV.cur && HOVER_PV.cur.th === th) || noNativePlayback.has(playerKey({...pl, camera: it.camera}))) return;
   stopHoverPreview();
   const from = pl.offset || 0, len = Math.max(6, (new Date(it.end) - new Date(it.start)) / 1000);
   const v = document.createElement('video');
@@ -6237,24 +6295,28 @@ function startHoverPreview(th, it, tap = false) {
   const bar = document.createElement('i'); bar.className = 'rc-pvbar';
   const tag = document.createElement('div'); tag.className = 'pov-hold'; tag.hidden = true;
   const p = HOVER_PV.cur = {th, v, bar, tag, tap, ctl: null, hls: null, back: null, speed: 1, ready: false, steer: () => {}, paint: () => {}};
-  // Forward: the playing speed; backward: paused, stepped back ten times a second.
+  const guide = tap ? null : scrubGuide(th);
+  // Forward: the playing speed; backward: paused, stepped back smoothly (playBackwards; through the start round to the end).
   const drive = () => {
     if (!p.ready || HOVER_PV.cur !== p) return;
     if (p.goBack) {
-      if (!p.back) { v.pause(); p.back = setInterval(() => { let t = v.currentTime - p.speed * 0.1; if (t < from) t = from + len; v.currentTime = t; }, 100); }
+      if (!p.back) { v.pause(); p.back = playBackwards(v, () => p.speed, (t) => (HOVER_PV.cur !== p ? null : t < from ? from + len : t)); }
     } else {
-      if (p.back) { clearInterval(p.back); p.back = null; }
-      v.playbackRate = p.speed; if (v.paused && !p.held) playOrMute();
+      if (p.back) { p.back(); p.back = null; }
+      if (v.playbackRate !== p.speed) v.playbackRate = p.speed;
+      if (v.paused && !p.held) playOrMute();
     }
   };
   // Sound refused (no tap on the page yet): muted, that once.
   const playOrMute = () => v.play().catch(() => { if (HOVER_PV.cur === p && !v.muted) { v.muted = true; p.paint(); v.play().catch(() => {}); } });
   p.steer = (e) => {
-    const r = th.getBoundingClientRect(), [b, speed] = scrubSpeed(e.clientX - r.left, r.width);
-    p.goBack = b; p.speed = Math.round(speed * 10) / 10;
-    const x1 = p.speed.toFixed(1).replace(/\.0$/, '') + '\u00d7';
-    tag.hidden = !p.goBack && p.speed < 1.5; tag.classList.toggle('back', p.goBack);
-    tag.textContent = p.goBack ? `\u23ea ${x1}` : `${x1} \u23e9`;
+    const r = th.getBoundingClientRect(), [b, speed, zone] = scrubSpeed(e.clientX - r.left, r.width);
+    if (guide) paintScrubGuide(guide, zone);
+    // Only when the zone changes: moving about inside one doesn't touch the video (smooth playback).
+    if (p.zone === zone) return;
+    p.zone = zone; p.goBack = b; p.speed = speed;
+    tag.hidden = !b && speed < 2; tag.classList.toggle('back', b);
+    tag.textContent = b ? `\u23ea ${speed}\u00d7` : `${speed}\u00d7 \u23e9`;
     drive();
   };
   const go = () => { v.currentTime = from; p.ready = true; drive(); };
@@ -7281,7 +7343,7 @@ function buildTimelineVideos() {
     for (const ev of ['seeked', 'loadeddata', 'playing', 'canplay'])
       el._hlsV.addEventListener(ev, () => { if (el._mode === 'hls' && el._hlsV.readyState >= 2 && !el._hlsV.seeking) showHls(el); });
     el._active = 0;
-    el._tc = dataSaver;
+    el._tc = false;
     // Files of a stream this browser can't show (no picture, or an error):
     // that stream is converted from then on (just that one).
     const fallback = (v) => {
@@ -7329,7 +7391,7 @@ function hlsReady() {
 }
 // The video player for Recordings (a script, no footage) is fetched while
 // the page is idle, so Recordings opens without waiting for it.
-setTimeout(() => (window.requestIdleCallback || ((f) => setTimeout(f, 0)))(() => { if (!dataSaver) hlsReady(); }), 4000);
+setTimeout(() => (window.requestIdleCallback || ((f) => setTimeout(f, 0)))(() => hlsReady()), 4000);
 // A playlist covers half an hour either side: a recent one is asked for
 // again every few seconds, for every camera (1½ hours either side made
 // each one ~0.5 MB, most of what was downloaded).
@@ -11876,14 +11938,14 @@ function readOsd(raw) {
   const f = val('o-fmt2') === 'custom' ? val('o-fmt2-c').trim() : val('o-fmt2');
   return {custom: chk('o-custom'), show_name: chk('o-name'), name_corner: val('o-name-c'), show_clock: chk('o-clock'), clock_corner: val('o-clock-c'), clock_format: f,
     show_status: chk('o-status'), status_corner: val('o-status-c'), show_detections: chk('o-detections'), detections_corner: val('o-detections-c'), show_states: chk('o-states'), states_corner: val('o-states-c'),
-    show_fps: chk('o-fps'), fps_corner: val('o-fps-c'), show_res: chk('o-res'), res_corner: val('o-res-c'), text: val('o-text').trim(), text_corner: val('o-text-c')};
+    show_fps: chk('o-fps'), fps_corner: val('o-fps-c'), text: val('o-text').trim(), text_corner: val('o-text-c')};
 }
 let osdPrevUnbind = null;
 function setupOsdTab(c, camId) {
   const prev = $('o-prev');
   if (!CLOCK_FORMATS.includes(c.osd.clock_format) && c.osd.clock_format) { $('o-fmt2').value = 'custom'; $('o-fmt2-c').hidden = false; }
   const live = camId ? cam(camId) : null;
-  const ctrls = ['o-name', 'o-name-c', 'o-clock', 'o-clock-c', 'o-status', 'o-status-c', 'o-detections', 'o-detections-c', 'o-states', 'o-states-c', 'o-fps', 'o-fps-c', 'o-res', 'o-res-c', 'o-fmt2', 'o-fmt2-c', 'o-text', 'o-text-c'];
+  const ctrls = ['o-name', 'o-name-c', 'o-clock', 'o-clock-c', 'o-status', 'o-status-c', 'o-detections', 'o-detections-c', 'o-states', 'o-states-c', 'o-fps', 'o-fps-c', 'o-fmt2', 'o-fmt2-c', 'o-text', 'o-text-c'];
   osdOwn = null;
   const showFollow = () => {
     const custom = chk('o-custom');
@@ -11891,10 +11953,10 @@ function setupOsdTab(c, camId) {
       // Following Settings → Live view & display: show those values, read-only.
       if (osdOwn === null || $('o-name').disabled === false) osdOwn = readOsd(true);
       const g = osdFor({osd: {custom: false}});
-      for (const k of ['name', 'clock', 'status', 'detections', 'states', 'fps', 'res']) { $('o-' + k).checked = !!g['show_' + k]; $('o-' + k + '-c').value = g[k + '_corner'] || 'tl'; }
+      for (const k of ['name', 'clock', 'status', 'detections', 'states', 'fps']) { $('o-' + k).checked = !!g['show_' + k]; $('o-' + k + '-c').value = g[k + '_corner'] || 'tl'; }
       $('o-fmt2').value = ''; $('o-fmt2-c').hidden = true;
     } else if (osdOwn && $('o-name').disabled) {
-      for (const k of ['name', 'clock', 'status', 'detections', 'states', 'fps', 'res']) { $('o-' + k).checked = !!osdOwn['show_' + k]; $('o-' + k + '-c').value = osdOwn[k + '_corner'] || 'tl'; }
+      for (const k of ['name', 'clock', 'status', 'detections', 'states', 'fps']) { $('o-' + k).checked = !!osdOwn['show_' + k]; $('o-' + k + '-c').value = osdOwn[k + '_corner'] || 'tl'; }
     }
     ctrls.forEach(id => { if ($(id)) $(id).disabled = !custom; });
     paintCorners();
@@ -12913,7 +12975,7 @@ function renderDisplay(body) {
     <label for="l-width">Picture size in the grid${tip('How wide (in pixels) each camera’s picture in the Live grid is made. Bigger is sharper on a large screen, but uses more of the computer and network. 640 suits most screens.')}</label><div><select id="l-width">${[[480, '480 (low)'], [640, '640'], [960, '960'], [1280, '1280 (HD)'], [1920, '1920'], [0, 'Native']].map(([v, t]) => `<option value="${v}" ${v === l.width ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
     <label for="l-hd">Smoothness when opened${tip('Pictures per second when you open a camera or watch it full screen (full quality). Example: 15 looks smooth; 25–30 is as smooth as the camera.')}</label><div class="row"><input type="number" id="l-hd" min="1" max="30" value="${l.hd_fps}" style="width:110px"><span class="muted">pictures per second</span></div>
     <label for="l-q">Picture quality${tip('How much the live pictures are compressed to send to your browser. Higher looks cleaner but uses more network — choose Low for watching over mobile data. Recordings are not affected.')}</label><div><select id="l-q">${[[3, 'Very high'], [6, 'High'], [10, 'Medium'], [16, 'Low (saves bandwidth)']].map(([v, t]) => `<option value="${v}" ${v === l.quality ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
-    <span></span><div class="hint">Data saver, smooth video or pictures, and day or night colours are chosen on each phone or computer itself: in the 👤 menu at the top right.</div>
+    <span></span><div class="hint">Day or night colours are chosen on each phone or computer itself: in the 👤 menu at the top right.</div>
     </div><div class="disp-split"><div class="disp-left"><h3>Overlays on live video</h3><div class="form">
     <span></span><div class="hint" style="margin-top:-4px">For every camera without its own on-screen display (camera settings → On-screen display). Drag items on the preview to place them.</div>
     ${osdItemsHtml('go', d.osd, false)}
@@ -12934,7 +12996,6 @@ function renderDisplay(body) {
     gp.insertAdjacentHTML('beforeend', overlayHtml(fake, 'sub', true));
     gp.querySelectorAll('.ov-alert').forEach(a => a.innerHTML = `<span class="alertbadge">${labelIcon('person')} person</span>`);
     gp.querySelectorAll('.ov-fps').forEach(a => a.textContent = '15.0 fps');
-    gp.querySelectorAll('.ov-res').forEach(a => a.textContent = '640×360 H264');
     gp.querySelectorAll('[data-osd]').forEach(el => el.classList.add('osd-drag'));
   };
   $('f-display').addEventListener('input', redrawG);
@@ -13853,7 +13914,7 @@ function watchIdle(minutes) {
 }
 for (const ev of ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart']) addEventListener(ev, () => { idleLast = Date.now(); }, {passive: true, capture: true});
 const isAdmin = () => me && me.role === 'admin';
-$('um-btn').onclick = (e) => { e.stopPropagation(); closeOtherPops($('um-pop')); $('um-ds').value = dsMode; $('um-fs').hidden = $('app-fs').hidden; $('um-pop').hidden = !$('um-pop').hidden; };
+$('um-btn').onclick = (e) => { e.stopPropagation(); closeOtherPops($('um-pop')); $('um-fs').hidden = $('app-fs').hidden; $('um-pop').hidden = !$('um-pop').hidden; };
 // Day / night colours on this device (Automatic follows the device).
 function applyTheme(t) {
   document.documentElement.dataset.theme = t;
@@ -13863,9 +13924,6 @@ function applyTheme(t) {
 $('um-theme').value = store.get('theme', 'auto'); applyTheme($('um-theme').value);
 $('um-theme').onchange = () => { store.set('theme', val('um-theme')); applyTheme(val('um-theme')); };
 matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => applyTheme(store.get('theme', 'auto')));
-$('um-video').value = store.get('live-video', true) === false ? '0' : '1';
-$('um-video').onchange = () => { store.set('live-video', val('um-video') === '1'); Live.noMse.clear(); toast('Saved for this device — reloading the live view'); setTimeout(() => location.reload(), 600); };
-$('um-ds').onchange = () => { setDataSaver(val('um-ds')); toast('Data saver: ' + $('um-ds').selectedOptions[0].textContent); };
 // Restart GAZE (administrators): it's back in about half a minute; the
 // page waits for it and reloads.
 $('um-restart').onclick = async () => {
@@ -16028,8 +16086,6 @@ async function renderUsers(body) {
 
 boot();
 
-window.addEventListener('resize', applyDataSaver);
-applyDataSaver();
 
 // ======================================================================
 // Digital zoom: Ctrl + wheel (or a touchpad pinch) zooms into any camera

@@ -327,7 +327,12 @@ button.dayhead.fold .pm { display: inline-grid; place-items: center; width: 20px
 button.dayhead.fold.shut { opacity: .85; }
 /* No shrink when pressed (the rule for every button): across the whole width it moved the −/+ box out from under the pointer, and the click was lost. */
 button.dayhead.fold:active { transform: none; background: var(--panel3); }
-.rec-grouping { gap: 8px; flex-wrap: wrap; }
+.al-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 10px; }
+.al-bar #f-types { flex: 0 1 auto; }
+.al-bar #rec-count:empty { display: none; }
+.al-bar #rec-collapse { margin-left: auto; }
+#f-seen-all:disabled { display: none; }
+#f-seen, #f-who { max-width: 170px; }
 
 /* timeline */
 .tl-videos { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
@@ -338,6 +343,14 @@ button.dayhead.fold:active { transform: none; background: var(--panel3); }
 /* Tap to play / pause: a faint symbol in the middle that fades away. */
 .pov-flash { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 6; width: 64px; height: 64px; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: var(--pic-glass); color: var(--pic-text); font-size: 24px; opacity: 0; pointer-events: none; }
 .pov-flash.on { animation: pov-flash .6s ease-out; }
+.scrub-guide { position: absolute; inset: 0; z-index: 5; display: flex; pointer-events: none; }
+.scrub-guide > i { position: relative; border-left: 1px solid var(--pic-glass); background: transparent; transition: background .12s; }
+.scrub-guide > i:first-child { border-left: 0; }
+.scrub-guide > i.mid { background: var(--pic-glass); opacity: .5; }
+.scrub-guide > i.on { background: linear-gradient(180deg, transparent 55%, var(--pic-glass)); opacity: 1; }
+.scrub-guide > i > b { position: absolute; left: 0; right: 0; bottom: 6px; text-align: center; font-size: 11px; font-weight: 600; color: var(--pic-text); opacity: .45; white-space: nowrap; overflow: hidden; text-shadow: 0 1px 2px var(--pic-glass); }
+.scrub-guide > i.mid > b { display: none; }
+.scrub-guide > i.on > b { opacity: 1; }
 @keyframes pov-flash { from { opacity: .8; transform: translate(-50%, -50%) scale(.9); } to { opacity: 0; transform: translate(-50%, -50%) scale(1.2); } }
 .pov-hold.back { right: auto; left: 24px; }
 .pov-scrubv { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 2; background: #000; pointer-events: none; }
@@ -731,7 +744,7 @@ body.no-boxes .bxs { display: none; }
 /* Alerts page */
 .page-title { margin: 0 6px 0 0; font-size: 18px; }
 /* Recordings: the Back button sits under the title, above the camera selection, on a row of its own. */
-.tl-backrow { flex-basis: 100%; margin: -4px 0 0; display: flex; gap: 8px; }
+.tl-backrow { display: flex; gap: 8px; }
 .tl-backrow:has(#tl-back[hidden]):has(#tl-allcams[hidden]) { display: none; }
 .rc.new { border-color: var(--accent); }
 .tag.newtag { background: var(--accent) !important; color: #fff; border-color: var(--accent) !important; font-weight: 700; letter-spacing: .5px; }
@@ -1149,7 +1162,7 @@ table.where td:first-child { width: 44px; }
   .filters .page-title { font-size: 20px; margin-right: 4px; }
   #dash-info { display: none; }
   /* Filter chips: big enough to tap, in one sideways row. */
-  #f-types { display: flex; gap: 6px; padding: 2px 0 6px; }
+  #f-types { display: flex; gap: 6px; padding: 2px 0 6px; flex-basis: 100%; min-width: 0; }
   #f-types label { min-height: 40px; display: inline-flex; align-items: center; padding: 0 14px; font-size: 14px; }
   #f-types label input { display: none; }
   /* Alert cards: one per row, big pictures. */
@@ -1499,7 +1512,6 @@ dialog.wn-dlg ul { margin: 0; padding-left: 20px; display: grid; gap: 8px; line-
 .tl-top .filters { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 0; padding: 0; }
 .tl-top .filters .page-title { font-size: 14px; margin: 0 4px 0 0; white-space: nowrap; }
 .tl-top .filters .spacer { display: none; }
-.tl-top .filters .tl-backrow { flex-basis: auto; margin: 0; }
 .tl-top button { padding: 4px 10px; font-size: 13px; white-space: nowrap; }
 /* (The camera and date choices open down, or up when there's no room below: placeFilterPop.) */
 .tl-top .filters .popover { top: auto; bottom: calc(100% + 6px); left: 0; right: auto; overflow-y: auto; }
@@ -1580,8 +1592,9 @@ table.modes tr.mode-on td { border-bottom: 1px solid var(--border); }
 .ov-cam .oc-pic img { width: 100%; height: 100%; object-fit: cover; display: block; }
 @media (max-width: 760px) { .ov-cam { grid-template-columns: 1fr; } .ov-cam > .row { grid-column: auto; } .ov-cam .oc-pic { grid-row: auto; } }
 
-.ds-bar { margin-bottom: 10px; gap: 8px; flex-wrap: wrap; }
-.ds-bar input[type=search] { flex: 1; min-width: 220px; }
+.ds-bar { display: flex; flex: 1 1 320px; align-items: center; gap: 6px; min-width: 0; }
+.ds-bar[hidden] { display: none; }
+.ds-bar input[type=search] { flex: 1; min-width: 160px; padding-top: 5px; padding-bottom: 5px; }
 
 .tx-quick { gap: 6px; flex-wrap: wrap; }
 
