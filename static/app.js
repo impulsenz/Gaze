@@ -345,6 +345,21 @@ $('ins-btn').onclick = (e) => {
 };
 // A button that opens its own popover (and stops the click, so the handler
 // below doesn't see it) closes the others first.
+// Keep an open menu wholly on screen: shifted sideways, or on a narrow
+// screen (a phone) pinned edge to edge where it opened, so the toolbar
+// changing under it (a button's label) can't move it.
+function popOnScreen(p) {
+  for (const k of ['translate', 'position', 'left', 'right', 'top', 'bottom', 'width']) p.style[k] = '';
+  if (p.hidden) return;
+  const r = p.getBoundingClientRect(), vw = document.documentElement.clientWidth;
+  if (vw < 640 && r.width > vw - 40) {
+    Object.assign(p.style, {position: 'fixed', left: '8px', right: '8px', width: 'auto', bottom: 'auto', top: `${Math.max(8, Math.round(r.top))}px`});
+    return;
+  }
+  let dx = r.right > vw - 8 ? vw - 8 - r.right : 0;
+  if (r.left + dx < 8) dx = 8 - r.left;
+  if (dx) p.style.translate = `${Math.round(dx)}px 0`;
+}
 function closeOtherPops(keep) { document.querySelectorAll('.popover').forEach(p => { if (p !== keep) p.hidden = true; }); }
 // Close popovers when clicking elsewhere.
 document.addEventListener('click', (e) => {
@@ -5755,29 +5770,74 @@ $('f-refresh').onclick = () => loadRecordings();
 // untick one to leave it out, or "Only" to see just that one. A search box with many cameras. Ticking
 // doesn't redraw the menu (the search and the scroll stay). chosen: the cameras chosen (empty: all);
 // apply(set) gets each new choice (empty: all).
+// Camera pictures for the cameras menu: one sub-stream frame each (light on
+// the server), kept for 5 minutes, fetched three at a time.
+const CAM_PICS = {map: new Map(), queue: [], busy: 0};
+function camPic(id, img) {
+  const have = CAM_PICS.map.get(id), tile = img.closest('.fc-tile');
+  if (have && Date.now() - have.at < 300000 && !have.loading) {
+    if (have.url) { img.src = have.url; return; }
+    if (have.failed) { tile?.classList.add('fc-nopic'); return; }
+  }
+  CAM_PICS.queue.push([id, img]); camPicNext();
+}
+// Pictures load only once the menu is open and the tile is in sight.
+const camPicSeen = 'IntersectionObserver' in window ? new IntersectionObserver((list) => {
+  for (const e of list) if (e.isIntersecting) { camPicSeen.unobserve(e.target); camPic(e.target.closest('.fc-tile').dataset.id, e.target); }
+}) : null;
+function camPicNext() {
+  while (CAM_PICS.busy < 3 && CAM_PICS.queue.length) {
+    const [id, img] = CAM_PICS.queue.shift();
+    const have = CAM_PICS.map.get(id);
+    if (have && Date.now() - have.at < 300000 && (have.url || have.failed || have.loading)) {
+      if (have.url) img.src = have.url; else if (have.loading) have.loading.push(img); else img.closest('.fc-tile')?.classList.add('fc-nopic');
+      continue;
+    }
+    const entry = {at: Date.now(), loading: [img]};
+    if (have && have.url) entry.url = have.url;
+    CAM_PICS.map.set(id, entry); CAM_PICS.busy++;
+    fetch(`snapshot/${enc(id)}?q=sub`).then(r => r.ok ? r.blob() : Promise.reject())
+      .then(b => { if (entry.url) URL.revokeObjectURL(entry.url); entry.url = URL.createObjectURL(b); })
+      .catch(() => { if (!entry.url) entry.failed = true; })
+      .finally(() => {
+        for (const i of entry.loading) { if (entry.url) i.src = entry.url; else i.closest('.fc-tile')?.classList.add('fc-nopic'); }
+        entry.loading = null; entry.at = Date.now(); CAM_PICS.busy--; camPicNext();
+      });
+  }
+}
+// The cameras menu (Recordings, Alerts, Statistics, Storage): a picture of
+// each camera, chosen ones outlined in colour; search, All / Swap, Only.
 function camsMenu(pop, chosen, apply) {
   const cams = status.cameras, ids = cams.map(c => c.id);
   let cur = chosen;
   const q = (pop.querySelector('.fc-q') || {}).value || '';
   pop.innerHTML = `${cams.length > 5 ? `<input type="search" class="fc-q" placeholder="Search cameras…" value="${esc(q)}">` : ''}
     <div class="fc-acts"><button type="button" class="small" data-act="all">All</button><button type="button" class="small" data-act="invert">Swap</button><span class="muted small fc-n"></span></div>
-    <div class="fc-list">${cams.map(c => `<div class="fc-row" data-name="${esc(c.name.toLowerCase())}"><label class="check"><input type="checkbox" value="${esc(c.id)}" ${!cur.size || cur.has(c.id) ? 'checked' : ''}> ${esc(c.name)}</label><button type="button" class="small fc-only" data-id="${esc(c.id)}" title="Only this camera">Only</button></div>`).join('')}</div>`;
+    <div class="fc-list">${cams.map(c => `<div class="fc-tile" data-id="${esc(c.id)}" data-name="${esc(c.name.toLowerCase())}">
+      <button type="button" class="fc-pick" aria-pressed="false" title="${esc(c.name)}"><span class="fc-pic"><img alt=""><span class="fc-none">📷</span></span><span class="fc-name">${esc(c.name)}</span></button>
+      <button type="button" class="small fc-only" data-id="${esc(c.id)}" title="Only this camera">Only</button></div>`).join('')}</div>`;
   const count = () => { const k = ids.filter(id => cur.has(id)).length; pop.querySelector('.fc-n').textContent = k ? `${k} of ${ids.length}` : `all ${ids.length}`; };
+  const paint = () => pop.querySelectorAll('.fc-tile').forEach(t => { const on = !cur.size || cur.has(t.dataset.id); t.classList.toggle('on', on); t.querySelector('.fc-pick').setAttribute('aria-pressed', on); });
   const set = (s) => {
-    // Every camera (or none) ticked: all cameras.
+    // Every camera (or none) chosen: all cameras.
     cur = s.size === ids.length || s.size === 0 ? new Set() : s;
-    pop.querySelectorAll('.fc-list input').forEach(i => { i.checked = !cur.size || cur.has(i.value); });
-    count(); apply(cur);
+    paint(); count(); apply(cur);
+    // (The button's label changed length, which moves the menu.)
+    if (pop.style.position !== 'fixed') popOnScreen(pop);
   };
-  const ticked = () => new Set([...pop.querySelectorAll('.fc-list input:checked')].map(i => i.value));
-  pop.querySelectorAll('.fc-list input').forEach(i => i.onchange = () => set(ticked()));
+  const ticked = () => new Set([...pop.querySelectorAll('.fc-tile.on')].map(t => t.dataset.id));
+  pop.querySelectorAll('.fc-tile').forEach(t => {
+    const id = t.dataset.id;
+    t.querySelector('.fc-pick').onclick = () => { const s = ticked(); s.has(id) ? s.delete(id) : s.add(id); set(s); };
+    const img = t.querySelector('img'); camPicSeen ? camPicSeen.observe(img) : camPic(id, img);
+  });
   pop.querySelectorAll('.fc-only').forEach(b => b.onclick = () => set(new Set([b.dataset.id])));
   pop.querySelector('[data-act=all]').onclick = () => set(new Set());
   pop.querySelector('[data-act=invert]').onclick = () => { const t = ticked(); set(cur.size ? new Set(ids.filter(id => !t.has(id))) : new Set()); };
   const qi = pop.querySelector('.fc-q');
-  const find = () => { const v = (qi ? qi.value : '').trim().toLowerCase(); pop.querySelectorAll('.fc-row').forEach(r => { r.hidden = !!v && !r.dataset.name.includes(v); }); };
+  const find = () => { const v = (qi ? qi.value : '').trim().toLowerCase(); pop.querySelectorAll('.fc-tile').forEach(r => { r.hidden = !!v && !r.dataset.name.includes(v); }); };
   if (qi) { qi.oninput = find; qi.onkeydown = (e) => e.stopPropagation(); find(); }
-  count();
+  paint(); count();
 }
 // A choice of cameras in words, for its button: "All cameras", "Yard, Garage", "All but 2", "5 cameras".
 function camsText(set) {
@@ -5822,7 +5882,7 @@ function placeFilterPop(p) {
   p.style.maxHeight = Math.max(160, down > up && p.offsetHeight > up ? down : up) + 'px';
 }
 $('f-view-btn').onclick = (e) => { e.stopPropagation(); closeOtherPops($('f-view-pop')); $('f-view-pop').hidden = !$('f-view-pop').hidden; $('f-cams-pop').hidden = $('f-date-pop').hidden = true; };
-$('f-cams-btn').onclick = (e) => { e.stopPropagation(); closeOtherPops($('f-cams-pop')); $('f-cams-pop').hidden = !$('f-cams-pop').hidden; $('f-date-pop').hidden = true; placeFilterPop($('f-cams-pop')); const q = $('f-cams-pop').querySelector('.fc-q'); if (q && !$('f-cams-pop').hidden) q.focus(); };
+$('f-cams-btn').onclick = (e) => { e.stopPropagation(); closeOtherPops($('f-cams-pop')); $('f-cams-pop').hidden = !$('f-cams-pop').hidden; $('f-date-pop').hidden = true; placeFilterPop($('f-cams-pop')); popOnScreen($('f-cams-pop')); const q = $('f-cams-pop').querySelector('.fc-q'); if (q && !$('f-cams-pop').hidden) q.focus(); };
 $('f-date-btn').onclick = (e) => { e.stopPropagation(); closeOtherPops($('f-date-pop')); const p = $('f-date-pop'); p.hidden = !p.hidden; $('f-cams-pop').hidden = true; if (!p.hidden) Calendar.open(); placeFilterPop(p); };
 function reloadRec() { rec.mode === 'list' ? loadRecordings() : loadTimeline(); }
 
@@ -8594,7 +8654,9 @@ function drawHead() {
   const p = (tl.T - tl.winStart) / (tl.zoom * 1000);
   h.hidden = p < 0 || p > 1;
   h.style.left = `calc(var(--tl-label) + (100% - var(--tl-label)) * ${p})`;
-  const em = h.querySelector('em'); if (em) em.textContent = fmtTime(new Date(tl.T));
+  const em = h.querySelector('em');
+  // The time sits left of the line near the right edge (at "now"), so it stays on screen.
+  if (em) { em.textContent = fmtTime(new Date(tl.T)); const flip = p > 0.85; em.style.left = flip ? 'auto' : ''; em.style.right = flip ? '6px' : ''; }
   $('tl-time').textContent = fmtDate(new Date(tl.T));
 }
 
@@ -14668,9 +14730,8 @@ function renderStats() {
       e.stopPropagation(); closeOtherPops(pop); pop.hidden = !pop.hidden;
       if (pop.hidden) return;
       statsCamsMenu();
-      // Under the button's right edge; from its left edge where that would leave the screen (a phone).
-      pop.style.left = pop.style.right = '';
-      if (pop.getBoundingClientRect().left < 8) { pop.style.left = '0'; pop.style.right = 'auto'; }
+      // Under the button's right edge, moved where that would leave the screen (a phone).
+      popOnScreen(pop);
       const q = pop.querySelector('.fc-q'); if (q) q.focus();
     };
   }
@@ -14783,8 +14844,7 @@ function renderStoragePage() {
       e.stopPropagation(); closeOtherPops(pop); pop.hidden = !pop.hidden;
       if (pop.hidden) return;
       storageCamsMenu();
-      pop.style.left = pop.style.right = '';
-      if (pop.getBoundingClientRect().left < 8) { pop.style.left = '0'; pop.style.right = 'auto'; }
+      popOnScreen(pop);
       const q = pop.querySelector('.fc-q'); if (q) q.focus();
     };
     root.querySelector('.sp-recount').onclick = async (e) => { const b = e.currentTarget; b.disabled = true; b.textContent = '↻ Counting…'; await showStorage(true); b.disabled = false; b.textContent = '↻ Count again'; };

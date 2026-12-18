@@ -263,15 +263,28 @@ dt { color: var(--muted); } dd { margin: 0; text-align: right; word-break: break
 .cl-ids > summary { cursor: pointer; color: var(--accent); }
 .cl-code { display: flex; flex-direction: column; gap: 6px; }
 .cl-code-big { font: 700 30px/1.2 ui-monospace, monospace; letter-spacing: 4px; padding: 6px 14px; border: 1px dashed var(--accent); border-radius: 8px; align-self: flex-start; user-select: all; }
-/* A cameras menu (camsMenu: Alerts, Recordings, Statistics): search, All / Swap, one row per camera with "Only". */
+/* A cameras menu (camsMenu: Recordings, Alerts, Statistics, Storage): search, All / Swap, a picture per camera;
+   the chosen ones are outlined in the accent colour, the others dimmed. "Only" shows on hover (always on touch). */
+.fc-pop { width: min(560px, calc(100vw - 24px)); }
 .fc-pop .fc-q { width: 100%; margin-bottom: 6px; }
-.fc-pop .fc-acts { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
+.fc-pop .fc-acts { display: flex; gap: 6px; align-items: center; margin-bottom: 8px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
 .fc-pop .fc-n { margin-left: auto; }
-.fc-pop .fc-list { max-height: 50vh; overflow-y: auto; }
-.fc-pop .fc-row { display: flex; align-items: center; gap: 6px; }
-.fc-pop .fc-row .check { flex: 1; display: flex; }
-.fc-pop .fc-only { visibility: hidden; padding: 0 6px; }
-.fc-pop .fc-row:hover .fc-only, .fc-pop .fc-only:focus { visibility: visible; }
+.fc-pop .fc-list { max-height: 55vh; overflow-y: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; padding: 3px; }
+.fc-pop .fc-tile { position: relative; min-width: 0; }
+.fc-pop .fc-tile[hidden] { display: none; }
+.fc-pop .fc-pick { display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; gap: 0; width: 100%; padding: 0; overflow: hidden;
+  border: 2px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--muted); cursor: pointer; transition: border-color .12s, box-shadow .12s; }
+.fc-pop .fc-pick:hover { border-color: var(--muted); }
+.fc-pop .fc-tile.on .fc-pick { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent2); color: var(--text); }
+.fc-pop .fc-pic { position: relative; display: block; aspect-ratio: 16 / 9; background: var(--pic-glass); }
+.fc-pop .fc-pic img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: fill; transition: opacity .12s, filter .12s; }
+.fc-pop .fc-pic img:not([src]) { visibility: hidden; }
+.fc-pop .fc-tile:not(.on) .fc-pic img { opacity: .45; filter: grayscale(.7); }
+.fc-pop .fc-none { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; font-size: 22px; opacity: .6; }
+.fc-pop .fc-tile.fc-nopic .fc-none { display: flex; }
+.fc-pop .fc-name { padding: 5px 8px; font-size: 13px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fc-pop .fc-only { position: absolute; z-index: 1; top: 5px; right: 5px; padding: 0 6px; background: var(--pic-glass); color: var(--pic-text); border-color: transparent; }
+@media (hover: hover) { .fc-pop .fc-tile:not(:hover) .fc-only:not(:focus-visible) { visibility: hidden; } }
 .dropdown { position: relative; display: inline-block; }
 /* The Recordings calendar: each day shows its footage (green sub-stream, purple HD, as on the timeline) and
    its number of alerts, so it is wider and its days taller. */
@@ -599,7 +612,7 @@ button.label { background: none; border: 0; border-radius: 4px; color: inherit; 
 
 /* Timeline legends */
 .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 8px; font-size: 12px; color: var(--muted); align-items: center; }
-.legend span { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.legend span { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; }  /* (wraps only when one entry is wider than the screen) */
 .legend .lg-sep { width: 1px; height: 14px; background: var(--border); }
 .lg-bar { display: inline-block; width: 18px; height: 9px; border-radius: 2px; }
 .rc .thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; transition: transform .2s; }

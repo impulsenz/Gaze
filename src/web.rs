@@ -6292,9 +6292,12 @@ async fn longlapse_delete_video(State(m): App, user: Option<axum::Extension<Curr
     }
 }
 
-async fn snapshot(State(m): App, Path(id): Path<String>) -> Response {
+/// A picture from the camera now: HD by default; `?q=sub` takes it from the
+/// sub-stream, which is far lighter (camera picker thumbnails).
+async fn snapshot(State(m): App, Path(id): Path<String>, Query(q): Query<HashMap<String, String>>) -> Response {
     let c = camera!(m, id);
-    match c.live_main.snapshot().await {
+    let live = if q.get("q").map(String::as_str) == Some("sub") { &c.live_sub } else { &c.live_main };
+    match live.snapshot().await {
         Ok(jpg) => {
             let name = attachment(&download_name(&c.cfg.name, Some(Local::now()), "snapshot.jpg"));
             let mut res = ([(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, "no-cache")], jpg).into_response();
