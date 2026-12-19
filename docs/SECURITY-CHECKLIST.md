@@ -50,6 +50,8 @@ the page. Findings and history: `AUDIT-2026-11.md` (section E).
       name must be added there.
 - [ ] Counts and lists shown to a user cover only the cameras they may see
       (`visible()`), alert counts included (`unseen_count`).
+- [ ] State shared by every account (which alerts are viewed: `alerts_seen`,
+      `alerts_seen_all`) is changed by a restricted account only for its own cameras.
 - [ ] Administrators are signed out after `admin_idle_minutes` with no activity.
 - [ ] An account whose access has ended (`User::expires`, Settings → Users) is
       refused everywhere a user is looked up: password sign-in (`Users::check`,

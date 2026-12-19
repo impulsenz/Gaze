@@ -843,7 +843,16 @@ struct SeenReq {
     id: String,
 }
 
-async fn alerts_seen(State(m): App, Json(r): Json<SeenReq>) -> Response {
+/// Mark alerts viewed. Viewed is shared by every account, so a restricted
+/// account marks only alerts of its own cameras (and none on other servers).
+async fn alerts_seen(State(m): App, user: Option<axum::Extension<CurrentUser>>, Json(mut r): Json<SeenReq>) -> Response {
+    r.ids.truncate(1000);
+    if let Some(vis) = visible(&user) {
+        let cams: Vec<_> = m.cameras().into_iter().filter(|rt| vis.contains(&rt.cfg.id)).collect();
+        r.ids.retain(|id| cams.iter().any(|rt| rt.events.get(id).is_some()));
+        m.seen.mark(&r.ids);
+        return StatusCode::NO_CONTENT.into_response();
+    }
     m.seen.mark(&r.ids);
     // Alerts of cameras brought in from other servers are marked there.
     let mut servers: Vec<crate::config::RemoteServer> = Vec::new();
@@ -863,7 +872,14 @@ async fn alerts_seen(State(m): App, Json(r): Json<SeenReq>) -> Response {
     StatusCode::NO_CONTENT.into_response()
 }
 
-async fn alerts_seen_all(State(m): App) -> Response {
+async fn alerts_seen_all(State(m): App, user: Option<axum::Extension<CurrentUser>>) -> Response {
+    // A restricted account: only its own cameras' alerts, one by one.
+    if let Some(vis) = visible(&user) {
+        let ids: Vec<String> =
+            m.cameras().iter().filter(|rt| vis.contains(&rt.cfg.id)).flat_map(|rt| rt.events.all()).filter(|e| !m.seen.is_seen(&e.id, e.start)).map(|e| e.id).collect();
+        m.seen.mark(&ids);
+        return StatusCode::NO_CONTENT.into_response();
+    }
     m.seen.mark_all();
     StatusCode::NO_CONTENT.into_response()
 }
@@ -7073,6 +7089,9 @@ async fn talk_test(State(m): App, Json(t): Json<TalkTest>) -> Response {
     } else {
         return err(StatusCode::BAD_REQUEST, "enter the camera's address first");
     };
+    if !(crate::config::stream_url_ok(&url) || crate::config::talk_url_ok(&url)) {
+        return err(StatusCode::BAD_REQUEST, "the talk address must be a streaming address such as rtsp://, or a Tapo camera's speaker");
+    }
     let key = if t.camera.is_empty() { "test".to_string() } else { t.camera.clone() };
     let mut talk = match crate::talk::Talk::open(&key, &url).await {
         Ok(t) => t,

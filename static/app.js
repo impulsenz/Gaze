@@ -2539,7 +2539,6 @@ function scrubPage(url, low) {
   im._use = Date.now();
   return im;
 }
-const scrubPageReady = (url) => { const im = scrub.pages.get(url); return !!(im && im.complete && im.naturalWidth); };
 // Show the picture for moment T as the background of `el` (W×H px). `fill`
 // stretches it over the whole box like the timeline's videos; otherwise it's
 // shown in its own shape, centred. A page that hasn't arrived isn't shown (the
@@ -5005,7 +5004,6 @@ function stopFocus() { dropInlineBar(); if (focusUnbind) { focusUnbind(); focusU
 // volume (one volume for all, remembered).
 const livePlayers = new Map();  // camera → {a, loud, ctl, timer, warm}
 const soundOn = (camId) => { const p = livePlayers.get(camId); return !!(p && p.loud); };
-const anySound = () => [...livePlayers.values()].some(p => p.loud);
 function soundVolume() { const v = +store.get('live-volume', 1); return isFinite(v) ? v : 1; }
 function setSoundVolume(v) {
   store.set('live-volume', v);

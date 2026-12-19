@@ -1,5 +1,10 @@
 # What's new in GAZE
 
+## Unreleased
+- **Restricted accounts can only mark their own cameras' alerts as viewed.** Which alerts are new is shared by every account. Until now, "Mark all as seen" from an account limited to some cameras also cleared the new alerts of every other camera. Now it marks only that account's cameras, and marking a single alert does the same.
+- **The push-to-talk test checks the address you type** the same way a saved camera's talk address is checked (a streaming address, or a Tapo camera's speaker).
+- Housekeeping: updated the serialisation library (the previous version was withdrawn), removed two unused page functions, an unused style and two stray screenshots, and tidied the technical-debt notes.
+
 ## 1.0.45 — December 2026
 - **Every update starts each browser clean.** The first time a browser opens GAZE after an update, it clears everything it kept for GAZE: saved choices, stored pictures and notes, the app's cached files, its background helper and its cookies. It also signs out, so you sign in again. Nothing old can mix with the new version. Choices kept in the browser (theme, layouts, timeline direction, sound volume and so on) go back to their defaults. What's new still shows after you sign in.
 - **Alerts: scrubbing speeds are now 1×, 5× and 10×, shown in a thin bar along the bottom of the picture.** The guide no longer covers the whole alert: a slim bar at the bottom shows the bands (10×, 5×, 1× backwards on the left; 1×, 5×, 10× forwards on the right, with plain forwards in the middle) and lights the one you're in. The same applies to pressing and holding the video in the alert window and in the exported evidence viewer.

@@ -747,7 +747,6 @@ body.no-boxes .bxs { display: none; }
 .tl-backrow { display: flex; gap: 8px; }
 .tl-backrow:has(#tl-back[hidden]):has(#tl-allcams[hidden]) { display: none; }
 .rc.new { border-color: var(--accent); }
-.tag.newtag { background: var(--accent) !important; color: #fff; border-color: var(--accent) !important; font-weight: 700; letter-spacing: .5px; }
 /* The alert window: most of the screen, and always the same size (stepping
    through alerts doesn't move the buttons); the details scroll inside. */
 dialog.alert-dlg { width: 94vw; height: 92vh; max-width: 94vw; max-height: 92vh; padding: 0; overflow: hidden; }
