@@ -1,6 +1,7 @@
 # What's new in GAZE
 
-## Unreleased
+## 1.0.46 — December 2026
+- **Alerts: plain playing is now the 1× forwards band.** The narrow strip in the middle of the alert picture that just played the video is gone: the right half of the picture now starts straight away with normal-speed playing (1×), then 5× and 10× fast forward towards the edge. The left half is 1×, 5× and 10× backwards as before. The bar along the bottom shows six equal bands. The same applies to press and hold in the alert window and in the exported evidence viewer.
 - **Restricted accounts can only mark their own cameras' alerts as viewed.** Which alerts are new is shared by every account. Until now, "Mark all as seen" from an account limited to some cameras also cleared the new alerts of every other camera. Now it marks only that account's cameras, and marking a single alert does the same.
 - **The push-to-talk test checks the address you type** the same way a saved camera's talk address is checked (a streaming address, or a Tapo camera's speaker).
 - Housekeeping: updated the serialisation library (the previous version was withdrawn), removed two unused page functions, an unused style and two stray screenshots, and tidied the technical-debt notes.

@@ -3002,21 +3002,19 @@ function alertMarks(ev) {
 // Start a video playing. A browser refuses to start sound without a click on the page (an alert opened from a
 // notification's link, say): then it plays muted (the 🔇 button turns the sound on) instead of sitting still.
 // Scrubbing by pointer position across a picture `w` wide: [backwards, speed, zone]. Whole speeds only:
-// the middle 5% is plain 1× forward; outside it each half is split in three, 1× 5× 10× forward to the right
-// and 1× 5× 10× backwards to the left (zone 0–6 from the left edge, 3 the middle; `scrubGuide` draws them).
-const SCRUB_MID = 0.025, SCRUB_BAND = (0.5 - SCRUB_MID) / 3, SCRUB_STEPS = [1, 5, 10];
+// each half is split in three, 1× (plain playing) 5× 10× forward from the middle to the right and 1× 5× 10×
+// backwards from the middle to the left (zone 0–5 from the left edge, 3 plain playing; `scrubGuide` draws them).
+const SCRUB_BAND = 1 / 6, SCRUB_STEPS = [1, 5, 10];
 function scrubSpeed(x, w) {
   const f = Math.max(0, Math.min(1, w > 0 ? x / w : 0.5)), d = f - 0.5;
-  if (Math.abs(d) <= SCRUB_MID) return [false, 1, 3];
-  const k = Math.min(2, Math.floor((Math.abs(d) - SCRUB_MID) / SCRUB_BAND));
-  return d < 0 ? [true, SCRUB_STEPS[k], 2 - k] : [false, SCRUB_STEPS[k], 4 + k];
+  const k = Math.min(2, Math.floor(Math.abs(d) / SCRUB_BAND));
+  return d < 0 ? [true, SCRUB_STEPS[k], 2 - k] : [false, SCRUB_STEPS[k], 3 + k];
 }
 // A thin bar of those zones along the bottom of a picture, the one under the pointer lit (`paintScrubGuide`).
 function scrubGuide(host) {
   const g = document.createElement('div'); g.className = 'scrub-guide'; g.hidden = true;
-  const w = (SCRUB_BAND * 100).toFixed(3) + '%';
-  g.innerHTML = ['\u23ea 10\u00d7', '\u23ea 5\u00d7', '\u23ea 1\u00d7', '\u25b6', '1\u00d7', '5\u00d7 \u23e9', '10\u00d7 \u23e9']
-    .map((t, i) => `<i style="flex:0 0 ${i === 3 ? SCRUB_MID * 200 + '%' : w}"${i === 3 ? ' class="mid"' : ''}><b>${t}</b></i>`).join('');
+  g.innerHTML = ['\u23ea 10\u00d7', '\u23ea 5\u00d7', '\u23ea 1\u00d7', '\u25b6 1\u00d7', '5\u00d7 \u23e9', '10\u00d7 \u23e9']
+    .map((t) => `<i><b>${t}</b></i>`).join('');
   host.appendChild(g); return g;
 }
 function paintScrubGuide(g, zone) {

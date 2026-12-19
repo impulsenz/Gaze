@@ -344,12 +344,10 @@ button.dayhead.fold:active { transform: none; background: var(--panel3); }
 .pov-flash { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 6; width: 64px; height: 64px; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: var(--pic-glass); color: var(--pic-text); font-size: 24px; opacity: 0; pointer-events: none; }
 .pov-flash.on { animation: pov-flash .6s ease-out; }
 .scrub-guide { position: absolute; left: 0; right: 0; bottom: 0; height: 20px; z-index: 5; display: flex; pointer-events: none; background: var(--pic-glass); }
-.scrub-guide > i { position: relative; border-left: 1px solid var(--pic-glass); background: transparent; transition: background .12s; }
+.scrub-guide > i { flex: 1 1 0; position: relative; border-left: 1px solid var(--pic-glass); background: transparent; transition: background .12s; }
 .scrub-guide > i:first-child { border-left: 0; }
-.scrub-guide > i.mid { background: var(--pic-glass); }
 .scrub-guide > i.on { background: var(--pic-glass); box-shadow: inset 0 2px 0 var(--pic-text); }
 .scrub-guide > i > b { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 600; color: var(--pic-text); opacity: .55; white-space: nowrap; overflow: hidden; text-shadow: 0 1px 2px var(--pic-glass); }
-.scrub-guide > i.mid > b { display: none; }
 .scrub-guide > i.on > b { opacity: 1; }
 @keyframes pov-flash { from { opacity: .8; transform: translate(-50%, -50%) scale(.9); } to { opacity: 0; transform: translate(-50%, -50%) scale(1.2); } }
 .pov-hold.back { right: auto; left: 24px; }
