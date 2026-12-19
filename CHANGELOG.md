@@ -1,5 +1,9 @@
 # What's new in GAZE
 
+## Unreleased
+- **Live pictures say ● LIVE.** Wherever a camera's live picture shows (the Live page, the single-camera view, pop-out windows, the Recordings page once it reaches now, and the camera cards in Settings), the label with the flashing red dot now reads LIVE instead of REC, whether the camera records all the time, only on alerts, or not at all. Offline, connecting, disabled and paused cameras still say so. Lists that describe recording still show REC.
+- **The single-camera view goes back to live at the end of its timeline.** Dragging its timeline all the way to now, or pressing Now, returns to the live picture (and ● LIVE) instead of playing the last few seconds of recording, as the Recordings page already did.
+
 ## 1.0.46 — December 2026
 - **Alerts: plain playing is now the 1× forwards band.** The narrow strip in the middle of the alert picture that just played the video is gone: the right half of the picture now starts straight away with normal-speed playing (1×), then 5× and 10× fast forward towards the edge. The left half is 1×, 5× and 10× backwards as before. The bar along the bottom shows six equal bands. The same applies to press and hold in the alert window and in the exported evidence viewer.
 - **Restricted accounts can only mark their own cameras' alerts as viewed.** Which alerts are new is shared by every account. Until now, "Mark all as seen" from an account limited to some cameras also cleared the new alerts of every other camera. Now it marks only that account's cameras, and marking a single alert does the same.

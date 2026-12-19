@@ -461,6 +461,10 @@ function camState(c) {
   return {cls: 'idle', text: 'Idle'};
 }
 const pillHtml = (c) => { const s = camState(c); return `<span class="pill st-${s.cls}"><span class="dot"></span>${esc(s.text)}</span>`; };
+// On live video: a working camera shows ● LIVE (the red dot, whether it is recording, armed or idle); offline,
+// connecting, disabled and paused still say so. Lists that describe recording keep `pillHtml` (REC / Armed …).
+const LIVE_PILL = '<span class="pill st-recording"><span class="dot"></span>LIVE</span>';
+const livePillHtml = (c) => { const s = camState(c); return ['recording', 'armed'].includes(s.cls) || (s.cls === 'idle' && s.text !== 'Paused') ? LIVE_PILL : pillHtml(c); };
 const MODE_TEXT = {continuous: 'HD 24/7', continuous_plus_events: 'HD 24/7 plus HD alert clips', continuous_sub: 'Sub-stream 24/7', sub_plus_events: 'Sub-stream 24/7 plus HD alerts', events: 'HD on alerts only', off: 'Not recording'};
 
 // ======================================================================
@@ -1158,8 +1162,8 @@ function overlayHtml(c, q, noFs, opts = {}) {
   for (const k of ['name_corner', 'text_corner', 'status_corner', 'detections_corner', 'states_corner', 'clock_corner', 'fps_corner', 'res_corner']) if (o[k] && !parts[o[k]]) parts[o[k]] = [];
   if (o.show_name) parts[o.name_corner].push(`<span class="ovtext name" data-osd="name">${esc(c.name)}</span>`);
   if (o.text) parts[o.text_corner].push(`<span class="ovtext" data-osd="text">${esc(o.text)}</span>`);
-  // Live: the camera's state (REC / armed / offline); a recording: none.
-  if (!rec && o.show_status) parts[o.status_corner].push(`<span class="ov-pill" data-osd="status">${pillHtml(c)}</span>`);
+  // Live: ● LIVE (or offline / connecting …); a recording: none.
+  if (!rec && o.show_status) parts[o.status_corner].push(`<span class="ov-pill" data-osd="status">${livePillHtml(c)}</span>`);
   if (o.show_detections && !rec) parts[o.detections_corner].push('<span class="ov-alert" data-osd="detections"></span>');
   if (o.show_states !== false && !rec && liveStates.has(c.id)) parts[o.states_corner || 'bc'].push(`<span class="ov-states" data-osd="states">${statesHtml(c.id)}</span>`);
   const fmt = o.clock_format || d.clock_format || '';
@@ -1191,7 +1195,7 @@ function ovBox(k, inner, extra = '') {
   return `<div class="ov ${k} ${extra}">${inner}</div>`;
 }
 // The on-screen display items and their places, as form rows (`px`: id prefix).
-const OSD_ITEMS = [['name', 'Camera name'], ['clock', 'Date &amp; time'], ['status', 'Recording status (REC / armed / offline)'], ['detections', 'Alert type (motion, 🚶 person, 🚗 car …)'], ['states', 'Learned states (Garage door: open)'], ['fps', 'Frame rate']];
+const OSD_ITEMS = [['name', 'Camera name'], ['clock', 'Date &amp; time'], ['status', 'Live status (● LIVE / offline)'], ['detections', 'Alert type (motion, 🚶 person, 🚗 car …)'], ['states', 'Learned states (Garage door: open)'], ['fps', 'Frame rate']];
 // Streaming live: the service's address is filled in, so only the stream
 // key is pasted ("other": the whole rtmp:// address).
 const RTMP_SERVICES = [['youtube', 'YouTube', 'rtmp://a.rtmp.youtube.com/live2/'], ['facebook', 'Facebook', 'rtmps://live-api-s.facebook.com:443/rtmp/'], ['twitch', 'Twitch', 'rtmp://live.twitch.tv/app/'], ['other', 'Other (full address)', '']];
@@ -1331,7 +1335,7 @@ function updateOverlay(surface, c, q) {
   const clock = surface.querySelector('.ov-clock');
   if (clock) tickLiveClock(clock);
   const p = surface.querySelector('.ov-pill');
-  if (p) p.innerHTML = pillHtml(c);
+  if (p) p.innerHTML = livePillHtml(c);
   const fps = surface.querySelector('.ov-fps');
   if (fps) {
     const info = c.info && (q === 'main' ? c.info.main : c.info.sub);
@@ -4903,7 +4907,7 @@ const camTl = {
 $('ctl-zoom').onchange = () => { camTl.zoom = +$('ctl-zoom').value; camTl.load(); };
 $('ctl-left').onclick = () => { camTl.end = camTl.win()[1] - camTl.zoom * 500; camTl.load(); };
 $('ctl-right').onclick = () => { const e = camTl.win()[1] + camTl.zoom * 500; camTl.end = e >= Date.now() ? null : e; camTl.load(); };
-$('ctl-now').onclick = () => { camTl.end = null; camTl.load(); };
+$('ctl-now').onclick = () => { camTl.end = null; stopFocusPlayback(); camTl.load(); };
 (function wireCamTl() {
   const lane = $('ctl-lane'), strip = $('ctl-tlp');
   const tAt = (e) => { const r = lane.getBoundingClientRect(), [a, b] = camTl.win(); return [Math.min(Date.now(), a + Math.min(Math.max((e.clientX - r.left) / r.width, 0), 1) * (b - a)), e.clientX - r.left]; };
@@ -4959,7 +4963,9 @@ $('ctl-now').onclick = () => { camTl.end = null; camTl.load(); };
   const up = (e) => {
     if (!camTl.dragging) return;
     camTl.dragging = false; $('focus-surface').classList.remove('scrubbing');
-    const [T] = tAt(e); camTl.playAt(T); camTl.draw();
+    // Dropped at the end (now): back to live, as on Recordings.
+    const [T] = tAt(e);
+    if (Date.now() - T < 8000) { camTl.end = null; stopFocusPlayback(); $('focus-sprite').hidden = true; camTl.load(); } else { camTl.playAt(T); camTl.draw(); }
   };
   lane.addEventListener('pointerup', up); lane.addEventListener('pointercancel', up);
   lane.addEventListener('pointerleave', () => { lane.querySelector('.preview').hidden = true; });
@@ -7791,7 +7797,7 @@ function tlGoLive() {
   for (const el of document.querySelectorAll('#tl-videos .surface')) {
     if (el._liveUn) continue;
     const box = document.createElement('div'); box.className = 'tl-livebox';
-    box.innerHTML = '<img alt=""><span class="tl-livetag">● LIVE</span>';
+    box.innerHTML = `<img alt=""><span class="tl-livetag">${LIVE_PILL}</span>`;
     el.querySelector('.ov.tl').before(box);
     el._liveUn = bindLive(box.querySelector('img'), el.dataset.cam, tlQ(el.dataset.cam));
     el._liveBox = box;
@@ -10877,7 +10883,7 @@ function settingsTick() {
   if (section !== 'cameras') return;
   for (const row of document.querySelectorAll('#cam-table .cam-card')) {
     const c = cam(row.dataset.id); if (!c) continue;
-    row.querySelector('.st').innerHTML = pillHtml(c);
+    row.querySelector('.st').innerHTML = livePillHtml(c);
     row.querySelector('.cam-err').innerHTML = camErr(c);
   }
   paintCamSummary();
@@ -10933,7 +10939,7 @@ function renderCameras(body) {
     const det = cfg.detect.ai ? '<span class="chip ai">AI</span>' : cfg.detect.motion ? '<span class="chip">Motion</span>' : '';
     // (Icons on the name's line, next to AI: no extra line on the card.)
     const feats = [cfg.ptz && cfg.ptz.enabled ? '<span class="chip" title="Pan / tilt / zoom">PTZ</span>' : '', cfg.talk ? '<span class="chip ico" title="Talk through its speaker">🎙</span>' : '', cfg.sound && cfg.sound.enabled ? '<span class="chip ico" title="Sound detection">🔊</span>' : '', (cfg.privacy || []).length ? '<span class="chip ico" title="Privacy areas">🙈</span>' : ''].join('');
-    el.innerHTML = `<div class="surface camprev"><img alt=""><div class="msg">${cfg.enabled ? 'Connecting…' : 'Camera off'}</div><div class="st">${c ? pillHtml(c) : ''}</div></div>
+    el.innerHTML = `<div class="surface camprev"><img alt=""><div class="msg">${cfg.enabled ? 'Connecting…' : 'Camera off'}</div><div class="st">${c ? livePillHtml(c) : ''}</div></div>
       <div class="cam-body"><div class="cam-name"><b>${esc(cfg.name)}</b>${det}${feats}<span class="cam-sub" title="${esc(MODE_TEXT[cfg.record_mode] || '')}">${esc(MODE_TEXT[cfg.record_mode] || '')}</span></div>
         ${c && c.record_check ? `<div class="warnc small">⚠ ${esc(c.record_check)}</div>` : ''}
         ${sched ? `<div class="cam-chips">${sched}</div>` : ''}
