@@ -1,5 +1,24 @@
 # What's new in GAZE
 
+## Unreleased
+- **Sign-in page fixes.**
+  - It no longer freezes after a few changes of place. The parcel courier caused it; a fault in one frame now just moves on to the next place.
+  - The supermarket is gone; the four other places take turns.
+  - Cameras on the buildings stay still, with no beam following people.
+  - Detection boxes say VEHICLE for every vehicle.
+  - Lettering on vehicles reads the right way when they drive right to left.
+  - Vehicles in the same lane keep their distance instead of driving through each other.
+  - People always walk in from the edge of the picture.
+  - The bats and the puddle on the lawn are gone, and grass no longer grows on drives and paths.
+- **More going on.**
+  - The street's parked cars sit along the kerb.
+  - A full-height picket fence runs along the front gardens, with a gate. GAZE shows the gate's learned state ("FRONT GATE · OPEN / CLOSED") as visitors come and go.
+  - In the backyard, someone plays fetch: the ball rolls to a stop, the dog brings it back, and after a few throws they walk off together.
+  - The office street has a shorter forecourt, a planted verge, a bookshop and a proper city behind (no more green towers). The coffee board stands clear of the tables.
+  - The mansion has a public footpath where most people walk.
+  - Clouds are drawn properly, with shaded undersides, and drift at different depths.
+- **The GAZE eye, again.** A bigger lens with aperture blades, lashes and a bolder outline, so it fills the icon and reads at small sizes.
+
 ## 1.0.50 — December 2026
 - **A new GAZE icon.** The eye is redrawn in the same cartoon style as the sign-in page: a camera-lens iris with a red recording light. It is used everywhere: the browser tab, the app and home-screen icons, the logo, the Windows tray, the program icon and the Watchdog's tray lights.
 - **The sign-in page shows more places.** Besides the backyard there are now a street of houses, a supermarket car park, a mansion and an office building. The place changes every 30 seconds, by day and by night, with a burst of static like a camera switching. People, pets and vehicles turn up at random, so it doesn't repeat. At night the lights are on, the cameras show their infrared light, and a burglar may creep through the garden, flagged in red. The cameras on the buildings turn to follow what they see. The cat now jumps onto the roof and walks behind the tree, the birds fly properly, the mower is pushed in front, and every vehicle has much more detail (the parcel van especially).

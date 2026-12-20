@@ -1,8 +1,8 @@
 'use strict';
-// The sign-in page's background: what GAZE's cameras might be watching. Five places take turns (a backyard,
-// a street of houses, a supermarket car park, an estate and an office front), by day and by night. People,
-// pets and cars come and go at random, each followed by a detection box in GAZE's colours, and the cameras
-// on the buildings turn to follow them. At night someone up to no good may turn up and raise an alert.
+// The sign-in page's background: what GAZE's cameras might be watching. Four places take turns (a backyard,
+// a street of houses, an estate and an office front), by day and by night. People,
+// pets and cars come and go at random, each followed by a detection box in GAZE's colours, watched by
+// cameras fixed on the buildings. At night someone up to no good may turn up and raise an alert.
 //
 // Drawn on a canvas; it talks to nobody (nothing here can affect recording). It runs only while the sign-in
 // screen shows and the tab is visible; with reduced motion it draws one still picture. Every colour is a
@@ -16,11 +16,11 @@
   const reduce = matchMedia('(prefers-reduced-motion: reduce)');
 
   // ---------- colours ----------
-  const NAMES = ('skyd1 skyd2 skyn1 skyn2 sun sunglow moon moonglow star cloud veil lit lit2 lamp beam torch ir ' +
+  const NAMES = ('skyd1 skyd2 skyn1 skyn2 sun sunglow moon moonglow star cloud cloud2 gateopen gateshut veil lit lit2 lamp beam torch ir ' +
     'hill hill2 grass grass2 grass3 soil path pave pave2 kerb road line ' +
     'brick brick2 board board2 render render2 roof roof2 tile trim glass glass2 frame door door2 metal metal2 dark sign signink awning awning2 ' +
     'leaf leaf2 leaf3 trunk flower flower2 flower3 hedge water water2 stone ' +
-    'skin1 skin2 skin3 skin4 hair1 hair2 hair3 hair4 cloth1 cloth2 cloth3 cloth4 cloth5 cloth6 cloth7 cloth8 denim black vest ' +
+    'skin1 skin2 skin3 skin4 hair1 hair2 hair3 hair4 cloth1 cloth2 cloth3 cloth4 cloth5 cloth6 cloth7 cloth8 denim black ' +
     'car1 car2 car3 car4 car5 car6 tyre rim headlamp taillamp amber dog dog2 cat cat2 fox bird ink shadow white alert').split(' ');
   const P = {};
   const shades = new Map();
@@ -67,7 +67,10 @@
     g.closePath();
   }
   function text(g, c, s, x, y, size, weight = 700, align = 'left') {
-    g.fillStyle = c; g.font = `${weight} ${size}px system-ui, -apple-system, "Segoe UI", sans-serif`; g.textAlign = align; g.textBaseline = 'alphabetic'; g.fillText(s, x, y);
+    g.fillStyle = c; g.font = `${weight} ${size}px system-ui, -apple-system, "Segoe UI", sans-serif`; g.textBaseline = 'alphabetic';
+    // On a mirrored drawing (a vehicle heading left) the words still read the right way round, in the same place.
+    if (g.getTransform().a < 0) { g.save(); g.translate(x, y); g.scale(-1, 1); g.textAlign = align === 'left' ? 'right' : align === 'right' ? 'left' : align; g.fillText(s, 0, 0); g.restore(); return; }
+    g.textAlign = align; g.fillText(s, x, y);
   }
   function glow(g, x, y, r, c) {
     const gr = g.createRadialGradient(x, y, 0, x, y, r);
@@ -106,8 +109,23 @@
     const dx = q[0] - a.x, dy = q[1] - a.y, d = Math.hypot(dx, dy);
     let v = a.speed;
     if (a.accel) {
-      const want = q[2] ? Math.min(v, Math.sqrt(2 * a.accel * d) + 3) : v;
+      let want = q[2] ? Math.min(v, Math.sqrt(2 * a.accel * d) + 3) : v;
       a.cur = a.cur ?? v;
+      // Keep a gap behind the next vehicle ahead in the same lane going the same way (never drive through it).
+      const len = (b) => (CARS[b.type] ? CARS[b.type].len : 300) * b.s / 2;
+      let gap = Infinity, lead = null;
+      for (const b of actors) {
+        if (b === a || b.kind !== 'vehicle' || b.gone || Math.abs(b.y - a.y) > 14) continue;
+        const ahead = (b.x - a.x) * a.dir;
+        if (ahead <= 0 || (b.dir !== a.dir && !b.still)) continue;
+        const gp = ahead - len(a) - len(b);
+        if (gp < gap) { gap = gp; lead = b; }
+      }
+      if (lead) {
+        const room = Math.max(0, gap - 30);
+        want = Math.min(want, Math.sqrt(2 * a.accel * room));
+        if (gap < 12) a.cur = Math.min(a.cur, lead.still ? 0 : lead.cur ?? 0);
+      }
       a.braking = want < a.cur - 2;
       a.cur += Math.max(-a.accel * 2 * dt, Math.min(a.accel * dt, want - a.cur));
       v = a.cur;
@@ -292,26 +310,26 @@
 
   // ---------- vehicles ----------
   const CARS = {
-    hatch: { len: 192, h: 76, r: 17, wb: [-58, 62], label: 'CAR',
+    hatch: { len: 192, h: 76, r: 17, wb: [-58, 62],
       body: [[-95, -12], [-97, -46], [-74, -73], [8, -75], [46, -50], [90, -44], [95, -14]], win: [[-83, -50], [-68, -68], [6, -70], [38, -50]], pil: [-24], seam: [-24, 38], lamp: [87, -45], tail: [-97, -47] },
-    sedan: { len: 222, h: 74, r: 17, wb: [-70, 70], label: 'CAR',
+    sedan: { len: 222, h: 74, r: 17, wb: [-70, 70],
       body: [[-111, -14], [-112, -45], [-82, -49], [-50, -73], [26, -74], [60, -49], [106, -43], [111, -15]], win: [[-74, -50], [-48, -69], [23, -70], [52, -50]], pil: [-14], seam: [-14, 50], lamp: [103, -42], tail: [-112, -44] },
-    suv: { len: 226, h: 92, r: 20, wb: [-70, 72], label: 'CAR', rack: 1,
+    suv: { len: 226, h: 92, r: 20, wb: [-70, 72], rack: 1,
       body: [[-112, -16], [-113, -63], [-98, -89], [36, -91], [66, -61], [108, -55], [113, -18]], win: [[-101, -63], [-90, -83], [32, -84], [56, -63]], pil: [-30, -66], seam: [-30, 42], lamp: [105, -53], tail: [-113, -61] },
-    ute: { len: 244, h: 88, r: 19, wb: [-82, 78], label: 'CAR', tray: 1,
+    ute: { len: 244, h: 88, r: 19, wb: [-82, 78], tray: 1,
       body: [[-124, -16], [-124, -52], [-22, -52], [-16, -87], [30, -88], [62, -57], [116, -51], [121, -17]], win: [[-9, -57], [-5, -81], [27, -82], [52, -57]], pil: [], seam: [-16, 52], lamp: [113, -49], tail: [-124, -50] },
-    sports: { len: 212, h: 64, r: 17, wb: [-66, 68], label: 'CAR', spoiler: 1,
+    sports: { len: 212, h: 64, r: 17, wb: [-66, 68], spoiler: 1,
       body: [[-107, -14], [-106, -40], [-60, -47], [-28, -64], [20, -64], [58, -42], [104, -34], [108, -14]], win: [[-52, -47], [-26, -60], [16, -60], [46, -44]], pil: [-6], seam: [-6], lamp: [99, -33], tail: [-107, -38] },
-    van: { len: 278, h: 122, r: 20, wb: [-92, 94], label: 'VAN',
+    van: { len: 278, h: 122, r: 20, wb: [-92, 94],
       body: [[-139, -16], [-139, -120], [58, -121], [95, -84], [134, -64], [139, -18]], win: [[66, -113], [93, -84], [122, -66], [66, -66]], pil: [], seam: [], lamp: [130, -60], tail: [-139, -70] },
-    truck: { len: 350, h: 150, r: 21, wb: [-120, -64, 118], label: 'TRUCK',
+    truck: { len: 350, h: 150, r: 21, wb: [-120, -64, 118],
       body: [[78, -16], [78, -118], [130, -118], [162, -84], [172, -60], [175, -18]], win: [[96, -112], [128, -112], [156, -82], [96, -82]], pil: [], seam: [126], lamp: [168, -56], tail: [-176, -60] },
-    bus: { len: 400, h: 128, r: 21, wb: [-130, 128], label: 'BUS',
+    bus: { len: 400, h: 128, r: 21, wb: [-130, 128],
       body: [[-200, -16], [-200, -124], [190, -126], [200, -110], [200, -18]], win: [], pil: [], seam: [], lamp: [194, -40], tail: [-200, -46] },
   };
   function vehicle(type, o) {
     const S = CARS[type];
-    const v = actor('vehicle', { cat: 'vehicle', label: S.label, type, speed: rnd(150, 210), accel: 120, wheelR: S.r, stride: 0, color: P[pick(['car1', 'car2', 'car3', 'car4', 'car5', 'car6', 'car3', 'car4'])], driver: P[pick(['skin1', 'skin2', 'skin3', 'skin4'])], ...o });
+    const v = actor('vehicle', { cat: 'vehicle', label: 'VEHICLE', type, speed: rnd(150, 210), accel: 120, wheelR: S.r, stride: 0, color: P[pick(['car1', 'car2', 'car3', 'car4', 'car5', 'car6', 'car3', 'car4'])], driver: P[pick(['skin1', 'skin2', 'skin3', 'skin4'])], ...o });
     v.cur = v.speed;
     if (!v.color) v.color = P[pick(['car1', 'car2', 'car3', 'car4', 'car5', 'car6', 'car3', 'car4'])];
     return v;
@@ -453,8 +471,9 @@
     const cx = a.x + (a.sp === 'fox' ? -8 : a.sp === 'dog' ? 6 : 2) * a.dir * a.s;
     return [cx - (w / 2) * a.s, a.y - (h + up) * a.s, cx + (w / 2) * a.s, a.y + 2 * a.s];
   };
-  // Birds by day, bats by night: a flock crossing the sky.
+  // Birds crossing the sky (by day only).
   function flock(night) {
+    if (night) return null;
     const dir = R() < 0.5 ? 1 : -1, n = night ? 2 + ((R() * 3) | 0) : 3 + ((R() * 5) | 0);
     return { kind: 'flock', night, z: -1000, x: dir > 0 ? -120 : W + 120, y: rnd(90, 300), dir, speed: night ? rnd(90, 130) : rnd(60, 95), t: 0,
       members: Array.from({ length: n }, (_, i) => ({ dx: -i * rnd(26, 40) * dir + rnd(-10, 10), dy: (i % 2 ? 1 : -1) * Math.ceil(i / 2) * rnd(10, 18), ph: R() * TAU, s: rnd(0.8, 1.15), glide: 0 })),
@@ -466,7 +485,7 @@
         }
         if (this.x < -400 || this.x > W + 400) this.gone = true;
       },
-      draw(g) { for (const m of this.members) (this.night ? bat : bird)(g, this.x + m.dx, this.y + m.dy + Math.sin(this.t * (this.night ? 5 : 1.4) + m.ph * 0.1) * (this.night ? 12 : 6), m.s, m.glide > 0 ? 1.2 : m.ph, this.dir); },
+      draw(g) { for (const m of this.members) bird(g, this.x + m.dx, this.y + m.dy + Math.sin(this.t * (this.night ? 5 : 1.4) + m.ph * 0.1) * (this.night ? 12 : 6), m.s, m.glide > 0 ? 1.2 : m.ph, this.dir); },
     };
   }
   function bird(g, x, y, s, ph, dir) {
@@ -479,15 +498,6 @@
     circ(g, c, 9, -1.5, 3.4); poly(g, P.amber, [12, -2, 16.5, -0.6, 12, 0]); circ(g, P.white, 10, -2.4, 0.9);
     ell(g, cl, 1, 1.4, 6, 1.6);
     poly(g, cl, [1, -1, -4 + f * 2, -3 - f * 13, -12 + f * 5, -1 - f * 19, -4, 1]);
-    g.restore();
-  }
-  function bat(g, x, y, s, ph, dir) {
-    const f = Math.sin(ph);
-    g.save(); g.translate(x, y); g.scale(s * dir, s);
-    const c = P.ink, wy = -f * 9;
-    poly(g, c, [0, -2, -6, wy - 3, -10, wy, -13, wy + 3, -9, wy + 2, -6, wy + 5, -3, 2]);
-    poly(g, c, [0, -2, 6, wy - 3, 10, wy, 13, wy + 3, 9, wy + 2, 6, wy + 5, 3, 2]);
-    ell(g, c, 0, 0, 3.5, 4.5); poly(g, c, [-2.5, -3, -2, -7, 0, -4, 2, -7, 2.5, -3]);
     g.restore();
   }
 
@@ -555,9 +565,18 @@
     for (let x = 0; x <= W; x += 40) g.lineTo(x, y - h * (0.5 + 0.5 * Math.sin(x / 180 + r() * 0.4)) - r() * 14);
     g.lineTo(W, y); g.closePath(); fill(g, c);
   }
+  // Grass tufts, only where the picture is already grass (never on a drive, path or paving).
   function tufts(g, r, x0, x1, y0, y1, n, c) {
+    const cw = g.canvas.width, ch = g.canvas.height, img = g.getImageData(0, 0, cw, ch).data, T = g.getTransform();
+    const lawn = [P.grass, P.grass2].map((h) => { const m = /^#([0-9a-f]{6})$/i.exec(h); return m ? [0, 8, 16].map((b) => (parseInt(m[1], 16) >> (16 - b)) & 255) : null; }).filter(Boolean);
+    const onGrass = (x, y) => {
+      const px = Math.round(T.a * x + T.e), py = Math.round(T.d * y + T.f);
+      if (px < 0 || py < 0 || px >= cw || py >= ch) return false;
+      const k = (py * cw + px) * 4;
+      return lawn.some(([R0, G0, B0]) => Math.abs(img[k] - R0) + Math.abs(img[k + 1] - G0) + Math.abs(img[k + 2] - B0) < 12);
+    };
     g.strokeStyle = c; g.lineWidth = 1.6; g.beginPath();
-    for (let i = 0; i < n; i++) { const x = x0 + r() * (x1 - x0), y = y0 + r() * (y1 - y0), s = sc(y) * 7; g.moveTo(x - s * 0.6, y - s); g.lineTo(x, y); g.lineTo(x + s * 0.5, y - s * 1.1); }
+    for (let i = 0; i < n; i++) { const x = x0 + r() * (x1 - x0), y = y0 + r() * (y1 - y0), s = sc(y) * 7; if (!onGrass(x, y) || !onGrass(x - s * 0.6, y - s) || !onGrass(x + s * 0.5, y - s * 1.1)) continue; g.moveTo(x - s * 0.6, y - s); g.lineTo(x, y); g.lineTo(x + s * 0.5, y - s * 1.1); }
     g.stroke();
   }
   function road(g, r, y) {
@@ -668,7 +687,6 @@
         for (let k = 0; k < 9; k++) poly(g, P.grass2, [480 + k * 130, 500, 545 + k * 130, 500, 545 + k * 150 - 160, 770, 480 + k * 150 - 160, 770]);
         tufts(g, r, 0, W, 520, 760, 260, P.grass3);
         for (const [x, y] of [[360, 520], [420, 560], [470, 606], [520, 652], [560, 700]]) { ell(g, shade(P.stone, -0.15), x, y + 3, 30 * sc(y), 9 * sc(y)); ell(g, P.stone, x, y, 30 * sc(y), 9 * sc(y)); }
-        ell(g, P.cloth2, 1040, 610, 76, 20); ell(g, P.water, 1040, 608, 66, 15); ell(g, P.water2, 1024, 604, 26, 5);
         circ(g, P.cloth1, 650, 660, 9); rect(g, P.white, 643, 658, 14, 3);
         road(g, r, 770);
       },
@@ -679,12 +697,8 @@
           pts.push([-120, 520]);
           return person({ pts, item: 'mower', speed: 46, lookAs: { hair: 'cap', hat: P.cloth3, top: P.cloth2, long: false } });
         } },
-        { day: 1, every: [26, 50], first: 8, make: () => person({ pts: [[1360, 506], [1200, 506, 3], [960, 506, 3], [700, 506, 3], [-80, 512]], item: 'can', speed: 40, lookAs: { hair: pick(['bun', 'short', 'long']) } }) },
-        { day: 1, every: [24, 44], make: () => {
-          const y = rnd(600, 720), dir = R() < 0.5 ? 1 : -1, x0 = dir > 0 ? -60 : W + 60;
-          const ball = { kind: 'ball', z: y, x: x0 + dir * 120, y, vy: -320, h: 0, dir, upd(dt) { this.x += this.dir * 240 * dt; this.vy += 900 * dt; this.h -= this.vy * dt; if (this.h < 0) { this.h = 0; this.vy *= -0.62; this.vy = Math.min(this.vy, -60); } if (this.x < -200 || this.x > W + 200) this.gone = true; }, draw(g) { const s = sc(this.y); ell(g, P.shadow, this.x, this.y, 8 * s, 2.5 * s); circ(g, P.cloth3, this.x, this.y - (this.h + 8) * s, 8 * s); line(g, P.white, 1.6 * s, [this.x - 6 * s, this.y - (this.h + 8) * s, this.x + 6 * s, this.y - (this.h + 8) * s]); } };
-          return [ball, animal('dog', { pts: [[x0, y], [W - x0 + dir * 200, y]], speed: 240, stride: 0.07, col: P[pick(['dog', 'white', 'dog2'])] })];
-        } },
+        { day: 1, every: [26, 50], first: 8, make: () => person({ pts: [[W + 80, 512], [1200, 506, 3], [960, 506, 3], [700, 506, 3], [-80, 512]], item: 'can', speed: 40, lookAs: { hair: pick(['bun', 'short', 'long']) } }) },
+        { day: 1, every: [40, 70], first: 12, make: fetchGame },
         { every: [36, 60], first: 3, make: (night) => animal('cat', { night, fixS: 0.82, zf: 470, tilts: true, col: pick([P.cat2, P.black, P.fox, P.cat2]),
           // along the fence (behind the tree), a pause, a leap onto the roof, up the slope, a sit on the ridge, then away
           pts: [[W + 60, 352], [560, 352], [524, 352, 1.1], [478, 224, 0, null, null, 'jump'], [344, 108], [160, 106, 2.8], [-120, 106]] }) },
@@ -697,18 +711,81 @@
         { every: [18, 40], first: 4, make: (night) => flock(night) },
       ] };
   }
+  // A game of fetch: someone walks in with a dog and throws a ball; the ball bounces and rolls to a stop,
+  // the dog brings it back, and after a few throws they walk off the other side together.
+  function fetchGame() {
+    const dir = R() < 0.5 ? 1 : -1, x0 = dir > 0 ? -70 : W + 70, y = rnd(640, 700), sx = dir > 0 ? rnd(200, 420) : W - rnd(200, 420);
+    const owner = person({ pts: [[x0, y], [sx, y, 1e9]], item: null, speed: 52, lookAs: { hair: pick(['short', 'bun', 'cap', 'long']) } });
+    const dog = animal('dog', { pts: [[x0 - dir * 50, y + 14], [sx + dir * 46, y + 14, 1e9]], speed: 240, stride: 0.07, col: P[pick(['dog', 'white', 'dog2'])] });
+    const go = (a, pts) => { const l = pts[pts.length - 1]; if (l[2] == null) l[2] = 1e9; a.pts = pts; a.i = 0; a.wait = 0; a.still = false; a.pose = null; };
+    const hold = (a) => go(a, [[a.x, a.y, 1e9]]);
+    let phase = 'enter', throws = 2 + ((R() * 3) | 0), pause = 0;
+    const ball = { kind: 'ball', z: y, x: x0, y, h: 0, vx: 0, vy: 0, gy: 0, held: dog,
+      upd(dt) {
+        if (this.held) { const d = this.held; this.x = d.x + d.dir * 38 * d.s; this.y = d.y + 1; this.h = 30; }
+        else {
+          this.x += this.vx * dt; this.y += this.gy * dt; this.vy += 900 * dt; this.h -= this.vy * dt;
+          if (this.h <= 0) { this.h = 0; this.vy = Math.abs(this.vy) > 70 ? -Math.abs(this.vy) * 0.5 : 0; const f = Math.max(0, 1 - 2.4 * dt); this.vx *= f; this.gy *= f; }
+          if (this.x < 60 || this.x > W - 60) { this.x = Math.max(60, Math.min(W - 60, this.x)); this.vx = -this.vx * 0.4; }
+          this.y = Math.max(600, Math.min(745, this.y));
+        }
+        this.z = this.y + 2;
+        if (phase === 'enter' && owner.i >= owner.pts.length && dog.i >= dog.pts.length) { hold(owner); hold(dog); phase = 'ready'; pause = 1.2; }
+        else if (phase === 'ready' && (pause -= dt) <= 0) {
+          // throw towards the side with more room
+          const tdir = owner.x < W / 2 ? 1 : -1; owner.dir = owner.dir0 = tdir;
+          this.held = null; this.x = owner.x + tdir * 16 * owner.s; this.y = owner.y; this.h = 70; this.vx = tdir * rnd(300, 430); this.vy = -rnd(260, 360); this.gy = rnd(-50, 50);
+          phase = 'flying'; throws--;
+        } else if (phase === 'flying' && this.h === 0 && this.vy === 0 && Math.abs(this.vx) < 10) { this.vx = 0; this.gy = 0; go(dog, [[this.x - Math.sign(this.x - dog.x) * 30 * dog.s, this.y + 1]]); phase = 'fetch'; }
+        else if (phase === 'fetch' && dog.i >= dog.pts.length) { this.held = dog; const side = owner.x < W / 2 ? 1 : -1; go(dog, [[owner.x + side * 46 * owner.s, owner.y + 14]]); phase = 'back'; }
+        else if (phase === 'back' && dog.i >= dog.pts.length) {
+          dog.dir = dog.dir0 = owner.x > dog.x ? 1 : -1; hold(dog);
+          if (throws > 0) { phase = 'ready'; pause = rnd(0.8, 1.6); }
+          else { const out = owner.x < W / 2 ? W + 90 : -90; go(owner, [[out, owner.y, 0]]); go(dog, [[out + Math.sign(out - owner.x) * 50, dog.y, 0]]); phase = 'leave'; }
+        }
+        if (owner.gone && dog.gone) this.gone = true;
+      },
+      draw(g) { const s = sc(this.y); ell(g, P.shadow, this.x, this.y, 8 * s, 2.5 * s); const by = this.y - (this.h + 8) * s; circ(g, P.cloth3, this.x, by, 8 * s); line(g, P.white, 1.6 * s, [this.x - 6 * s, by, this.x + 6 * s, by]); } };
+    return [ball, owner, dog];
+  }
   function walkerAt(y, extra) { return (night) => walker(y, night, extra)(); }
   function trafficAt(lanes, types) { return (night) => (night && R() < 0.4 ? null : traffic(lanes, night, types)()); }
 
   function street() {
     const trees = [makeTree(566, 796, 0.62, 21), makeTree(1066, 796, 0.6, 22)];
     const pole = (x) => ({ z: 794, draw(g) { rect(g, P.trunk, x - 5, 150, 10, 646); rect(g, shade(P.trunk, -0.2), x - 50, 172, 100, 7); for (const dx of [-40, -10, 30]) rect(g, P.white, x + dx, 164, 6, 9); } });
-    const parked = { z: 640, draw(g, t) { drawVehicle(g, { type: 'suv', x: 432, y: 640, s: sc(640), dir: -1, color: P.car6, driver: null, rot: 0 }, t); } };
-    const parked2 = { z: 612, draw(g, t) { drawVehicle(g, { type: 'sports', x: 1350, y: 612, s: sc(612), dir: 1, color: P.car1, driver: null, rot: 0 }, t); } };
+    // Parked along the kerb, nose to the traffic's direction in the near lane (not across the drives).
+    const parked = { z: 826, draw(g, t) { drawVehicle(g, { type: 'suv', x: 640, y: 826, s: sc(826), dir: -1, color: P.car6, driver: null, rot: 0 }, t); } };
+    const parked2 = { z: 826, draw(g, t) { drawVehicle(g, { type: 'sports', x: 1090, y: 826, s: sc(826), dir: -1, color: P.car1, driver: null, rot: 0 }, t); } };
     const letter = (x) => ({ z: 744, draw(g) { rect(g, P.brick, x - 12, 704, 24, 40); rect(g, shade(P.brick, -0.25), x - 14, 700, 28, 6); rect(g, P.dark, x - 7, 714, 14, 4); } });
-    const picket = { z: 724, draw(g) { for (let x = 600; x < 1022; x += 13) if (x < 790 || x > 840) poly(g, P.white, [x, 724, x, 694, x + 4, 689, x + 8, 694, x + 8, 724]); rect(g, P.white, 600, 702, 190, 4); rect(g, P.white, 840, 702, 182, 4); } };
+    // A picket fence along the front gardens (gaps for the drives) with a gate on the path to the middle house.
+    const gaps = [[322, 560], [784, 842], [1290, 1412]];
+    const gate = { z: 726, k: 0, open: false, changed: -9, draw(g) {
+      for (let x = 0; x < W; x += 13) if (!gaps.some(([a, b]) => x + 8 > a && x < b)) poly(g, P.white, [x, 726, x, 684, x + 4, 678, x + 8, 684, x + 8, 726]);
+      for (const y of [692, 712]) { let x0 = 0; for (const [a, b] of gaps) { rect(g, P.white, x0, y, a - x0, 4); x0 = b; } rect(g, P.white, x0, y, W - x0, 4); }
+      for (const x of [780, 842]) { rect(g, shade(P.white, -0.12), x - 2, 674, 8, 54); rect(g, P.white, x - 3, 670, 10, 5); }
+      // the gate swings in towards the house: narrower and lifted at its free end as it opens
+      const w = 54 * (1 - 0.82 * this.k), lift = 10 * this.k, n = 4;
+      for (let i = 0; i < n; i++) { const x = 786 + (i / n) * w, up = lift * (i / n); poly(g, shade(P.white, -0.06 * this.k), [x, 726 - up, x, 686 - up, x + 2.5, 681 - up, x + w / n - 3, 686 - up, x + w / n - 3, 726 - up]); }
+      line(g, P.white, 4, [786, 694, 786 + w, 694 - lift]); line(g, P.white, 4, [786, 714, 786 + w, 714 - lift]);
+    } };
     const cams = [cam(504, 334, { side: -1, aim: 1.6, flood: 1 }), cam(848, 414, { side: 1, aim: 0.6, dome: 1 }), cam(1554, 274, { side: -1, aim: 2.2 }), cam(1114, 274, { side: 1, aim: 0.9 })];
-    return { name: 'STREET', cams, props: [...trees, pole(286), pole(1306), parked, parked2, letter(342), letter(1160), picket], alert: 'Person trying car doors',
+    return { name: 'STREET', cams, props: [...trees, pole(286), pole(1306), parked, parked2, letter(342), letter(1160), gate], alert: 'Person trying car doors',
+      tick(dt) {
+        const near = actors.some((a) => a.kind === 'person' && Math.abs(a.x - 813) < 40 && a.y > 676 && a.y < 752);
+        gate.k = Math.max(0, Math.min(1, gate.k + (near ? dt * 2.2 : -dt * 0.9)));
+        const open = gate.k > 0.35;
+        if (open !== gate.open) { gate.open = open; gate.changed = sceneT; }
+      },
+      // GAZE's learned state for the gate: a dashed area and its current state, flashing when it changes
+      overlay(g, t) {
+        const col = gate.open ? P.gateopen : P.gateshut, fresh = sceneT - gate.changed < 1.2;
+        g.save(); g.setLineDash([6, 5]); g.strokeStyle = col; g.lineWidth = fresh ? 3 : 2; g.strokeRect(772, 664, 82, 68); g.restore();
+        const label = `◆ FRONT GATE · ${gate.open ? 'OPEN' : 'CLOSED'}`;
+        g.font = '800 13px system-ui, -apple-system, "Segoe UI", sans-serif'; const tw = g.measureText(label).width + 14;
+        if (fresh) { g.globalAlpha = 0.35; rrect(g, col, 813 - tw / 2 - 4, 636 - 4, tw + 8, 26, 6); g.globalAlpha = 1; }
+        rrect(g, col, 813 - tw / 2, 636, tw, 18, 4); text(g, P.ink, label, 813, 649, 13, 800, 'center');
+      },
       bg(g, L) {
         const r = seeded(23);
         hills(g, r, 470, P.hill2, 130); hills(g, r, 470, P.hill, 70);
@@ -747,73 +824,15 @@
       },
       spawns: [
         { day: 1, every: [50, 80], first: 6, make: () => person({ pts: [[W + 80, 766], [1160, 762, 1.6, 'post'], [800, 764, 1.6, 'post'], [342, 762, 1.6, 'post'], [-80, 766]], item: 'satchel', speed: 52, lookAs: { hair: 'cap', hat: P.cloth1, top: P.cloth3, vest: null, bag: P.cloth1 } }) },
+        { day: 1, every: [22, 40], first: 3, make: () => { const pts = footpath(768); return person({ pts: [pts[0], [813, 768], [813, 700], [811, 478, rnd(2.5, 4), 'look'], [813, 700], [813, 768], pts[1]], item: pick(['bag', null, 'phone']), speed: rnd(46, 58) }); } },
+        { night: 1, every: [40, 70], first: 6, make: () => { const pts = footpath(768); return person({ pts: [pts[0], [813, 768], [813, 700], [811, 478, 2, 'look'], [813, 700], [813, 768], pts[1]], item: 'phone', speed: 52 }); } },
         { every: [6, 12], make: walkerAt(768) },
         { every: [5, 11], make: trafficAt([[846, -1], [886, 1]]) },
         { day: 1, every: [60, 120], make: () => vehicle('truck', { pts: [[W + 400, 846], [-400, 846]], speed: 95, sign: 'RECYCLING', signC: P.sign, box: P.cloth5 }) },
         { night: 1, every: [28, 44], first: 2, make: () => person({ act: 'sneak', speed: 44, item: 'torch', alert: true, lookAs: { hair: 'hood', top: P.black, pants: P.black, jacket: null, pack: null, long: true, mask: false, glasses: false, beard: false },
-          pts: [[W + 80, 770], [560, 770], [470, 690], [490, 650, 3, 'crouch'], [700, 690, 1.2, 'look'], [1340, 640, 2.6, 'crouch'], [W + 100, 770, 0, null, (a) => { a.act = 'jog'; a.speed = 150; }]] }) },
+          pts: [[W + 80, 770], [1150, 792], [1100, 794, 2.6, 'crouch'], [900, 780, 1.2, 'look'], [700, 792], [640, 794, 3, 'crouch'], [440, 770, 1.2, 'look'], [-100, 770, 0, null, (a) => { a.act = 'jog'; a.speed = 150; }]] }) },
         { night: 1, every: [24, 50], make: (night) => animal('cat', { night, pts: footpath(rnd(700, 740)), col: pick([P.cat2, P.fox, P.cat]) }) },
         { every: [20, 40], first: 3, make: (night) => flock(night) },
-      ] };
-  }
-
-  function market() {
-    const front = [[200, 'hatch', 'car2', 1], [560, 'ute', 'car3', -1], [1060, 'suv', 'car4', 1], [1420, 'sedan', 'car5', -1]];
-    const fronts = front.map(([x, type, c, dir]) => ({ z: 862, draw(g, t) { drawVehicle(g, { type, x, y: 862, s: sc(862), dir, color: P[c], driver: null, rot: 0 }, t); } }));
-    const lamps = [streetLamp(380, 760, 330, 1), streetLamp(1220, 760, 330, -1)];
-    const doors = { z: 470, draw(g, t, actors) {
-      const near = actors.some((a) => a.kind === 'person' && Math.abs(a.x - 800) < 120 && a.y < 540);
-      doors.k = Math.max(0, Math.min(1, (doors.k || 0) + (near ? 0.05 : -0.04)));
-      const o = doors.k * 38;
-      for (const [x, d] of [[724, -1], [800, 1]]) { rect(g, P.dark, x + d * o, 342, 76, 128); rect(g, P.glass, x + 4 + d * o, 346, 68, 120); g.globalAlpha = 0.3; poly(g, P.white, [x + 12 + d * o, 466, x + 34 + d * o, 346, x + 46 + d * o, 346, x + 24 + d * o, 466]); g.globalAlpha = 1; }
-    }, k: 0 };
-    const cams = [cam(800, 326, { dome: 1 }), cam(136, 262, { side: 1, aim: 0.9 }), cam(1464, 262, { side: -1, aim: 2.2 }), cam(380 + 8, 452, { side: 1, aim: 0.5 })];
-    return { name: 'CAR PARK', cams, props: [...fronts, ...lamps, doors], alert: 'Person loitering by the cars', lights: lamps,
-      bg(g, L) {
-        const r = seeded(31);
-        for (let i = 0; i < 12; i++) { const x = i * 140 + r() * 40, h = 120 + r() * 140, w = 90 + r() * 50; rect(g, P.hill2, x, 470 - h - 100, w, h + 100); for (let yy = 470 - h - 90; yy < 360; yy += 22) for (let xx = x + 10; xx < x + w - 12; xx += 20) if (r() < 0.5) { rect(g, shade(P.hill2, 0.12), xx, yy, 10, 12); if (L && r() < 0.3) L.push({ t: 'dot', x: xx, y: yy, w: 10, h: 12 }); } }
-        rect(g, P.render, 110, 236, 1380, 234); rect(g, P.render2, 100, 222, 1400, 22); rect(g, shade(P.render2, -0.15), 100, 242, 1400, 4);
-        rrect(g, P.sign, 470, 254, 660, 64, 10); circ(g, P.leaf2, 528, 286, 20); ell(g, P.leaf, 534, 278, 9, 15, 0.6); text(g, P.signink, 'FRESH MART', 820, 304, 48, 900, 'center');
-        if (L) L.push({ t: 'sign', x: 470, y: 254, w: 660, h: 64 });
-        for (const [x0, x1] of [[150, 700], [900, 1450]]) {
-          rect(g, P.dark, x0 - 6, 334, x1 - x0 + 12, 136); rect(g, P.glass, x0, 340, x1 - x0, 130);
-          g.save(); g.beginPath(); g.rect(x0, 340, x1 - x0, 130); g.clip();
-          for (let yy = 372; yy < 470; yy += 30) { rect(g, P.metal2, x0, yy, x1 - x0, 4); for (let xx = x0; xx < x1; xx += 9) rect(g, P[pick(['cloth1', 'cloth3', 'cloth4', 'cloth5', 'cloth7', 'white'])], xx, yy - 16, 7, 16); }
-          g.globalAlpha = 0.3; for (let xx = x0; xx < x1; xx += 140) poly(g, P.white, [xx, 470, xx + 50, 340, xx + 80, 340, xx + 30, 470]); g.globalAlpha = 1;
-          g.restore();
-          for (let xx = x0 + 110; xx < x1; xx += 110) rect(g, P.dark, xx, 340, 5, 130);
-          if (L) L.push({ t: 'win', x: x0, y: 340, w: x1 - x0, h: 130, cross: false, shop: 1 });
-        }
-        rrect(g, P.cloth3, 200, 360, 120, 70, 6); text(g, P.cloth1, 'SALE', 260, 404, 32, 900, 'center');
-        rrect(g, P.cloth1, 1180, 360, 150, 70, 6); text(g, P.white, '2 FOR $5', 1255, 403, 24, 900, 'center');
-        rect(g, P.dark, 718, 334, 164, 136); rect(g, shade(P.dark, 0.25), 724, 342, 152, 128);
-        for (let i = 0; i < 9; i++) { const x = 698 + i * 23; poly(g, i % 2 ? P.awning : P.awning2, [x, 314, x + 23, 314, x + 23, 330, x + 11.5, 336, x, 330]); }
-        for (const x of [180, 1000, 1420]) { rrect(g, P.dark, x, 250, 18, 10, 3); lampGlow(L, x + 9, 262, 80); }
-        rect(g, P.pave, 0, 470, W, 52); for (let x = 0; x < W; x += 48) rect(g, P.pave2, x, 470, 2, 52);
-        rect(g, P.render2, 1470, 410, 130, 8); for (const x of [1480, 1590]) rect(g, P.metal2, x, 418, 4, 52); for (let k = 0; k < 5; k++) { const x = 1490 + k * 18; line(g, P.metal, 1.5, [x, 432, x + 50, 432, x + 46, 462, x + 6, 462, x, 432]); }
-        rect(g, shade(P.road, 0.1), 0, 522, W, H - 522); rect(g, P.kerb, 0, 522, W, 5);
-        for (let x = 60; x < W; x += 170) { line(g, P.line, 3, [x, 536, x - 20, 640]); line(g, P.line, 3, [x - 30, 770, x - 48, 890]); }
-        for (let x = 30; x < W; x += 90) rect(g, P.line, x, 704, 46, 4);
-        for (const x of [130, 470, 900, 1300]) { rect(g, P.cloth3, x, 490, 8, 30); rect(g, P.dark, x, 498, 8, 4); }
-        rect(g, P.kerb, 0, 752, W, 10); rect(g, P.grass, 330, 744, 100, 14); rect(g, P.grass, 1170, 744, 100, 14);
-        // first row of parked cars (behind the lane)
-        for (const [x, type, c, dir] of [[160, 'sedan', 'car1', 1], [690, 'hatch', 'car6', -1], [1150, 'suv', 'car3', 1], [1480, 'hatch', 'car2', -1]]) drawVehicle(g, { type, x, y: 632, s: sc(632), dir, color: P[c], driver: null, rot: 0 }, 0);
-      },
-      spawns: [
-        { every: [7, 14], make: (night) => {
-          if (night && R() < 0.5) return null;
-          const out = R() < 0.5, x = pick([400, 960, 1300, 160, 1480]), y = rnd(490, 508);
-          const gone = (a) => { a.gone = true; };
-          const pts = out ? [[800, 486], [800, y], [x, y], [x, 600, 0, null, gone]] : [footpath(y)[0], [800, y], [800, 486, 0, null, gone]];
-          return person({ pts, item: pick(['trolley', 'trolley', 'bag', null, 'trolley']), speed: rnd(42, 56) });
-        } },
-        { every: [4, 9], make: (night) => { if (night && R() < 0.5) return null; const t = traffic([[724, 1], [724, -1]], night, ['hatch', 'sedan', 'suv', 'ute', 'hatch'])(); if (R() < 0.35) t.pts.splice(1, 0, [rnd(300, 1300), t.y, rnd(2, 4)]); t.speed = rnd(90, 130); t.cur = t.speed; return t; } },
-        { every: [40, 80], first: 10, make: (night) => vehicle('truck', { pts: R() < 0.5 ? [[-420, 724], [W + 420, 724]] : [[W + 420, 724], [-420, 724]], speed: 80, sign: 'FRESH MART', box: P.white, night }) },
-        { day: 1, every: [30, 60], make: () => person({ pts: footpath(530), item: 'cart', speed: 36, lookAs: { vest: P.vest, hair: 'cap', hat: P.cloth8 } }) },
-        { night: 1, every: [30, 46], first: 2, make: () => person({ speed: 40, alert: true, item: null, lookAs: { hair: 'hood', top: P.cloth8, pants: P.black, jacket: null, pack: null, long: true, glasses: false, beard: false },
-          pts: [[-80, 800], [480, 800, 3, 'crouch'], [980, 800, 2.5, 'crouch'], [1240, 800, 1.5, 'look'], [W + 80, 800]] }) },
-        { night: 1, every: [22, 40], make: () => person({ pts: footpath(500), item: 'torch', speed: 40, lookAs: { vest: P.vest, hair: 'cap', hat: P.black, top: P.dark } }) },
-        { every: [20, 40], make: (night) => flock(night) },
       ] };
   }
 
@@ -867,14 +886,15 @@
         for (const x of [260, 420, 1180, 1340]) { poly(g, P.hedge, [x - 22, 474, x, 380, x + 22, 474]); ell(g, shade(P.hedge, 0.2), x - 6, 430, 5, 30); }
         bushes(g, r, 190, 560, 488, 26, true); bushes(g, r, 1040, 1410, 488, 26, true);
         tufts(g, r, 0, W, 500, 780, 120, P.grass3);
-        rect(g, P.pave, 0, 832, W, 14); rect(g, P.kerb, 0, 846, W, 5); rect(g, P.road, 0, 851, W, H - 851);
+        // the public footpath outside the wall, then the road
+        rect(g, P.pave, 0, 832, W, 30); for (let x = 0; x < W; x += 60) rect(g, P.pave2, x, 832, 2, 30); rect(g, P.kerb, 0, 862, W, 5); rect(g, P.road, 0, 867, W, H - 867);
         for (let x = 10; x < W; x += 96) rect(g, P.line, x, 884, 54, 4);
       },
       spawns: [
         { every: [22, 36], first: 3, make: (night) => person({ pts: footpath(rnd(520, 560)), item: night ? 'torch' : null, speed: 42, lookAs: { vest: night ? null : null, hair: 'cap', hat: P.black, top: P.dark, pants: P.black, headset: true } }) },
         { day: 1, every: [26, 44], make: () => person({ pts: [[-80, 514], [300, 514, 4], [520, 512, 4], [1180, 512, 4], [W + 80, 514]], item: 'can', speed: 40, lookAs: { hair: pick(['cap', 'beanie']), hat: P.cloth5, top: P.cloth5 } }) },
-        { day: 1, every: [30, 50], make: () => { const y = rnd(700, 760); const a = person({ pts: footpath(y) }); const b = person({ pts: a.pts.map((q) => [q[0] - a.dir * 40, q[1] - 6]) }); return [a, b]; } },
-        { day: 1, every: [20, 34], make: () => animal('dog', { pts: footpath(rnd(640, 760)), speed: 190, size: 1.2, col: P.hair3 }) },
+        { every: [4, 9], make: walkerAt(850) },
+        { day: 1, every: [30, 50], make: () => { const y = rnd(844, 852); const a = person({ pts: footpath(y) }); const b = person({ pts: a.pts.map((q) => [q[0] - a.dir * 40, q[1] - 6]) }); return [a, b]; } },
         { every: [6, 14], make: trafficAt([[890, 1]], ['sports', 'sedan', 'suv', 'sports']) },
         { night: 1, every: [28, 44], first: 2, make: () => person({ act: 'sneak', speed: 40, alert: true, item: null, lookAs: { hair: 'beanie', hat: P.black, top: P.black, pants: P.black, mask: true, jacket: null, pack: null, long: true, glasses: false, beard: false },
           pts: [[W + 80, 508], [1180, 506, 2.2, 'crouch'], [700, 506, 1.5, 'look'], [420, 508, 2.4, 'crouch'], [-90, 520, 0, null, (a) => { a.act = 'jog'; a.speed = 150; }]] }) },
@@ -885,13 +905,26 @@
 
   function office() {
     const tables = [1300, 1480].map((x) => ({ z: 520, draw(g) { rect(g, P.metal2, x - 2, 420, 4, 96); poly(g, P.cloth4, [x - 64, 430, x + 64, 430, x + 40, 404, x - 40, 404]); rect(g, P.white, x - 30, 470, 60, 5); rect(g, P.metal2, x - 2, 470, 4, 50); for (const d of [-44, 44]) { rect(g, P.metal2, x + d - 10, 488, 20, 4); line(g, P.metal2, 2, [x + d - 8, 492, x + d - 10, 520]); line(g, P.metal2, 2, [x + d + 8, 492, x + d + 10, 520]); line(g, P.metal2, 2, [x + d + (d > 0 ? 10 : -10), 492, x + d + (d > 0 ? 10 : -10), 470]); } } }));
-    const board = { z: 510, draw(g) { poly(g, P.dark, [1240, 510, 1252, 452, 1288, 452, 1300, 510]); text(g, P.white, 'COFFEE', 1270, 478, 11, 800, 'center'); text(g, P.cloth3, '$4', 1270, 494, 12, 800, 'center'); } };
+    const board = { z: 534, draw(g) { poly(g, P.dark, [1168, 534, 1181, 470, 1219, 470, 1232, 534]); text(g, P.white, 'COFFEE', 1200, 498, 11, 800, 'center'); text(g, P.cloth3, '$4', 1200, 516, 13, 800, 'center'); } };
     const lamps = [streetLamp(80, 760, 300, 1), streetLamp(1080, 760, 300, -1)];
     const cams = [cam(708, 374, { side: -1, aim: 1.9 }), cam(892, 374, { side: 1, aim: 1.2 }), cam(1196, 270, { side: 1, aim: 0.8 }), cam(432, 392, { side: 1, aim: 0.7, dome: 1 })];
-    return { name: 'OFFICE', cams, props: [...tables, board, ...lamps], alert: 'Person at the bike rack', lights: lamps,
+    const verge = [makeTree(300, 712, 0.5, 61), makeTree(1330, 712, 0.5, 62)];
+    return { name: 'OFFICE', cams, props: [...tables, board, ...lamps, ...verge], alert: 'Person at the bike rack', lights: lamps,
       bg(g, L) {
         const r = seeded(51);
-        for (let i = 0; i < 10; i++) { const x = i * 170 + r() * 30, h = 200 + r() * 200; rect(g, P.hill2, x, 470 - h, 110, h); for (let yy = 480 - h; yy < 440; yy += 18) for (let xx = x + 8; xx < x + 100; xx += 16) if (r() < 0.45 && L) L.push({ t: 'dot', x: xx, y: yy, w: 8, h: 10 }); }
+        // the city behind: towers in stone, render, brick and glass, paler with distance
+        const tones = [P.render, P.render2, P.stone, P.brick, P.glass2, P.metal];
+        for (let i = 0; i < 12; i++) {
+          const x = i * 140 - 40 + r() * 30, w = 90 + r() * 60, top = 120 + r() * 190, col = shade(tones[(r() * tones.length) | 0], 0.22), dk = shade(col, -0.16);
+          rect(g, col, x, top, w, 470 - top); rect(g, dk, x + w - 10, top, 10, 470 - top);
+          if (r() < 0.6) { rect(g, dk, x + w * 0.3, top - 14, w * 0.4, 14); if (r() < 0.5) line(g, dk, 2, [x + w * 0.5, top - 14, x + w * 0.5, top - 44]); }
+          for (let yy = top + 12; yy < 450; yy += 18) for (let xx = x + 8; xx < x + w - 16; xx += 14) { rect(g, dk, xx, yy, 8, 10); if (L && r() < 0.35) L.push({ t: 'dot', x: xx, y: yy, w: 8, h: 10 }); }
+        }
+        // a sandstone corner building (bookshop below, offices above)
+        rect(g, P.stone, 0, 236, 410, 234); rect(g, shade(P.stone, -0.18), 0, 228, 420, 12); rect(g, shade(P.stone, -0.1), 0, 330, 410, 6);
+        for (let x = 24; x < 400; x += 64) win(g, x, 254, 40, 64, { frame: P.trim, litP: 0.5 }, L);
+        rect(g, P.dark, 10, 352, 390, 118); win(g, 20, 362, 170, 100, { frame: P.dark, cross: false, lit: true }, L); rect(g, P.door2, 206, 370, 46, 100); win(g, 268, 362, 122, 100, { frame: P.dark, cross: false, lit: true }, L);
+        rrect(g, P.sign, 120, 338, 170, 20, 3); text(g, P.signink, 'BOOKS & PAPERS', 205, 353, 13, 800, 'center');
         rect(g, P.glass2, 420, 40, 760, 430);
         const gr = g.createLinearGradient(420, 40, 1180, 470); gr.addColorStop(0, P.glass); gr.addColorStop(1, P.glass2); g.fillStyle = gr; g.fillRect(420, 40, 760, 340);
         g.save(); g.beginPath(); g.rect(420, 40, 760, 340); g.clip(); g.globalAlpha = 0.22; for (let x = 300; x < 1300; x += 260) poly(g, P.white, [x, 380, x + 200, 40, x + 280, 40, x + 80, 380]); g.globalAlpha = 1; g.restore();
@@ -905,7 +938,12 @@
         win(g, 1220, 290, 150, 60, { frame: P.dark, litP: 0.8 }, L); win(g, 1410, 290, 150, 60, { frame: P.dark, litP: 0.8 }, L);
         win(g, 1215, 388, 160, 80, { frame: P.dark, cross: false, lit: true }, L); rect(g, P.dark, 1400, 388, 56, 82); win(g, 1470, 388, 100, 80, { frame: P.dark, cross: false, lit: true }, L);
         for (let i = 0; i < 17; i++) { const x = 1196 + i * 24; poly(g, i % 2 ? P.awning2 : P.cloth4, [x, 362, x + 24, 362, x + 24, 382, x + 12, 388, x, 382]); }
-        rect(g, P.pave, 0, 470, W, 290); for (let y = 470; y < 760; y += 36) rect(g, P.pave2, 0, y, W, 2); for (let x = 0; x < W; x += 72) rect(g, P.pave2, x, 470, 2, 290);
+        rect(g, P.pave, 0, 470, W, 120); for (let y = 470; y < 590; y += 30) rect(g, P.pave2, 0, y, W, 2); for (let x = 0; x < W; x += 72) rect(g, P.pave2, x, 470, 2, 120);
+        rect(g, shade(P.kerb, -0.05), 0, 590, W, 6);
+        rect(g, P.grass, 0, 596, W, 164); for (let k = 0; k < 10; k++) rect(g, k % 2 ? P.grass : P.grass2, k * 160, 596, 160, 164);
+        poly(g, P.pave, [770, 596, 830, 596, 842, 760, 758, 760]); for (let y = 616; y < 760; y += 24) rect(g, P.pave2, 762, y, 76, 2);
+        bushes(g, r, 20, 720, 618, 22, true); bushes(g, r, 880, 1580, 618, 22, true);
+        tufts(g, r, 0, W, 640, 756, 90, P.grass3);
         for (const x of [60, 340]) { rrect(g, P.stone, x - 40, 456, 80, 40, 4); const t = makeTree(x, 460, 0.55, x); t.draw(g, 0); }
         for (let k = 0; k < 3; k++) { const x = 150 + k * 60; circ(g, P.ink, x, 500, 16); circ(g, P.ink, x + 44, 500, 16); circ(g, P.metal, x, 500, 13); circ(g, P.metal, x + 44, 500, 13); line(g, P[pick(['cloth1', 'cloth2', 'cloth5'])], 3.5, [x, 500, x + 18, 474, x + 38, 474, x + 44, 500, x + 22, 500, x + 18, 474]); line(g, P.ink, 3, [x + 14, 470, x + 22, 470]); line(g, P.ink, 3, [x + 36, 470, x + 40, 466]); }
         line(g, P.metal2, 4, [130, 520, 130, 486, 330, 486, 330, 520]);
@@ -916,23 +954,23 @@
       spawns: [
         { every: [3, 7], make: (night) => {
           if (night && R() < 0.6) return null;
-          const y = rnd(540, 740), r = R();
-          if (r < 0.3) return person({ pts: [[800, 482], [800, y], [R() < 0.5 ? -80 : W + 80, y]], item: pick(['satchel', 'coffee', 'phone']), speed: rnd(50, 64) });
-          if (r < 0.55) { const pts = footpath(y); return person({ pts: [pts[0], [800, y], [800, 482, 0, null, (a) => { a.gone = true; }]], item: pick(['satchel', 'coffee', 'phone', null]), speed: rnd(50, 64) }); }
+          const y = rnd(500, 580), r = R();
+          // Everyone walks in from an edge: some stop at the doors or the coffee board on the way across.
+          if (r < 0.45) { const pts = footpath(y), stop = R() < 0.6 ? [800, 500, rnd(1.5, 3), 'look'] : [1200, 540, rnd(1.5, 3), 'look']; return person({ pts: [pts[0], [stop[0], y], stop, [stop[0], y], pts[pts.length - 1]], item: pick(['satchel', 'coffee', 'phone', null]), speed: rnd(50, 64) }); }
           return person({ pts: footpath(y), item: pick(['satchel', 'coffee', 'phone', null, 'bag']), speed: rnd(46, 62) });
         } },
         { every: [6, 12], make: walkerAt(776, { pram: false }) },
         { every: [4, 9], make: trafficAt([[842, -1], [884, 1]]) },
-        { every: [45, 80], first: 5, make: (night) => vehicle('van', { pts: [[-340, 884], [800, 884, 9, null, () => { pending.push(person({ pts: [[880, 790], [800, 760], [800, 482, 0, null, (a) => { a.gone = true; }]], item: 'box', speed: 58, lookAs: { hair: 'cap', hat: P.cloth1, top: P.cloth1, pants: P.black } })); }], [W + 340, 884]], speed: 180, livery: 'PARCELS', color: P.white, night }) },
-        { night: 1, every: [20, 34], make: () => person({ pts: footpath(620), item: 'cart', speed: 34, lookAs: { top: P.cloth2, hair: pick(['bun', 'short']) } }) },
+        { every: [45, 80], first: 5, make: (night) => vehicle('van', { pts: [[-340, 884], [800, 884, 16, null, () => { pending.push(person({ pts: [[860, 850], [800, 770], [800, 500, 1.5, null, (a) => { a.item = null; }], [800, 770], [860, 850, 0, null, (a) => { a.gone = true; }]], item: 'box', speed: 58, lookAs: { hair: 'cap', hat: P.cloth1, top: P.cloth1, pants: P.black } })); }], [W + 340, 884]], speed: 180, livery: 'PARCELS', color: P.white, night }) },
+        { night: 1, every: [20, 34], make: () => person({ pts: footpath(560), item: 'cart', speed: 34, lookAs: { top: P.cloth2, hair: pick(['bun', 'short']) } }) },
         { night: 1, every: [30, 44], first: 2, make: () => person({ speed: 42, alert: true, lookAs: { hair: 'hood', top: P.black, pants: P.black, jacket: null, pack: null, long: true, glasses: false, beard: false },
-          pts: [[-80, 540], [230, 524, 4, 'crouch'], [520, 560, 1.4, 'look'], [W + 80, 600, 0, null, (a) => { a.act = 'jog'; a.speed = 150; }]] }) },
+          pts: [[-80, 540], [230, 524, 4, 'crouch'], [520, 560, 1.4, 'look'], [W + 80, 570, 0, null, (a) => { a.act = 'jog'; a.speed = 150; }]] }) },
         { every: [18, 36], make: (night) => flock(night) },
       ] };
   }
 
   // ---------- the running picture ----------
-  const SCENES = [backyard, street, market, estate, office];
+  const SCENES = [backyard, street, estate, office];
   let order = [], cur = null, night = false, actors = [], pending = [], clouds = [], t = 0, sceneT = 0, flash = 0;
   let sky = null, bg = null, layer = null, lctx = null, S = 1, OX = 0, OY = 0, cacheS = 1, raf = 0, last = 0, running = false;
   const hudCam = auth.querySelector('.hud-cam'), hudAi = auth.querySelector('.hud.ai'), hudAlert = auth.querySelector('.hud.alert');
@@ -999,12 +1037,35 @@
     if (hudCam) hudCam.textContent = `LIVE · CAM ${i + 1} · ${cur.name}`;
   }
   function nextScene() {
-    if (!order.length) { order = [0, 1, 2, 3, 4].sort(() => R() - 0.5); }
+    if (!order.length) { order = SCENES.map((_, i) => i).sort(() => R() - 0.5); }
     night = !night;
     startScene(order.shift());
   }
+  // Cartoon clouds: puffs piled highest in the middle on a flat base, a shaded underside and sunlit tops,
+  // each drawn once to its own small picture. Bigger clouds are nearer: lower, faster, more solid.
+  function cloudSprite(r, w) {
+    const n = 5 + ((w / 60) | 0), puffs = [];
+    for (let i = 0; i < n; i++) {
+      const u = n === 1 ? 0.5 : i / (n - 1), bell = Math.sin(u * Math.PI);
+      puffs.push([(u - 0.5) * w + (r() - 0.5) * 18, -bell * w * 0.16 - r() * 10, w * (0.11 + bell * 0.13) + r() * 8]);
+    }
+    for (let i = 0; i < 3; i++) puffs.push([(r() - 0.5) * w * 0.5, -w * 0.22 - r() * w * 0.08, w * (0.12 + r() * 0.06)]);
+    const pad = 12, top = Math.min(...puffs.map(([, y, rr]) => y - rr)) - pad, left = -w / 2 - w * 0.25 - pad, cw = w * 1.5 + pad * 2, chh = -top + pad;
+    const k = 2, c = document.createElement('canvas'); c.width = Math.ceil(cw * k); c.height = Math.ceil(chh * k);
+    const g = c.getContext('2d'); g.scale(k, k); g.translate(-left, -top);
+    g.save(); g.beginPath(); g.rect(left, top, cw, -top); g.clip();   // the flat base at y = 0
+    for (const [x, y, rr] of puffs) circ(g, P.cloud2, x, y + 4, rr);                       // underside
+    for (const [x, y, rr] of puffs) circ(g, P.cloud, x - 2, y - 5, rr * 0.93);            // body
+    g.globalAlpha = 0.9; for (const [x, y, rr] of puffs) if (y < -w * 0.05) circ(g, P.white, x - rr * 0.28, y - rr * 0.32, rr * 0.5); // sunlit tops
+    g.restore();
+    g.globalAlpha = 0.55; rrect(g, P.cloud2, -w * 0.45, -5, w * 0.9, 5, 2.5);             // a darker line along the base
+    return { c, left, top, cw, chh };
+  }
   function makeClouds() {
-    clouds = Array.from({ length: 5 }, (_, i) => { const r = seeded(60 + i); return { x: rnd(0, W), y: rnd(60, 250), s: rnd(0.7, 1.3), v: rnd(6, 14), bumps: Array.from({ length: 5 }, () => [(r() - 0.5) * 140, -r() * 34, 26 + r() * 22]) }; });
+    clouds = Array.from({ length: 7 }, (_, i) => {
+      const r = seeded(60 + i), near = i < 3, w = near ? 150 + r() * 130 : 60 + r() * 70;
+      return { x: rnd(-100, W + 100), y: near ? rnd(120, 230) : rnd(50, 130), v: near ? rnd(9, 15) : rnd(3, 6), a: near ? 1 : 0.75, w, spr: cloudSprite(r, w) };
+    }).sort((p, q) => p.w - q.w);
   }
 
   function step(dt) {
@@ -1015,14 +1076,14 @@
       if (sceneT >= sp.next) { sp.next = sceneT + rnd(sp.every[0], sp.every[1]); if (actors.length < 22) addSpawn(sp); }
     }
     for (const a of actors) { a.upd(dt); if (a.cat && !a.gone) { a.seen += dt; if ((a.confT = (a.confT || 0) + dt) > 0.7) { a.confT = 0; a.conf = Math.max(80, Math.min(99, a.conf + Math.round(rnd(-1.6, 1.6)))); } } }
-    if (pending.length) { actors.push(...pending); pending = []; }
+    if (cur.tick) cur.tick(dt);
+    if (pending.length) { for (const a of pending) if (a.upd == null) a.upd = (d) => follow(a, d); actors.push(...pending); pending = []; }
     actors = actors.filter((a) => !a.gone);
-    for (const c of clouds) { c.x += c.v * dt; if (c.x > W + 200) c.x = -200; }
+    for (const c of clouds) { c.x += c.v * dt; if (c.x + c.spr.left > W + 20) c.x = -c.spr.left - c.spr.cw - 20; }
     const seen = actors.filter((a) => a.cat && a.x > -40 && a.x < W + 40);
     const alert = seen.find((a) => a.alert);
     for (const c of cur.cams) {
       if (!c.tgt || c.tgt.gone || !seen.includes(c.tgt) || (alert && c.tgt !== alert)) c.tgt = alert || seen.slice().sort((a, b) => Math.hypot(a.x - c.x, a.y - c.y) - Math.hypot(b.x - c.x, b.y - c.y))[(R() * Math.min(2, seen.length)) | 0] || null;
-      if (c.tgt) { const b = box(c.tgt), want = Math.atan2((b[1] + b[3]) / 2 - c.y, (b[0] + b[2]) / 2 - c.x); let d = want - c.aim; d = Math.atan2(Math.sin(d), Math.cos(d)); c.aim += d * Math.min(1, dt * 2.5); }
       c.lit = night && c.flood && c.tgt && Math.hypot(c.tgt.x - c.x, c.tgt.y - c.y) < 420 ? 1 : 0;
     }
     if (hudAi) { const n = seen.length, txt = n ? `AI · ${n} ${n === 1 ? 'object' : 'objects'}` : 'AI · watching'; if (hudAi.textContent !== txt) hudAi.textContent = txt; }
@@ -1042,12 +1103,11 @@
     ctx.drawImage(sky, OX, OY, W * S, H * S);
     worldOn(ctx);
     for (const c of clouds) {
-      ctx.globalAlpha = night ? 0.05 : 0.95;
-      for (const [x, y, r] of c.bumps) circ(ctx, P.cloud, c.x + x * c.s, c.y + y * c.s, r * c.s);
-      rrect(ctx, P.cloud, c.x - 80 * c.s, c.y - 14 * c.s, 160 * c.s, 26 * c.s, 13 * c.s);
-      if (!night) { ctx.globalAlpha = 0.5; rrect(ctx, shade(P.skyd2, -0.06), c.x - 70 * c.s, c.y + 4 * c.s, 140 * c.s, 8 * c.s, 4 * c.s); }
-      ctx.globalAlpha = 1;
+      const sp = c.spr;
+      ctx.globalAlpha = night ? 0.1 * c.a : c.a;
+      ctx.drawImage(sp.c, c.x + sp.left, c.y + sp.top, sp.cw, sp.chh);
     }
+    ctx.globalAlpha = 1;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.drawImage(bg, OX, OY, W * S, H * S);
     const g = night ? lctx : ctx;
@@ -1063,18 +1123,10 @@
       g.setTransform(1, 0, 0, 1, 0, 0); g.globalCompositeOperation = 'source-atop'; g.fillStyle = P.veil; g.fillRect(0, 0, layer.width, layer.height); g.globalCompositeOperation = 'source-over';
       ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.drawImage(layer, 0, 0);
     }
-    // lights and the cameras' gaze
+    // lights (the cameras themselves stay fixed and draw no beam)
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalCompositeOperation = night ? 'lighter' : 'source-over';
     for (const c of cur.cams) {
-      if (!c.tgt || !c.lens) continue;
-      const b = box(c.tgt), cx = ((b[0] + b[2]) / 2) * S + OX, cy = ((b[1] + b[3]) / 2) * S + OY, half = ((b[3] - b[1]) / 2) * S * 0.9;
-      const dx = cx - c.lens.x, dy = cy - c.lens.y, d = Math.hypot(dx, dy) || 1, nx = -dy / d, ny = dx / d;
-      const gr = ctx.createLinearGradient(c.lens.x, c.lens.y, cx, cy); const col = night ? P.ir : P.beam;
-      gr.addColorStop(0, col); gr.addColorStop(1, clear(col));
-      ctx.fillStyle = gr; ctx.globalAlpha = night ? 0.9 : 0.35;
-      path(ctx, [c.lens.x, c.lens.y, cx + nx * half, cy + ny * half, cx - nx * half, cy - ny * half]); ctx.closePath(); ctx.fill();
-      ctx.globalAlpha = 1;
       if (night && c.lit) { const fx = c.x * S + OX + c.side * 9 * S, fy = (c.y - 6) * S + OY; glow(ctx, fx, fy + 20 * S, 260 * S, P.lit2); }
     }
     if (night) {
@@ -1120,6 +1172,8 @@
       text(ctx, P.ink, label, x0 + 5, y0 - 6, 13, 800);
       ctx.globalAlpha = 1;
     }
+    // what the place's learned states show (the street's gate)
+    if (cur.overlay) cur.overlay(ctx, t);
     // switching cameras: a burst of static
     if (flash > 0) {
       ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -1144,7 +1198,8 @@
     raf = requestAnimationFrame(frame);
     const dt = Math.min(0.05, (now - last) / 1000 || 0);
     last = now;
-    step(dt); draw();
+    // A mistake in one frame must not stop the picture: start the next place instead.
+    try { step(dt); draw(); } catch (e) { console.warn('sign-in scene:', e); try { nextScene(); } catch (_) { stop(); } }
   }
   function visible() { return !auth.hidden && !document.hidden; }
   function start() {
@@ -1163,6 +1218,6 @@
   matchMedia('(prefers-color-scheme: light)').addEventListener('change', retheme);
   reduce.addEventListener('change', () => { stop(); check(); });
   // For checking the picture by hand (and the page tests): gazeScene.show(index, night).
-  window.gazeScene = { show(i, n) { night = !!n; startScene(i); flash = 0; if (!running) draw(); }, step(s) { for (let k = 0; k < s * 10; k++) step(0.1); flash = 0; draw(); } };
+  window.gazeScene = { get actors() { return actors; }, show(i, n) { night = !!n; startScene(i); flash = 0; if (!running) draw(); }, step(s) { for (let k = 0; k < s * 10; k++) step(0.1); flash = 0; draw(); } };
   check();
 })();

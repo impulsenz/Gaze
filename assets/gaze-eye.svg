@@ -1,41 +1,54 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
-  <!-- GAZE's eye: a cartoon eye whose iris is a camera lens, drawn like the sign-in picture (flat colours,
-       a dark outline). tools/icons/make_icons.py renders it (via assets/gaze-eye.png) into every icon. -->
+  <!-- GAZE's eye: a cartoon eye whose iris is a camera lens (with aperture blades), drawn like the sign-in
+       picture: flat colours, a bold dark outline, a lid crease and three lashes, and a red recording light.
+       It is tall enough to fill a square icon. tools/icons/make_icons.py renders it (via assets/gaze-eye.png)
+       into every icon. -->
   <defs>
-    <radialGradient id="iris" cx="0.42" cy="0.38" r="0.7">
-      <stop offset="0" stop-color="#6fb4ff"/><stop offset="0.55" stop-color="#2f74e8"/><stop offset="1" stop-color="#1b46a8"/>
+    <radialGradient id="iris" cx="0.4" cy="0.36" r="0.72">
+      <stop offset="0" stop-color="#7cc0ff"/><stop offset="0.5" stop-color="#2f74e8"/><stop offset="1" stop-color="#173c96"/>
     </radialGradient>
-    <radialGradient id="glass" cx="0.4" cy="0.35" r="0.75">
-      <stop offset="0" stop-color="#3a4d8f"/><stop offset="0.6" stop-color="#141d3d"/><stop offset="1" stop-color="#070b18"/>
+    <radialGradient id="glass" cx="0.38" cy="0.34" r="0.8">
+      <stop offset="0" stop-color="#4a5fa8"/><stop offset="0.55" stop-color="#18224a"/><stop offset="1" stop-color="#070b18"/>
     </radialGradient>
     <linearGradient id="lid" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#3b4766"/><stop offset="1" stop-color="#1c2338"/>
+      <stop offset="0" stop-color="#46547a"/><stop offset="1" stop-color="#1c2338"/>
     </linearGradient>
-    <clipPath id="white"><path d="M90 512 Q512 160 934 512 Q512 864 90 512Z"/></clipPath>
+    <clipPath id="white"><path d="M96 540 Q512 -40 928 540 Q512 1120 96 540Z"/></clipPath>
+    <g id="blade"><path d="M512 512 L512 372 Q590 380 636 440 Z" fill="#2b3555" stroke="#0b0f1c" stroke-width="6" stroke-linejoin="round"/></g>
   </defs>
-  <!-- the lids: an almond, outlined -->
-  <path d="M36 512 Q512 96 988 512 Q512 928 36 512Z" fill="url(#lid)" stroke="#10141f" stroke-width="22" stroke-linejoin="round"/>
-  <path d="M96 470 Q512 150 928 470" fill="none" stroke="#5b6a91" stroke-width="16" stroke-linecap="round" opacity=".8"/>
-  <!-- the white of the eye -->
-  <path d="M90 512 Q512 160 934 512 Q512 864 90 512Z" fill="#f4f7fb" stroke="#10141f" stroke-width="14"/>
-  <g clip-path="url(#white)">
-    <path d="M90 512 Q512 160 934 512 L934 420 Q512 120 90 420Z" fill="#cfd8e6"/>
-    <!-- iris and lens -->
-    <circle cx="512" cy="512" r="226" fill="#10141f"/>
-    <circle cx="512" cy="512" r="210" fill="url(#iris)"/>
-    <circle cx="512" cy="512" r="210" fill="none" stroke="#9cc8ff" stroke-width="10" stroke-dasharray="26 22" opacity=".55"/>
-    <circle cx="512" cy="512" r="150" fill="#10141f"/>
-    <circle cx="512" cy="512" r="136" fill="#2a3350"/>
-    <circle cx="512" cy="512" r="116" fill="url(#glass)"/>
-    <circle cx="512" cy="512" r="84" fill="none" stroke="#a78bfa" stroke-width="9" opacity=".55"/>
-    <circle cx="512" cy="512" r="46" fill="#05070e"/>
-    <!-- glints -->
-    <ellipse cx="456" cy="452" rx="44" ry="30" transform="rotate(-30 456 452)" fill="#ffffff"/>
-    <circle cx="572" cy="574" r="16" fill="#ffffff" opacity=".7"/>
-    <ellipse cx="420" cy="400" rx="26" ry="14" transform="rotate(-35 420 400)" fill="#ffffff" opacity=".55"/>
+  <!-- three lashes over the lid -->
+  <g stroke="#10141f" stroke-width="40" stroke-linecap="round" fill="none">
+    <path id="l1" d="M330 222 L296 142"/><path id="l2" d="M512 176 L512 92"/><path id="l3" d="M694 222 L728 142"/>
   </g>
-  <!-- the recording light -->
-  <circle cx="842" cy="300" r="62" fill="#10141f"/>
-  <circle cx="842" cy="300" r="46" fill="#ff3b3b"/>
-  <circle cx="828" cy="286" r="14" fill="#ffffff" opacity=".7"/>
+  <g stroke="#6b7aa3" stroke-width="16" stroke-linecap="round" fill="none"><use href="#l1"/><use href="#l2"/><use href="#l3"/></g>
+  <!-- the lids: an almond, outlined, with a crease -->
+  <path d="M40 540 Q512 -110 984 540 Q512 1190 40 540Z" fill="url(#lid)" stroke="#10141f" stroke-width="26" stroke-linejoin="round"/>
+  <path d="M120 470 Q512 40 904 470" fill="none" stroke="#6b7aa3" stroke-width="18" stroke-linecap="round" opacity=".85"/>
+  <!-- the white of the eye -->
+  <path d="M96 540 Q512 -40 928 540 Q512 1120 96 540Z" fill="#f4f7fb" stroke="#10141f" stroke-width="16"/>
+  <g clip-path="url(#white)">
+    <path d="M96 540 Q512 -40 928 540 L928 430 Q512 -110 96 430Z" fill="#cfd8e6"/>
+    <!-- iris and lens -->
+    <circle cx="512" cy="540" r="262" fill="#10141f"/>
+    <circle cx="512" cy="540" r="244" fill="url(#iris)"/>
+    <circle cx="512" cy="540" r="244" fill="none" stroke="#a9d0ff" stroke-width="12" stroke-dasharray="30 24" opacity=".55"/>
+    <circle cx="512" cy="540" r="178" fill="#10141f"/>
+    <circle cx="512" cy="540" r="162" fill="#2a3350"/>
+    <circle cx="512" cy="540" r="146" fill="url(#glass)"/>
+    <!-- aperture blades -->
+    <g transform="translate(0 28)" opacity=".9">
+      <use href="#blade"/><use href="#blade" transform="rotate(60 512 512)"/><use href="#blade" transform="rotate(120 512 512)"/>
+      <use href="#blade" transform="rotate(180 512 512)"/><use href="#blade" transform="rotate(240 512 512)"/><use href="#blade" transform="rotate(300 512 512)"/>
+    </g>
+    <circle cx="512" cy="540" r="58" fill="#05070e"/>
+    <circle cx="512" cy="540" r="112" fill="none" stroke="#a78bfa" stroke-width="9" opacity=".5"/>
+    <!-- glints -->
+    <ellipse cx="444" cy="470" rx="58" ry="36" transform="rotate(-32 444 470)" fill="#ffffff"/>
+    <circle cx="590" cy="618" r="20" fill="#ffffff" opacity=".7"/>
+    <ellipse cx="392" cy="402" rx="30" ry="16" transform="rotate(-36 392 402)" fill="#ffffff" opacity=".55"/>
+  </g>
+  <!-- the recording light, on the lid's corner -->
+  <circle cx="860" cy="270" r="74" fill="#10141f"/>
+  <circle cx="860" cy="270" r="56" fill="#ff3b3b"/>
+  <circle cx="842" cy="252" r="17" fill="#ffffff" opacity=".7"/>
 </svg>

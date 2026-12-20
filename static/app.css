@@ -20,7 +20,7 @@
   /* Sign-in picture (scene.js): the same in both themes, like a camera's picture; the day theme starts by day,
      the night theme by night. veil darkens everything at night; lit/lit2/lamp/beam/torch/ir are the lights. */
   --sc-skyd1: #6fb4ee; --sc-skyd2: #d8eefc; --sc-skyn1: #050a1c; --sc-skyn2: #1c3058; --sc-sun: #ffd34d; --sc-sunglow: rgba(255,211,77,.45);
-  --sc-moon: #f1ecd2; --sc-moonglow: rgba(241,236,210,.3); --sc-star: #f4f1dc; --sc-cloud: #ffffff; --sc-veil: rgba(10,18,52,.58);
+  --sc-moon: #f1ecd2; --sc-moonglow: rgba(241,236,210,.3); --sc-star: #f4f1dc; --sc-cloud: #f4f8fc; --sc-cloud2: #c3d4e6; --sc-gateopen: #f5a524; --sc-gateshut: #3ccf8e; --sc-veil: rgba(10,18,52,.58);
   --sc-lit: #ffd27a; --sc-lit2: rgba(255,196,100,.5); --sc-lamp: #fff1c2; --sc-beam: rgba(255,244,190,.4); --sc-torch: rgba(255,250,215,.5); --sc-ir: rgba(186,120,255,.2);
   --sc-hill: #8cc47e; --sc-hill2: #6fae66; --sc-grass: #7cc35d; --sc-grass2: #88cc69; --sc-grass3: #5ea844; --sc-soil: #8a5e3c; --sc-path: #ddd3c0;
   --sc-pave: #cfc9be; --sc-pave2: #b5afa3; --sc-kerb: #a9adb4; --sc-road: #555b64; --sc-line: #f6f2e6;
@@ -31,7 +31,7 @@
   --sc-flower: #f06d9b; --sc-flower2: #ffd23f; --sc-flower3: #b07cff; --sc-hedge: #3f8f3a; --sc-water: #6cc3ea; --sc-water2: #c4ecfa; --sc-stone: #e3ddd0;
   --sc-skin1: #f6d0b1; --sc-skin2: #e0a77f; --sc-skin3: #a96f4a; --sc-skin4: #6e4630; --sc-hair1: #2a1d16; --sc-hair2: #6b4426; --sc-hair3: #d9b36a; --sc-hair4: #b9b9b9;
   --sc-cloth1: #e04848; --sc-cloth2: #3b82f6; --sc-cloth3: #f5c33b; --sc-cloth4: #22b39a; --sc-cloth5: #57b35a; --sc-cloth6: #8b5cf6; --sc-cloth7: #f08a3c; --sc-cloth8: #6b7280;
-  --sc-denim: #34508a; --sc-black: #23262d; --sc-vest: #d8f03c;
+  --sc-denim: #34508a; --sc-black: #23262d;
   --sc-car1: #d93f3f; --sc-car2: #3b7de0; --sc-car3: #eef1f4; --sc-car4: #2b2f36; --sc-car5: #f2bd34; --sc-car6: #2e9e8a;
   --sc-tyre: #1d2027; --sc-rim: #c9ced6; --sc-headlamp: #fff6c8; --sc-taillamp: #e33b3b; --sc-amber: #ffae1a;
   --sc-dog: #c98a4b; --sc-dog2: #8a5a2e; --sc-cat: #5b5f6b; --sc-cat2: #f2f2f2; --sc-fox: #e0782f; --sc-bird: #3a4256;
@@ -882,7 +882,7 @@ body.popout > header, body.popout .pop-main-only, body.popout #hw-bar, body.popo
 body.signed-out > header, body.signed-out > main { visibility: hidden; }
 #auth { position: fixed; inset: 0; z-index: 200; display: flex; align-items: center; justify-content: center; background: var(--auth-bg); overflow: hidden; }
 #auth .auth-bg { position: absolute; inset: 0; pointer-events: none; }
-/* The background: places GAZE might watch (a backyard, a street, a car park, an estate, an office), drawn on a
+/* The background: places GAZE might watch (a backyard, a street, an estate, an office), drawn on a
    canvas by scene.js with the --sc-* colours below; a faint scan line runs down and the viewfinder's corners breathe. */
 #auth .auth-bg .scene { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 #auth .auth-bg .scan { position: absolute; left: 0; right: 0; height: 120px; background: linear-gradient(transparent, color-mix(in srgb, var(--accent) 9%, transparent), transparent); animation: scan 6s ease-in-out infinite; }
