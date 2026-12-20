@@ -1,5 +1,8 @@
 # What's new in GAZE
 
+## Unreleased
+- **A livelier sign-in page.** Behind the sign-in box is now a cartoon backyard seen by a camera: a house with a lit window, a shed, an apple tree, a fence a cat walks along, clouds and birds. People go about their day (a jogger, someone carrying a watering can, someone mowing the lawn), a dog chases its ball, and a car and a parcel van drive past. Each one is followed by a detection box with its kind and a confidence, in the same colours GAZE uses for people, animals and vehicles. It is daytime in the day theme and night in the night theme, with lit windows, a moon, stars and headlights. With reduced motion turned on, the picture stands still.
+
 ## 1.0.48 — December 2026
 - **A new evidence page for whoever receives an Evidence Locker ZIP.** The page is now **Start Here.html**, the only thing at the top of the ZIP beside two folders. **Footage** holds the videos and pictures, one numbered folder per item. **Case details** holds the case notes and the fingerprints (manifest.txt), so nobody opens those by mistake. The page opens on an overview:
   - the case's name and figures (items, length of video, cameras, days) and its notes;

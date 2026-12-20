@@ -430,7 +430,63 @@
 <div class="global-banner" id="g-banner" hidden></div>
 <!-- Sign-in / first-time setup -->
 <div id="auth" hidden>
-  <div class="auth-bg" aria-hidden="true"><div class="sweep"></div><div class="scan"></div><div class="trk person t1"><b>PERSON</b></div><div class="trk vehicle t2"><b>VEHICLE</b></div><div class="trk person t3"><b>PERSON</b></div><div class="vf"><i></i><i></i><i></i><i></i><span class="hud"><span class="rec-dot"></span> LIVE</span></div></div>
+  <div class="auth-bg" aria-hidden="true">
+   <svg class="scene" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice">
+    <defs>
+     <linearGradient id="sc-sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" class="sk1"/><stop offset="1" class="sk2"/></linearGradient>
+     <pattern id="sc-planks" width="34" height="130" patternUnits="userSpaceOnUse" patternTransform="translate(0 352)"><rect class="fence" width="31" height="130"/><path class="fence" d="M0 8 L15.5 0 L31 8Z"/><rect class="fence2" x="31" y="0" width="3" height="130"/></pattern>
+     <radialGradient id="sc-glow"><stop offset="0" class="gl1"/><stop offset="1" class="gl2"/></radialGradient>
+    </defs>
+    <!-- sky, sun or moon, stars, clouds, birds -->
+    <rect width="1600" height="440" fill="url(#sc-sky)"/>
+    <g class="stars"><circle cx="90" cy="60" r="2"/><circle cx="260" cy="130" r="1.5"/><circle cx="420" cy="40" r="2"/><circle cx="560" cy="110" r="1.4"/><circle cx="700" cy="55" r="2.2"/><circle cx="860" cy="140" r="1.5"/><circle cx="980" cy="70" r="1.8"/><circle cx="1110" cy="30" r="1.4"/><circle cx="1180" cy="190" r="1.6"/><circle cx="1390" cy="60" r="2"/><circle cx="1530" cy="150" r="1.5"/><circle cx="640" cy="200" r="1.3"/><circle cx="330" cy="220" r="1.6"/></g>
+    <circle class="orb-glow" cx="1250" cy="118" r="110" fill="url(#sc-glow)"/><circle class="orb" cx="1250" cy="118" r="44"/>
+    <g class="cloud cl1"><ellipse cx="0" cy="0" rx="70" ry="22"/><ellipse cx="40" cy="-14" rx="44" ry="24"/><ellipse cx="-36" cy="-8" rx="36" ry="18"/></g>
+    <g class="cloud cl2"><ellipse cx="0" cy="0" rx="90" ry="24"/><ellipse cx="-30" cy="-18" rx="50" ry="26"/><ellipse cx="44" cy="-10" rx="40" ry="20"/></g>
+    <g class="birds"><path class="bird" d="M0 0q9-9 18 0q9-9 18 0"/><path class="bird b2" d="M46 18q7-7 14 0q7-7 14 0"/></g>
+    <!-- far trees, the fence, the house, the shed, the big tree -->
+    <g class="far"><circle cx="420" cy="380" r="60"/><circle cx="510" cy="360" r="70"/><circle cx="620" cy="385" r="55"/><circle cx="760" cy="370" r="72"/><circle cx="880" cy="390" r="50"/><circle cx="990" cy="365" r="66"/><circle cx="1110" cy="385" r="56"/><circle cx="1600" cy="380" r="80"/></g>
+    <rect x="0" y="352" width="1600" height="130" fill="url(#sc-planks)"/>
+    <rect class="fence2" x="0" y="380" width="1600" height="7"/><rect class="fence2" x="0" y="444" width="1600" height="7"/>
+    <g class="house">
+     <rect class="wall" x="-20" y="232" width="400" height="300"/>
+     <path class="roof" d="M-60 248 L180 112 L420 248Z"/><rect class="roof" x="250" y="130" width="34" height="70"/>
+     <rect class="trim" x="34" y="284" width="122" height="102" rx="4"/><rect class="win" x="42" y="292" width="106" height="86"/><rect class="trim" x="93" y="292" width="4" height="86"/><rect class="trim" x="42" y="333" width="106" height="4"/>
+     <rect class="trim" x="222" y="372" width="96" height="164" rx="3"/><rect class="door" x="230" y="380" width="80" height="156"/><circle class="metal" cx="296" cy="462" r="5"/>
+     <circle class="lamp-glow" cx="338" cy="380" r="46" fill="url(#sc-glow)"/><rect class="lamp" x="331" y="368" width="14" height="22" rx="4"/>
+     <rect class="step" x="210" y="532" width="120" height="16" rx="3"/>
+    </g>
+    <g class="shed"><rect class="wall" x="1120" y="392" width="170" height="120"/><path class="roof" d="M1104 400 L1205 340 L1306 400Z"/><rect class="door" x="1180" y="430" width="50" height="82"/></g>
+    <g class="tree"><rect class="trunk" x="1418" y="300" width="36" height="230" rx="8"/><g class="canopy"><circle class="leaf" cx="1436" cy="270" r="112"/><circle class="leaf" cx="1350" cy="318" r="72"/><circle class="leaf" cx="1524" cy="318" r="82"/><circle class="leaf2" cx="1400" cy="236" r="44"/><circle class="leaf2" cx="1490" cy="280" r="34"/><circle class="fruit" cx="1380" cy="300" r="7"/><circle class="fruit" cx="1470" cy="240" r="7"/><circle class="fruit" cx="1510" cy="340" r="7"/></g></g>
+    <!-- the lawn, bushes and flowers, the path, the footpath and the road -->
+    <rect class="lawn" x="0" y="480" width="1600" height="290"/>
+    <rect class="lawn2" x="0" y="520" width="1600" height="40"/><rect class="lawn2" x="0" y="600" width="1600" height="40"/><rect class="lawn2" x="0" y="680" width="1600" height="40"/>
+    <g class="bushes"><circle cx="420" cy="486" r="34"/><circle cx="470" cy="478" r="40"/><circle cx="526" cy="488" r="30"/><circle cx="1040" cy="486" r="36"/><circle cx="1090" cy="480" r="30"/><circle cx="1320" cy="500" r="30"/></g>
+    <g class="flowers"><circle cx="430" cy="470" r="6"/><circle cx="476" cy="458" r="6"/><circle cx="512" cy="478" r="6"/><circle cx="1050" cy="470" r="6"/><circle cx="1086" cy="462" r="6"/><circle cx="1316" cy="486" r="6"/></g>
+    <g class="path"><ellipse cx="270" cy="566" rx="34" ry="11"/><ellipse cx="296" cy="610" rx="34" ry="11"/><ellipse cx="330" cy="656" rx="34" ry="11"/><ellipse cx="370" cy="702" rx="34" ry="11"/><ellipse cx="410" cy="746" rx="34" ry="11"/></g>
+    <rect class="pave" x="0" y="762" width="1600" height="40"/><rect class="kerb" x="0" y="800" width="1600" height="8"/>
+    <rect class="road" x="0" y="808" width="1600" height="92"/><path class="line" d="M0 856 H1600"/>
+    <!-- life: each one followed by its detection box -->
+    <g class="a jog"><g class="fig"><ellipse class="sh" rx="16" ry="4"/><rect class="leg pants2" x="-8" y="-36" width="7" height="36" rx="3.5"/><rect class="leg l2 pants2" x="1" y="-36" width="7" height="36" rx="3.5"/><rect class="arm skin2" x="-16" y="-70" width="6" height="26" rx="3"/><rect class="arm l2 skin2" x="10" y="-70" width="6" height="26" rx="3"/><rect class="c4" x="-12" y="-74" width="24" height="40" rx="9"/><circle class="skin2" cy="-85" r="10"/><path class="hair2" d="M-10 -86a10 10 0 0 1 20 0q-10-4-20 0z"/><rect class="c1" x="-10" y="-90" width="20" height="4" rx="2"/></g>
+     <g class="det dp"><rect class="b" x="-21" y="-100" width="42" height="104" rx="4"/><rect class="t" x="-21" y="-116" width="82" height="16" rx="3"/><text x="-16" y="-104">PERSON 89%</text></g></g>
+    <g class="a walk"><g class="fig"><ellipse class="sh" rx="17" ry="4"/><rect class="leg pants" x="-8" y="-38" width="7" height="38" rx="3.5"/><rect class="leg l2 pants" x="1" y="-38" width="7" height="38" rx="3.5"/><rect class="arm skin" x="-17" y="-72" width="6" height="30" rx="3"/><g class="arm l2"><rect class="skin" x="11" y="-72" width="6" height="30" rx="3"/><path class="metal" d="M10 -44 h12 l4 18 h-20z"/><rect class="c3" x="8" y="-30" width="22" height="6" rx="2"/></g><rect class="c1" x="-13" y="-76" width="26" height="42" rx="10"/><circle class="skin" cy="-88" r="11"/><path class="hair" d="M-11 -89a11 11 0 0 1 22 0q-11-6-22 0z"/></g>
+     <g class="det dp"><rect class="b" x="-22" y="-104" width="52" height="108" rx="4"/><rect class="t" x="-22" y="-120" width="82" height="16" rx="3"/><text x="-17" y="-108">PERSON 97%</text></g></g>
+    <g class="a dog"><g class="fig"><ellipse class="sh" rx="24" ry="4"/><rect class="dleg dogc" x="-16" y="-16" width="6" height="16" rx="3"/><rect class="dleg l2 dogc" x="-6" y="-16" width="6" height="16" rx="3"/><rect class="dleg dogc" x="10" y="-16" width="6" height="16" rx="3"/><rect class="dleg l2 dogc" x="18" y="-16" width="6" height="16" rx="3"/><path class="tail dogc" d="M-20 -24 q-14 -6 -12 -20 q4 10 14 14z"/><ellipse class="dogc" cx="0" cy="-22" rx="24" ry="11"/><circle class="dogc" cx="24" cy="-34" r="11"/><ellipse class="dogc" cx="34" cy="-30" rx="8" ry="5"/><circle class="ink" cx="41" cy="-31" r="2.6"/><circle class="ink" cx="27" cy="-37" r="1.8"/><path class="dog2" d="M17 -42 q-6 4 -4 16 q6-4 8-14z"/><rect class="c1" x="13" y="-28" width="5" height="10" rx="2"/></g>
+     <g class="ballb"><circle class="ball" cx="76" cy="-8" r="7"/></g>
+     <g class="det da"><rect class="b" x="-36" y="-50" width="84" height="54" rx="4"/><rect class="t" x="-36" y="-66" width="62" height="16" rx="3"/><text x="-31" y="-54">DOG 91%</text></g></g>
+    <g class="a cat"><g class="fig"><path class="tail2 catc" d="M14 -14 q16 -2 14 -22 q-2 12 -14 14z"/><rect class="dleg catc" x="-12" y="-9" width="4" height="9" rx="2"/><rect class="dleg l2 catc" x="-4" y="-9" width="4" height="9" rx="2"/><rect class="dleg catc" x="4" y="-9" width="4" height="9" rx="2"/><rect class="dleg l2 catc" x="10" y="-9" width="4" height="9" rx="2"/><ellipse class="catc" cx="0" cy="-14" rx="17" ry="8"/><circle class="catc" cx="-17" cy="-22" r="8"/><path class="catc" d="M-24 -26 l1 -10 l6 6z M-15 -28 l4 -9 l3 8z"/><circle class="eye" cx="-20" cy="-23" r="1.6"/></g>
+     <g class="det da"><rect class="b" x="-30" y="-42" width="58" height="46" rx="4"/><rect class="t" x="-30" y="-58" width="58" height="16" rx="3"/><text x="-25" y="-46">CAT 88%</text></g></g>
+    <g class="a mow"><g class="fig"><ellipse class="sh" rx="30" ry="6" cy="14"/><rect class="pants" x="-8" y="-38" width="7" height="38" rx="3.5"/><rect class="pants" x="1" y="-38" width="7" height="38" rx="3.5"/><rect class="c2" x="-13" y="-76" width="26" height="42" rx="10"/><rect class="skin" x="-17" y="-70" width="6" height="26" rx="3"/><rect class="skin" x="11" y="-70" width="6" height="26" rx="3"/><circle class="skin" cy="-88" r="11"/><path class="c3" d="M-14 -91 a14 9 0 0 1 28 0z"/><rect class="c3" x="-18" y="-93" width="36" height="4" rx="2"/>
+      <path class="handle" d="M-14 -46 L-20 2 M14 -46 L20 2"/><g class="mower"><rect class="c1" x="-30" y="-2" width="60" height="16" rx="6"/><rect class="metal" x="-12" y="-8" width="24" height="7" rx="2"/><circle class="tyre" cx="-22" cy="16" r="6"/><circle class="tyre" cx="22" cy="16" r="6"/></g><g class="clip"><circle cx="-34" cy="12" r="2"/><circle cx="36" cy="8" r="2"/><circle cx="-30" cy="4" r="1.6"/></g></g>
+     <g class="det dp"><rect class="b" x="-34" y="-104" width="68" height="128" rx="4"/><rect class="t" x="-34" y="-120" width="82" height="16" rx="3"/><text x="-29" y="-108">PERSON 94%</text></g></g>
+    <g class="a car"><g class="fig"><path class="beam" d="M-92 -30 L-360 -74 L-360 14Z"/><ellipse class="sh" cy="2" rx="96" ry="7"/><path class="c2" d="M-50 -40 L-30 -64 H34 L60 -40Z"/><path class="glass" d="M-42 -41 L-26 -59 H0 V-41Z M6 -41 V-59 H31 L50 -41Z"/><rect class="c2" x="-94" y="-42" width="188" height="32" rx="12"/><rect class="lamp" x="-96" y="-36" width="9" height="8" rx="2"/><rect class="c1" x="88" y="-36" width="7" height="8" rx="2"/><g class="wheel" transform="translate(-56 -10)"><circle class="tyre" r="15"/><circle class="metal" r="6"/><path class="spoke" d="M-6 0 H6"/></g><g class="wheel" transform="translate(56 -10)"><circle class="tyre" r="15"/><circle class="metal" r="6"/><path class="spoke" d="M-6 0 H6"/></g></g>
+     <g class="det dv"><rect class="b" x="-104" y="-74" width="208" height="80" rx="4"/><rect class="t" x="-104" y="-90" width="92" height="16" rx="3"/><text x="-99" y="-78">VEHICLE 96%</text></g></g>
+    <g class="a van"><g class="fig"><path class="beam" d="M142 -34 L420 -80 L420 12Z"/><ellipse class="sh" cy="2" rx="130" ry="8"/><rect class="vanc" x="-112" y="-84" width="204" height="72" rx="8"/><path class="vanc" d="M88 -84 H112 Q132 -84 140 -52 L142 -32 V-12 H88Z"/><path class="glass" d="M96 -78 H112 Q124 -77 131 -52 H96Z"/><rect class="c1" x="-112" y="-50" width="204" height="9"/><text class="vantxt" x="-96" y="-58">PARCELS</text><rect class="lamp" x="136" y="-34" width="8" height="9" rx="2"/><g class="wheel" transform="translate(-70 -12)"><circle class="tyre" r="16"/><circle class="metal" r="6"/><path class="spoke" d="M-6 0 H6"/></g><g class="wheel" transform="translate(104 -12)"><circle class="tyre" r="16"/><circle class="metal" r="6"/><path class="spoke" d="M-6 0 H6"/></g></g>
+     <g class="det dv"><rect class="b" x="-122" y="-96" width="274" height="102" rx="4"/><rect class="t" x="-122" y="-112" width="92" height="16" rx="3"/><text x="-117" y="-100">VEHICLE 93%</text></g></g>
+   </svg>
+   <div class="scan"></div>
+   <div class="vf"><i></i><i></i><i></i><i></i><span class="hud"><span class="rec-dot"></span> LIVE · BACKYARD</span><span class="hud ai">AI · watching</span></div>
+  </div>
   <form id="auth-form" class="auth-card" autocomplete="on">
     <div class="auth-logo"><img src="icon.png" alt=""><span>GAZE</span></div>
     <div class="auth-sub" id="auth-sub">Sign in to watch your cameras</div>
