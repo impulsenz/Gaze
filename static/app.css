@@ -737,7 +737,8 @@ body.no-boxes .bxs { display: none; }
 .vol:hover .p-vol, .vol:focus-within .p-vol { width: 90px; opacity: 1; }
 @media (hover: none) { .vol .p-vol { width: 70px; opacity: 1; } }
 .bw { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; margin-right: 12px; }
-@media (max-width: 760px) { .bw { display: none; } }
+/* The data reading only shows where the top bar has room for it (below this it pushed Settings off the edge). */
+@media (max-width: 1279px) { .bw { display: none; } }
 
 /* Alerts page */
 .page-title { margin: 0 6px 0 0; font-size: 18px; }
@@ -861,11 +862,34 @@ body.popout > header, body.popout .pop-main-only, body.popout #hw-bar, body.popo
 body.signed-out > header, body.signed-out > main { visibility: hidden; }
 #auth { position: fixed; inset: 0; z-index: 200; display: flex; align-items: center; justify-content: center; background: var(--auth-bg); overflow: hidden; }
 #auth .auth-bg { position: absolute; inset: 0; pointer-events: none; }
-#auth .auth-bg .grid { position: absolute; inset: -50%; background-image: linear-gradient(rgba(79,140,255,.07) 1px, transparent 1px), linear-gradient(90deg, rgba(79,140,255,.07) 1px, transparent 1px);
-  background-size: 48px 48px; transform: perspective(600px) rotateX(55deg) translateY(10%); animation: gridmove 12s linear infinite; }
-@keyframes gridmove { to { background-position: 0 48px, 48px 0; } }
-#auth .auth-bg .scan { position: absolute; left: 0; right: 0; height: 120px; background: linear-gradient(transparent, rgba(79,140,255,.10), transparent); animation: scan 5s ease-in-out infinite; }
+/* The background: a camera's viewfinder. Its view pans slowly from the top (a patrolling camera), the frame's
+   corners breathe as if focusing, detection boxes glide across, and a faint scan line runs down. */
+#auth .auth-bg .sweep { position: absolute; left: calc(50% - 120vmax); top: -2vmax; width: 240vmax; height: 240vmax; transform-origin: 50% 0;
+  background: conic-gradient(from 155deg at 50% 0, transparent, color-mix(in srgb, var(--accent) 13%, transparent) 25deg, transparent 50deg),
+    radial-gradient(circle at 50% 0, color-mix(in srgb, var(--accent) 35%, transparent), transparent 1.2vmax);
+  animation: auth-pan 16s ease-in-out infinite alternate; }
+@keyframes auth-pan { from { transform: rotate(-38deg); } to { transform: rotate(38deg); } }
+#auth .auth-bg .scan { position: absolute; left: 0; right: 0; height: 120px; background: linear-gradient(transparent, color-mix(in srgb, var(--accent) 9%, transparent), transparent); animation: scan 6s ease-in-out infinite; }
 @keyframes scan { 0% { top: -120px; } 100% { top: 100%; } }
+#auth .auth-bg .vf { position: absolute; inset: 26px; animation: auth-focus 6s ease-in-out infinite; }
+#auth .auth-bg .vf > i { position: absolute; width: 54px; height: 54px; border: 2px solid color-mix(in srgb, var(--accent) 50%, transparent); }
+#auth .auth-bg .vf > i:nth-child(1) { top: 0; left: 0; border-right: 0; border-bottom: 0; }
+#auth .auth-bg .vf > i:nth-child(2) { top: 0; right: 0; border-left: 0; border-bottom: 0; }
+#auth .auth-bg .vf > i:nth-child(3) { bottom: 0; left: 0; border-right: 0; border-top: 0; }
+#auth .auth-bg .vf > i:nth-child(4) { bottom: 0; right: 0; border-left: 0; border-top: 0; }
+@keyframes auth-focus { 0%, 100% { inset: 26px; opacity: 1; } 50% { inset: 40px; opacity: .55; } }
+#auth .auth-bg .hud { position: absolute; top: 16px; left: 18px; display: flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 700; letter-spacing: .12em; color: var(--muted); }
+#auth .auth-bg .trk { position: absolute; border: 2px solid var(--c); border-radius: 4px; opacity: 0; background: color-mix(in srgb, var(--c) 6%, transparent); }
+#auth .auth-bg .trk > b { position: absolute; left: -2px; bottom: 100%; padding: 1px 5px; border-radius: 3px 3px 0 0; font-size: 9px; letter-spacing: .1em; background: var(--c); color: var(--bg); }
+#auth .auth-bg .trk.person { --c: color-mix(in srgb, var(--cat-person) 70%, transparent); width: 46px; height: 104px; }
+#auth .auth-bg .trk.vehicle { --c: color-mix(in srgb, var(--cat-vehicle) 70%, transparent); width: 150px; height: 74px; }
+#auth .auth-bg .t1 { top: 64%; animation: auth-walk 19s linear infinite; }
+#auth .auth-bg .t2 { top: 72%; animation: auth-drive 13s linear 4s infinite reverse; }
+#auth .auth-bg .t3 { top: 22%; animation: auth-walk 25s linear 9s infinite reverse; }
+@keyframes auth-walk { 0% { left: 6%; opacity: 0; } 8%, 88% { opacity: 1; } 100% { left: 90%; opacity: 0; } }
+@keyframes auth-drive { 0% { left: 2%; opacity: 0; } 10%, 85% { opacity: 1; } 100% { left: 84%; opacity: 0; } }
+/* Reduced motion: a still viewfinder (the boxes, which only show while moving, stay hidden). */
+@media (prefers-reduced-motion: reduce) { #auth .auth-bg * { animation: none !important; } }
 .auth-card { position: relative; width: min(380px, 92vw); background: color-mix(in srgb, var(--panel) 86%, transparent); backdrop-filter: blur(10px); border: 1px solid var(--border);
   border-radius: 18px; padding: 28px 26px 18px; display: flex; flex-direction: column; gap: 12px; box-shadow: 0 30px 80px var(--tl-shadow); }
 .auth-logo { display: flex; flex-direction: column; align-items: center; align-self: center; gap: 2px; margin-bottom: 2px; }
@@ -1718,7 +1742,9 @@ dialog.copy-dlg .checks { display: grid; gap: 8px; }
 .probe-grid img[data-rot="270"] { transform: rotate(270deg) scale(.5625); }
 /* Camera's own settings: whether a part's change reached the camera. */
 .dv-st { font-size: 12px; font-weight: normal; margin-left: 6px; }
-.rc .thumb .cap { position: absolute; left: 0; right: 0; bottom: 0; padding: 18px 8px 5px; font-size: 12px; display: flex; gap: 6px; align-items: flex-end; padding-top: 26px; background: linear-gradient(transparent, rgba(0,0,0,.6) 40%, rgba(0,0,0,.85)); }
+.rc .thumb .cap { position: absolute; left: 0; right: 0; bottom: 0; padding: 18px 8px 5px; font-size: 12px; display: flex; gap: 6px; align-items: flex-end; padding-top: 26px; background: linear-gradient(transparent, rgba(0,0,0,.6) 40%, rgba(0,0,0,.85)); transition: bottom .15s; }
+/* While the hover speed bar shows along the bottom, the name, time and "ago" sit just above it (not under it). */
+.rc .thumb:has(> .scrub-guide:not([hidden])) .cap { bottom: 20px; }
 /* "Say…": typed words spoken by the camera */
 .say-pop { position: fixed; z-index: 3000; background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 10px;
   padding: 10px; box-shadow: 0 8px 28px rgba(0,0,0,.45); display: flex; flex-direction: column; gap: 8px; }
@@ -1869,7 +1895,7 @@ select option, select optgroup { background-color: var(--panel); color: var(--te
 .hw-i.lv-ok em { color: var(--green); } .hw-i.lv-ok .hw-meter > i { background: var(--green); }
 .hw-i.lv-warn em { color: var(--amber); } .hw-i.lv-warn .hw-meter > i { background: var(--amber); }
 .hw-i.lv-bad em { color: var(--red); } .hw-i.lv-bad .hw-meter > i { background: var(--red); }
-body.has-hw-bar main { padding-bottom: 52px; }
+body.has-hw-bar main { padding-bottom: 52px; --hw-h: 36px; }
 @media (max-width: 760px) { .hw-bar { gap: 2px 12px; padding: 4px 8px; font-size: 11.5px; bottom: calc(60px + env(safe-area-inset-bottom)); } .hw-meter { display: none; } body.has-hw-bar main { padding-bottom: 64px; } }
 /* Full screen: the same readings in a drawer that slides up from the bottom. */
 .hw-drawer { position: absolute; left: 50%; right: auto; bottom: 0; transform: translate(-50%, 100%); z-index: 60; border: 1px solid var(--border);
@@ -1979,7 +2005,7 @@ body.has-hw-bar main { padding-bottom: 52px; }
   #rec-timeline.vert > .vtl-split:hover::after, #rec-timeline.vert > .vtl-split.on::after { background: var(--accent); height: 96px; margin-top: -48px; }
   #rec-timeline.vert > .tl-videos { grid-column: 1; grid-row: 1; }
   /* The right-hand column: the top bar (what is shown, zoom, earlier / later) above the timeline. */
-  #rec-timeline.vert > .vtl-col { display: flex; flex-direction: column; gap: 6px; grid-column: 2; grid-row: 1 / span 8; position: sticky; top: 64px; z-index: 10; height: calc(100vh - 80px); min-height: 420px; min-width: 0; }
+  #rec-timeline.vert > .vtl-col { display: flex; flex-direction: column; gap: 6px; grid-column: 2; grid-row: 1 / span 8; position: sticky; top: 64px; z-index: 10; height: calc(100vh - 80px - var(--hw-h, 0px)); min-height: 420px; min-width: 0; }
   /* Its buttons fill the column's width: the title and cameras, the day and time-lapse, then zoom and
      earlier / later in a row of four (rows join up when the column is wide enough). */
   #rec-timeline.vert .vtl-col > .tl-top { margin: 0; flex: none; flex-direction: column; align-items: stretch; gap: 6px; padding: 8px; }

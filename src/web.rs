@@ -4828,7 +4828,9 @@ async fn cases_export_start(m: &Manager, user: &Option<axum::Extension<CurrentUs
     cameras.dedup();
     let items: usize = cases.iter().map(|c| c.items.iter().filter(|i| vis.as_ref().is_none_or(|v| v.contains(&i.camera))).count()).sum();
     let title = format!("Evidence: {name} ({items} item{}){}", if items == 1 { "" } else { "s" }, if password.is_some() { ", password protected" } else { "" });
-    let (id, out) = match crate::downloads::begin("evidence", title, format!("{}.zip", crate::cases::safe_part(&name)), cameras, who(user).0) {
+    // A locked ZIP says so in its file name, so it can't be mistaken for an unlocked one of the same case.
+    let file = format!("{}{}.zip", crate::cases::safe_part(&name), if password.is_some() { " (password protected)" } else { "" });
+    let (id, out) = match crate::downloads::begin("evidence", title, file, cameras, who(user).0) {
         Ok(x) => x,
         Err(e) => return bad(e),
     };

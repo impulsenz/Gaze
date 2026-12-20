@@ -1,5 +1,24 @@
 # What's new in GAZE
 
+## 1.0.48 — December 2026
+- **A new evidence page for whoever receives an Evidence Locker ZIP.** The page is now **Start Here.html**, the only thing at the top of the ZIP beside two folders. **Footage** holds the videos and pictures, one numbered folder per item. **Case details** holds the case notes and the fingerprints (manifest.txt), so nobody opens those by mistake. The page opens on an overview:
+  - the case's name and figures (items, length of video, cameras, days) and its notes;
+  - every item as a large picture card by day (videos play when you point at them), with search, type and camera filters, and the camera timeline.
+- **Clicking an item opens it filling the window**, with controls laid over the picture that fade while it plays:
+  - a position bar that shows the time under the pointer, speeds and frame steps;
+  - full screen with ⛶, a double-click or F;
+  - zoom with the mouse wheel or a pinch, then drag to look around;
+  - press and hold to wind;
+  - a strip of the other items underneath, and the details in a side panel.
+
+  Pictures, notes, clips and the report work as before. It works on phones too, and in both day and night colours.
+- **Recordings fits the window after going full screen** or changing the window's size. With the timeline down the side, the controls could wrap onto another row and run off the bottom of the window, and the timeline column took half the screen. The pictures are now laid out again for the room really left, sit side by side where that is nearly as big, and the side column keeps to the width it needs. The side timeline and the pictures also no longer run under the readings bar at the bottom.
+- **The top bar no longer pushes Settings off the edge** in mid-sized windows: the data reading shows only where there is room for it.
+- **A new sign-in background: a camera's viewfinder.** Behind the sign-in box, a camera's view now pans slowly from the top of the screen, the viewfinder's corners breathe as if focusing, PERSON and VEHICLE detection boxes glide across, and ● LIVE shows in the corner. It follows the day and night themes and stays still when your computer asks for less motion.
+- **Alerts: the time stays visible while you scrub.** Hovering an alert used to hide the camera name, how long ago and the time under the speed bar; they now move up just above the bar while it shows.
+- **Alerts: 1× backwards now has the single ◀ to match ▶ for 1× forwards** (⏪ and ⏩ are for the faster speeds), on the alert cards, in the alert window and in the evidence viewer.
+- **Evidence ZIPs locked with a password now say so in their file name** (“Case (password protected).zip”). A ZIP is only ever locked when “Lock the ZIP with a password” is ticked for that export: no password is remembered or reused. But both kinds used to download under the same name, and System → Downloads keeps the earlier ones, so an older locked ZIP was easy to mistake for a new one.
+
 ## 1.0.47 — December 2026
 - **Live pictures say ● LIVE.** Wherever a camera's live picture shows (the Live page, the single-camera view, pop-out windows, the Recordings page once it reaches now, and the camera cards in Settings), the label with the flashing red dot now reads LIVE instead of REC, whether the camera records all the time, only on alerts, or not at all. Offline, connecting, disabled and paused cameras still say so. Lists that describe recording still show REC.
 - **The single-camera view goes back to live at the end of its timeline.** Dragging its timeline all the way to now, or pressing Now, returns to the live picture (and ● LIVE) instead of playing the last few seconds of recording, as the Recordings page already did.

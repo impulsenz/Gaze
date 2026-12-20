@@ -3017,7 +3017,7 @@ function scrubSpeed(x, w) {
 // A thin bar of those zones along the bottom of a picture, the one under the pointer lit (`paintScrubGuide`).
 function scrubGuide(host) {
   const g = document.createElement('div'); g.className = 'scrub-guide'; g.hidden = true;
-  g.innerHTML = ['\u23ea 10\u00d7', '\u23ea 5\u00d7', '\u23ea 1\u00d7', '\u25b6 1\u00d7', '5\u00d7 \u23e9', '10\u00d7 \u23e9']
+  g.innerHTML = ['\u23ea 10\u00d7', '\u23ea 5\u00d7', '\u25c0\ufe0e 1\u00d7', '\u25b6\ufe0e 1\u00d7', '5\u00d7 \u23e9', '10\u00d7 \u23e9']
     .map((t) => `<i><b>${t}</b></i>`).join('');
   host.appendChild(g); return g;
 }
@@ -3116,8 +3116,8 @@ class Player {
         if (v.playbackRate !== speed) v.playbackRate = speed;
         if (v.paused) v.play().catch(() => {});
       }
-      // ▶ normal speed, ⏩ faster forwards, ⏪ backwards.
-      tag.textContent = goBack ? `\u23ea ${speed}\u00d7` : speed < 2 ? `\u25b6 1\u00d7` : `${speed}\u00d7 \u23e9`;
+      // ▶ / ◀ normal speed forwards / backwards, ⏩ / ⏪ faster.
+      tag.textContent = goBack ? (speed < 2 ? `\u25c0\ufe0e 1\u00d7` : `\u23ea ${speed}\u00d7`) : speed < 2 ? `\u25b6\ufe0e 1\u00d7` : `${speed}\u00d7 \u23e9`;
       tag.classList.toggle('back', goBack);
     };
     const end = () => {
@@ -6367,7 +6367,7 @@ function startHoverPreview(th, it, tap = false) {
     if (p.zone === zone) return;
     p.zone = zone; p.goBack = b; p.speed = speed;
     tag.hidden = !b && speed < 2; tag.classList.toggle('back', b);
-    tag.textContent = b ? `\u23ea ${speed}\u00d7` : `${speed}\u00d7 \u23e9`;
+    tag.textContent = b ? (speed < 2 ? `\u25c0\ufe0e 1\u00d7` : `\u23ea ${speed}\u00d7`) : `${speed}\u00d7 \u23e9`;
     drive();
   };
   const go = () => { v.currentTime = from; p.ready = true; drive(); };
@@ -6694,7 +6694,7 @@ function exportCaseDialog(action, name) {
   const dlg = document.createElement('dialog'); dlg.className = 'wn-dlg';
   dlg.innerHTML = `<form>
     <div class="head"><h2>Export “${esc(name)}”</h2><span class="spacer"></span><button type="button" class="small" data-x>✕</button></div>
-    <div class="body"><p class="muted small" style="margin-top:0">One ZIP: every video and picture, the notes, a list of checksums, and <b>index.html</b>: a page anyone can open to watch the footage, take pictures, write notes and save clips, with nothing to install.</p>
+    <div class="body"><p class="muted small" style="margin-top:0">One ZIP: every video and picture, the notes, a list of checksums, and <b>Start Here.html</b>: a page anyone can open to watch the footage, take pictures, write notes and save clips, with nothing to install.</p>
       <label class="ck"><input type="checkbox" id="ex-play" checked> Make the videos play in any web browser <span class="muted small">(many cameras record H.265, which Chrome and Firefox can't play; a copy is made for the review page and the original stays beside it. Takes longer.)</span></label>
       <label class="ck"><input type="checkbox" id="ex-lock"> Lock the ZIP with a password</label>
       <div id="ex-pw" hidden><input type="password" id="ex-pass" autocomplete="new-password" placeholder="Password" style="width:100%;margin-top:8px">
@@ -9653,28 +9653,41 @@ function layoutTlVideos() {
   const W = vert ? root.clientWidth - (vtlChosen() || geom.min) - VGAP : box.clientWidth; if (W < 200) return;
   // Height left for the pictures: the window, less what is above them and
   // the rest of the page (controls, timeline, key).
-  let other = 0;
   // (Not the side column, nor the drag handle: it is laid over the page, as tall as all of it.)
-  for (const ch of root.children) { if (ch === box || ch.id === 'vtl-col' || ch.hidden) continue; const cs = getComputedStyle(ch); if (cs.display === 'none' || cs.position === 'absolute') continue; other += ch.offsetHeight + (parseFloat(cs.marginTop) || 0) + (parseFloat(cs.marginBottom) || 0); }
+  const others = () => { let h = 0; for (const ch of root.children) { if (ch === box || ch.id === 'vtl-col' || ch.hidden) continue; const cs = getComputedStyle(ch); if (cs.display === 'none' || cs.position === 'absolute') continue; h += ch.offsetHeight + (parseFloat(cs.marginTop) || 0) + (parseFloat(cs.marginBottom) || 0); } return h; };
   const top = box.getBoundingClientRect().top + scrollY;
-  const avail = Math.max(240, innerHeight - top - other - 16);
-  let best = null;
   const tryCols = mode === 'auto' ? [...Array(n).keys()].map(i => i + 1) : [Math.min(+mode || 1, n)];
-  for (const c of tryCols) {
-    const rows = Math.ceil(n / c);
-    let cw = (W - gap * (c - 1)) / c;
-    if (mode === 'auto') cw = Math.min(cw, ((avail - gap * (rows - 1)) / rows) * 16 / 9);
-    cw = Math.max(cw, 180);
-    const area = cw * cw * 9 / 16 * n, empty = rows * c - n;
-    if (!best || area > best.area * 1.001 || (Math.abs(area - best.area) < best.area * 0.001 && empty < best.empty)) best = {c, cw, area, empty};
-  }
-  box.style.gridTemplateColumns = `repeat(${best.c}, ${Math.floor(best.cw)}px)`;
-  if (vert) {
-    const used = best.c * Math.floor(best.cw) + gap * (best.c - 1);
-    // A width chosen with the handle wins (the pictures were laid out in what it leaves, above).
-    const panel = vtlChosen() || Math.max(geom.min, Math.min(760, Math.floor(root.clientWidth - used - VGAP)));
-    root.style.setProperty('--vtl-w', panel + 'px');
-    if (panel !== lastVtlW) { lastVtlW = panel; requestAnimationFrame(() => drawVTimeline()); }
+  // Laid out twice when needed: a new layout can change the height of what is under the pictures (with the
+  // timeline down the side the controls get narrower and wrap onto another row), so it is measured again and,
+  // if that changed, laid out once more for the room really left (else the page ran off the bottom, e.g. after
+  // going full screen).
+  let other = others();
+  for (let pass = 0; pass < 2; pass++) {
+    // (The readings bar is fixed along the bottom, over the page.)
+    const hw = document.body.classList.contains('has-hw-bar') ? ($('hw-bar') || {}).offsetHeight || 0 : 0;
+    const avail = Math.max(240, innerHeight - top - other - hw - 16);
+    let best = null;
+    for (const c of tryCols) {
+      const rows = Math.ceil(n / c);
+      let cw = (W - gap * (c - 1)) / c;
+      if (mode === 'auto') cw = Math.min(cw, ((avail - gap * (rows - 1)) / rows) * 16 / 9);
+      cw = Math.max(cw, 180);
+      const area = cw * cw * 9 / 16 * n, empty = rows * c - n;
+      // Nearly as big in fewer rows wins: side by side rather than stacked, so the page stays within the window.
+      if (!best || area > best.area * 1.06 || (area > best.area * 0.94 && (rows < best.rows || (rows === best.rows && empty < best.empty)))) best = {c, cw, area, empty, rows};
+    }
+    box.style.gridTemplateColumns = `repeat(${best.c}, ${Math.floor(best.cw)}px)`;
+    if (vert) {
+      const used = best.c * Math.floor(best.cw) + gap * (best.c - 1);
+      // A width chosen with the handle wins (the pictures were laid out in what it leaves, above).
+      // (Automatic: no wider than it needs to read well; more room stays with the pictures and their controls.)
+      const panel = vtlChosen() || Math.max(geom.min, Math.min(geom.min + 160, Math.floor(root.clientWidth - used - VGAP)));
+      root.style.setProperty('--vtl-w', panel + 'px');
+      if (panel !== lastVtlW) { lastVtlW = panel; requestAnimationFrame(() => drawVTimeline()); }
+    }
+    const now = others();
+    if (now <= other + 2) break;
+    other = now;
   }
 }
 // The side timeline's width chosen with the handle between it and the pictures (0: automatic), kept

@@ -56,7 +56,7 @@ const fail = (m) => { console.error('FAIL: ' + m); process.exitCode = 1; };
     const web = files.filter((n) => /\.web\.mp4$/.test(n));
     if (expectPlay !== web.length > 0) fail(`${label}: browser copy ${web.length ? 'present' : 'missing'}`);
     const page = await ctx.newPage();
-    await page.goto('file://' + path.join(out, 'index.html'));
+    await page.goto('file://' + path.join(out, 'Start Here.html'));
     await page.click('.card');
     await page.waitForTimeout(2500);
     const st = await page.evaluate(() => { const v = document.querySelector('#screen video'); return v ? { w: v.videoWidth, ready: v.readyState, err: !!v.error, note: !!document.querySelector('.noplay') } : null; });

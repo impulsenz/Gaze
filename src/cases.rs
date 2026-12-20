@@ -416,13 +416,15 @@ pub struct Prepared {
 /// Everything in `cases` as one ZIP, for handing to somebody else.
 ///
 /// ```text
-/// index.html            open it: items by day; watch each large, take pictures, notes and clips
-/// <Case>/               (only with several cases; with one, its files are at the top)
-///   case-notes.txt      the notes about the case as a whole
-///   manifest.txt        SHA-256 of every file
-///   01 <item title>/
-///     <video>.mp4  <picture>.jpg
-///     notes.txt         the notes for this video, with when / where
+/// Start Here.html       open it: every item by day; watch each large, take pictures, notes and clips
+/// <Case>/               (only with several cases; with one, its folders are at the top)
+///   Footage/
+///     01 <item title>/
+///       <video>.mp4  <picture>.jpg
+///       notes.txt       the notes for this video, with when / where
+///   Case details/       kept apart so whoever receives it opens the page, not these
+///     case-notes.txt    the notes about the case as a whole
+///     manifest.txt      SHA-256 of every file (paths from the case's folder: Footage/01 …/v.mp4)
 /// ```
 /// `allow` says which cameras the person exporting may see. With a
 /// `password`, every file in the ZIP (the videos, the pictures and the review
@@ -455,10 +457,10 @@ pub fn export_zip(cases: &[Case], out: &Path, allow: &dyn Fn(&str) -> bool, pass
         let items: Vec<&Item> = c.items.iter().filter(|i| allow(&i.camera) && !i.copying).collect();
         let mut manifest = String::new();
         let mut vitems = Vec::new();
-        z.start_file(format!("{prefix}case-notes.txt"), text)?;
+        z.start_file(format!("{prefix}{DETAILS}/case-notes.txt"), text)?;
         write!(z, "{}\r\n\r\nCreated: {}\r\n\r\nNotes\r\n-----\r\n{}\r\n", c.name, c.created.format("%d %b %Y %H:%M:%S"), c.notes)?;
         for (n, i) in items.iter().enumerate() {
-            let rel_folder = format!("{:02} {}", n + 1, safe_part(&i.title));
+            let rel_folder = format!("{FOOTAGE}/{:02} {}", n + 1, safe_part(&i.title));
             let folder = format!("{prefix}{rel_folder}");
             z.start_file(format!("{folder}/notes.txt"), text)?;
             write!(
@@ -531,15 +533,20 @@ pub fn export_zip(cases: &[Case], out: &Path, allow: &dyn Fn(&str) -> bool, pass
             // (The page's camera name is what the exporter sees, never an empty one.)
             vitems.push(ViewItem { item: i, from_text: when(i.from), to_text: when(i.to), added_text: when(i.added), files });
         }
-        z.start_file(format!("{prefix}manifest.txt"), text)?;
+        z.start_file(format!("{prefix}{DETAILS}/manifest.txt"), text)?;
         z.write_all(manifest.as_bytes())?;
         view.push(ViewCase { name: &c.name, notes: &c.notes, items: vitems });
     }
-    z.start_file("index.html", text)?;
+    z.start_file(START_PAGE, text)?;
     z.write_all(viewer_html(&view)?.as_bytes())?;
     z.finish()?.flush()?;
     Ok(())
 }
+
+/// The review page at the top of an evidence ZIP, and the folders beside it (see [`export_zip`]).
+pub const START_PAGE: &str = "Start Here.html";
+const FOOTAGE: &str = "Footage";
+const DETAILS: &str = "Case details";
 
 /// A safe file name from a title.
 pub fn file_name(title: &str, ext: &str) -> String {
@@ -609,13 +616,16 @@ mod tests {
             export_zip(&list(), &out, &|_| true, None, &Prepared::default()).unwrap();
             let mut z = zip::ZipArchive::new(std::fs::File::open(&out).unwrap()).unwrap();
             let names: Vec<String> = (0..z.len()).map(|i| z.by_index(i).unwrap().name().unwrap().to_string()).collect();
-            assert!(names.iter().any(|n| n == "index.html"), "{names:?}");
-            assert!(names.iter().any(|n| n.starts_with("01 ") && n.ends_with("/notes.txt")), "{names:?}");
-            assert!(names.iter().any(|n| n.ends_with("/v.mp4")), "{names:?}");
+            assert!(names.iter().any(|n| n == START_PAGE), "{names:?}");
+            assert!(names.iter().any(|n| n.starts_with("Footage/01 ") && n.ends_with("/notes.txt")), "{names:?}");
+            assert!(names.iter().any(|n| n.starts_with("Footage/01 ") && n.ends_with("/v.mp4")), "{names:?}");
+            // Only the page (and the two folders) at the top: the notes and fingerprints are in Case details.
+            assert!(names.iter().all(|n| n == START_PAGE || n.starts_with("Footage/") || n.starts_with("Case details/")), "{names:?}");
+            assert!(names.iter().any(|n| n == "Case details/manifest.txt") && names.iter().any(|n| n == "Case details/case-notes.txt"), "{names:?}");
             // The review page carries every item's times, files and hash.
             let mut z = zip::ZipArchive::new(std::fs::File::open(&out).unwrap()).unwrap();
             let mut html = String::new();
-            std::io::Read::read_to_string(&mut z.by_name("index.html").unwrap(), &mut html).unwrap();
+            std::io::Read::read_to_string(&mut z.by_name(START_PAGE).unwrap(), &mut html).unwrap();
             assert!(
                 html.contains("\"from_text\":") && html.contains("v.mp4") && html.contains("saw a man") && !html.contains("/*DATA*/"),
                 "{}",
@@ -625,10 +635,10 @@ mod tests {
             let sealed = dir.join("sealed.zip");
             export_zip(&list(), &sealed, &|_| true, Some("hunter2-pass"), &Prepared::default()).unwrap();
             let mut z = zip::ZipArchive::new(std::fs::File::open(&sealed).unwrap()).unwrap();
-            assert!(z.by_name("index.html").is_err(), "a locked file opened without the password");
-            assert!(z.by_name_decrypt("index.html", b"wrong-password").is_err());
+            assert!(z.by_name(START_PAGE).is_err(), "a locked file opened without the password");
+            assert!(z.by_name_decrypt(START_PAGE, b"wrong-password").is_err());
             let mut got = Vec::new();
-            std::io::Read::read_to_end(&mut z.by_name_decrypt("index.html", b"hunter2-pass").unwrap(), &mut got).unwrap();
+            std::io::Read::read_to_end(&mut z.by_name_decrypt(START_PAGE, b"hunter2-pass").unwrap(), &mut got).unwrap();
             assert!(String::from_utf8_lossy(&got).contains("saw a man"));
             let bytes = std::fs::read(&sealed).unwrap();
             assert!(!bytes.windows(5).any(|w| w == b"video"), "the footage is readable in the locked file");
