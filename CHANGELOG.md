@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## Unreleased
+## 1.0.49 — December 2026
 - **A livelier sign-in page.** Behind the sign-in box is now a cartoon backyard seen by a camera: a house with a lit window, a shed, an apple tree, a fence a cat walks along, clouds and birds. People go about their day (a jogger, someone carrying a watering can, someone mowing the lawn), a dog chases its ball, and a car and a parcel van drive past. Each one is followed by a detection box with its kind and a confidence, in the same colours GAZE uses for people, animals and vehicles. It is daytime in the day theme and night in the night theme, with lit windows, a moon, stars and headlights. With reduced motion turned on, the picture stands still.
 
 ## 1.0.48 — December 2026

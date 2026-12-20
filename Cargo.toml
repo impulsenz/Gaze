@@ -1,6 +1,6 @@
 [package]
 name = "nvr"
-version = "1.0.48"
+version = "1.0.49"
 edition = "2024"
 description = "GAZE — network video recorder for IP cameras"
 default-run = "nvr"
