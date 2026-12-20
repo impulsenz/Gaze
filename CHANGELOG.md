@@ -1,5 +1,13 @@
 # What's new in GAZE
 
+## 1.0.50 — December 2026
+- **A new GAZE icon.** The eye is redrawn in the same cartoon style as the sign-in page: a camera-lens iris with a red recording light. It is used everywhere: the browser tab, the app and home-screen icons, the logo, the Windows tray, the program icon and the Watchdog's tray lights.
+- **The sign-in page shows more places.** Besides the backyard there are now a street of houses, a supermarket car park, a mansion and an office building. The place changes every 30 seconds, by day and by night, with a burst of static like a camera switching. People, pets and vehicles turn up at random, so it doesn't repeat. At night the lights are on, the cameras show their infrared light, and a burglar may creep through the garden, flagged in red. The cameras on the buildings turn to follow what they see. The cat now jumps onto the roof and walks behind the tree, the birds fly properly, the mower is pushed in front, and every vehicle has much more detail (the parcel van especially).
+- **No task bar while looking for ONVIF cameras.** The search still runs; it just no longer pops up a progress bar.
+- **Full-screen Live is simpler.** The Stream 1 / Stream 2 switch is gone. Moving through camera groups is one menu, "Switch groups: off / next group every 10, 20, 30 s, every minute, every 5 minutes", with a countdown to the next group (paused while a camera is enlarged or the layout is being changed).
+- **A shorter Recordings legend.** Learned states take one entry, "State changes", with State 1, State 2 … colours; hover it to see which colour is which state for each learned state.
+- **Tasks show just the task.** System → Tasks no longer shows CPU and graphics-card use under each running task.
+
 ## 1.0.49 — December 2026
 - **A livelier sign-in page.** Behind the sign-in box is now a cartoon backyard seen by a camera: a house with a lit window, a shed, an apple tree, a fence a cat walks along, clouds and birds. People go about their day (a jogger, someone carrying a watering can, someone mowing the lawn), a dog chases its ball, and a car and a parcel van drive past. Each one is followed by a detection box with its kind and a confidence, in the same colours GAZE uses for people, animals and vehicles. It is daytime in the day theme and night in the night theme, with lit windows, a moon, stars and headlights. With reduced motion turned on, the picture stands still.
 

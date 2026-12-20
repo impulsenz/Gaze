@@ -17,15 +17,25 @@
   /* Insights → Storage: one colour per kind of footage (checked for colour-blind readers) */
   --sp-sub: #3aa564; --sp-main: #9480f0; --sp-alerts: #d28e05; --sp-deep: #3d8ee8; --sp-made: #e8609f; --g-net-in: #2aa7c9; --g-net-out: #d9603a;
   --box-text: #fff; /* labels on the live AI boxes (over video: the same in both themes) */
-  /* Sign-in scene (the cartoon backyard): the people, animals and cars, the same in both themes */
-  --sc-skin: #f1c19b; --sc-skin2: #a96f4a; --sc-hair: #4a3122; --sc-hair2: #1f1a17; --sc-pants: #2f4a7a; --sc-pants2: #303540;
-  --sc-c1: #e04848; --sc-c2: #3b82f6; --sc-c3: #f5c33b; --sc-c4: #22b39a; --sc-metal: #b8c0cc; --sc-tyre: #1d2027; --sc-glass: #9fd4f0; --sc-van: #eef1f5;
-  --sc-ink: #12151c; --sc-shadow: rgba(0,0,0,.22); --sc-dog: #c98a4b; --sc-dog2: #8a5a2e; --sc-cat: #5b5f6b; --sc-bird: #2b3242; --sc-beam: #fff3b0;
-  /* Sign-in scene: the backyard at night */
-  --sc-sky1: #070d22; --sc-sky2: #243a63; --sc-star: #f4f1dc; --sc-stars: 1; --sc-orb: #f1ecd2; --sc-glow: rgba(241,236,210,.35); --sc-cloud: rgba(190,205,235,.12);
-  --sc-far: #13203a; --sc-fence: #3a3225; --sc-fence2: #2a241b; --sc-wall: #2a3244; --sc-roof: #3e2a2a; --sc-trim: #1c2230; --sc-window: #ffcd6a; --sc-door: #43302a;
-  --sc-lamp: #ffd77a; --sc-lights: .9; --sc-trunk: #3a2a1d; --sc-leaf: #183825; --sc-leaf2: #1f4630; --sc-lawn: #1b3a25; --sc-lawn2: #20422b; --sc-bush: #143020; --sc-flower: #b3577a;
-  --sc-path: #3b3f48; --sc-kerb: #2e323b; --sc-road: #191c23; --sc-line: #c9b35a; --sc-fig: brightness(.8) saturate(.85);
+  /* Sign-in picture (scene.js): the same in both themes, like a camera's picture; the day theme starts by day,
+     the night theme by night. veil darkens everything at night; lit/lit2/lamp/beam/torch/ir are the lights. */
+  --sc-skyd1: #6fb4ee; --sc-skyd2: #d8eefc; --sc-skyn1: #050a1c; --sc-skyn2: #1c3058; --sc-sun: #ffd34d; --sc-sunglow: rgba(255,211,77,.45);
+  --sc-moon: #f1ecd2; --sc-moonglow: rgba(241,236,210,.3); --sc-star: #f4f1dc; --sc-cloud: #ffffff; --sc-veil: rgba(10,18,52,.58);
+  --sc-lit: #ffd27a; --sc-lit2: rgba(255,196,100,.5); --sc-lamp: #fff1c2; --sc-beam: rgba(255,244,190,.4); --sc-torch: rgba(255,250,215,.5); --sc-ir: rgba(186,120,255,.2);
+  --sc-hill: #8cc47e; --sc-hill2: #6fae66; --sc-grass: #7cc35d; --sc-grass2: #88cc69; --sc-grass3: #5ea844; --sc-soil: #8a5e3c; --sc-path: #ddd3c0;
+  --sc-pave: #cfc9be; --sc-pave2: #b5afa3; --sc-kerb: #a9adb4; --sc-road: #555b64; --sc-line: #f6f2e6;
+  --sc-brick: #b5563c; --sc-brick2: #9a4632; --sc-board: #eadcc2; --sc-board2: #c9a77c; --sc-render: #f2efe8; --sc-render2: #d9d4ca;
+  --sc-roof: #bd5a40; --sc-roof2: #56606e; --sc-tile: #a44a34; --sc-trim: #ffffff; --sc-glass: #9fd4f0; --sc-glass2: #6fb2d8; --sc-frame: #4b5563;
+  --sc-door: #7a4b2f; --sc-door2: #2f5d8a; --sc-metal: #b8c0cc; --sc-metal2: #7c8592; --sc-dark: #2b3038; --sc-sign: #2f9e6a; --sc-signink: #ffffff;
+  --sc-awning: #e04848; --sc-awning2: #ffffff; --sc-leaf: #56a845; --sc-leaf2: #6cbd57; --sc-leaf3: #3f8a35; --sc-trunk: #7a5435;
+  --sc-flower: #f06d9b; --sc-flower2: #ffd23f; --sc-flower3: #b07cff; --sc-hedge: #3f8f3a; --sc-water: #6cc3ea; --sc-water2: #c4ecfa; --sc-stone: #e3ddd0;
+  --sc-skin1: #f6d0b1; --sc-skin2: #e0a77f; --sc-skin3: #a96f4a; --sc-skin4: #6e4630; --sc-hair1: #2a1d16; --sc-hair2: #6b4426; --sc-hair3: #d9b36a; --sc-hair4: #b9b9b9;
+  --sc-cloth1: #e04848; --sc-cloth2: #3b82f6; --sc-cloth3: #f5c33b; --sc-cloth4: #22b39a; --sc-cloth5: #57b35a; --sc-cloth6: #8b5cf6; --sc-cloth7: #f08a3c; --sc-cloth8: #6b7280;
+  --sc-denim: #34508a; --sc-black: #23262d; --sc-vest: #d8f03c;
+  --sc-car1: #d93f3f; --sc-car2: #3b7de0; --sc-car3: #eef1f4; --sc-car4: #2b2f36; --sc-car5: #f2bd34; --sc-car6: #2e9e8a;
+  --sc-tyre: #1d2027; --sc-rim: #c9ced6; --sc-headlamp: #fff6c8; --sc-taillamp: #e33b3b; --sc-amber: #ffae1a;
+  --sc-dog: #c98a4b; --sc-dog2: #8a5a2e; --sc-cat: #5b5f6b; --sc-cat2: #f2f2f2; --sc-fox: #e0782f; --sc-bird: #3a4256;
+  --sc-ink: #12151c; --sc-shadow: rgba(0,0,0,.2); --sc-white: #ffffff; --sc-alert: #ff3b3b;
   color-scheme: dark;
 }
 /* Day colours (👤 menu → Colours), or the device's own choice on Automatic.
@@ -46,11 +56,6 @@
   --sp-sub: #2f9a5a; --sp-main: #7c5fd0; --sp-alerts: #e09400; --sp-deep: #2a7fd6; --sp-made: #e0569a; --g-net-in: #0e7fa8; --g-net-out: #c2501f;
   color-scheme: light;
   --box-text: #fff;
-  /* Sign-in scene: the backyard by day */
-  --sc-sky1: #7fbdf0; --sc-sky2: #e3f2fc; --sc-star: #fff; --sc-stars: 0; --sc-orb: #ffd34d; --sc-glow: rgba(255,211,77,.45); --sc-cloud: rgba(255,255,255,.92);
-  --sc-far: #9ccb92; --sc-fence: #d3a26a; --sc-fence2: #ad7c47; --sc-wall: #efe2cb; --sc-roof: #bd5a40; --sc-trim: #ffffff; --sc-window: #a8dcf5; --sc-door: #7a4b2f;
-  --sc-lamp: #f2e6b8; --sc-lights: 0; --sc-trunk: #7a5435; --sc-leaf: #56a845; --sc-leaf2: #6cbd57; --sc-lawn: #7cc35d; --sc-lawn2: #87cc68; --sc-bush: #4c9a3d; --sc-flower: #f06d9b;
-  --sc-path: #dcd5c6; --sc-kerb: #c3c7cd; --sc-road: #5d636d; --sc-line: #f6f2e6; --sc-fig: none;
 }
 @media (prefers-color-scheme: light) {
   :root[data-theme="auto"] {
@@ -67,11 +72,6 @@
     --feed-shadow: 0 3px 12px rgba(15,23,42,.2), 0 1px 3px rgba(15,23,42,.16); --cat-person: #7c3aed; --cat-vehicle: #d97706; --cat-animal: #059669; --cat-package: #db2777; --cat-other: #2563eb; --cat-motion: #64748b; --tl-lapse: #0284c7; --tl-lapse2: #0891b2; --tl-lapse-glow: rgba(2,132,199,.35);
   --tl-wait: rgba(15,23,42,.09); --gg-grid: rgba(15,23,42,.09); --gg-grid0: rgba(15,23,42,.2); --gg-cursor: rgba(15,23,42,.45); --gg-dot: #ffffff;
   --sp-sub: #2f9a5a; --sp-main: #7c5fd0; --sp-alerts: #e09400; --sp-deep: #2a7fd6; --sp-made: #e0569a; --g-net-in: #0e7fa8; --g-net-out: #c2501f;
-  /* Sign-in scene: the backyard by day */
-  --sc-sky1: #7fbdf0; --sc-sky2: #e3f2fc; --sc-star: #fff; --sc-stars: 0; --sc-orb: #ffd34d; --sc-glow: rgba(255,211,77,.45); --sc-cloud: rgba(255,255,255,.92);
-  --sc-far: #9ccb92; --sc-fence: #d3a26a; --sc-fence2: #ad7c47; --sc-wall: #efe2cb; --sc-roof: #bd5a40; --sc-trim: #ffffff; --sc-window: #a8dcf5; --sc-door: #7a4b2f;
-  --sc-lamp: #f2e6b8; --sc-lights: 0; --sc-trunk: #7a5435; --sc-leaf: #56a845; --sc-leaf2: #6cbd57; --sc-lawn: #7cc35d; --sc-lawn2: #87cc68; --sc-bush: #4c9a3d; --sc-flower: #f06d9b;
-  --sc-path: #dcd5c6; --sc-kerb: #c3c7cd; --sc-road: #5d636d; --sc-line: #f6f2e6; --sc-fig: none;
     color-scheme: light;
   }
 }
@@ -553,6 +553,7 @@ button.save-bad { animation: savebad .6s ease; border-color: var(--red, #e74c3c)
 .wall-only { display: none !important; }
 #live-grid.wall { position: fixed; inset: 0; z-index: 50; background: #000; overflow: hidden; }
 #live-grid.wall .wall-only { display: inline-flex !important; }
+#live-grid.wall .wall-only[hidden], #live-grid.wall #grid-stream { display: none !important; }
 #live-grid.wall #dash { width: 100vw; height: 100vh; }
 #live-grid.wall .tile { border-radius: 0; border-color: #111; }
 /* Full screen: the toolbar is a drawer that slides down from the top edge, the
@@ -881,85 +882,9 @@ body.popout > header, body.popout .pop-main-only, body.popout #hw-bar, body.popo
 body.signed-out > header, body.signed-out > main { visibility: hidden; }
 #auth { position: fixed; inset: 0; z-index: 200; display: flex; align-items: center; justify-content: center; background: var(--auth-bg); overflow: hidden; }
 #auth .auth-bg { position: absolute; inset: 0; pointer-events: none; }
-/* The background: a cartoon backyard seen by a camera (by day in the day colours, at night in the night ones).
-   People, a dog, a cat and cars go about their lives, each followed by a detection box like GAZE's own; a faint
-   scan line runs down and the viewfinder's corners breathe as if focusing. Every colour is a --sc-* token. */
-#auth .auth-bg .scene { position: absolute; inset: 0; width: 100%; height: 100%; }
-#auth .scene .sk1 { stop-color: var(--sc-sky1); } #auth .scene .sk2 { stop-color: var(--sc-sky2); }
-#auth .scene .gl1 { stop-color: var(--sc-glow); } #auth .scene .gl2 { stop-color: var(--sc-glow); stop-opacity: 0; }
-#auth .scene .stars { fill: var(--sc-star); opacity: var(--sc-stars); animation: sc-twinkle 4s ease-in-out infinite alternate; }
-#auth .scene .orb { fill: var(--sc-orb); }
-#auth .scene .cloud { fill: var(--sc-cloud); }
-#auth .scene .cl1 { transform: translate(300px, 120px); animation: sc-cloud 140s linear -40s infinite; }
-#auth .scene .cl2 { transform: translate(900px, 200px); animation: sc-cloud 190s linear -120s infinite; }
-#auth .scene .birds { fill: none; stroke: var(--sc-bird); stroke-width: 3; stroke-linecap: round; transform: translate(600px, 170px); animation: sc-birds 34s linear -10s infinite; }
-#auth .scene .bird { transform-box: fill-box; transform-origin: 50% 100%; animation: sc-flap .5s ease-in-out infinite alternate; }
-#auth .scene .bird.b2 { animation-delay: -.25s; }
-#auth .scene .far { fill: var(--sc-far); }
-#auth .scene .fence { fill: var(--sc-fence); } #auth .scene .fence2 { fill: var(--sc-fence2); }
-#auth .scene .wall { fill: var(--sc-wall); } #auth .scene .roof { fill: var(--sc-roof); } #auth .scene .trim { fill: var(--sc-trim); }
-#auth .scene .win { fill: var(--sc-window); } #auth .scene .door { fill: var(--sc-door); } #auth .scene .step { fill: var(--sc-path); }
-#auth .scene .lamp { fill: var(--sc-lamp); } #auth .scene .lamp-glow, #auth .scene .beam { opacity: var(--sc-lights); }
-#auth .scene .beam { fill: var(--sc-beam); fill-opacity: .35; }
-#auth .scene .trunk { fill: var(--sc-trunk); } #auth .scene .leaf { fill: var(--sc-leaf); } #auth .scene .leaf2 { fill: var(--sc-leaf2); } #auth .scene .fruit { fill: var(--sc-c1); }
-#auth .scene .canopy { transform-box: fill-box; transform-origin: 50% 100%; animation: sc-sway 7s ease-in-out infinite alternate; }
-#auth .scene .lawn { fill: var(--sc-lawn); } #auth .scene .lawn2 { fill: var(--sc-lawn2); }
-#auth .scene .bushes { fill: var(--sc-bush); } #auth .scene .flowers { fill: var(--sc-flower); }
-#auth .scene .path, #auth .scene .pave { fill: var(--sc-path); } #auth .scene .kerb { fill: var(--sc-kerb); } #auth .scene .road { fill: var(--sc-road); }
-#auth .scene .line { stroke: var(--sc-line); stroke-width: 5; stroke-dasharray: 46 34; }
-/* the people and animals */
-#auth .scene .fig { filter: var(--sc-fig); }
-#auth .scene .sh { fill: var(--sc-shadow); }
-#auth .scene .skin { fill: var(--sc-skin); } #auth .scene .skin2 { fill: var(--sc-skin2); } #auth .scene .hair { fill: var(--sc-hair); } #auth .scene .hair2 { fill: var(--sc-hair2); }
-#auth .scene .pants { fill: var(--sc-pants); } #auth .scene .pants2 { fill: var(--sc-pants2); }
-#auth .scene .c1 { fill: var(--sc-c1); } #auth .scene .c2 { fill: var(--sc-c2); } #auth .scene .c3 { fill: var(--sc-c3); } #auth .scene .c4 { fill: var(--sc-c4); }
-#auth .scene .metal { fill: var(--sc-metal); } #auth .scene .tyre { fill: var(--sc-tyre); } #auth .scene .glass { fill: var(--sc-glass); } #auth .scene .vanc { fill: var(--sc-van); }
-#auth .scene .vantxt { fill: var(--sc-c1); font: 800 20px system-ui, sans-serif; letter-spacing: .12em; }
-#auth .scene .ink { fill: var(--sc-ink); } #auth .scene .eye { fill: var(--sc-c3); }
-#auth .scene .dogc { fill: var(--sc-dog); } #auth .scene .dog2 { fill: var(--sc-dog2); } #auth .scene .catc { fill: var(--sc-cat); } #auth .scene .ball { fill: var(--sc-c3); }
-#auth .scene .handle, #auth .scene .spoke { fill: none; stroke: var(--sc-metal); stroke-width: 3; stroke-linecap: round; }
-#auth .scene .clip { fill: var(--sc-lawn2); animation: sc-clip .3s steps(2) infinite; }
-/* walking: legs and arms swing from the hip and shoulder, the other side in step the other way */
-#auth .scene .leg, #auth .scene .arm, #auth .scene .dleg { transform-box: fill-box; transform-origin: 50% 0; animation: sc-step .7s ease-in-out infinite alternate; }
-#auth .scene .l2 { animation-direction: alternate-reverse; }
-#auth .scene .jog .leg, #auth .scene .jog .arm { animation-duration: .36s; }
-#auth .scene .dog .dleg { animation-duration: .22s; }
-#auth .scene .cat .dleg { animation-duration: .6s; }
-#auth .scene .tail { transform-box: fill-box; transform-origin: 100% 100%; animation: sc-wag .25s ease-in-out infinite alternate; }
-#auth .scene .tail2 { transform-box: fill-box; transform-origin: 0 100%; animation: sc-wag 1.6s ease-in-out infinite alternate; }
-#auth .scene .wheel .spoke { transform-box: fill-box; transform-origin: 50% 50%; animation: sc-spin .4s linear infinite; }
-#auth .scene .ballb { animation: sc-bounce .4s ease-in infinite alternate; }
-/* where each one goes (and, with less motion asked for, where it stands still) */
-#auth .scene .walk { transform: translate(560px, 600px); animation: sc-walk 26s linear -9s infinite; }
-#auth .scene .mow { transform: translate(1000px, 712px); animation: sc-mow 18s ease-in-out -4s infinite alternate; }
-#auth .scene .dog { transform: translate(1150px, 660px); animation: sc-dog 11s linear -2s infinite; }
-#auth .scene .cat { transform: translate(1340px, 352px); animation: sc-cat 38s linear -14s infinite; }
-#auth .scene .jog { transform: translate(140px, 786px); animation: sc-jog 13s linear -3s infinite; }
-#auth .scene .car { transform: translate(1260px, 846px); animation: sc-car 10s linear -6s infinite; }
-#auth .scene .van { transform: translate(260px, 890px); animation: sc-van 16s linear -1s infinite; }
-/* the detection boxes, in GAZE's colours for each kind */
-#auth .scene .det .b { fill: color-mix(in srgb, var(--c) 12%, transparent); stroke: var(--c); stroke-width: 2.5; animation: sc-lock 1.2s ease-in-out infinite alternate; }
-#auth .scene .det .t { fill: var(--c); }
-#auth .scene .det text { fill: var(--sc-ink); font: 800 11px system-ui, sans-serif; letter-spacing: .06em; }
-#auth .scene .dp { --c: var(--cat-person); } #auth .scene .dv { --c: var(--cat-vehicle); } #auth .scene .da { --c: var(--cat-animal); }
-@keyframes sc-step { from { transform: rotate(-24deg); } to { transform: rotate(24deg); } }
-@keyframes sc-wag { from { transform: rotate(-14deg); } to { transform: rotate(14deg); } }
-@keyframes sc-spin { to { transform: rotate(360deg); } }
-@keyframes sc-bounce { from { transform: translateY(-34px); } to { transform: translateY(0); } }
-@keyframes sc-flap { from { transform: scaleY(1); } to { transform: scaleY(-.5); } }
-@keyframes sc-sway { from { transform: rotate(-1.2deg); } to { transform: rotate(1.2deg); } }
-@keyframes sc-twinkle { from { opacity: var(--sc-stars); } to { opacity: calc(var(--sc-stars) * .45); } }
-@keyframes sc-clip { to { transform: translateY(-5px); } }
-@keyframes sc-lock { from { stroke-opacity: 1; } to { stroke-opacity: .5; } }
-@keyframes sc-cloud { from { transform: translate(1800px, var(--y, 140px)); } to { transform: translate(-300px, var(--y, 140px)); } }
-@keyframes sc-birds { from { transform: translate(-120px, 170px); } to { transform: translate(1720px, 120px); } }
-@keyframes sc-walk { from { transform: translate(-80px, 600px); } to { transform: translate(1680px, 600px); } }
-@keyframes sc-mow { from { transform: translate(560px, 712px); } to { transform: translate(1300px, 712px); } }
-@keyframes sc-dog { from { transform: translate(-140px, 660px); } to { transform: translate(1740px, 660px); } }
-@keyframes sc-cat { from { transform: translate(1680px, 352px); } to { transform: translate(-80px, 352px); } }
-@keyframes sc-jog { from { transform: translate(1680px, 786px); } to { transform: translate(-80px, 786px); } }
-@keyframes sc-car { from { transform: translate(1840px, 846px); } to { transform: translate(-260px, 846px); } }
-@keyframes sc-van { from { transform: translate(-300px, 890px); } to { transform: translate(1900px, 890px); } }
+/* The background: places GAZE might watch (a backyard, a street, a car park, an estate, an office), drawn on a
+   canvas by scene.js with the --sc-* colours below; a faint scan line runs down and the viewfinder's corners breathe. */
+#auth .auth-bg .scene { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 #auth .auth-bg .scan { position: absolute; left: 0; right: 0; height: 120px; background: linear-gradient(transparent, color-mix(in srgb, var(--accent) 9%, transparent), transparent); animation: scan 6s ease-in-out infinite; }
 @keyframes scan { 0% { top: -120px; } 100% { top: 100%; } }
 #auth .auth-bg .vf { position: absolute; inset: 26px; animation: auth-focus 6s ease-in-out infinite; }
@@ -971,6 +896,9 @@ body.signed-out > header, body.signed-out > main { visibility: hidden; }
 @keyframes auth-focus { 0%, 100% { inset: 26px; } 50% { inset: 36px; } }
 #auth .auth-bg .hud { position: absolute; top: 14px; left: 16px; display: flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 6px; font-size: 11px; font-weight: 700; letter-spacing: .12em; color: var(--pic-text); background: var(--pic-glass); }
 #auth .auth-bg .hud.ai { left: auto; right: 16px; }
+#auth .auth-bg .hud.alert { left: 50%; transform: translateX(-50%); background: var(--red); color: var(--pic-text); animation: auth-alert 1s ease-in-out infinite alternate; }
+#auth .auth-bg .hud.alert[hidden] { display: none; }
+@keyframes auth-alert { to { opacity: .7; } }
 /* Reduced motion: a still picture, everyone where they stand. */
 @media (prefers-reduced-motion: reduce) { #auth .auth-bg * { animation: none !important; } }
 .auth-card { position: relative; width: min(380px, 92vw); background: color-mix(in srgb, var(--panel) 86%, transparent); backdrop-filter: blur(10px); border: 1px solid var(--border);
@@ -2047,8 +1975,6 @@ body.has-hw-bar main { padding-bottom: 52px; --hw-h: 36px; }
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; box-shadow: 0 1px 4px rgba(0,0,0,.4); pointer-events: none; }
 
 /* Tasks: how busy, the pictures being made, and the files done. */
-.job-use { display: flex; gap: 14px; margin-top: 4px; color: var(--muted); }
-.job-use .lv-ok { color: var(--green); } .job-use .lv-warn { color: var(--amber); } .job-use .lv-bad { color: var(--red); }
 .job-more { display: flex; gap: 12px; align-items: flex-start; margin-top: 6px; flex-wrap: wrap; }
 .job-pv { position: relative; width: 192px; min-height: 60px; border-radius: 6px; background-color: #000; background-repeat: no-repeat; border: 1px solid var(--border); }
 .job-pv-t { position: absolute; left: 4px; bottom: 4px; font: 600 11px/1.4 ui-monospace, Consolas, monospace; color: #fff; background: rgba(0,0,0,.6); padding: 0 4px; border-radius: 3px; }

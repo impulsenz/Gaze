@@ -37,6 +37,7 @@ pub fn router(mgr: Arc<Manager>) -> Router {
     Router::new()
         .route("/", get(index))
         .route("/app.js", get(|h: axum::http::HeaderMap| async move { static_text(&h, &APP_JS, "text/javascript; charset=utf-8", "no-cache") }))
+        .route("/scene.js", get(|h: axum::http::HeaderMap| async move { static_text(&h, &SCENE_JS, "text/javascript; charset=utf-8", "no-cache") }))
         // hls.js 1.5.20 (Apache-2.0, see static/vendor/hls.js-LICENSE.txt):
         // plays the recordings as one continuous stream.
         .route("/hls.min.js", get(|h: axum::http::HeaderMap| async move { static_text(&h, &HLS_JS, "text/javascript; charset=utf-8", "public, max-age=86400") }))
@@ -335,6 +336,8 @@ fn pack(text: &str) -> Packed {
 }
 
 static APP_JS: std::sync::LazyLock<Packed> = std::sync::LazyLock::new(|| pack(include_str!("../static/app.js")));
+/// The sign-in page's moving picture (static/scene.js): open before signing in, like app.js.
+static SCENE_JS: std::sync::LazyLock<Packed> = std::sync::LazyLock::new(|| pack(include_str!("../static/scene.js")));
 static APP_CSS: std::sync::LazyLock<Packed> = std::sync::LazyLock::new(|| pack(include_str!("../static/app.css")));
 /// Settings search: every setting with the words that find it (made by tools/e2e/settings-index.js).
 static SETTINGS_INDEX: std::sync::LazyLock<Packed> = std::sync::LazyLock::new(|| pack(include_str!("../static/settings-index.json")));
@@ -374,8 +377,10 @@ async fn index(h: axum::http::HeaderMap) -> Response {
     static PAGE: std::sync::LazyLock<Packed> = std::sync::LazyLock::new(|| {
         let v = env!("CARGO_PKG_VERSION");
         // The pictures too (cached a day): a new icon shows at once after an update.
-        let mut page =
-            include_str!("../static/index.html").replace("href=\"app.css\"", &format!("href=\"app.css?v={v}\"")).replace("src=\"app.js\"", &format!("src=\"app.js?v={v}\""));
+        let mut page = include_str!("../static/index.html")
+            .replace("href=\"app.css\"", &format!("href=\"app.css?v={v}\""))
+            .replace("src=\"app.js\"", &format!("src=\"app.js?v={v}\""))
+            .replace("src=\"scene.js\"", &format!("src=\"scene.js?v={v}\""));
         for f in ["logo.png", "icon.png", "favicon.png", "icon-192.png"] {
             page = page.replace(&format!("=\"{f}\""), &format!("=\"{f}?v={v}\""));
         }
@@ -7607,6 +7612,7 @@ async fn check_access(m: Arc<Manager>, mut req: Request, next: Next) -> Response
     let open = matches!(
         path.as_str(),
         "/" | "/app.js"
+            | "/scene.js"
             | "/hls.min.js"
             | "/app.css"
             | "/logo.png"
@@ -8318,6 +8324,7 @@ mod tests {
         let open = [
             "/",
             "/app.js",
+            "/scene.js",
             "/hls.min.js",
             "/app.css",
             "/logo.png",

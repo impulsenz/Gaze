@@ -1059,10 +1059,20 @@ function legendHtml(kind, data) {
   const cats = new Set(evs.map(evCat));
   for (const [k, t] of [['person', 'People'], ['vehicle', 'Vehicles'], ['animal', 'Animals'], ['package', 'Packages'], ['other', 'Other'], ['motion', 'Motion only']])
     if (cats.has(k)) bars.push([`<i class="lg-bar ev cat-${k}"></i>`, t]);
-  // Learned states on it: each state's labels in their colours.
-  const sts = new Map();
-  for (const m of rows.flatMap(c => c.states || [])) { const o = sts.get(m.id) || {name: m.name, l: new Map()}; o.l.set(m.to, m.colour); if (m.from != null) o.l.set(m.from, m.from_colour); sts.set(m.id, o); }
-  for (const o of sts.values()) bars.push([`<i class="lg-bar stl"></i>`, `${esc(o.name)}: ${[...o.l].map(([l, i]) => `<b class="lg-st" style="--stc:var(${ST_COLOURS[i == null ? ST_COLOURS.length - 1 : i % ST_COLOURS.length]})">${esc(l)}</b>`).join(' ')}`]);
+  // Learned states on it: one entry however many there are. A mark's colour is its state's place in that
+  // learned state's list (State 1, State 2…: open/closed, home/away…); pointing at the entry names them all.
+  const sts = new Map(), slots = new Set();
+  for (const m of rows.flatMap(c => c.states || [])) {
+    const o = sts.get(m.id) || {name: m.name, l: new Map()};
+    o.l.set(m.to, m.colour); if (m.from != null) o.l.set(m.from, m.from_colour); sts.set(m.id, o);
+    slots.add(m.colour == null ? -1 : m.colour % ST_COLOURS.length); if (m.from != null) slots.add(m.from_colour == null ? -1 : m.from_colour % ST_COLOURS.length);
+  }
+  if (sts.size) {
+    const tip = [...sts.values()].map(o => `${o.name}: ${[...o.l].sort((a, b) => (a[1] ?? 99) - (b[1] ?? 99)).map(([l]) => l).join(', ')}`).join('\n');
+    const marks = [...slots].sort((a, b) => (a < 0 ? 99 : a) - (b < 0 ? 99 : b)).slice(0, 4)
+      .map(i => `<b class="lg-st" style="--stc:var(${ST_COLOURS[i < 0 ? ST_COLOURS.length - 1 : i]})">${i < 0 ? 'Other' : 'State ' + (i + 1)}</b>`).join(' ');
+    bars.push([`<i class="lg-bar stl"></i>`, `<span title="${esc(tip)}">State changes ${marks}</span>`]);
+  }
   if (TIMELAPSE) bars.push(['<i class="lg-bar tlr"></i>', 'Time-lapse ready (instant)'], ['<i class="lg-bar tls"></i>', 'Time-lapse on the server (fetched when you scrub there; pulsing while it downloads)'], ['<i class="lg-bar tlg"></i>', 'Time-lapse being generated (striped)']);
   // (The strip under the footage: what's in the browser already.)
   bars.push(['<i class="lg-bar loaded" title="Footage already loaded into this browser: ahead of the playhead it plays without waiting; behind it, what was just played"></i>', 'Loaded']);
@@ -3769,7 +3779,8 @@ function renderGroupSelect() {
   if (!$('cam-pick-menu').hidden) paintCamPick();
   const many = groups().length > 0;
   $('grp-prev').hidden = $('grp-next').hidden = !many;
-  $('wall-cycle').parentElement.hidden = $('wall-cycle-s').hidden = !many;
+  $('wall-cycle-s').hidden = !many;
+  if (!many && cycleTimer) { $('wall-cycle-s').value = '0'; startCycle(); }
 }
 
 // The grid's pictures (and their video connections) only exist while the
@@ -4227,7 +4238,7 @@ function leaveWall() {
   if (!wall) return;
   wall = false; wallSolo = null; editing = false;
   $('live-grid').classList.remove('wall', 'show-bar', 'hide-cursor', 'editing-wall');
-  stopCycle(); $('wall-cycle').checked = false;
+  $('wall-cycle-s').value = '0'; stopCycle();
   renderDash(); updateSubscriptions();
 }
 $('wall-btn').onclick = () => wall ? exitWall() : enterWall();
@@ -4279,15 +4290,27 @@ document.addEventListener('keydown', (e) => {
   if (pops.length) { pops.forEach(p => { p.hidden = true; }); return; }
   location.hash = '#live'; route();
 });
-let cycleTimer = null;
-function stopCycle() { clearInterval(cycleTimer); cycleTimer = null; }
+// Switch groups (full screen): each group stays for the chosen time, then the next one shows (All cameras
+// counts as one). A countdown beside it says when; it pauses while one camera is enlarged or the layout is edited.
+// Off each time full screen opens.
+let cycleTimer = null, cycleNext = 0;
+function stopCycle() { clearInterval(cycleTimer); cycleTimer = null; $('wall-cycle-left').hidden = true; }
 function startCycle() {
   stopCycle();
-  if ($('wall-cycle').checked) cycleTimer = setInterval(() => { if (!editing && !wallSolo) stepGroup(1); }, +$('wall-cycle-s').value * 1000);
+  const secs = +$('wall-cycle-s').value;
+  if (!secs) return;
+  cycleNext = Date.now() + secs * 1000;
+  const tick = () => {
+    if (editing || wallSolo) { cycleNext = Date.now() + secs * 1000; $('wall-cycle-left').textContent = 'paused'; return; }
+    let left = Math.ceil((cycleNext - Date.now()) / 1000);
+    if (left <= 0) { stepGroup(1); cycleNext = Date.now() + secs * 1000; left = secs; }
+    $('wall-cycle-left').textContent = `next in ${left < 60 ? left + ' s' : Math.ceil(left / 60) + ' min'}`;
+  };
+  $('wall-cycle-left').hidden = false; tick();
+  cycleTimer = setInterval(tick, 1000);
 }
-$('wall-cycle-s').value = String(store.get('cycle-s', 20));
-$('wall-cycle').onchange = startCycle;
-$('wall-cycle-s').onchange = () => { store.set('cycle-s', +$('wall-cycle-s').value); startCycle(); };
+$('wall-cycle-s').value = '0';
+$('wall-cycle-s').onchange = startCycle;
 
 // Keep the dashboard current (while it's shown).
 function dashSync() {
@@ -10013,11 +10036,8 @@ function fmtTook(a, b) {
   return s < 60 ? Math.round(s) + ' s' : s < 3600 ? Math.round(s / 60) + ' min' : (s / 3600).toFixed(1) + ' h';
 }
 async function loadJobs() {
-  let r, mon = null;
-  try { [r, mon] = await Promise.all([api('api/jobs'), api('api/monitor/now').catch(() => null)]); } catch (_) { return; }
-  // How busy the computer is while the work runs (the whole computer and
-  // GAZE's share; the graphics card when it can be read).
-  const use = mon ? `<div class="job-use small"><span>CPU <b class="${loadLevel(mon.sample.cpu)}">${mon.sample.cpu.toFixed(0)}%</b> (GAZE ${mon.sample.nvr_cpu.toFixed(1)}%)</span>${mon.sample.gpu != null ? `<span>GPU <b class="${loadLevel(mon.sample.gpu)}">${mon.sample.gpu.toFixed(0)}%</b></span>` : ''}</div>` : '';
+  let r;
+  try { r = await api('api/jobs'); } catch (_) { return; }
   const live = r.jobs.filter(j => !j.finished), done = r.jobs.filter(j => j.finished);
   const row = (j) => {
     const pct = j.total ? Math.min(100, 100 * j.done / j.total) : null;
@@ -10030,7 +10050,6 @@ async function loadJobs() {
       <div class="muted small">${esc(j.detail)}${prog ? ` · ${prog}` : ''} · ${j.finished ? 'took ' + fmtTook(j.started, j.finished) + ', ' + fmtAgo(j.finished) : 'running ' + fmtTook(j.started)}</div>
       ${j.error ? `<div class="errc small">${esc(j.error)}</div>` : ''}
       ${!j.finished && pct != null ? `<div class="bar"><div style="width:${pct.toFixed(1)}%"></div></div>` : ''}
-      ${!j.finished ? use : ''}
       ${j.preview || (j.log && j.log.length) ? `<div class="job-more">${j.preview ? `<div class="job-pv" data-job="${j.id}" data-url="${esc(j.preview.url)}" data-cols="${j.preview.columns}" data-count="${j.preview.count}" data-tw="${j.preview.tile[0]}" data-th="${j.preview.tile[1]}" data-from="${esc(j.preview.from || '')}" data-every="${j.preview.every || 0}" title="${esc(j.preview.camera || '')}: the pictures just made"><span class="job-pv-t"></span></div>` : ''}
         ${j.log && j.log.length ? `<ol class="job-log small">${j.log.slice().reverse().map(l => `<li>${esc(l)}</li>`).join('')}</ol>` : ''}</div>` : ''}</div>`;
   };
@@ -10054,13 +10073,13 @@ async function loadJobs() {
 
 // ---------- task notice ----------
 // Work someone started and waits for (an Evidence Locker ZIP, a copy into a case, a
-// time-lapse or clip export, recordings being moved, a model download, a camera
-// scan) shows in a bar like the update notice: what it's doing, how far, about how
+// time-lapse or clip export, recordings being moved, a model download) shows in a bar like the update notice: what it's doing, how far, about how
 // long is left. Clicking it (or ✕) hides the notice; the task carries on (System →
 // Background tasks). Each task's notice is hidden for good once dismissed; a new task
 // shows again. Background work that runs by itself (AI, previews, backups, upkeep)
-// isn't shown here, nor GAZE's own update (the update notice shows that).
-const TASKBAR_KINDS = new Set(['export', 'files', 'download', 'scan']);
+// isn't shown here, nor a camera scan (Add camera shows what it finds; the daily scan runs by itself),
+// nor GAZE's own update (the update notice shows that).
+const TASKBAR_KINDS = new Set(['export', 'files', 'download']);
 const taskBar = {timer: 0, hidden: new Set(store.get('task-bar-hidden', [])), shown: [], doneAt: new Map()};
 const taskKey = (j) => j.id + '@' + j.started;
 async function pollTaskBar() {
