@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## Unreleased
+## 1.0.47 — December 2026
 - **Live pictures say ● LIVE.** Wherever a camera's live picture shows (the Live page, the single-camera view, pop-out windows, the Recordings page once it reaches now, and the camera cards in Settings), the label with the flashing red dot now reads LIVE instead of REC, whether the camera records all the time, only on alerts, or not at all. Offline, connecting, disabled and paused cameras still say so. Lists that describe recording still show REC.
 - **The single-camera view goes back to live at the end of its timeline.** Dragging its timeline all the way to now, or pressing Now, returns to the live picture (and ● LIVE) instead of playing the last few seconds of recording, as the Recordings page already did.
 
