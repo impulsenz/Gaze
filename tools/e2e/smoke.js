@@ -116,7 +116,7 @@ const EXPECTED = [/\/live\/[^/]+\/(frame\.jpg|stream\.mjpeg)/, /\/snapshot\// /*
   }
   await browser.close();
   stop();
-  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); // (the server may still be writing as it stops)
+  try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { /* the server may still be writing as it stops: leave the temp folder */ }
   const uniq = [...new Set(problems)];
   console.log(`${visited} page views (${targets.length} pages x 2 themes), ${uniq.length} problem(s)`);
   uniq.forEach((p) => console.log('  - ' + p));

@@ -1,5 +1,22 @@
 # What's new in GAZE
 
+## 1.0.52 — December 2026
+- **Time-lapses on the sign-in page.** Now and then a place is shown as GAZE's two kinds of time-lapse:
+  - a **24-hour time-lapse**: a whole day in 30 seconds, with the clock running, a warm dusk and dawn, and the lights coming on at night;
+  - a **long-term time-lapse**: one picture a day for a year, through spring blossom, summer, autumn leaves and winter snow.
+- **Learned states and parcels, as GAZE manages them.**
+  - The street has a bedroom window that opens and closes ("BEDROOM WINDOW · OPEN / CLOSED").
+  - The mansion's driveway gate opens for visitors and is tracked as "DRIVEWAY GATE · OPEN / CLOSED".
+  - A parcel van parks at the kerb. The courier leaves a parcel at the front door, GAZE boxes it as PACKAGE and shows "PARCEL · DELIVERED", and it changes to COLLECTED when a resident takes it in.
+- **More believable places.**
+  - Vehicles are drawn at their real size next to people, and parked cars no longer overlap.
+  - Fences run between the street's properties; a cat jumps over them.
+  - The modern house has normal windows instead of one huge pane.
+  - The mansion's wall and gate pillars are taller.
+  - At night, city windows no longer shine through the buildings and trees in front of them, and window glows are softer.
+  - Birds fly twice as fast.
+  - Fetch: the dog brings the ball in its mouth, and the owner crouches to take it, winds up and throws.
+
 ## 1.0.51 — December 2026
 - **Sign-in page fixes.**
   - It no longer freezes after a few changes of place. The parcel courier caused it; a fault in one frame now just moves on to the next place.

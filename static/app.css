@@ -20,7 +20,8 @@
   /* Sign-in picture (scene.js): the same in both themes, like a camera's picture; the day theme starts by day,
      the night theme by night. veil darkens everything at night; lit/lit2/lamp/beam/torch/ir are the lights. */
   --sc-skyd1: #6fb4ee; --sc-skyd2: #d8eefc; --sc-skyn1: #050a1c; --sc-skyn2: #1c3058; --sc-sun: #ffd34d; --sc-sunglow: rgba(255,211,77,.45);
-  --sc-moon: #f1ecd2; --sc-moonglow: rgba(241,236,210,.3); --sc-star: #f4f1dc; --sc-cloud: #f4f8fc; --sc-cloud2: #c3d4e6; --sc-gateopen: #f5a524; --sc-gateshut: #3ccf8e; --sc-veil: rgba(10,18,52,.58);
+  --sc-moon: #f1ecd2; --sc-moonglow: rgba(241,236,210,.3); --sc-star: #f4f1dc; --sc-cloud: #f4f8fc; --sc-cloud2: #c3d4e6; --sc-gateopen: #f5a524; --sc-gateshut: #3ccf8e;
+  --sc-dusk: rgba(255,128,56,.35); --sc-spring: #9fdc6e; --sc-spring2: #c4ec8e; --sc-spring3: #f2b8d0; --sc-autumn: #e0862c; --sc-autumn2: #c8601c; --sc-autumn3: #f0b23a; --sc-snow: #eef3f8; --sc-snow2: #dde6ef; --sc-snow3: #c9d4df; --sc-veil: rgba(10,18,52,.58);
   --sc-lit: #ffd27a; --sc-lit2: rgba(255,196,100,.5); --sc-lamp: #fff1c2; --sc-beam: rgba(255,244,190,.4); --sc-torch: rgba(255,250,215,.5); --sc-ir: rgba(186,120,255,.2);
   --sc-hill: #8cc47e; --sc-hill2: #6fae66; --sc-grass: #7cc35d; --sc-grass2: #88cc69; --sc-grass3: #5ea844; --sc-soil: #8a5e3c; --sc-path: #ddd3c0;
   --sc-pave: #cfc9be; --sc-pave2: #b5afa3; --sc-kerb: #a9adb4; --sc-road: #555b64; --sc-line: #f6f2e6;

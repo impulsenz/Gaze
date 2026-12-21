@@ -16,7 +16,7 @@
   const reduce = matchMedia('(prefers-reduced-motion: reduce)');
 
   // ---------- colours ----------
-  const NAMES = ('skyd1 skyd2 skyn1 skyn2 sun sunglow moon moonglow star cloud cloud2 gateopen gateshut veil lit lit2 lamp beam torch ir ' +
+  const NAMES = ('skyd1 skyd2 skyn1 skyn2 sun sunglow moon moonglow star cloud cloud2 gateopen gateshut dusk spring spring2 spring3 autumn autumn2 autumn3 snow snow2 snow3 veil lit lit2 lamp beam torch ir ' +
     'hill hill2 grass grass2 grass3 soil path pave pave2 kerb road line ' +
     'brick brick2 board board2 render render2 roof roof2 tile trim glass glass2 frame door door2 metal metal2 dark sign signink awning awning2 ' +
     'leaf leaf2 leaf3 trunk flower flower2 flower3 hedge water water2 stone ' +
@@ -27,7 +27,7 @@
   function readPalette() {
     const cs = getComputedStyle(document.documentElement);
     for (const n of NAMES) P[n] = cs.getPropertyValue('--sc-' + n).trim() || cs.getPropertyValue('--muted').trim();
-    for (const k of ['person', 'vehicle', 'animal']) P[k] = cs.getPropertyValue('--cat-' + k).trim();
+    for (const k of ['person', 'vehicle', 'animal', 'package']) P[k] = cs.getPropertyValue('--cat-' + k).trim();
     shades.clear();
   }
   // A token made lighter (f > 0) or darker (f < 0); tokens that aren't #rrggbb come back as they are.
@@ -263,6 +263,8 @@
     else if (it === 'torch') fT = [36, -66];
     if (p.pose === 'post') fT = [38, -72];
     if (p.pose === 'crouch' && it !== 'torch') fT = [34, -40];
+    if (p.pose === 'windup') fT = [-14, -118];   // arm back, about to throw
+    if (p.pose === 'release') fT = [32, -104];   // arm forward, just thrown
     const sleeve = L.long ? L.top : L.skin;
     const fk = (a, bend) => { const ex = shx + Math.sin(a) * 21, ey = shy + Math.cos(a) * 21, b = a + bend; return [ex, ey, ex + Math.sin(b) * 19, ey + Math.cos(b) * 19]; };
     const bend = jog ? 1.6 : 0.3;
@@ -309,6 +311,9 @@
   };
 
   // ---------- vehicles ----------
+  // Drawn in the same units as people (a person is 120 tall, about 1.75 m); CAR_SCALE brings them to real
+  // size (a hatchback about 1.5 m tall and 4 m long).
+  const CAR_SCALE = 1.35;
   const CARS = {
     hatch: { len: 192, h: 76, r: 17, wb: [-58, 62],
       body: [[-95, -12], [-97, -46], [-74, -73], [8, -75], [46, -50], [90, -44], [95, -14]], win: [[-83, -50], [-68, -68], [6, -70], [38, -50]], pil: [-24], seam: [-24, 38], lamp: [87, -45], tail: [-97, -47] },
@@ -329,7 +334,7 @@
   };
   function vehicle(type, o) {
     const S = CARS[type];
-    const v = actor('vehicle', { cat: 'vehicle', label: 'VEHICLE', type, speed: rnd(150, 210), accel: 120, wheelR: S.r, stride: 0, color: P[pick(['car1', 'car2', 'car3', 'car4', 'car5', 'car6', 'car3', 'car4'])], driver: P[pick(['skin1', 'skin2', 'skin3', 'skin4'])], ...o });
+    const v = actor('vehicle', { size: CAR_SCALE, cat: 'vehicle', label: 'VEHICLE', type, speed: rnd(150, 210), accel: 120, wheelR: S.r, stride: 0, color: P[pick(['car1', 'car2', 'car3', 'car4', 'car5', 'car6', 'car3', 'car4'])], driver: P[pick(['skin1', 'skin2', 'skin3', 'skin4'])], ...o });
     v.cur = v.speed;
     if (!v.color) v.color = P[pick(['car1', 'car2', 'car3', 'car4', 'car5', 'car6', 'car3', 'car4'])];
     return v;
@@ -475,7 +480,7 @@
   function flock(night) {
     if (night) return null;
     const dir = R() < 0.5 ? 1 : -1, n = night ? 2 + ((R() * 3) | 0) : 3 + ((R() * 5) | 0);
-    return { kind: 'flock', night, z: -1000, x: dir > 0 ? -120 : W + 120, y: rnd(90, 300), dir, speed: night ? rnd(90, 130) : rnd(60, 95), t: 0,
+    return { kind: 'flock', night, z: -1000, x: dir > 0 ? -120 : W + 120, y: rnd(90, 300), dir, speed: night ? rnd(90, 130) : rnd(120, 190), t: 0,
       members: Array.from({ length: n }, (_, i) => ({ dx: -i * rnd(26, 40) * dir + rnd(-10, 10), dy: (i % 2 ? 1 : -1) * Math.ceil(i / 2) * rnd(10, 18), ph: R() * TAU, s: rnd(0.8, 1.15), glide: 0 })),
       upd(dt) {
         this.t += dt; this.x += this.dir * this.speed * dt;
@@ -648,7 +653,7 @@
       ell(g, P.shadow, x, y, 30, 5);
     } };
     const cams = [cam(456, 246, { side: -1, aim: 0.9 }), cam(240, 246, { side: 1, aim: 0.8, dome: 1 }), cam(1344, 392, { side: -1, flood: 1, aim: 2.6 })];
-    return { name: 'BACKYARD', cams, props: [tree, line_], alert: 'Person in the backyard',
+    return { name: 'BACKYARD', lawn: [470, 770], cams, props: [tree, line_], alert: 'Person in the backyard',
       bg(g, L) {
         const r = seeded(11);
         hills(g, r, 470, P.hill2, 150); hills(g, r, 470, P.hill, 100);
@@ -719,35 +724,62 @@
     const dog = animal('dog', { pts: [[x0 - dir * 50, y + 14], [sx + dir * 46, y + 14, 1e9]], speed: 240, stride: 0.07, col: P[pick(['dog', 'white', 'dog2'])] });
     const go = (a, pts) => { const l = pts[pts.length - 1]; if (l[2] == null) l[2] = 1e9; a.pts = pts; a.i = 0; a.wait = 0; a.still = false; a.pose = null; };
     const hold = (a) => go(a, [[a.x, a.y, 1e9]]);
+    const arrived = (a) => a.i >= a.pts.length;
+    const hand = (p, t) => [p.x + p.dir * t[0] * p.s, p.y + t[1] * p.s];   // the person's front hand for an arm target
     let phase = 'enter', throws = 2 + ((R() * 3) | 0), pause = 0;
-    const ball = { kind: 'ball', z: y, x: x0, y, h: 0, vx: 0, vy: 0, gy: 0, held: dog,
+    const ball = { kind: 'ball', z: y, x: x0, y, h: 0, vx: 0, vy: 0, gy: 0, held: 'dog', at: null,
       upd(dt) {
-        if (this.held) { const d = this.held; this.x = d.x + d.dir * 38 * d.s; this.y = d.y + 1; this.h = 30; }
+        if (this.held === 'dog') { this.at = [dog.x + dog.dir * 42 * dog.s, dog.y - 36 * dog.s]; this.x = this.at[0]; this.y = dog.y + 1; }
+        else if (this.held === 'owner') { const t = owner.pose === 'crouch' ? [34, -40] : owner.pose === 'windup' ? [-14, -118] : [24, -70]; this.at = hand(owner, t); this.x = this.at[0]; this.y = owner.y + 1; }
         else {
+          this.at = null;
           this.x += this.vx * dt; this.y += this.gy * dt; this.vy += 900 * dt; this.h -= this.vy * dt;
           if (this.h <= 0) { this.h = 0; this.vy = Math.abs(this.vy) > 70 ? -Math.abs(this.vy) * 0.5 : 0; const f = Math.max(0, 1 - 2.4 * dt); this.vx *= f; this.gy *= f; }
           if (this.x < 60 || this.x > W - 60) { this.x = Math.max(60, Math.min(W - 60, this.x)); this.vx = -this.vx * 0.4; }
           this.y = Math.max(600, Math.min(745, this.y));
         }
         this.z = this.y + 2;
-        if (phase === 'enter' && owner.i >= owner.pts.length && dog.i >= dog.pts.length) { hold(owner); hold(dog); phase = 'ready'; pause = 1.2; }
-        else if (phase === 'ready' && (pause -= dt) <= 0) {
-          // throw towards the side with more room
-          const tdir = owner.x < W / 2 ? 1 : -1; owner.dir = owner.dir0 = tdir;
-          this.held = null; this.x = owner.x + tdir * 16 * owner.s; this.y = owner.y; this.h = 70; this.vx = tdir * rnd(300, 430); this.vy = -rnd(260, 360); this.gy = rnd(-50, 50);
-          phase = 'flying'; throws--;
-        } else if (phase === 'flying' && this.h === 0 && this.vy === 0 && Math.abs(this.vx) < 10) { this.vx = 0; this.gy = 0; go(dog, [[this.x - Math.sign(this.x - dog.x) * 30 * dog.s, this.y + 1]]); phase = 'fetch'; }
-        else if (phase === 'fetch' && dog.i >= dog.pts.length) { this.held = dog; const side = owner.x < W / 2 ? 1 : -1; go(dog, [[owner.x + side * 46 * owner.s, owner.y + 14]]); phase = 'back'; }
-        else if (phase === 'back' && dog.i >= dog.pts.length) {
-          dog.dir = dog.dir0 = owner.x > dog.x ? 1 : -1; hold(dog);
-          if (throws > 0) { phase = 'ready'; pause = rnd(0.8, 1.6); }
-          else { const out = owner.x < W / 2 ? W + 90 : -90; go(owner, [[out, owner.y, 0]]); go(dog, [[out + Math.sign(out - owner.x) * 50, dog.y, 0]]); phase = 'leave'; }
-        }
+        pause -= dt;
+        if (phase === 'enter' && arrived(owner) && arrived(dog)) { hold(owner); hold(dog); this.held = 'dog'; phase = 'give'; pause = 0; }
+        else if (phase === 'give') {
+          // the dog drops the ball into the owner's hand: crouch, take it, stand up
+          dog.dir = dog.dir0 = owner.x > dog.x ? 1 : -1;
+          if (!owner.pose) { owner.dir = owner.dir0 = dog.x > owner.x ? 1 : -1; owner.pose = 'crouch'; pause = 0.9; }
+          else if (owner.pose === 'crouch' && pause < 0.45 && this.held === 'dog') this.held = 'owner';
+          else if (owner.pose === 'crouch' && pause <= 0) { owner.pose = 'stand'; pause = 0.4; }
+          else if (owner.pose === 'stand' && pause <= 0) {
+            if (throws > 0) { phase = 'windup'; owner.dir = owner.dir0 = owner.x < W / 2 ? 1 : -1; owner.pose = 'windup'; pause = 0.5; }
+            else { owner.pose = null; this.held = 'owner'; const out = owner.x < W / 2 ? W + 90 : -90; go(owner, [[out, owner.y, 0]]); go(dog, [[out + Math.sign(out - owner.x) * 50, dog.y, 0]]); phase = 'leave'; }
+          }
+        } else if (phase === 'windup' && pause <= 0) {
+          const tdir = owner.dir; owner.pose = 'release';
+          this.held = null; [this.x] = hand(owner, [32, -104]); this.y = owner.y; this.h = 95; this.vx = tdir * rnd(320, 440); this.vy = -rnd(240, 340); this.gy = rnd(-50, 50);
+          phase = 'flying'; throws--; pause = 0.35;
+        } else if (phase === 'flying') {
+          if (owner.pose === 'release' && pause <= 0) owner.pose = null;
+          if (this.h === 0 && this.vy === 0 && Math.abs(this.vx) < 10) { this.vx = 0; this.gy = 0; go(dog, [[this.x - Math.sign(this.x - dog.x) * 40 * dog.s, this.y - 1]]); phase = 'fetch'; }
+        } else if (phase === 'fetch' && arrived(dog)) { owner.pose = null; this.held = 'dog'; const side = dog.x > owner.x ? 1 : -1; go(dog, [[owner.x + side * 50 * owner.s, owner.y + 6]]); phase = 'back'; }
+        else if (phase === 'back' && arrived(dog)) { dog.dir = dog.dir0 = owner.x > dog.x ? 1 : -1; hold(dog); phase = 'give'; owner.pose = null; }
         if (owner.gone && dog.gone) this.gone = true;
       },
-      draw(g) { const s = sc(this.y); ell(g, P.shadow, this.x, this.y, 8 * s, 2.5 * s); const by = this.y - (this.h + 8) * s; circ(g, P.cloth3, this.x, by, 8 * s); line(g, P.white, 1.6 * s, [this.x - 6 * s, by, this.x + 6 * s, by]); } };
+      draw(g) {
+        const s = sc(this.y);
+        if (this.at) { circ(g, P.cloth3, this.at[0], this.at[1], 6 * s); line(g, P.white, 1.3 * s, [this.at[0] - 4.5 * s, this.at[1], this.at[0] + 4.5 * s, this.at[1]]); return; }
+        ell(g, P.shadow, this.x, this.y, 8 * s, 2.5 * s); const by = this.y - (this.h + 8) * s; circ(g, P.cloth3, this.x, by, 8 * s); line(g, P.white, 1.6 * s, [this.x - 6 * s, by, this.x + 6 * s, by]);
+      } };
     return [ball, owner, dog];
   }
+  // A learned state GAZE watches (a gate, a window): a dashed area and a tag with its state, flashing when it
+  // changes. st: { name, on, off, area: [x, y, w, h], open, changed }.
+  function stateTag(g, st) {
+    const col = st.open ? P.gateopen : P.gateshut, fresh = sceneT - st.changed < 1.2, [ax, ay, aw, ah] = st.area, cx = ax + aw / 2;
+    g.save(); g.setLineDash([6, 5]); g.strokeStyle = col; g.lineWidth = fresh ? 3 : 2; g.strokeRect(ax, ay, aw, ah); g.restore();
+    const label = `◆ ${st.name} · ${st.open ? st.on || 'OPEN' : st.off || 'CLOSED'}`;
+    g.font = '800 13px system-ui, -apple-system, "Segoe UI", sans-serif'; const tw = g.measureText(label).width + 14, ty = ay - 26;
+    if (fresh) { g.globalAlpha = 0.35; rrect(g, col, cx - tw / 2 - 4, ty - 4, tw + 8, 26, 6); g.globalAlpha = 1; }
+    rrect(g, col, cx - tw / 2, ty, tw, 18, 4); text(g, P.ink, label, cx, ty + 13, 13, 800, 'center');
+  }
+  function setState(st, open) { if (open !== st.open) { st.open = open; st.changed = sceneT; } }
   function walkerAt(y, extra) { return (night) => walker(y, night, extra)(); }
   function trafficAt(lanes, types) { return (night) => (night && R() < 0.4 ? null : traffic(lanes, night, types)()); }
 
@@ -755,12 +787,38 @@
     const trees = [makeTree(566, 796, 0.62, 21), makeTree(1066, 796, 0.6, 22)];
     const pole = (x) => ({ z: 794, draw(g) { rect(g, P.trunk, x - 5, 150, 10, 646); rect(g, shade(P.trunk, -0.2), x - 50, 172, 100, 7); for (const dx of [-40, -10, 30]) rect(g, P.white, x + dx, 164, 6, 9); } });
     // Parked along the kerb, nose to the traffic's direction in the near lane (not across the drives).
-    const parked = { z: 826, draw(g, t) { drawVehicle(g, { type: 'suv', x: 640, y: 826, s: sc(826), dir: -1, color: P.car6, driver: null, rot: 0 }, t); } };
-    const parked2 = { z: 826, draw(g, t) { drawVehicle(g, { type: 'sports', x: 1090, y: 826, s: sc(826), dir: -1, color: P.car1, driver: null, rot: 0 }, t); } };
+    const parked = { z: 826, draw(g, t) { drawVehicle(g, { type: 'suv', x: 165, y: 826, s: sc(826) * CAR_SCALE, dir: -1, color: P.car6, driver: null, rot: 0 }, t); } };
+    const parked2 = { z: 826, draw(g, t) { drawVehicle(g, { type: 'sports', x: 1560, y: 826, s: sc(826) * CAR_SCALE, dir: -1, color: P.car1, driver: null, rot: 0 }, t); } };
     const letter = (x) => ({ z: 744, draw(g) { rect(g, P.brick, x - 12, 704, 24, 40); rect(g, shade(P.brick, -0.25), x - 14, 700, 28, 6); rect(g, P.dark, x - 7, 714, 14, 4); } });
     // A picket fence along the front gardens (gaps for the drives) with a gate on the path to the middle house.
     const gaps = [[322, 560], [784, 842], [1290, 1412]];
-    const gate = { z: 726, k: 0, open: false, changed: -9, draw(g) {
+    const gateSt = { name: 'FRONT GATE', area: [772, 664, 82, 68], open: false, changed: -9 };
+    // fences between the properties, from the houses down to the front fence (cats jump them)
+    const sideFence = (xa, xb) => ({ z: 600, draw(g) {
+      const n = 22, top = [];
+      for (let i = 0; i <= n; i++) { const k = i / n, y = 474 + (724 - 474) * k, x = xa + (xb - xa) * k, s2 = sc(y) / sc(724), h = 44 * s2; rect(g, P.white, x - 6 * s2, y - h, 12 * s2, h); rect(g, shade(P.white, -0.18), x + 4 * s2, y - h, 2 * s2, h); top.push([x, y - h * 0.8, y - h * 0.35]); }
+      for (const j of [1, 2]) { g.beginPath(); top.forEach((q, i) => (i ? g.lineTo(q[0], q[j]) : g.moveTo(q[0], q[j]))); g.strokeStyle = shade(P.white, -0.14); g.lineWidth = 6; g.stroke(); }
+    } });
+    const fences = [sideFence(604, 556), sideFence(1000, 1060)];
+    // the bedroom window: opened and closed now and then, a learned state GAZE watches
+    const winSt = { name: 'BEDROOM WINDOW', area: [634, 236, 94, 86], open: false, changed: -9, next: rnd(4, 9), k: 0 };
+    const sash = { z: -40, draw(g, t) {
+      const k = winSt.k; if (k < 0.02) return;
+      const gap = 30 * k;
+      rect(g, night ? P.lit : shade(P.dark, 0.15), 645, 312 - gap, 72, gap);
+      rect(g, P.trim, 643, 312 - gap - 4, 76, 5);
+      g.globalAlpha = 0.9; poly(g, P.cloth2, [650, 312 - gap, 664, 312 - gap, 662 + Math.sin(t * 3) * 4, 312 + 8 * k, 648 + Math.sin(t * 3 + 1) * 3, 312 + 4 * k]); g.globalAlpha = 1;
+    } };
+    // a parcel left on the porch: GAZE sees the package and keeps track of it until it's collected
+    const parcelSt = { name: 'PARCEL', on: 'DELIVERED', off: 'COLLECTED', area: [764, 446, 62, 50], open: false, changed: -99 };
+    let parcel = null, collector = null;
+    const dropParcel = () => {
+      parcel = { kind: 'parcel', cat: 'package', label: 'PACKAGE', x: 792, y: 490, z: 490, s: sc(490), seen: 0, conf: 88 + ((R() * 9) | 0), t: sceneT, upd() {},
+        draw(g) { const s2 = this.s; rect(g, shade(P.trunk, 0.35), this.x - 14 * s2, this.y - 20 * s2, 28 * s2, 20 * s2); rect(g, shade(P.trunk, 0.15), this.x - 14 * s2, this.y - 20 * s2, 28 * s2, 4 * s2); rect(g, P.white, this.x - 2 * s2, this.y - 20 * s2, 4 * s2, 20 * s2); } };
+      pending.push(parcel); setState(parcelSt, true);
+    };
+    const toDoor = (onDoor, wait = 1.1) => [[813, 766], [813, 700], [792, 500, wait, 'crouch', onDoor], [813, 700], [813, 766]];
+    const gate = { z: 726, k: 0, draw(g) {
       for (let x = 0; x < W; x += 13) if (!gaps.some(([a, b]) => x + 8 > a && x < b)) poly(g, P.white, [x, 726, x, 684, x + 4, 678, x + 8, 684, x + 8, 726]);
       for (const y of [692, 712]) { let x0 = 0; for (const [a, b] of gaps) { rect(g, P.white, x0, y, a - x0, 4); x0 = b; } rect(g, P.white, x0, y, W - x0, 4); }
       for (const x of [780, 842]) { rect(g, shade(P.white, -0.12), x - 2, 674, 8, 54); rect(g, P.white, x - 3, 670, 10, 5); }
@@ -770,22 +828,22 @@
       line(g, P.white, 4, [786, 694, 786 + w, 694 - lift]); line(g, P.white, 4, [786, 714, 786 + w, 714 - lift]);
     } };
     const cams = [cam(504, 334, { side: -1, aim: 1.6, flood: 1 }), cam(848, 414, { side: 1, aim: 0.6, dome: 1 }), cam(1554, 274, { side: -1, aim: 2.2 }), cam(1114, 274, { side: 1, aim: 0.9 })];
-    return { name: 'STREET', cams, props: [...trees, pole(286), pole(1306), parked, parked2, letter(342), letter(1160), gate], alert: 'Person trying car doors',
+    return { name: 'STREET', lawn: [470, 746], cams, props: [...trees, pole(286), pole(1306), parked, parked2, letter(342), letter(1160), gate, ...fences, sash], alert: 'Person trying car doors',
       tick(dt) {
         const near = actors.some((a) => a.kind === 'person' && Math.abs(a.x - 813) < 40 && a.y > 676 && a.y < 752);
         gate.k = Math.max(0, Math.min(1, gate.k + (near ? dt * 2.2 : -dt * 0.9)));
-        const open = gate.k > 0.35;
-        if (open !== gate.open) { gate.open = open; gate.changed = sceneT; }
+        setState(gateSt, gate.k > 0.35);
+        if (sceneT > winSt.next) { setState(winSt, !winSt.open); winSt.next = sceneT + (winSt.open ? rnd(7, 12) : rnd(6, 11)); }
+        winSt.k = Math.max(0, Math.min(1, winSt.k + (winSt.open ? dt : -dt) * 1.5));
+        // someone comes home a little after the parcel arrives and takes it in
+        if (parcel && !collector && sceneT - parcel.t > 7) {
+          const pts = footpath(768);
+          collector = person({ pts: [pts[0], ...toDoor((a) => { parcel.gone = true; a.item = 'box'; setState(parcelSt, false); }), pts[1]], speed: rnd(50, 58), item: null });
+          pending.push(collector);
+        }
+        if (parcel && parcel.gone && collector && collector.gone) { parcel = null; collector = null; }
       },
-      // GAZE's learned state for the gate: a dashed area and its current state, flashing when it changes
-      overlay(g, t) {
-        const col = gate.open ? P.gateopen : P.gateshut, fresh = sceneT - gate.changed < 1.2;
-        g.save(); g.setLineDash([6, 5]); g.strokeStyle = col; g.lineWidth = fresh ? 3 : 2; g.strokeRect(772, 664, 82, 68); g.restore();
-        const label = `◆ FRONT GATE · ${gate.open ? 'OPEN' : 'CLOSED'}`;
-        g.font = '800 13px system-ui, -apple-system, "Segoe UI", sans-serif'; const tw = g.measureText(label).width + 14;
-        if (fresh) { g.globalAlpha = 0.35; rrect(g, col, 813 - tw / 2 - 4, 636 - 4, tw + 8, 26, 6); g.globalAlpha = 1; }
-        rrect(g, col, 813 - tw / 2, 636, tw, 18, 4); text(g, P.ink, label, 813, 649, 13, 800, 'center');
-      },
+      overlay(g) { stateTag(g, gateSt); stateTag(g, winSt); if (parcel || sceneT - parcelSt.changed < 4) stateTag(g, parcelSt); },
       bg(g, L) {
         const r = seeded(23);
         hills(g, r, 470, P.hill2, 130); hills(g, r, 470, P.hill, 70);
@@ -809,7 +867,7 @@
         // modern house
         rect(g, P.render, 1110, 262, 440, 208); for (let x = 1112; x < 1246; x += 10) rect(g, x % 20 ? P.trunk : shade(P.trunk, 0.15), x, 262, 10, 208);
         rect(g, P.dark, 1090, 248, 480, 16);
-        win(g, 1270, 296, 260, 150, { frame: P.dark, cross: false, sill: false, lit: true }, L); for (const x of [1335, 1400, 1465]) rect(g, P.dark, x, 296, 4, 150);
+        for (const x of [1272, 1420]) { win(g, x, 288, 104, 64, { frame: P.dark, cross: false, litP: 0.6 }, L); win(g, x, 378, 104, 70, { frame: P.dark, blind: x > 1300, litP: 0.7 }, L); }
         rect(g, P.dark, 1180, 340, 48, 130); rect(g, P.glass2, 1186, 348, 8, 110);
         poly(g, P.pave2, [1240, 470, 1460, 470, 1500, 690, 1200, 690]); poly(g, P.pave2, [1300, 690, 1400, 690, 1420, 800, 1290, 800]);
         // lawns, paths, footpath
@@ -826,11 +884,15 @@
         { day: 1, every: [50, 80], first: 6, make: () => person({ pts: [[W + 80, 766], [1160, 762, 1.6, 'post'], [800, 764, 1.6, 'post'], [342, 762, 1.6, 'post'], [-80, 766]], item: 'satchel', speed: 52, lookAs: { hair: 'cap', hat: P.cloth1, top: P.cloth3, vest: null, bag: P.cloth1 } }) },
         { day: 1, every: [22, 40], first: 3, make: () => { const pts = footpath(768); return person({ pts: [pts[0], [813, 768], [813, 700], [811, 478, rnd(2.5, 4), 'look'], [813, 700], [813, 768], pts[1]], item: pick(['bag', null, 'phone']), speed: rnd(46, 58) }); } },
         { night: 1, every: [40, 70], first: 6, make: () => { const pts = footpath(768); return person({ pts: [pts[0], [813, 768], [813, 700], [811, 478, 2, 'look'], [813, 700], [813, 768], pts[1]], item: 'phone', speed: 52 }); } },
+        { day: 1, every: [45, 70], first: 5, make: () => parcel ? null : vehicle('van', { livery: 'PARCELS', color: P.white, speed: 180, pts: [[W + 380, 846], [1320, 846], [900, 826, 17, null, () => {
+          pending.push(person({ item: 'box', speed: 58, lookAs: { hair: 'cap', hat: P.cloth1, top: P.cloth1, pants: P.black }, pts: [[900, 812], [860, 790], [840, 772], ...toDoor((a) => { a.item = null; dropParcel(); }), [860, 790], [900, 812, 0, null, (a) => { a.gone = true; }]] }));
+        }], [760, 846], [-380, 846]] }) },
+        { day: 1, every: [30, 55], first: 9, make: () => { const y = 652, rl = [[W + 60, y], [1098, y], [1000, y, 0, null, null, 'jump'], [626, y], [516, y, 0, null, null, 'jump'], [-60, y]], lr = [[-60, y], [516, y], [626, y, 0, null, null, 'jump'], [1000, y], [1098, y, 0, null, null, 'jump'], [W + 60, y]]; return animal('cat', { pts: R() < 0.5 ? rl : lr, col: pick([P.cat2, P.black, P.fox, P.cat]), fixS: 0.7 }); } },
         { every: [6, 12], make: walkerAt(768) },
         { every: [5, 11], make: trafficAt([[846, -1], [886, 1]]) },
         { day: 1, every: [60, 120], make: () => vehicle('truck', { pts: [[W + 400, 846], [-400, 846]], speed: 95, sign: 'RECYCLING', signC: P.sign, box: P.cloth5 }) },
         { night: 1, every: [28, 44], first: 2, make: () => person({ act: 'sneak', speed: 44, item: 'torch', alert: true, lookAs: { hair: 'hood', top: P.black, pants: P.black, jacket: null, pack: null, long: true, mask: false, glasses: false, beard: false },
-          pts: [[W + 80, 770], [1150, 792], [1100, 794, 2.6, 'crouch'], [900, 780, 1.2, 'look'], [700, 792], [640, 794, 3, 'crouch'], [440, 770, 1.2, 'look'], [-100, 770, 0, null, (a) => { a.act = 'jog'; a.speed = 150; }]] }) },
+          pts: [[W + 80, 770], [1560, 794, 2.6, 'crouch'], [1100, 780, 1.2, 'look'], [700, 792], [230, 794, 3, 'crouch'], [130, 770, 1.2, 'look'], [-100, 770, 0, null, (a) => { a.act = 'jog'; a.speed = 150; }]] }) },
         { night: 1, every: [24, 50], make: (night) => animal('cat', { night, pts: footpath(rnd(700, 740)), col: pick([P.cat2, P.fox, P.cat]) }) },
         { every: [20, 40], first: 3, make: (night) => flock(night) },
       ] };
@@ -846,18 +908,26 @@
       for (const d of [-1, 1]) for (const k of [0.6, 1]) { g.beginPath(); g.moveTo(x, y - 142); g.quadraticCurveTo(x + d * 34 * k, y - 190, x + d * 44 * k, y - 94); g.stroke(); g.beginPath(); g.moveTo(x + d * 40, y - 92); g.quadraticCurveTo(x + d * 90 * k, y - 110, x + d * 100 * k, y - 8); g.stroke(); }
       g.setLineDash([]);
     } };
-    const wall = { z: 832, draw(g, t, actors) {
-      const k = estate.gate = Math.max(0, Math.min(1, (estate.gate || 0) + (actors.some((a) => a.kind === 'vehicle' && Math.abs(a.x - 800) < 260 && a.y < 820) ? 0.03 : -0.02)));
-      for (const [x0, x1] of [[0, 690], [910, W]]) { rect(g, P.stone, x0, 792, x1 - x0, 40); rect(g, shade(P.stone, 0.1), x0 - 4, 786, x1 - x0 + 8, 9); for (let x = x0; x < x1; x += 34) rect(g, shade(P.stone, -0.12), x, 796, 2, 36); }
-      for (const x of [668, 912]) { rect(g, P.stone, x - 22, 730, 44, 102); rect(g, shade(P.stone, 0.12), x - 26, 722, 52, 10); rrect(g, P.dark, x - 10, 700, 20, 22, 4); rect(g, P.lamp, x - 6, 706, 12, 10); }
+    const gateSt = { name: 'DRIVEWAY GATE', area: [684, 690, 232, 146], open: false, changed: -9 };
+    const wall = { z: 832, k: 0, draw(g) {
+      const k = this.k;
+      for (const [x0, x1] of [[0, 690], [910, W]]) { rect(g, P.stone, x0, 752, x1 - x0, 80); rect(g, shade(P.stone, 0.1), x0 - 4, 744, x1 - x0 + 8, 11); for (let y = 772; y < 832; y += 20) rect(g, shade(P.stone, -0.1), x0, y, x1 - x0, 2); for (let x = x0, j = 0; x < x1; x += 34, j++) for (let y = 755; y < 832; y += 20) rect(g, shade(P.stone, -0.12), x + ((y / 20) % 2 ? 17 : 0), y, 2, 18); }
+      for (const x of [668, 912]) { rect(g, P.stone, x - 24, 690, 48, 142); rect(g, shade(P.stone, 0.12), x - 28, 680, 56, 12); rect(g, shade(P.stone, -0.12), x + 12, 692, 10, 140); rrect(g, P.dark, x - 10, 656, 20, 24, 4); rect(g, P.lamp, x - 6, 662, 12, 12); }
       g.strokeStyle = P.ink; g.lineWidth = 3;
-      for (const [x0, d] of [[690, 1], [890, -1]]) { const w = 110 * (1 - k); g.beginPath(); for (let x = 0; x <= w; x += 11) { g.moveTo(x0 + d * x, 832); g.lineTo(x0 + d * x, 770 - Math.sin((x / 110) * Math.PI) * 14); } g.moveTo(x0, 790); g.lineTo(x0 + d * w, 790); g.stroke(); }
+      for (const [x0, d] of [[692, 1], [888, -1]]) { const w = 108 * (1 - 0.85 * k); g.beginPath(); for (let x = 0; x <= w; x += w / 10) { g.moveTo(x0 + d * x, 832); g.lineTo(x0 + d * x, 742 - Math.sin((x / w) * Math.PI) * 16 * (1 - 0.6 * k)); } g.moveTo(x0, 800); g.lineTo(x0 + d * w, 800); g.moveTo(x0, 768); g.lineTo(x0 + d * w, 768); g.stroke(); }
     } };
     const flag = { z: 160, draw(g, t) { rect(g, P.metal2, 798, 92, 4, 82); g.beginPath(); g.moveTo(802, 96); for (let x = 0; x <= 56; x += 8) g.lineTo(802 + x, 96 + Math.sin(t * 4 - x / 10) * 4); for (let x = 56; x >= 0; x -= 8) g.lineTo(802 + x, 128 + Math.sin(t * 4 - x / 10) * 4); g.closePath(); fill(g, P.cloth2); } };
-    const limo = { z: 640, draw(g, t) { drawVehicle(g, { type: 'sedan', x: 470, y: 640, s: sc(640) * 1.05, dir: 1, color: P.car4, driver: null, rot: 0 }, t); } };
+    const limo = { z: 640, draw(g, t) { drawVehicle(g, { type: 'sedan', x: 470, y: 640, s: sc(640) * CAR_SCALE, dir: 1, color: P.car4, driver: null, rot: 0 }, t); } };
     const cams = [cam(196, 262, { side: 1, aim: 0.8 }), cam(1404, 262, { side: -1, aim: 2.3 }), cam(668, 694, { dome: 1 }), cam(912, 694, { dome: 1 }), cam(570, 190, { side: 1, aim: 1.1 })];
-    const lamps = [{ glow: [668, 712] }, { glow: [912, 712] }];
-    return { name: 'ESTATE', cams, props: [fountain, wall, flag, limo], alert: 'Person in the grounds at night', lights: lamps,
+    const lamps = [{ glow: [668, 668] }, { glow: [912, 668] }];
+    const cypress = [260, 420, 1180, 1340].map((x) => ({ z: 474, draw(g) { poly(g, P.hedge, [x - 22, 474, x, 380, x + 22, 474]); ell(g, shade(P.hedge, 0.2), x - 6, 430, 5, 30); } }));
+    return { name: 'ESTATE', cams, props: [fountain, wall, flag, limo, ...cypress], alert: 'Person in the grounds at night', lights: lamps,
+      tick(dt) {
+        const near = actors.some((a) => (a.visitor && Math.abs(a.x - 800) < 90 && a.y > 730) || (a.kind === 'vehicle' && a.visitor));
+        wall.k = Math.max(0, Math.min(1, wall.k + (near ? dt * 1.4 : -dt * 0.7)));
+        setState(gateSt, wall.k > 0.3);
+      },
+      overlay(g) { stateTag(g, gateSt); },
       bg(g, L) {
         const r = seeded(41);
         hills(g, r, 470, P.hill2, 170); hills(g, r, 470, P.hill, 90);
@@ -883,7 +953,6 @@
         for (let k = 0; k < 10; k++) rect(g, k % 2 ? P.grass : P.grass2, k * 160, 470, 160, 330);
         ell(g, P.stone, 800, 610, 440, 96); ell(g, P.grass2, 800, 610, 300, 56); poly(g, P.stone, [720, 690, 880, 690, 900, 800, 700, 800]);
         for (let i = 0; i < 160; i++) { const a = r() * TAU, d = 300 + r() * 140; circ(g, shade(P.stone, -0.12), 800 + Math.cos(a) * d, 610 + Math.sin(a) * d * 0.218, 1.6); }
-        for (const x of [260, 420, 1180, 1340]) { poly(g, P.hedge, [x - 22, 474, x, 380, x + 22, 474]); ell(g, shade(P.hedge, 0.2), x - 6, 430, 5, 30); }
         bushes(g, r, 190, 560, 488, 26, true); bushes(g, r, 1040, 1410, 488, 26, true);
         tufts(g, r, 0, W, 500, 780, 120, P.grass3);
         // the public footpath outside the wall, then the road
@@ -894,6 +963,8 @@
         { every: [22, 36], first: 3, make: (night) => person({ pts: footpath(rnd(520, 560)), item: night ? 'torch' : null, speed: 42, lookAs: { vest: night ? null : null, hair: 'cap', hat: P.black, top: P.dark, pants: P.black, headset: true } }) },
         { day: 1, every: [26, 44], make: () => person({ pts: [[-80, 514], [300, 514, 4], [520, 512, 4], [1180, 512, 4], [W + 80, 514]], item: 'can', speed: 40, lookAs: { hair: pick(['cap', 'beanie']), hat: P.cloth5, top: P.cloth5 } }) },
         { every: [4, 9], make: walkerAt(850) },
+        { every: [18, 32], first: 4, make: (night) => { if (night && R() < 0.6) return null; const pts = footpath(850); return person({ visitor: true, item: pick(['bag', 'phone', null]), speed: rnd(44, 54),
+          pts: [pts[0], [800, 850, 1.4, 'look'], [800, 760], [930, 690], [880, 540, rnd(2.5, 4), 'look'], [930, 690], [800, 760], [800, 850], pts[1]] }); } },
         { day: 1, every: [30, 50], make: () => { const y = rnd(844, 852); const a = person({ pts: footpath(y) }); const b = person({ pts: a.pts.map((q) => [q[0] - a.dir * 40, q[1] - 6]) }); return [a, b]; } },
         { every: [6, 14], make: trafficAt([[890, 1]], ['sports', 'sedan', 'suv', 'sports']) },
         { night: 1, every: [28, 44], first: 2, make: () => person({ act: 'sneak', speed: 40, alert: true, item: null, lookAs: { hair: 'beanie', hat: P.black, top: P.black, pants: P.black, mask: true, jacket: null, pack: null, long: true, glasses: false, beard: false },
@@ -908,18 +979,22 @@
     const board = { z: 534, draw(g) { poly(g, P.dark, [1168, 534, 1181, 470, 1219, 470, 1232, 534]); text(g, P.white, 'COFFEE', 1200, 498, 11, 800, 'center'); text(g, P.cloth3, '$4', 1200, 516, 13, 800, 'center'); } };
     const lamps = [streetLamp(80, 760, 300, 1), streetLamp(1080, 760, 300, -1)];
     const cams = [cam(708, 374, { side: -1, aim: 1.9 }), cam(892, 374, { side: 1, aim: 1.2 }), cam(1196, 270, { side: 1, aim: 0.8 }), cam(432, 392, { side: 1, aim: 0.7, dome: 1 })];
-    const verge = [makeTree(300, 712, 0.5, 61), makeTree(1330, 712, 0.5, 62)];
+    const verge = [makeTree(300, 712, 0.5, 61), makeTree(1330, 712, 0.5, 62), makeTree(60, 460, 0.55, 60), makeTree(340, 460, 0.55, 340)];
     return { name: 'OFFICE', cams, props: [...tables, board, ...lamps, ...verge], alert: 'Person at the bike rack', lights: lamps,
       bg(g, L) {
         const r = seeded(51);
         // the city behind: towers in stone, render, brick and glass, paler with distance
         const tones = [P.render, P.render2, P.stone, P.brick, P.glass2, P.metal];
-        for (let i = 0; i < 12; i++) {
-          const x = i * 140 - 40 + r() * 30, w = 90 + r() * 60, top = 120 + r() * 190, col = shade(tones[(r() * tones.length) | 0], 0.22), dk = shade(col, -0.16);
-          rect(g, col, x, top, w, 470 - top); rect(g, dk, x + w - 10, top, 10, 470 - top);
-          if (r() < 0.6) { rect(g, dk, x + w * 0.3, top - 14, w * 0.4, 14); if (r() < 0.5) line(g, dk, 2, [x + w * 0.5, top - 14, x + w * 0.5, top - 44]); }
-          for (let yy = top + 12; yy < 450; yy += 18) for (let xx = x + 8; xx < x + w - 16; xx += 14) { rect(g, dk, xx, yy, 8, 10); if (L && r() < 0.35) L.push({ t: 'dot', x: xx, y: yy, w: 8, h: 10 }); }
-        }
+        const towers = Array.from({ length: 12 }, (_, i) => { const x = i * 140 - 40 + r() * 30, w = 90 + r() * 60; return { x, w, top: 120 + r() * 190, col: shade(tones[(r() * tones.length) | 0], 0.22), plant: r() < 0.6, mast: r() < 0.5 }; });
+        // what stands in front of each tower: the towers drawn after it and the buildings of the street
+        const front = [[410, 30, 1190, 470], [0, 228, 420, 470], [1180, 252, W, 470]];
+        const hidden = (i, x, y, w, h) => front.concat(towers.slice(i + 1).map((o) => [o.x, o.top - 14, o.x + o.w, 470])).some(([a, b, c, d]) => x < c && x + w > a && y < d && y + h > b);
+        towers.forEach((o, i) => {
+          const dk = shade(o.col, -0.16);
+          rect(g, o.col, o.x, o.top, o.w, 470 - o.top); rect(g, dk, o.x + o.w - 10, o.top, 10, 470 - o.top);
+          if (o.plant) { rect(g, dk, o.x + o.w * 0.3, o.top - 14, o.w * 0.4, 14); if (o.mast) line(g, dk, 2, [o.x + o.w * 0.5, o.top - 14, o.x + o.w * 0.5, o.top - 44]); }
+          for (let yy = o.top + 12; yy < 450; yy += 18) for (let xx = o.x + 8; xx < o.x + o.w - 16; xx += 14) { rect(g, dk, xx, yy, 8, 10); if (L && r() < 0.35 && !hidden(i, xx, yy, 8, 10)) L.push({ t: 'dot', x: xx, y: yy, w: 8, h: 10 }); }
+        });
         // a sandstone corner building (bookshop below, offices above)
         rect(g, P.stone, 0, 236, 410, 234); rect(g, shade(P.stone, -0.18), 0, 228, 420, 12); rect(g, shade(P.stone, -0.1), 0, 330, 410, 6);
         for (let x = 24; x < 400; x += 64) win(g, x, 254, 40, 64, { frame: P.trim, litP: 0.5 }, L);
@@ -944,7 +1019,7 @@
         poly(g, P.pave, [770, 596, 830, 596, 842, 760, 758, 760]); for (let y = 616; y < 760; y += 24) rect(g, P.pave2, 762, y, 76, 2);
         bushes(g, r, 20, 720, 618, 22, true); bushes(g, r, 880, 1580, 618, 22, true);
         tufts(g, r, 0, W, 640, 756, 90, P.grass3);
-        for (const x of [60, 340]) { rrect(g, P.stone, x - 40, 456, 80, 40, 4); const t = makeTree(x, 460, 0.55, x); t.draw(g, 0); }
+        for (const x of [60, 340]) rrect(g, P.stone, x - 40, 456, 80, 40, 4);
         for (let k = 0; k < 3; k++) { const x = 150 + k * 60; circ(g, P.ink, x, 500, 16); circ(g, P.ink, x + 44, 500, 16); circ(g, P.metal, x, 500, 13); circ(g, P.metal, x + 44, 500, 13); line(g, P[pick(['cloth1', 'cloth2', 'cloth5'])], 3.5, [x, 500, x + 18, 474, x + 38, 474, x + 44, 500, x + 22, 500, x + 18, 474]); line(g, P.ink, 3, [x + 14, 470, x + 22, 470]); line(g, P.ink, 3, [x + 36, 470, x + 40, 466]); }
         line(g, P.metal2, 4, [130, 520, 130, 486, 330, 486, 330, 520]);
         rect(g, P.trunk, 520, 520, 110, 7); rect(g, P.trunk, 520, 504, 110, 6); for (const x of [526, 618]) rect(g, P.dark, x, 527, 6, 18);
@@ -971,7 +1046,11 @@
 
   // ---------- the running picture ----------
   const SCENES = [backyard, street, estate, office];
-  let order = [], cur = null, night = false, actors = [], pending = [], clouds = [], t = 0, sceneT = 0, flash = 0;
+  let order = [], cur = null, curI = 0, night = false, liveNight = false, actors = [], pending = [], clouds = [], t = 0, sceneT = 0, simT = 0, flash = 0;
+  // How a place is shown: 'live', 'tl24' (a time-lapse of 24 hours in 30 s) or 'tlyear' (a long-term time-lapse:
+  // one picture a day for a year, with the seasons changing). Only the backyard and the street have the trees for it.
+  let mode = 'live', day = -1, flick = 0;
+  const TL_SPEED = 5, SEASONS = ['SPRING', 'SUMMER', 'AUTUMN', 'WINTER'];
   let sky = null, bg = null, layer = null, lctx = null, S = 1, OX = 0, OY = 0, cacheS = 1, raf = 0, last = 0, running = false;
   const hudCam = auth.querySelector('.hud-cam'), hudAi = auth.querySelector('.hud.ai'), hudAlert = auth.querySelector('.hud.alert');
 
@@ -1002,7 +1081,7 @@
           if (l.shop) { g.globalAlpha = 0.5; for (let yy = l.y + 30; yy < l.y + l.h; yy += 30) rect(g, P.dark, l.x, yy, l.w, 4); g.globalAlpha = 1; }
           if (l.curtain) { const cc = shade(l.curtain, -0.35); rect(g, cc, l.x, l.y, l.w * 0.2, l.h); rect(g, cc, l.x + l.w * 0.8, l.y, l.w * 0.2, l.h); }
           if (l.cross) { const fr = shade(l.fr, -0.55); rect(g, fr, l.x + l.w / 2 - 2, l.y, 4, l.h); if (l.h > l.w * 0.7) rect(g, fr, l.x, l.y + l.h / 2 - 2, l.w, 4); }
-          if (!l.plain) { g.globalCompositeOperation = 'lighter'; glow(g, l.x + l.w / 2, l.y + l.h / 2, Math.max(l.w, l.h) * 0.9, P.lit2); g.globalCompositeOperation = 'source-over'; }
+          if (!l.plain) { g.globalCompositeOperation = 'lighter'; g.globalAlpha = 0.6; glow(g, l.x + l.w / 2, l.y + l.h / 2, Math.min(130, Math.max(l.w, l.h) * 0.75), P.lit2); g.globalAlpha = 1; g.globalCompositeOperation = 'source-over'; }
         } else if (l.t === 'dot') rect(g, P.lit, l.x, l.y, l.w, l.h);
         else if (l.t === 'sign') { g.globalCompositeOperation = 'lighter'; glow(g, l.x + l.w / 2, l.y + l.h / 2, l.w * 0.6, P.lit2); g.globalCompositeOperation = 'source-over'; }
         else if (l.t === 'glow') { g.globalCompositeOperation = 'lighter'; glow(g, l.x, l.y, l.r, P.lit2); g.globalCompositeOperation = 'source-over'; circ(g, P.lamp, l.x, l.y, 4); }
@@ -1014,7 +1093,7 @@
 
   function populate() {
     for (const sp of cur.spawns) {
-      sp.next = sceneT + (sp.first != null ? sp.first : rnd(0, sp.every[0] * 0.6));
+      sp.next = simT + (sp.first != null ? sp.first : rnd(0, sp.every[0] * 0.6));
       if ((sp.day && night) || (sp.night && !night)) continue;
       if (sp.first == null && sp.every[0] < 20) for (let k = 0; k < 2; k++) addSpawn(sp, rnd(4, 30));
     }
@@ -1030,16 +1109,25 @@
     }
   }
   function startScene(i) {
-    cur = SCENES[i]();
-    actors = []; pending = []; sceneT = 0; flash = 1;
+    cur = SCENES[i](); curI = i;
+    actors = []; pending = []; sceneT = 0; simT = 0; flash = 1; day = -1;
     rebuild();
-    populate();
-    if (hudCam) hudCam.textContent = `LIVE · CAM ${i + 1} · ${cur.name}`;
+    if (mode !== 'tlyear') populate();
+    hud();
   }
-  function nextScene() {
+  function hud() {
+    if (!hudCam) return;
+    let txt = `LIVE · CAM ${curI + 1} · ${cur.name}`;
+    if (mode === 'tl24') { const h = (10 + (sceneT / SCENE_SECS) * 24) % 24, m = Math.floor((h % 1) * 6) * 10; txt = `TIME-LAPSE · 24 HOURS · ${String(Math.floor(h)).padStart(2, '0')}:${String(m).padStart(2, '0')} · CAM ${curI + 1}`; }
+    else if (mode === 'tlyear') txt = `LONG-TERM TIME-LAPSE · 1 PICTURE A DAY · DAY ${Math.max(1, day + 1)} · ${SEASONS[Math.min(3, Math.floor(Math.max(0, day) / 91.25))]}`;
+    if (hudCam.textContent !== txt) hudCam.textContent = txt;
+  }
+  function nextScene(first) {
     if (!order.length) { order = SCENES.map((_, i) => i).sort(() => R() - 0.5); }
-    night = !night;
-    startScene(order.shift());
+    const i = order.shift(), r = R(), was = mode;
+    mode = first || reduce.matches ? 'live' : r < 0.2 && was !== 'tl24' ? 'tl24' : r < 0.38 && i < 2 && was !== 'tlyear' ? 'tlyear' : 'live';
+    if (mode === 'live') { liveNight = !liveNight; night = liveNight; } else night = false;
+    startScene(i);
   }
   // Cartoon clouds: puffs piled highest in the middle on a flat base, a shaded underside and sunlit tops,
   // each drawn once to its own small picture. Bigger clouds are nearer: lower, faster, more solid.
@@ -1071,15 +1159,27 @@
   function step(dt) {
     t += dt; sceneT += dt; flash = Math.max(0, flash - dt * 2.2);
     if (sceneT > SCENE_SECS && !reduce.matches) nextScene();
-    for (const sp of cur.spawns) {
-      if ((sp.day && night) || (sp.night && !night)) continue;
-      if (sceneT >= sp.next) { sp.next = sceneT + rnd(sp.every[0], sp.every[1]); if (actors.length < 22) addSpawn(sp); }
+    const sdt = mode === 'tl24' ? dt * TL_SPEED : dt;   // a time-lapse runs everything faster
+    simT += sdt;
+    if (mode === 'tl24') {
+      const h = (10 + (sceneT / SCENE_SECS) * 24) % 24, dark = h >= 18 || h < 6;
+      if (dark !== night) { night = dark; rebuild(); }
+      hud();
+    } else if (mode === 'tlyear') {
+      // a new picture every 1/12 s: the clouds and the light differ each day
+      const d = Math.floor((sceneT / SCENE_SECS) * 365);
+      if (d !== day) { day = d; flick = R() * 0.1; for (const c of clouds) c.x = rnd(-200, W + 100); hud(); }
     }
+    if (mode !== 'tlyear') for (const sp of cur.spawns) {
+      if ((sp.day && night) || (sp.night && !night)) continue;
+      if (simT >= sp.next) { sp.next = simT + rnd(sp.every[0], sp.every[1]); if (actors.length < 22) addSpawn(sp); }
+    }
+    dt = sdt;
     for (const a of actors) { a.upd(dt); if (a.cat && !a.gone) { a.seen += dt; if ((a.confT = (a.confT || 0) + dt) > 0.7) { a.confT = 0; a.conf = Math.max(80, Math.min(99, a.conf + Math.round(rnd(-1.6, 1.6)))); } } }
     if (cur.tick) cur.tick(dt);
     if (pending.length) { for (const a of pending) if (a.upd == null) a.upd = (d) => follow(a, d); actors.push(...pending); pending = []; }
     actors = actors.filter((a) => !a.gone);
-    for (const c of clouds) { c.x += c.v * dt; if (c.x + c.spr.left > W + 20) c.x = -c.spr.left - c.spr.cw - 20; }
+    if (mode !== 'tlyear') for (const c of clouds) { c.x += c.v * dt * (mode === 'tl24' ? 3 : 1); if (c.x + c.spr.left > W + 20) c.x = -c.spr.left - c.spr.cw - 20; }
     const seen = actors.filter((a) => a.cat && a.x > -40 && a.x < W + 40);
     const alert = seen.find((a) => a.alert);
     for (const c of cur.cams) {
@@ -1089,7 +1189,7 @@
     if (hudAi) { const n = seen.length, txt = n ? `AI · ${n} ${n === 1 ? 'object' : 'objects'}` : 'AI · watching'; if (hudAi.textContent !== txt) hudAi.textContent = txt; }
     if (hudAlert) { const show = !!(alert && alert.seen > 0.6); if (hudAlert.hidden === show) { hudAlert.hidden = !show; if (show) hudAlert.textContent = `⚠ ${cur.alert}`; } }
   }
-  const box = (a) => (a.kind === 'person' ? personBox(a) : a.kind === 'vehicle' ? vehicleBox(a) : animalBox(a));
+  const box = (a) => (a.kind === 'person' ? personBox(a) : a.kind === 'vehicle' ? vehicleBox(a) : a.kind === 'parcel' ? [a.x - 16 * a.s, a.y - 24 * a.s, a.x + 16 * a.s, a.y + 3 * a.s] : animalBox(a));
 
   function drawActor(g, a) {
     if (a.kind === 'person') drawPerson(g, a);
@@ -1110,6 +1210,16 @@
     ctx.globalAlpha = 1;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.drawImage(bg, OX, OY, W * S, H * S);
+    const season = mode === 'tlyear' ? Math.min(3, Math.floor(Math.max(0, day) / 91.25)) : 1, keep = { leaf: P.leaf, leaf2: P.leaf2, leaf3: P.leaf3 };
+    if (mode === 'tlyear') {
+      worldOn(ctx);
+      const [g0, g1] = cur.lawn || [470, 760];
+      if (season === 2) { ctx.globalAlpha = 0.16; rect(ctx, P.autumn2, 0, g0, W, g1 - g0); }
+      if (season === 3) { ctx.globalAlpha = 0.72; rect(ctx, P.snow, 0, g0, W, g1 - g0); }
+      ctx.globalAlpha = 1;
+      const set = season === 0 ? ['spring', 'spring2', 'spring3'] : season === 2 ? ['autumn', 'autumn2', 'autumn3'] : season === 3 ? ['snow', 'snow2', 'snow3'] : null;
+      if (set) [P.leaf, P.leaf2, P.leaf3] = set.map((k) => P[k]);
+    }
     const g = night ? lctx : ctx;
     if (night) { g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, layer.width, layer.height); }
     worldOn(g);
@@ -1119,6 +1229,7 @@
       else if (it.kind) drawActor(g, it);
       else it.draw(g, t, actors);
     }
+    Object.assign(P, keep);
     if (night) {
       g.setTransform(1, 0, 0, 1, 0, 0); g.globalCompositeOperation = 'source-atop'; g.fillStyle = P.veil; g.fillRect(0, 0, layer.width, layer.height); g.globalCompositeOperation = 'source-over';
       ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.drawImage(layer, 0, 0);
@@ -1151,6 +1262,19 @@
       const d = a.pet, cx = (d.x + d.dir * 20 * d.s) * S + OX, cy = (d.y - 36 * d.s) * S + OY;
       ctx.beginPath(); ctx.moveTo(a.hand.x, a.hand.y); ctx.quadraticCurveTo((a.hand.x + cx) / 2, Math.max(a.hand.y, cy) + 18 * S * a.s, cx, cy);
       ctx.strokeStyle = night ? shade(P.cloth1, -0.5) : P.cloth1; ctx.lineWidth = 1.6 * S; ctx.stroke();
+    }
+    if (mode === 'tlyear') {
+      worldOn(ctx);
+      if (season === 3) for (let i = 0; i < 160; i++) { const x = (i * 97.3 + day * 13) % W, y = (i * 53.7 + day * 41) % H; circ(ctx, P.white, x, y, 1.5 + (i % 3)); }
+      ctx.globalAlpha = flick; rect(ctx, P.ink, 0, 0, W, H); ctx.globalAlpha = 1;
+    }
+    if (mode === 'tl24') {
+      // dusk and dawn: the light fades before night and comes back after it, warm at the edges
+      const h = (10 + (sceneT / SCENE_SECS) * 24) % 24, dk = h >= 17 && h < 18 ? (h - 17) : h >= 6 && h < 7 ? 7 - h : 0, warm = Math.max(0, 1 - Math.abs(h - 18) / 1.5, 1 - Math.abs(h - 6) / 1.5);
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      if (warm > 0) { ctx.globalAlpha = warm * 0.5; ctx.fillStyle = P.dusk; ctx.fillRect(0, 0, cv.width, cv.height); }
+      if (dk > 0) { ctx.globalAlpha = dk * 0.9; ctx.fillStyle = P.veil; ctx.fillRect(0, 0, cv.width, cv.height); }
+      ctx.globalAlpha = 1;
     }
     // detection boxes
     worldOn(ctx);
@@ -1204,7 +1328,7 @@
   function visible() { return !auth.hidden && !document.hidden; }
   function start() {
     if (running || !visible()) return;
-    if (!cur) { readPalette(); makeClouds(); const th = document.documentElement.dataset.theme; night = th === 'light' || (th !== 'dark' && matchMedia('(prefers-color-scheme: light)').matches); resize(); nextScene(); }
+    if (!cur) { readPalette(); makeClouds(); const th = document.documentElement.dataset.theme; liveNight = th === 'light' || (th !== 'dark' && matchMedia('(prefers-color-scheme: light)').matches); resize(); nextScene(true); }
     if (reduce.matches) { for (let i = 0; i < 60; i++) step(0.1); flash = 0; draw(); return; }
     running = true; last = performance.now(); raf = requestAnimationFrame(frame);
   }
@@ -1218,6 +1342,6 @@
   matchMedia('(prefers-color-scheme: light)').addEventListener('change', retheme);
   reduce.addEventListener('change', () => { stop(); check(); });
   // For checking the picture by hand (and the page tests): gazeScene.show(index, night).
-  window.gazeScene = { get actors() { return actors; }, show(i, n) { night = !!n; startScene(i); flash = 0; if (!running) draw(); }, step(s) { for (let k = 0; k < s * 10; k++) step(0.1); flash = 0; draw(); } };
+  window.gazeScene = { get actors() { return actors; }, show(i, n, m) { mode = m || 'live'; night = !!n; startScene(i); flash = 0; if (!running) draw(); }, step(s) { for (let k = 0; k < s * 10; k++) step(0.1); flash = 0; draw(); } };
   check();
 })();
