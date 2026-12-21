@@ -438,9 +438,9 @@ pub struct StorageConfig {
     /// Time-lapse previews (the pictures shown while dragging along a
     /// timeline): on or off.
     pub timelapse: bool,
-    /// Time-lapse previews: seconds between pictures (1–120).
+    /// Time-lapse previews: seconds between pictures (5–120).
     pub timelapse_seconds: u32,
-    /// Time-lapse pictures' width in pixels (256, 384 or 512; 16:9).
+    /// Time-lapse pictures' width in pixels: 256 (Low) or 384 (High); 16:9.
     pub timelapse_width: u32,
     /// Deep storage: recordings move there after a while.
     pub archive: ArchiveConfig,
@@ -2137,16 +2137,26 @@ impl Config {
                 changed = true;
             }
         }
+        // 1.0.53: the time-lapse's quickest choice (a picture every 2 seconds)
+        // and its biggest pictures (512 × 288) are gone: the nearest one left.
+        if self.storage.timelapse_seconds < 5 {
+            self.storage.timelapse_seconds = 5;
+            changed = true;
+        }
+        if self.storage.timelapse_width > 384 {
+            self.storage.timelapse_width = 384;
+            changed = true;
+        }
         changed
     }
 
     pub fn validate(&self) -> Result<()> {
         let s = &self.storage;
-        if ![256, 384, 512].contains(&s.timelapse_width) {
-            bail!("time-lapse pictures: 256, 384 or 512 pixels wide");
+        if ![256, 384].contains(&s.timelapse_width) {
+            bail!("time-lapse pictures: 256 or 384 pixels wide");
         }
-        if !(1..=120).contains(&s.timelapse_seconds) {
-            bail!("time-lapse: one picture every 1 to 120 seconds");
+        if !(5..=120).contains(&s.timelapse_seconds) {
+            bail!("time-lapse: one picture every 5 to 120 seconds");
         }
         if s.segment_seconds < 1 || s.segment_seconds > MAX_SEGMENT_SECONDS {
             bail!("file length must be between 1 second and 24 hours");
@@ -2528,6 +2538,20 @@ mod tests {
         assert!(!off.notify.desktop);
         let saved = toml::to_string(&Config::default()).unwrap();
         assert!(!Config::from_toml(&saved).unwrap().0.notify.desktop, "a new install's saved file stays off");
+    }
+
+    #[test]
+    fn the_removed_time_lapse_choices_move_to_the_nearest_one() {
+        let (old, _) = Config::from_toml("[storage]\ndir = \"rec\"\ntimelapse_seconds = 2\ntimelapse_width = 512\n").unwrap();
+        assert_eq!((old.storage.timelapse_seconds, old.storage.timelapse_width), (5, 384), "every 2 s → 5 s, 512 wide → High");
+        let (kept, _) = Config::from_toml("[storage]\ndir = \"rec\"\ntimelapse_seconds = 30\ntimelapse_width = 256\n").unwrap();
+        assert_eq!((kept.storage.timelapse_seconds, kept.storage.timelapse_width), (30, 256), "choices still offered stay");
+        let mut c = Config::default();
+        c.storage.timelapse_width = 512;
+        assert!(c.validate().is_err(), "512 can't be chosen any more");
+        c.storage.timelapse_width = 384;
+        c.storage.timelapse_seconds = 2;
+        assert!(c.validate().is_err(), "nor every 2 seconds");
     }
 
     #[test]

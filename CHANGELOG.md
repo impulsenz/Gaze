@@ -1,6 +1,7 @@
 # What's new in GAZE
 
 ## Unreleased
+- **Simpler time-lapse choices.** Under Settings → Recording & storage → Alerts & time-lapse, the picture size is now **Low** (256 × 144) or **High** (384 × 216), and the quickest choice is one picture every 5 seconds. A setup that used one every 2 seconds moves to 5 seconds, and one that used 512 × 288 pictures moves to High.
 - **Windows notifications start off.** A new install no longer shows Windows notifications until they are switched on under Settings → Notifications. Existing installs keep their current choice.
 
 ## 1.0.52 — December 2026
