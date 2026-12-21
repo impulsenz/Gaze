@@ -9507,7 +9507,9 @@ function drawVTimeline() {
     const major = Math.abs(t % step) < 1 || (step >= 86400000 && midnight);
     if (!major) { axis += `<i class="vmn" style="top:${y}%"></i>`; continue; }
     const hm = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
-    axis += `<i class="vmj ${midnight ? 'day' : ''} ${d.getMinutes() === 0 ? 'hr' : ''}" style="top:${y}%"></i><span class="${d.getMinutes() === 0 ? 'hr' : ''} ${midnight ? 'day' : ''}" style="top:${y}%">${step >= 86400000 ? fmtDay(d) : hm}${midnight && step < 86400000 ? `<small>${fmtDay(d)}</small>` : ''}</span>`;
+    // (A phone's axis is narrow: the short day, "Tue 22".)
+    const day = ph ? fmtDate(d, 'ddd D') : fmtDay(d);
+    axis += `<i class="vmj ${midnight ? 'day' : ''} ${d.getMinutes() === 0 ? 'hr' : ''}" style="top:${y}%"></i><span class="${d.getMinutes() === 0 ? 'hr' : ''} ${midnight ? 'day' : ''}" style="top:${y}%">${step >= 86400000 ? day : hm}${midnight && step < 86400000 ? `<small>${day}</small>` : ''}</span>`;
     grid += `<i class="vgl ${midnight ? 'day' : ''}" style="top:${y}%"></i>`;
   }
   tl.vgroups = [];
