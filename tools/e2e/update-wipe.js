@@ -4,7 +4,7 @@
 // new); a reload afterwards doesn't wipe again; the endpoint refuses a call without the page's header.
 // Needs Node and Playwright; `cargo build` first.
 const { chromium } = require('playwright');
-const { spawn } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -19,7 +19,9 @@ const fail = (m) => { console.error('FAIL: ' + m); process.exitCode = 1; };
   fs.writeFileSync(path.join(dir, 'nvr-data', 'watchdog-dont-ask'), '');
   fs.writeFileSync(path.join(dir, 'nvr.toml'), `[server]\nlisten = "127.0.0.1:${PORT}"\nhttps_port = 0\n`);
   const server = spawn(BIN, ['--dir', dir], { stdio: ['ignore', 'pipe', 'pipe'] });
-  const stop = () => { try { server.kill(); } catch {} };
+  // (On Windows the ffmpeg programs GAZE started are ended with it: left running, they keep its folder in use.
+  // Only while it runs: a finished program's number can be given to another.)
+  const stop = () => { try { if (server.exitCode === null && server.signalCode === null) { if (process.platform === 'win32') execFileSync('taskkill', ['/pid', String(server.pid), '/t', '/f'], { stdio: 'ignore' }); else server.kill(); } } catch {} };
   process.on('exit', stop);
   for (let i = 0; i < 60; i++) { try { if ((await fetch(`${BASE}/api/auth/state`)).ok) break; } catch {} await new Promise((r) => setTimeout(r, 500)); }
   const browser = await chromium.launch();
@@ -58,6 +60,8 @@ const fail = (m) => { console.error('FAIL: ' + m); process.exitCode = 1; };
   const r = await fetch(`${BASE}/api/auth/wipe`, { method: 'POST', headers: { 'x-gaze-wipe': '1' } });
   if (r.status !== 200 || !(r.headers.get('clear-site-data') || '').includes('storage')) fail('the wipe endpoint did not ask the browser to clear its data');
   await browser.close();
-  stop();
+  // (The server is still writing its data folder until it has exited.)
+  await new Promise((r) => { server.once('exit', r); stop(); setTimeout(r, 5000); });
+  try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { /* still in use as GAZE stops: leave the temp folder */ }
   if (!process.exitCode) console.log('update wipe e2e ok');
 })().catch((e) => { fail(e.message); process.exit(1); });

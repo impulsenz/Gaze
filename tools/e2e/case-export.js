@@ -26,7 +26,9 @@ const fail = (m) => { console.error('FAIL: ' + m); process.exitCode = 1; };
   execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=10', '-t', '6', '-c:v', 'libx265', '-pix_fmt', 'yuv420p', '-tag:v', 'hvc1', f]);
   fs.utimesSync(f, new Date(start.getTime() + 8000), new Date(start.getTime() + 8000));
   const server = spawn(BIN, ['--dir', dir], { stdio: ['ignore', 'pipe', 'pipe'] });
-  const stop = () => { try { server.kill(); } catch {} };
+  // (On Windows the ffmpeg programs GAZE started are ended with it: left running, they keep its folder in use.
+  // Only while it runs: a finished program's number can be given to another.)
+  const stop = () => { try { if (server.exitCode === null && server.signalCode === null) { if (process.platform === 'win32') execFileSync('taskkill', ['/pid', String(server.pid), '/t', '/f'], { stdio: 'ignore' }); else server.kill(); } } catch {} };
   process.on('exit', stop);
   for (let i = 0; i < 60; i++) { try { if ((await fetch(`${BASE}/api/auth/state`)).ok) break; } catch {} await new Promise((r) => setTimeout(r, 500)); }
   const browser = await chromium.launch();
@@ -73,6 +75,6 @@ const fail = (m) => { console.error('FAIL: ' + m); process.exitCode = 1; };
   const a = await run({ playable: true }, 'with-copy'); if (a) await check(a, 'with copy', true);
   const b = await run({}, 'original-only'); if (b) await check(b, 'original only', false);
   await browser.close(); stop();
-  fs.rmSync(dir, { recursive: true, force: true });
+  try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { /* still in use as GAZE stops: leave the temp folder */ }
   if (!process.exitCode) console.log('case export e2e ok');
 })();

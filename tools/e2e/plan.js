@@ -5,7 +5,7 @@
 //
 //   cargo build && node tools/e2e/plan.js        # GAZE_BIN, GAZE_PORT (18182), SHOTS=<folder>
 const { chromium } = require('playwright');
-const { spawn } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -23,7 +23,9 @@ const TILE = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQV
   fs.writeFileSync(path.join(dir, 'nvr-data', 'watchdog-dont-ask'), '');
   fs.writeFileSync(path.join(dir, 'nvr.toml'), `[server]\nlisten = "127.0.0.1:${PORT}"\nhttps_port = 0\n\n[[cameras]]\nid = "cam1"\nname = "Gate"\nurl = "rtsp://127.0.0.1:1/x"\n`);
   const server = spawn(BIN, ['--dir', dir], { stdio: 'ignore' });
-  const stop = () => { try { server.kill(); } catch {} };
+  // (On Windows the ffmpeg programs GAZE started are ended with it: left running, they keep its folder in use.
+  // Only while it runs: a finished program's number can be given to another.)
+  const stop = () => { try { if (server.exitCode === null && server.signalCode === null) { if (process.platform === 'win32') execFileSync('taskkill', ['/pid', String(server.pid), '/t', '/f'], { stdio: 'ignore' }); else server.kill(); } } catch {} };
   process.on('exit', stop);
   for (let i = 0; ; i++) {
     try { if ((await fetch(`${BASE}/api/auth/state`)).ok) break; } catch {}
@@ -152,7 +154,7 @@ const TILE = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQV
 
   await browser.close();
   stop();
-  fs.rmSync(dir, { recursive: true, force: true });
+  try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { /* still in use as GAZE stops: leave the temp folder */ }
   console.log(`plan page: ${problems.length} problem(s)`);
   problems.forEach((p) => console.log('  - ' + p));
   process.exit(problems.length ? 1 : 0);

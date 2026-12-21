@@ -9,7 +9,7 @@
 // Options (environment): GAZE_BIN, GAZE_PORT (default 18181), SHOTS=<folder>
 // to keep a screenshot of every page and theme.
 const { chromium } = require('playwright');
-const { spawn } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -42,7 +42,9 @@ const EXPECTED = [/\/live\/[^/]+\/(frame\.jpg|stream\.mjpeg)/, /\/snapshot\// /*
   let log = '';
   server.stdout.on('data', (d) => (log += d));
   server.stderr.on('data', (d) => (log += d));
-  const stop = () => { try { server.kill(); } catch {} };
+  // (On Windows the ffmpeg programs GAZE started are ended with it: left running, they keep its folder in use.
+  // Only while it runs: a finished program's number can be given to another.)
+  const stop = () => { try { if (server.exitCode === null && server.signalCode === null) { if (process.platform === 'win32') execFileSync('taskkill', ['/pid', String(server.pid), '/t', '/f'], { stdio: 'ignore' }); else server.kill(); } } catch {} };
   process.on('exit', stop);
 
   for (let i = 0; i < 60; i++) {
