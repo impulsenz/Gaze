@@ -902,6 +902,18 @@ impl Users {
         self.save()
     }
 
+    /// Every API token of `user` removed (asked for with a password
+    /// change, when someone else may have known the old one): how many.
+    pub fn remove_all_tokens(&self, user: &str) -> Result<usize> {
+        let n = {
+            let mut users = self.users.writer();
+            let u = users.iter_mut().find(|u| u.username == user).ok_or_else(|| anyhow::anyhow!("no such user"))?;
+            std::mem::take(&mut u.tokens).len()
+        };
+        self.save()?;
+        Ok(n)
+    }
+
     pub fn session_user(&self, token: &str) -> Option<User> {
         let name = {
             let mut s = self.sessions.locked();
@@ -1049,6 +1061,33 @@ mod tests {
         assert!(u.delete("exp-admin2").is_err() && u.update("exp-admin2", Some(Role::Viewer), None, None, None).is_err());
         // Kept across a restart.
         assert!(Users::open(&dir).list().iter().find(|m| m.username == "exp-admin").unwrap().expires.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_password_change_signs_out_and_can_remove_the_tokens() {
+        let dir = std::env::temp_dir().join(format!("nvr-users-tokens-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let u = Users::open(&dir);
+        u.setup("tok-admin", "a good password").unwrap();
+        u.create("tok-other", "another password", Role::Viewer, vec![]).unwrap();
+        let session = u.new_session("tok-admin", false);
+        let (_, a) = u.new_token("tok-admin", "script").unwrap();
+        let (_, b) = u.new_token("tok-admin", "GAZE Windows Notifier (21 Dec 2026)").unwrap();
+        let (_, other) = u.new_token("tok-other", "Home Assistant").unwrap();
+        // A new password: signed out everywhere, tokens kept (another GAZE may record with one).
+        u.update("tok-admin", None, None, Some("a new password"), None).unwrap();
+        assert!(u.session_user(&session).is_none());
+        assert!(u.token_user(&a).is_some() && u.token_user(&b).is_some());
+        // Asked for as well: all of this account's tokens stop; other accounts' work on.
+        assert_eq!(u.remove_all_tokens("tok-admin").unwrap(), 2);
+        assert!(u.token_user(&a).is_none() && u.token_user(&b).is_none());
+        assert!(u.token_user(&other).is_some());
+        assert!(u.tokens("tok-admin").is_empty());
+        // Kept across a restart.
+        assert!(Users::open(&dir).token_user(&a).is_none());
+        assert!(u.remove_all_tokens("nobody").is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -7311,6 +7311,28 @@ async fn check_password_blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send
     tokio::task::spawn_blocking(f).await.ok()
 }
 
+/// The signed-in user's password, asked for again before something a
+/// stolen session or an unlocked browser must not do on its own: change the
+/// password or two-step sign-in, or make an API token (also the GAZE Windows
+/// Notifier's). A wrong one counts towards the sign-in lock-out. `Err`: the
+/// answer to send (`wrong` for a wrong password).
+async fn password_again(m: &Arc<Manager>, addr: std::net::SocketAddr, headers: &axum::http::HeaderMap, name: &str, password: &str, wrong: &str) -> Result<(), Response> {
+    if password.is_empty() {
+        // (An old page that never asked; not counted as a wrong try.)
+        return Err(err(StatusCode::BAD_REQUEST, "this needs your password (reload the page if it didn't ask for it)"));
+    }
+    let ip = client_ip(addr, headers).to_string();
+    let (m2, n2, pw) = (m.clone(), name.to_string(), password.to_string());
+    match check_password_blocking(move || m2.users.check(&n2, &pw, &ip)).await {
+        Some(Ok(_)) => Ok(()),
+        Some(Err(e)) if e.to_string().contains("wait") => Err(err(StatusCode::BAD_REQUEST, e)),
+        _ => {
+            tracing::warn!(target: "access", "{name:?} gave a wrong password to confirm a change");
+            Err(err(StatusCode::BAD_REQUEST, wrong))
+        }
+    }
+}
+
 /// The signed-in user, put on each request by the sign-in check.
 #[derive(Clone)]
 pub struct CurrentUser(pub Arc<crate::users::User>);
@@ -7841,11 +7863,23 @@ async fn notifier_info(State(m): App) -> Response {
 struct NotifierReq {
     /// GAZE's address as the browser has it.
     url: String,
+    /// The account's password, asked again: the download holds a new access token.
+    #[serde(default)]
+    password: String,
 }
 
 /// The notifier for this account, with its connection added (a new access token).
-async fn notifier_download(State(m): App, user: axum::Extension<CurrentUser>, Json(r): Json<NotifierReq>) -> Response {
+async fn notifier_download(
+    State(m): App,
+    axum::extract::ConnectInfo(addr): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    headers: axum::http::HeaderMap,
+    user: axum::Extension<CurrentUser>,
+    Json(r): Json<NotifierReq>,
+) -> Response {
     let who = user.0.0.username.clone();
+    if let Err(res) = password_again(&m, addr, &headers, &who, &r.password, "the password is wrong").await {
+        return res;
+    }
     match crate::notifier::package(&m, &who, r.url.trim()).await {
         Ok((bytes, _)) => {
             tracing::info!(target: "access", "{who:?} downloaded {} (a new access token for it)", crate::notifier::NAME);
@@ -7887,9 +7921,21 @@ async fn tokens_list(State(m): App, user: axum::Extension<CurrentUser>) -> Respo
 #[derive(Deserialize)]
 struct TokenReq {
     name: String,
+    /// The account's password, asked again (`password_again`).
+    #[serde(default)]
+    password: String,
 }
 
-async fn tokens_new(State(m): App, user: axum::Extension<CurrentUser>, Json(r): Json<TokenReq>) -> Response {
+async fn tokens_new(
+    State(m): App,
+    axum::extract::ConnectInfo(addr): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    headers: axum::http::HeaderMap,
+    user: axum::Extension<CurrentUser>,
+    Json(r): Json<TokenReq>,
+) -> Response {
+    if let Err(res) = password_again(&m, addr, &headers, &user.0.0.username, &r.password, "the password is wrong").await {
+        return res;
+    }
     match m.users.new_token(&user.0.0.username, &r.name) {
         Ok((id, token)) => {
             tracing::info!(target: "access", "{:?} made an API token \"{}\"", user.0.0.username, r.name.trim());
@@ -7927,7 +7973,18 @@ struct CodeReq {
     password: String,
 }
 
-async fn two_step_finish(State(m): App, user: axum::Extension<CurrentUser>, Json(r): Json<CodeReq>) -> Response {
+/// Turned on (or put on another phone) with a code from the app and the
+/// password: a stolen session can't put its own authenticator on the account.
+async fn two_step_finish(
+    State(m): App,
+    axum::extract::ConnectInfo(addr): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    headers: axum::http::HeaderMap,
+    user: axum::Extension<CurrentUser>,
+    Json(r): Json<CodeReq>,
+) -> Response {
+    if let Err(res) = password_again(&m, addr, &headers, &user.0.0.username, &r.password, "the password is wrong").await {
+        return res;
+    }
     match m.users.finish_two_step(&user.0.0.username, &r.code) {
         Ok(codes) => {
             tracing::info!(target: "access", "{:?} turned on two-step sign-in", user.0.0.username);
@@ -7946,11 +8003,8 @@ async fn two_step_off(
     Json(r): Json<CodeReq>,
 ) -> Response {
     let name = user.0.0.username.clone();
-    let ip = client_ip(addr, &headers).to_string();
-    let (m2, n2, pw) = (m.clone(), name.clone(), r.password.clone());
-    match check_password_blocking(move || m2.users.check(&n2, &pw, &ip)).await {
-        Some(Ok(_)) => {}
-        _ => return err(StatusCode::BAD_REQUEST, "the password is wrong"),
+    if let Err(res) = password_again(&m, addr, &headers, &name, &r.password, "the password is wrong").await {
+        return res;
     }
     match m.users.stop_two_step(&name) {
         Ok(()) => {
@@ -8024,6 +8078,10 @@ async fn auth_wipe(State(m): App, headers: axum::http::HeaderMap) -> Response {
 struct PasswordReq {
     current: String,
     new: String,
+    /// Remove the account's API tokens too (someone else may have known the
+    /// old password). Not by itself: another GAZE may record with one.
+    #[serde(default)]
+    remove_tokens: bool,
 }
 
 async fn auth_password(
@@ -8034,22 +8092,28 @@ async fn auth_password(
     Json(r): Json<PasswordReq>,
 ) -> Response {
     let name = user.0.0.username.clone();
-    let ip = client_ip(addr, &headers).to_string();
-    let (m2, n2, cur) = (m.clone(), name.clone(), r.current.clone());
-    let ok = check_password_blocking(move || m2.users.check(&n2, &cur, &ip)).await;
-    match ok {
-        Some(Ok(_)) => {}
-        Some(Err(e)) if e.to_string().contains("wait") => return err(StatusCode::BAD_REQUEST, e),
-        _ => return err(StatusCode::BAD_REQUEST, "the current password is wrong"),
+    if let Err(res) = password_again(&m, addr, &headers, &name, &r.current, "the current password is wrong").await {
+        return res;
     }
     let (m3, n3, new) = (m.clone(), name.clone(), r.new.clone());
     let res = check_password_blocking(move || m3.users.update(&n3, None, None, Some(&new), None)).await;
     match res.unwrap_or_else(|| Err(anyhow::anyhow!("busy, try again"))) {
         Ok(()) => {
-            tracing::info!(target: "access", "{name:?} changed their password (signed out everywhere else)");
+            let removed = r.remove_tokens.then(|| m.users.remove_all_tokens(&name));
+            let tokens = match &removed {
+                Some(Ok(n)) => format!("; {n} API token(s) removed"),
+                Some(Err(e)) => format!("; its API tokens couldn't be removed: {e:#}"),
+                None => String::new(),
+            };
+            tracing::info!(target: "access", "{name:?} changed their password (signed out everywhere else{tokens})");
             // Signed out everywhere; stay signed in on this browser.
             let t = m.users.new_session(&name, true);
-            ([(header::SET_COOKIE, session_cookie(&t, true, https(&headers)))], Json(json!({ "ok": true }))).into_response()
+            let removed = match removed {
+                Some(Ok(n)) => json!(n),
+                Some(Err(e)) => json!(format!("{e:#}")),
+                None => json!(null),
+            };
+            ([(header::SET_COOKIE, session_cookie(&t, true, https(&headers)))], Json(json!({ "ok": true, "tokens_removed": removed }))).into_response()
         }
         Err(e) => bad(e),
     }
@@ -8327,6 +8391,30 @@ mod tests {
             assert!(covered || reviewed, "route {path} takes a parameter but is neither covered by camera_in_path nor reviewed");
         }
         assert!(seen > 20, "the route scan found only {seen} routes: has the source layout changed?");
+    }
+
+    /// A new way into the account (an API token, the Windows Notifier's
+    /// token, two-step sign-in on a phone) or a change to the password needs
+    /// the password again, so a stolen session alone can't keep its access.
+    #[test]
+    fn new_ways_into_an_account_need_the_password_again() {
+        let src = include_str!("web.rs");
+        let makes = ["users.new_token", "users.finish_two_step", "users.stop_two_step", "notifier::package", "users.update"].map(|n| format!("{n}("));
+        let mut found = Vec::new();
+        for chunk in src.split("\nasync fn ").skip(1) {
+            let body = &chunk[..chunk.find("\n}\n").unwrap_or(chunk.len())];
+            let name = body.split('(').next().unwrap_or_default();
+            // (Admins changing other accounts are checked by role: users_update, two_step_off_admin.)
+            if name == "users_update" || name == "users_create" || name == "two_step_off_admin" {
+                continue;
+            }
+            if makes.iter().any(|m| body.contains(m.as_str())) {
+                assert!(body.contains("password_again("), "{name} makes a way into an account without asking for the password again");
+                found.push(name.to_string());
+            }
+        }
+        found.sort();
+        assert_eq!(found, ["auth_password", "notifier_download", "tokens_new", "two_step_finish", "two_step_off"]);
     }
 
     /// Every route a browser can read, with `{…}` made a sample value.

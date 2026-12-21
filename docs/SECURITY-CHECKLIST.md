@@ -56,6 +56,14 @@ the page. Findings and history: `AUDIT-2026-11.md` (section E).
 - [ ] State shared by every account (which alerts are viewed: `alerts_seen`,
       `alerts_seen_all`) is changed by a restricted account only for its own cameras.
 - [ ] Administrators are signed out after `admin_idle_minutes` with no activity.
+- [ ] A new way into an account, or a change to how one signs in, asks for
+      the account's password again (`web::password_again`): the password,
+      two-step sign-in on or off, an API token, the GAZE Windows Notifier
+      download (it holds a token). A stolen session or an unlocked browser
+      alone can't keep access after the owner changes the password. The test
+      `new_ways_into_an_account_need_the_password_again` finds the handlers.
+      A password change signs out every other session; API tokens stay
+      unless the owner removes them too (another GAZE may record with one).
 - [ ] An account whose access has ended (`User::expires`, Settings → Users) is
       refused everywhere a user is looked up: password sign-in (`Users::check`,
       told only with the right password), sessions (`session_user`) and API

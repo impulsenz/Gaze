@@ -610,7 +610,11 @@ function addPasswordEyes(root = document) {
     // The box keeps its place and size in the row (its width / flex move to the wrapper).
     for (const k of ['flex', 'width', 'minWidth', 'maxWidth', 'marginTop']) if (i.style[k]) { wrap.style[k] = i.style[k]; i.style[k] = ''; }
     if (wrap.style.width || wrap.style.flex) wrap.style.display = 'inline-flex';
+    // (Moving the box loses the typing cursor: a password question that
+    // just opened keeps it.)
+    const typing = document.activeElement === i;
     i.replaceWith(wrap); wrap.appendChild(i);
+    if (typing) i.focus();
     const b = document.createElement('button');
     b.type = 'button'; b.className = 'pw-eye'; b.tabIndex = -1; b.title = 'Show the password'; b.textContent = '👁';
     b.onclick = () => { const show = i.type === 'password'; i.type = show ? 'text' : 'password'; b.textContent = show ? '🙈' : '👁'; b.title = show ? 'Hide the password' : 'Show the password'; i.focus(); };
@@ -11746,12 +11750,13 @@ function askOk(text, ok, no = 'Cancel') {
   });
 }
 // GAZE's own "type something" box, in the page: resolves with the text,
-// or null when cancelled. `opts.password`: hidden as it's typed.
+// or null when cancelled. `opts.password`: hidden as it's typed
+// (`opts.current`: the account's own password, which password managers fill).
 function askText(text, value = '', opts = {}) {
   return new Promise((resolve) => {
     const dlg = document.createElement('dialog'); dlg.className = 'wn-dlg ask-dlg';
     dlg.innerHTML = `<form method="dialog" class="body"><label class="ask-text">${esc(text).replace(/\n/g, '<br>')}</label>
-      <input class="ask-in" type="${opts.password ? 'password' : 'text'}" autocomplete="${opts.password ? 'new-password' : 'off'}">
+      <input class="ask-in" type="${opts.password ? 'password' : 'text'}" autocomplete="${opts.password ? (opts.current ? 'current-password' : 'new-password') : 'off'}">
       <div class="actions"><button type="button" data-k="no">Cancel</button><button type="submit" class="primary">${esc(opts.ok || 'OK')}</button></div></form>`;
     const inp = dlg.querySelector('input'); inp.value = value || '';
     let done = false;
@@ -14051,9 +14056,10 @@ async function notifierPanel(box) {
   </div>`;
   box.querySelector('#nf-dl').onclick = async (ev) => {
     const b = ev.currentTarget, msg = box.querySelector('#nf-msg');
+    const pw = await askPassword('to make its access key', 'Download'); if (pw == null) return;
     b.disabled = true; msg.textContent = 'Preparing the download…';
     try {
-      const r = await fetch('api/auth/notifier', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({url: here}), credentials: 'same-origin'});
+      const r = await fetch('api/auth/notifier', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({url: here, password: pw}), credentials: 'same-origin'});
       if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `GAZE answered ${r.status}`);
       const url = URL.createObjectURL(await r.blob());
       const a = document.createElement('a'); a.href = url; a.download = NOTIFIER_FILE; document.body.appendChild(a); a.click(); a.remove();
@@ -14092,7 +14098,11 @@ $('um-tokens').onclick = async () => {
       <div class="row" style="margin-top:10px"><input type="text" id="tok-name" placeholder="What it's for, e.g. Home Assistant" style="flex:1"><button type="button" class="primary" id="tok-make">Make a token</button></div></div>`;
     dlg.querySelectorAll('[data-x]').forEach(b => b.onclick = close);
     if ($('tok-copy')) $('tok-copy').onclick = () => copyText(val('tok-val'));
-    $('tok-make').onclick = async () => { try { const r = await api('api/auth/tokens', {method: 'POST', json: {name: val('tok-name')}}); draw(r.token); } catch (e) { toast(e.message, true); } };
+    $('tok-make').onclick = async () => {
+      const name = val('tok-name').trim(); if (!name) return toast('Give the token a name: what it’s for.', true);
+      const pw = await askPassword('to make a token', 'Make a token'); if (pw == null) return;
+      try { const r = await api('api/auth/tokens', {method: 'POST', json: {name, password: pw}}); draw(r.token); } catch (e) { toast(e.message, true); }
+    };
     dlg.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => { if (!await askOk('Remove this token? Whatever uses it stops working.')) return; try { await api('api/auth/tokens/' + enc(b.dataset.del), {method: 'DELETE'}); draw(); } catch (e) { toast(e.message, true); } });
   };
   await draw(); dlg.showModal();
@@ -14126,12 +14136,13 @@ async function twoStepDialog() {
       <li>In the app, add an account and scan this code:</li></ol>
     <div class="tf-qr">${r.qr_svg}</div>
     <p class="muted small" style="text-align:center">Can't scan? Type this key instead: <code>${esc(r.secret)}</code></p>
-    <label>3. Type the 6-digit code the app shows<input type="text" id="tf-code" inputmode="numeric" autocomplete="one-time-code" placeholder="123456"></label>
+    <div class="row" style="align-items:flex-end"><label style="flex:1 1 220px">3. Type the 6-digit code the app shows<input type="text" id="tf-code" inputmode="numeric" autocomplete="one-time-code" placeholder="123456"></label>
+      <label style="flex:1 1 220px">4. Your password, to confirm<input type="password" id="tf-pw" autocomplete="current-password"></label></div>
     <div class="actions"><button type="button" data-x>Cancel</button><button type="button" class="primary" id="tf-ok">Turn on</button></div></div>`;
   wire(); dlg.showModal(); $('tf-code').focus();
   $('tf-ok').onclick = async () => {
     try {
-      const x = await api('api/auth/two-step/finish', {method: 'POST', json: {code: val('tf-code')}});
+      const x = await api('api/auth/two-step/finish', {method: 'POST', json: {code: val('tf-code'), password: val('tf-pw')}});
       me.two_step = true; twoStepChanged();
       dlg.innerHTML = head + `<div class="body"><p><b>Two-step sign-in is on.</b> Keep these recovery codes somewhere safe (print them, or save them in your password manager). Each works once, instead of a code, if you lose your phone:</p>
         <pre class="tf-codes">${x.recovery.map(esc).join('\n')}</pre>
@@ -14141,12 +14152,30 @@ async function twoStepDialog() {
     } catch (e) { toast(e.message, true); }
   };
 };
+// The account's password, asked again before making a way in (an API
+// token, the Windows Notifier's key): null when cancelled.
+function askPassword(why, ok) { return askText(`Your password, ${why}:`, '', {password: true, current: true, ok}); }
+// A new password signs out everywhere else; the account's API tokens keep
+// working unless removed too (another GAZE may record these cameras with one).
 $('um-pass').onclick = async () => {
   $('um-pop').hidden = true;
-  const cur = await askText('Current password:', '', {password: true}); if (cur == null) return;
+  const cur = await askText('Current password:', '', {password: true, current: true}); if (cur == null) return;
   const nw = await askText('New password (at least 8 characters):', '', {password: true}); if (!nw) return;
   if (await askText('New password again:', '', {password: true}) !== nw) return toast('The two passwords are different.', true);
-  try { await api('api/auth/password', {method: 'POST', json: {current: cur, new: nw}}); toast('Password changed'); } catch (e) { toast(e.message, true); }
+  let removeTokens = false;
+  const toks = await api('api/auth/tokens').catch(() => []);
+  if (toks.length) {
+    const names = toks.slice(0, 5).map(t => `<b>${esc(t.name)}</b>`).join(', ') + (toks.length > 5 ? ` and ${toks.length - 5} more` : '');
+    const k = await askChoice('Your API tokens', `Your API tokens (${names}) keep working after a password change. Remove them too if someone else may have known your password: whatever uses them stops until you make new ones (a script, Home Assistant, another GAZE recording these cameras, ${NOTIFIER}).`, [['keep', 'Keep them'], ['remove', 'Remove them']]);
+    if (k == null) return;
+    removeTokens = k === 'remove';
+  }
+  try {
+    const r = await api('api/auth/password', {method: 'POST', json: {current: cur, new: nw, remove_tokens: removeTokens}});
+    const n = r.tokens_removed;
+    if (typeof n === 'string') toast(`Password changed, but the API tokens couldn't be removed: ${n}`, true);
+    else toast(typeof n === 'number' ? `Password changed; ${n} API token${n === 1 ? '' : 's'} removed` : 'Password changed');
+  } catch (e) { toast(e.message, true); }
 };
 
 // ---------- Settings → People & vehicles ----------
