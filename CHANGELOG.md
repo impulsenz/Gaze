@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## Unreleased
+## 1.0.51 — December 2026
 - **Sign-in page fixes.**
   - It no longer freezes after a few changes of place. The parcel courier caused it; a fault in one frame now just moves on to the next place.
   - The supermarket is gone; the four other places take turns.
