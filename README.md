@@ -85,7 +85,9 @@ settings and recordings.
 
 ## First run
 
-Open <http://localhost:8080> (or `http://<computer-ip>:8080`) and create the admin account. Then
+Open <https://localhost:8443> (or `https://<computer-ip>:8443`) and create the admin account. GAZE
+is always opened on this secure address; the browser warns once about GAZE's own certificate
+(*Advanced → Continue*), or use a Tailscale certificate (Settings → System) for no warning. Then
 **Settings → Cameras → Add camera** (or *Scan network*): pick the brand, enter the address
 and login, and **Test connection**.
 

@@ -374,7 +374,10 @@ pub struct Config {
 pub struct ServerConfig {
     /// Name of this NVR, shown in the header.
     pub name: String,
-    /// Address and port the web interface listens on (restart required).
+    /// Address and port of the plain (http) web interface (restart
+    /// required). Since 1.0.53 it only answers this computer (the watchdog,
+    /// a tunnel or proxy running here): other devices are sent to the https
+    /// address (`web::https_only`), unless https isn't working.
     pub listen: String,
     /// The single login of versions before 0.4: read once to create the
     /// admin account, never written back (accounts live in nvr-data).
@@ -383,9 +386,9 @@ pub struct ServerConfig {
     #[serde(skip_serializing)]
     pub password: String,
     pub ffmpeg_path: String,
-    /// Secure (https) web interface on this port, next to the plain one
-    /// (0 = off). Phones' share menu, the installable app and access from
-    /// outside need it.
+    /// The secure (https) web interface's port: how GAZE is opened from other
+    /// devices (always on since 1.0.53; an older file's 0, which turned it
+    /// off, becomes 8443 in `Config::migrate`).
     pub https_port: u16,
     /// Certificate and key files (PEM). Empty: GAZE makes its own
     /// (browsers warn about it once).
@@ -2137,6 +2140,13 @@ impl Config {
                 changed = true;
             }
         }
+        // 1.0.53: GAZE is opened on its https address only. An older file
+        // could turn it off (0), or give it the plain port.
+        let plain = self.server.listen.rsplit(':').next().and_then(|p| p.parse::<u16>().ok());
+        if self.server.https_port == 0 || Some(self.server.https_port) == plain {
+            self.server.https_port = if plain == Some(8443) { 8444 } else { 8443 };
+            changed = true;
+        }
         // 1.0.53: the time-lapse's quickest choice (a picture every 2 seconds)
         // and its biggest pictures (512 × 288) are gone: the nearest one left.
         if self.storage.timelapse_seconds < 5 {
@@ -2255,8 +2265,14 @@ impl Config {
             bail!("cloud upload must be ai, events or all");
         }
         self.dashboard.validate()?;
-        if self.server.listen.parse::<std::net::SocketAddr>().is_err() {
+        let Ok(plain) = self.server.listen.parse::<std::net::SocketAddr>() else {
             bail!("listen address must look like 0.0.0.0:8080");
+        };
+        if self.server.https_port == 0 {
+            bail!("GAZE needs its secure (https) port: it's how GAZE is opened");
+        }
+        if self.server.https_port == plain.port() {
+            bail!("the secure (https) port must differ from {}, the plain one", plain.port());
         }
         let mut ids = std::collections::HashSet::new();
         for c in &self.cameras {
@@ -2538,6 +2554,21 @@ mod tests {
         assert!(!off.notify.desktop);
         let saved = toml::to_string(&Config::default()).unwrap();
         assert!(!Config::from_toml(&saved).unwrap().0.notify.desktop, "a new install's saved file stays off");
+    }
+
+    #[test]
+    fn https_is_always_on() {
+        let (off, _) = Config::from_toml("[server]\nlisten = \"0.0.0.0:8080\"\nhttps_port = 0\n").unwrap();
+        assert_eq!(off.server.https_port, 8443, "turned off in an older file: on, at the usual port");
+        let (same, _) = Config::from_toml("[server]\nlisten = \"0.0.0.0:8443\"\nhttps_port = 8443\n").unwrap();
+        assert_eq!(same.server.https_port, 8444, "never the plain port");
+        let (own, _) = Config::from_toml("[server]\nhttps_port = 9443\n").unwrap();
+        assert_eq!(own.server.https_port, 9443, "a port of one's own stays");
+        let mut c = Config::default();
+        c.server.https_port = 0;
+        assert!(c.validate().is_err(), "can't be turned off");
+        c.server.https_port = 8080;
+        assert!(c.validate().is_err(), "can't share the plain port");
     }
 
     #[test]

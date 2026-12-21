@@ -13592,14 +13592,14 @@ function renderServers(body) {
     </div><div class="actions"><button type="button" class="primary" id="srv-save">Save</button></div></div>`;
   // Other GAZE servers.
   // Its address in parts (http or https, address, port), put together for you.
-  const rmParts = (u) => { const m = /^(https?):\/\/([^/:]+)(?::(\d+))?/i.exec((u || '').trim()); return m ? {s: m[1].toLowerCase(), h: m[2], p: m[3] || (m[1].toLowerCase() === 'https' ? '443' : '80')} : {s: 'http', h: '', p: '8080'}; };
+  const rmParts = (u) => { const m = /^(https?):\/\/([^/:]+)(?::(\d+))?/i.exec((u || '').trim()); return m ? {s: m[1].toLowerCase(), h: m[2], p: m[3] || (m[1].toLowerCase() === 'https' ? '443' : '80')} : {s: 'https', h: '', p: '8443'}; };
   const rmRow = (r, i) => { const a = rmParts(r.url); return `<div class="rm" data-i="${i == null ? '' : i}" data-cams="${esc(JSON.stringify(r.cameras || []))}">
     <div class="row" style="flex-wrap:wrap;gap:6px"><input type="text" class="rm-name" placeholder="Name, e.g. Holiday house" value="${esc(r.name || '')}" style="width:170px">
       <select class="rm-s"><option value="http" ${a.s === 'http' ? 'selected' : ''}>http://</option><option value="https" ${a.s === 'https' ? 'selected' : ''}>https://</option></select>
-      <input type="text" class="rm-h" placeholder="its address, e.g. 192.168.1.20" value="${esc(a.h)}" style="flex:1;min-width:160px"><span>:</span><input type="number" class="rm-p" min="1" max="65535" value="${esc(a.p)}" style="width:90px" title="Port (8080 for http, 8443 for https unless changed there)">
+      <input type="text" class="rm-h" placeholder="its address, e.g. 192.168.1.20" value="${esc(a.h)}" style="flex:1;min-width:160px"><span>:</span><input type="number" class="rm-p" min="1" max="65535" value="${esc(a.p)}" style="width:90px" title="Port (8443 for https unless changed there; 8080 for http on GAZE before 1.0.53)">
       <button type="button" class="small danger rm-del" title="Remove">✕</button></div>
     <div class="row" style="flex-wrap:wrap;gap:6px;margin-top:4px"><input type="password" class="rm-token" placeholder="${r.url ? 'Token saved – leave empty to keep' : 'API token made on that GAZE'}" style="flex:1;min-width:200px" autocomplete="off">
-      <label class="check" title="That GAZE uses its own certificate (browsers warn about it): accept it"><input type="checkbox" class="rm-trust" ${r.trust_own_cert ? 'checked' : ''}> trust its own certificate</label>
+      <label class="check" title="That GAZE uses its own certificate (browsers warn about it): accept it"><input type="checkbox" class="rm-trust" ${r.trust_own_cert || !r.url ? 'checked' : ''}> trust its own certificate</label>
       <button type="button" class="small rm-check">🔍 Check its cameras</button></div>
     <div class="hint rm-addr"></div><div class="rm-cams"></div></div>`; };
   const rmUrl = (el) => { const sch = el.querySelector('.rm-s').value, h = el.querySelector('.rm-h').value.trim().replace(/^https?:\/\//i, '').replace(/[/:].*$/, ''), p = el.querySelector('.rm-p').value.trim(); return h ? `${sch}://${h}${p ? ':' + p : ''}` : ''; };
@@ -13664,11 +13664,10 @@ async function renderSystemSettings(body) {
   body.innerHTML = `<form class="card" id="f-sys"><h2>System</h2><div class="form">
     <label for="y-name">Name of this system${tip('Shown in the browser tab and on notifications — handy with more than one GAZE. Example: Home, or Shop.')}</label><div><input type="text" id="y-name" required value="${esc(s.name)}"></div>
     <label>Web address</label><div id="y-addr"></div>
-    <label for="y-port">Port${tip('The number after the colon in GAZE’s web address, e.g. http://192.168.1.10:8080. Only change it if another program already uses 8080.')}</label><div class="row"><input type="number" id="y-port" min="1" max="65535" value="${esc(port)}" style="width:110px"><span class="muted">1–65535 (default 8080)</span></div>
+    <label for="y-hport">Port${tip('The number after the colon in GAZE’s web address, e.g. https://192.168.1.10:8443. GAZE is always opened on this secure (https) address: passwords and video are encrypted on the way, and phones can use the share menu and install GAZE as an app. Only change it if another program already uses 8443.')}</label><div class="row"><input type="number" id="y-hport" min="1" max="65535" value="${s.https_port || 8443}" style="width:110px"><span class="muted">1–65535 (default 8443)</span></div>
     <label for="y-bind">Reachable from${tip('Who can open GAZE. “Every device on my network” lets your phone and other computers at home use it. “Only this computer” keeps it private to this PC.')}</label><div><select id="y-bind"><option value="0.0.0.0">Every device on my network (all network adapters)</option><option value="127.0.0.1">Only this computer</option>
-      ${addrs.map(a => `<option value="${esc(a)}">Only via ${esc(a)}</option>`).join('')}</select><div class="hint">Changing the port or this setting takes effect after the NVR restarts.</div></div>
+      ${addrs.map(a => `<option value="${esc(a)}">Only via ${esc(a)}</option>`).join('')}</select><div class="hint">Changing the port or this setting takes effect after GAZE restarts.</div></div>
     <h3>Secure address (https)</h3>
-    <label for="y-hport">Secure port${tip('GAZE also answers on a secure https address. Phones need it for the share menu and to install GAZE as an app, and it keeps passwords and video private on the way. 0 turns it off.')}</label><div class="row"><input type="number" id="y-hport" min="0" max="65535" value="${s.https_port ?? 8443}" style="width:110px"><span class="muted">0 = off (default 8443)</span></div>
     <label>Certificate${tip('Proves to browsers that this really is your GAZE. GAZE\u2019s own works straight away, but each browser warns once (\u201cAdvanced \u2192 Continue\u201d). A Tailscale certificate is trusted everywhere with no warning, and is also the easy, safe way to reach GAZE away from home.')}</label><div>
       <select id="y-cert"><option value="own">GAZE's own — browsers warn once</option><option value="tailscale">From Tailscale — trusted, works away from home</option><option value="files">My own certificate files</option></select>
       <div id="y-cert-files" class="row" style="margin-top:6px" hidden><input type="text" id="y-hcert" placeholder="Certificate file (.crt / .pem)" value="${esc(s.https_cert || '')}" style="flex:1"><input type="text" id="y-hkey" placeholder="Key file (.key / .pem)" value="${esc(s.https_key || '')}" style="flex:1"></div>
@@ -13686,14 +13685,14 @@ async function renderSystemSettings(body) {
   $('y-engine').onchange = () => { $('y-g2r-row').hidden = val('y-engine') !== 'go2rtc'; };
   $('y-bind').value = bind;
   const showAddr = () => {
-    const p = Math.round(num('y-port')) || 8080, b = val('y-bind');
+    const b = val('y-bind');
     const hosts = b === '0.0.0.0' ? (addrs.length ? addrs : ['this-computer']) : [b === '127.0.0.1' ? 'localhost' : b];
-    const hp = Math.round(num('y-hport')) || 0;
-    const urls = hosts.map(h => hp ? `https://${h}${hp === 443 ? '' : ':' + hp}` : `http://${h}${p === 80 ? '' : ':' + p}`);
+    const hp = Math.round(num('y-hport')) || 8443;
+    const urls = hosts.map(h => `https://${h}${hp === 443 ? '' : ':' + hp}`);
     $('y-addr').innerHTML = urls.map(u => `<a href="${esc(u)}" target="_blank" rel="noopener"><b>${esc(u)}</b></a>`).join('<br>') +
       `<div class="hint">${b === '127.0.0.1' ? 'Only this computer can open it.' : 'Open this address on your phone, tablet or another computer on the same network.'} Detected automatically from this computer's network connection.</div>`;
   };
-  $('y-port').oninput = $('y-hport').oninput = $('y-bind').onchange = showAddr;
+  $('y-hport').oninput = $('y-bind').onchange = showAddr;
   showAddr();
   // https: which certificate, and how it's going.
   const certKind = () => !s.https_cert ? 'own' : /tailscale\.crt$/.test(s.https_cert) ? 'tailscale' : 'files';
@@ -13713,9 +13712,10 @@ async function renderSystemSettings(body) {
   };
   $('f-sys').onsubmit = async (e) => {
     e.preventDefault();
-    const listen = `${val('y-bind')}:${Math.round(num('y-port'))}`;
+    // The plain (http) port stays as it is: it only answers this computer (the watchdog), other devices are sent to https.
+    const listen = `${val('y-bind')}:${port}`;
     const kind = val('y-cert'), files = kind === 'files';
-    const server = {name: val('y-name'), listen, ffmpeg_path: val('y-ffmpeg'), https_port: Math.max(0, Math.round(num('y-hport')) || 0)};
+    const server = {name: val('y-name'), listen, ffmpeg_path: val('y-ffmpeg'), https_port: Math.min(65535, Math.max(1, Math.round(num('y-hport')) || 8443))};
     if (kind === 'own') { server.https_cert = ''; server.https_key = ''; }
     if (files) { server.https_cert = val('y-hcert'); server.https_key = val('y-hkey'); }
     const streaming = {engine: val('y-engine'), go2rtc_path: val('y-g2r').trim()};

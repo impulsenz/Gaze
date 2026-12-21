@@ -22,8 +22,9 @@ This guide covers:
    models are kept there; recordings go in a `recordings` folder there
    unless you choose another. ffmpeg and the AI models download by
    themselves the first time.
-3. The shortcut opens <http://localhost:8080>. The first visit asks you to
-   create the admin account.
+3. The shortcut opens <https://localhost:8443>. The first visit asks you to
+   create the admin account (the browser warns once about GAZE's own
+   certificate: *Advanced → Continue*).
 
 **Updating:** GAZE checks for a new version **once a day**. When there
 is one, a bar slides down under the header for admins, showing the change

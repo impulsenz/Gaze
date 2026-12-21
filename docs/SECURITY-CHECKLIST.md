@@ -44,6 +44,9 @@ the page. Findings and history: `AUDIT-2026-11.md` (section E).
 
 - [ ] Passwords hashed with Argon2 only; sessions are random tokens; cookies
       stay `HttpOnly; SameSite=Lax` (+ `Secure` on https).
+- [ ] Other devices reach GAZE over https only: the plain port answers only
+      this computer (`web::https_only`) unless https isn't working. Nothing
+      new may serve another device over plain http.
 - [ ] Other secrets (camera logins, email/MQTT/NAS passwords, tokens, stream
       keys) stay in `nvr.toml` under a key `secrets.rs` seals (`password`,
       `token`, or an address with a login): a new secret setting with another

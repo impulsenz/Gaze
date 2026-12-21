@@ -7598,6 +7598,55 @@ fn harden(mut r: Response) -> Response {
     r
 }
 
+/// GAZE is opened on its secure (https) address. On the plain (http) port,
+/// a request from another device is sent to the same address on the https
+/// port, so passwords and video never cross the network unencrypted. This
+/// computer itself is still answered there (the watchdog's check, a tunnel
+/// or proxy running here), and so is everyone while https isn't working (a
+/// certificate or port problem): nobody is locked out.
+pub async fn https_only(req: Request, next: Next) -> Response {
+    let st = crate::tls::status();
+    let peer = req.extensions().get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|c| c.0.ip());
+    if plain_http_answers(peer, st.on) {
+        return next.run(req).await;
+    }
+    let host = req.headers().get(header::HOST).and_then(|h| h.to_str().ok());
+    match https_location(host, st.port, req.uri()) {
+        // Temporary: browsers don't remember it, in case https stops working.
+        Some(to) => Response::builder()
+            .status(StatusCode::TEMPORARY_REDIRECT)
+            .header(header::LOCATION, to)
+            .header(header::CACHE_CONTROL, "no-store")
+            .body(Body::empty())
+            .unwrap_or_else(|_| err(StatusCode::BAD_REQUEST, "open GAZE on its https address")),
+        None => err(StatusCode::BAD_REQUEST, "open GAZE on its https address"),
+    }
+}
+
+/// Whether the plain (http) port answers this request itself: one from this
+/// computer, or any while https isn't working.
+fn plain_http_answers(peer: Option<std::net::IpAddr>, https_on: bool) -> bool {
+    !https_on || peer.is_none_or(|ip| ip.to_canonical().is_loopback())
+}
+
+/// `https://<the name or address asked for>:<port><path and query>`; None
+/// for a missing or odd host.
+fn https_location(host: Option<&str>, port: u16, uri: &axum::http::Uri) -> Option<String> {
+    let host = host?.trim();
+    // After the name: nothing, or the port it was asked on (":8080").
+    let port_ok = |p: &str| p.is_empty() || p.strip_prefix(':').is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()));
+    let name = if let Some(rest) = host.strip_prefix('[') {
+        // An IPv6 address: "[fe80::1]:8080".
+        let (ip, after) = rest.split_once(']')?;
+        (!ip.is_empty() && ip.chars().all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.') && port_ok(after)).then(|| format!("[{ip}]"))?
+    } else {
+        let (n, after) = host.find(':').map_or((host, ""), |i| host.split_at(i));
+        (!n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') && port_ok(after)).then(|| n.to_string())?
+    };
+    let path = uri.path_and_query().map(|p| p.as_str()).filter(|p| p.starts_with('/')).unwrap_or("/");
+    Some(if port == 443 { format!("https://{name}{path}") } else { format!("https://{name}:{port}{path}") })
+}
+
 async fn auth(State(m): App, req: Request, next: Next) -> Response {
     if foreign_origin(&req) {
         return harden(err(StatusCode::FORBIDDEN, "requests from other websites are not allowed"));
@@ -8474,6 +8523,30 @@ mod tests {
         // Reading is fine; tools without a browser send no Origin.
         assert!(!foreign_origin(&req("GET", Some("http://evil.example"), "192.168.1.5:8080")));
         assert!(!foreign_origin(&req("POST", None, "192.168.1.5:8080")));
+    }
+
+    /// The plain (http) port: this computer is answered there, other devices
+    /// are sent to the https address, and everyone is answered while https
+    /// isn't working.
+    #[test]
+    fn plain_http_sends_other_devices_to_https() {
+        let ip = |s: &str| Some(s.parse::<std::net::IpAddr>().unwrap());
+        assert!(plain_http_answers(ip("127.0.0.1"), true), "the watchdog's check");
+        assert!(plain_http_answers(ip("::1"), true));
+        assert!(plain_http_answers(ip("::ffff:127.0.0.1"), true), "listening on [::]");
+        assert!(!plain_http_answers(ip("192.168.1.20"), true));
+        assert!(!plain_http_answers(ip("::ffff:192.168.1.20"), true));
+        assert!(plain_http_answers(ip("192.168.1.20"), false), "https not working: nobody is locked out");
+        let uri = |s: &str| s.parse::<axum::http::Uri>().unwrap();
+        let at = |h: &str, port: u16, u: &str| https_location(Some(h), port, &uri(u));
+        assert_eq!(at("192.168.1.5:8080", 8443, "/#x").as_deref(), Some("https://192.168.1.5:8443/"));
+        assert_eq!(at("gaze-pc:8080", 8443, "/api/alerts?camera=front&n=5").as_deref(), Some("https://gaze-pc:8443/api/alerts?camera=front&n=5"));
+        assert_eq!(at("gaze-pc", 443, "/live").as_deref(), Some("https://gaze-pc/live"));
+        assert_eq!(at("[fe80::1]:8080", 8443, "/").as_deref(), Some("https://[fe80::1]:8443/"));
+        for bad in ["", "evil.com/x", "a@b", "[fe80::1", "[]:80", "x y:80", "[::1]@evil:80", "fe80::1", "gaze:80x", "gaze:"] {
+            assert_eq!(at(bad, 8443, "/"), None, "{bad:?}");
+        }
+        assert_eq!(https_location(None, 8443, &uri("/")), None);
     }
 
     /// The one camera-access rule: an account limited to some cameras is

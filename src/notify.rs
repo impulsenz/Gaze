@@ -587,16 +587,11 @@ fn tags(e: &Event, sus: bool) -> &'static str {
 }
 
 /// Where tapping the notification goes: that alert in GAZE. Without an
-/// address in the settings, this computer's address on the home network.
-/// The address the phone opens GAZE at.
-/// The secure (https) address when it's on.
+/// address in the settings, this computer's secure (https) address on the
+/// home network: the address the phone opens GAZE at.
 fn base(cfg: &NotifyConfig, server: &crate::config::ServerConfig) -> Option<String> {
     Some(match cfg.link.trim().trim_end_matches('/') {
-        "" if server.https_port > 0 => format!("https://{}:{}", lan_ip()?, server.https_port),
-        "" => {
-            let port = server.listen.rsplit(':').next().unwrap_or("8080");
-            format!("http://{}:{port}", lan_ip()?)
-        }
+        "" => format!("https://{}:{}", lan_ip()?, server.https_port),
         b => b.to_string(),
     })
 }

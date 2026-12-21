@@ -54,7 +54,7 @@ another. Defaults were not re-evaluated one by one (not done).
 
 | Area | Struct | Applied in |
 |---|---|---|
-| Server (listen, https, ffmpeg path, update repo; signing in: `remember_days`, `idle_minutes` (0 = never), `admin_idle_minutes` (5; absent in old files = 5)) | `ServerConfig`, `UpdateConfig` | `main.rs`, `tls.rs`, `update.rs`, `users.rs` (`idle_minutes_for`) |
+| Server (listen: the plain port, which since 1.0.53 only answers this computer and sends other devices to https, `web::https_only`; `https_port`: how GAZE is opened, always on since 1.0.53, an older file's 0 (off) or the plain port becomes 8443 (8444 when the plain port is 8443) in `Config::migrate`; https certificate, ffmpeg path, update repo; signing in: `remember_days`, `idle_minutes` (0 = never), `admin_idle_minutes` (5; absent in old files = 5)) | `ServerConfig`, `UpdateConfig` | `main.rs`, `tls.rs`, `update.rs`, `users.rs` (`idle_minutes_for`) |
 | Long-term time-lapse (`longlapse`: camera, time, on) | `LongLapse` | `longlapse.rs` |
 | Storage (folders, retention, limits, time-lapse; how long downloads are kept: `downloads_keep_days` 7, `downloads_max_gb` 20). The footage's keep time (`retention_days`, a camera's own, or deep storage's) also bounds the record of learned-state changes, heat maps, push-to-talk sound and floor-plan walks (`storage::others_kept_from`); `alert_retention_days` bounds the parcel log | `StorageConfig` | `storage.rs`, `picturelog.rs`, `downloads.rs` (`Manager::housekeeping` → `downloads::tidy`, `Manager::tidy_others`) |
 | Deep storage | `StorageConfig.archive` (`ArchiveConfig`), `CameraConfig.archive_*` | `archive.rs`, `Config::archive_for` |

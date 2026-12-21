@@ -301,6 +301,17 @@ deep storage <archive dir>/<camera folder>/*.mp4     archive::retention (days, G
 
 ## Web layer (`src/web.rs`, 6,500 lines)
 
+GAZE is opened on its secure (https) port (`tls.rs`, `server.https_port`,
+always on since 1.0.53). The plain port (`server.listen`) wraps the same
+router in `https_only`: a request from another device gets a temporary
+redirect (307) to the same address on the https port; this computer
+(loopback: the watchdog's check, the launcher's `running`, a tunnel or proxy
+running here) is answered as before, and so is everyone while https isn't
+working (`tls::status().on` false: a certificate or port problem), so nobody
+is locked out. Other GAZE servers are asked without following redirects
+(`remote::builder`), so a token never follows one; one to https is reported
+as "change its address to https://…" (`remote::refused`).
+
 axum router → `auth` middleware (origin check, security headers: `harden`,
 including the Content-Security-Policy `CSP`, whose script hash for the inline
 theme script in `index.html` is worked out from the page at start) →

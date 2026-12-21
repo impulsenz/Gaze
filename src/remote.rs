@@ -8,12 +8,31 @@ use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
+/// A client for that server: a GAZE with its own certificate (not a trusted
+/// one) accepted when allowed, and redirects not followed (the token would
+/// go wherever they point; see `refused`).
+fn builder(r: &RemoteServer) -> reqwest::ClientBuilder {
+    reqwest::Client::builder().danger_accept_invalid_certs(r.trust_own_cert).redirect(reqwest::redirect::Policy::none())
+}
+
 fn client(r: &RemoteServer, secs: u64) -> reqwest::Result<reqwest::Client> {
-    reqwest::Client::builder()
-        .timeout(Duration::from_secs(secs))
-        // A GAZE with its own certificate (not a trusted one), when allowed.
-        .danger_accept_invalid_certs(r.trust_own_cert)
-        .build()
+    builder(r).timeout(Duration::from_secs(secs)).build()
+}
+
+/// Why its answer is no good. A GAZE from 1.0.53 on sends requests to its
+/// plain (http) address on to its secure one: what to change is said.
+fn refused(resp: &reqwest::Response) -> String {
+    if resp.status().is_redirection()
+        && let Some(to) = resp.headers().get(reqwest::header::LOCATION).and_then(|v| v.to_str().ok()).and_then(|v| reqwest::Url::parse(v).ok())
+        && to.scheme() == "https"
+        && let Some(host) = to.host_str()
+    {
+        return format!(
+            "it now only answers on its secure address: change its address to https://{host}:{} and tick \"trust its own certificate\"",
+            to.port_or_known_default().unwrap_or(443)
+        );
+    }
+    format!("it answered {}", resp.status())
 }
 
 fn base(r: &RemoteServer) -> String {
@@ -58,7 +77,7 @@ async fn cameras_cached(r: &RemoteServer) -> serde_json::Value {
             anyhow::bail!("the token was refused — make a new one on that GAZE (👤 menu → API tokens)");
         }
         if !resp.status().is_success() {
-            anyhow::bail!("it answered {}", resp.status());
+            anyhow::bail!("{}", refused(&resp));
         }
         let s: serde_json::Value = resp.json().await?;
         let cams: Vec<serde_json::Value> = s["cameras"]
@@ -85,7 +104,7 @@ pub async fn frame(r: &RemoteServer, camera: &str) -> anyhow::Result<bytes::Byte
     }
     let resp = client(r, 10)?.get(format!("{}/live/{}/frame.jpg", base(r), camera)).bearer_auth(r.token.trim()).send().await?;
     if !resp.status().is_success() {
-        anyhow::bail!("it answered {}", resp.status());
+        anyhow::bail!("{}", refused(&resp));
     }
     Ok(resp.bytes().await?)
 }
@@ -95,10 +114,10 @@ pub async fn mjpeg(r: &RemoteServer, camera: &str) -> anyhow::Result<reqwest::Re
     if !crate::storage::valid_component(camera) {
         anyhow::bail!("bad camera id");
     }
-    let c = reqwest::Client::builder().connect_timeout(Duration::from_secs(8)).danger_accept_invalid_certs(r.trust_own_cert).build()?;
+    let c = builder(r).connect_timeout(Duration::from_secs(8)).build()?;
     let resp = c.get(format!("{}/live/{}/stream.mjpeg?fps=8", base(r), camera)).bearer_auth(r.token.trim()).send().await?;
     if !resp.status().is_success() {
-        anyhow::bail!("it answered {}", resp.status());
+        anyhow::bail!("{}", refused(&resp));
     }
     Ok(resp)
 }
@@ -140,7 +159,7 @@ pub fn address(r: &RemoteServer) -> String {
 /// Ask that server for something (a path with its query, e.g.
 /// "api/timeline?…"), passing on the range asked for (video).
 pub async fn fetch(r: &RemoteServer, method: reqwest::Method, path: &str, range: Option<&str>, body: Option<Vec<u8>>) -> anyhow::Result<reqwest::Response> {
-    let c = reqwest::Client::builder().connect_timeout(Duration::from_secs(8)).danger_accept_invalid_certs(r.trust_own_cert).build()?;
+    let c = builder(r).connect_timeout(Duration::from_secs(8)).build()?;
     let mut q = c.request(method, format!("{}/{}", base(r), path.trim_start_matches('/'))).bearer_auth(r.token.trim());
     if let Some(range) = range {
         q = q.header(reqwest::header::RANGE, range);
@@ -148,7 +167,12 @@ pub async fn fetch(r: &RemoteServer, method: reqwest::Method, path: &str, range:
     if let Some(b) = body {
         q = q.header(reqwest::header::CONTENT_TYPE, "application/json").body(b);
     }
-    Ok(q.send().await?)
+    let resp = q.send().await?;
+    // Passed on as it is, a redirect would send the browser to that server.
+    if resp.status().is_redirection() {
+        anyhow::bail!("{}", refused(&resp));
+    }
+    Ok(resp)
 }
 
 /// JSON that came from there, made to read as this server's: its camera
@@ -188,7 +212,7 @@ pub fn localize_text(s: &str, imp: &Imported) -> String {
 pub async fn json(imp: &Imported, path: &str) -> anyhow::Result<serde_json::Value> {
     let resp = tokio::time::timeout(Duration::from_secs(10), fetch(&imp.server, reqwest::Method::GET, path, None, None)).await??;
     if !resp.status().is_success() {
-        anyhow::bail!("{} answered {}", imp.server.name, resp.status());
+        anyhow::bail!("{}: {}", imp.server.name, refused(&resp));
     }
     let mut v: serde_json::Value = resp.json().await?;
     localize(&mut v, imp);
@@ -197,6 +221,21 @@ pub async fn json(imp: &Imported, path: &str) -> anyhow::Result<serde_json::Valu
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_server_that_moved_to_https_says_what_to_change() {
+        let answer = |status: u16, to: Option<&str>| {
+            let mut b = axum::http::Response::builder().status(status);
+            if let Some(to) = to {
+                b = b.header("location", to);
+            }
+            reqwest::Response::from(b.body(Vec::<u8>::new()).unwrap())
+        };
+        let m = super::refused(&answer(307, Some("https://192.168.1.20:8443/api/status")));
+        assert!(m.contains("https://192.168.1.20:8443") && m.contains("trust its own certificate"), "{m}");
+        assert_eq!(super::refused(&answer(503, None)), "it answered 503 Service Unavailable");
+        assert_eq!(super::refused(&answer(302, Some("http://elsewhere/"))), "it answered 302 Found");
+    }
+
     #[test]
     fn localizes() {
         let imp = super::Imported { id: "shop-door".into(), name: "Shop door".into(), server: Default::default(), remote_id: "door".into() };

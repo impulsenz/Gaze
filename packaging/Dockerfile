@@ -1,8 +1,11 @@
 # GAZE in a container (Linux, x86-64).  See docs/LINUX.md.
 #
 #   docker build -f packaging/Dockerfile -t gaze .
-#   docker run -d --name gaze --restart unless-stopped -p 8080:8080 -p 8443:8443 \
+#   docker run -d --name gaze --restart unless-stopped -p 8443:8443 \
 #     -v gaze-data:/data gaze
+#
+# GAZE is opened at https://<host>:8443. The plain port (8080) only answers
+# inside the container and sends everyone else to https.
 #
 # Everything (settings, accounts, recordings) is in the /data volume.
 FROM rust:1-bookworm AS build
@@ -19,5 +22,5 @@ RUN apt-get update \
 COPY --from=build /src/target/release/nvr /usr/local/bin/gaze
 WORKDIR /data
 VOLUME /data
-EXPOSE 8080 8443
+EXPOSE 8443
 ENTRYPOINT ["/usr/local/bin/gaze", "--dir", "/data"]

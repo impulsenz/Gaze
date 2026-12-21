@@ -1,6 +1,8 @@
-//! The secure (https) web interface, next to the plain one: a certificate
-//! of the user's own (e.g. from Tailscale), or one GAZE makes for this
-//! computer's name and addresses (browsers warn about that one once).
+//! The secure (https) web interface: how GAZE is opened (the plain http port
+//! only answers this computer and sends other devices here, see
+//! `web::https_only`). A certificate of the user's own (e.g. from
+//! Tailscale), or one GAZE makes for this computer's name and addresses
+//! (browsers warn about that one once).
 
 use crate::sync::MutexExt;
 use anyhow::{Context, Result};

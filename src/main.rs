@@ -540,7 +540,7 @@ async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(&listen)
         .await
         .with_context(|| format!("can't use {listen} for the web interface — is GAZE already running? (change [server] listen in the settings file to use another port)"))?;
-    info!("web interface on http://{listen}");
+    info!("web interface on http://{listen} for this computer; other devices are sent to https");
     let port = listen.rsplit(':').next().unwrap_or("8080");
     let cfg = mgr.config();
     if with_tray {
@@ -584,7 +584,7 @@ async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
     }
 
     tokio::select! {
-        res = axum::serve(listener, web::router(mgr.clone()).into_make_service_with_connect_info::<std::net::SocketAddr>()) => {
+        res = axum::serve(listener, web::router(mgr.clone()).layer(axum::middleware::from_fn(web::https_only)).into_make_service_with_connect_info::<std::net::SocketAddr>()) => {
             if let Err(e) = res { error!("server error: {e}"); }
         }
         _ = shutdown_signal() => info!("shutting down"),

@@ -30,13 +30,14 @@ Linux: replace the file, or pull a new image.
 See the commands at the top of `packaging/gaze.service`. Settings, accounts
 and recordings live in the folder given with `--dir` (`/var/lib/gaze`);
 choose other drives for recordings in Settings → Recording & storage and make
-those folders writable by the `gaze` user. Web interface: `http://<computer>:8080`.
+those folders writable by the `gaze` user. Web interface: `https://<computer>:8443`
+(the plain port, 8080, only answers this computer and sends others to https).
 
 ## Run in Docker
 
 ```bash
 docker build -f packaging/Dockerfile -t gaze .
-docker run -d --name gaze --restart unless-stopped -p 8080:8080 -p 8443:8443 -v gaze-data:/data gaze
+docker run -d --name gaze --restart unless-stopped -p 8443:8443 -v gaze-data:/data gaze
 ```
 
 For recordings on a big drive, mount it (`-v /mnt/cams:/data/recordings`).

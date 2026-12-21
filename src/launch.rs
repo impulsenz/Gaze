@@ -31,12 +31,13 @@ pub fn port_of(config: &Path) -> u16 {
 }
 
 /// The secure (https) port in a settings file: 8443 when not set (the
-/// default), 0 when it's turned off.
+/// default), or set to 0 by a version from before https was always on.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn https_port_of(config: &Path) -> u16 {
     std::fs::read_to_string(config)
         .ok()
         .and_then(|t| t.lines().map(str::trim).find(|l| l.starts_with("https_port") && l.contains('=')).and_then(|l| l.split('=').nth(1)).and_then(|p| p.trim().parse().ok()))
+        .filter(|p| *p > 0)
         .unwrap_or(8443)
 }
 
@@ -259,7 +260,7 @@ mod live_check {
         std::fs::write(&f, "[server]\nlisten = \"0.0.0.0:8080\"\n").unwrap();
         assert_eq!(super::https_port_of(&f), 8443);
         std::fs::write(&f, "[server]\nhttps_port = 0\n").unwrap();
-        assert_eq!(super::https_port_of(&f), 0);
+        assert_eq!(super::https_port_of(&f), 8443, "turned off before 1.0.53: https is always on now");
         std::fs::write(&f, "[server]\nhttps_port = 9443\n").unwrap();
         assert_eq!(super::https_port_of(&f), 9443);
         let _ = std::fs::remove_dir_all(&dir);

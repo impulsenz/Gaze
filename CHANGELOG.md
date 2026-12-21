@@ -1,6 +1,10 @@
 # What's new in GAZE
 
 ## Unreleased
+- **GAZE is opened on its secure address only.** Phones, tablets and other computers use `https://<computer>:8443`; the plain address (`http://…:8080`) now sends them there, so passwords and video are always encrypted on the network. Settings → System shows one port, the secure one, and https can no longer be turned off (an older setup that had it off gets it back on port 8443).
+  - The browser warns once about GAZE's own certificate (*Advanced → Continue*), unless a Tailscale certificate is used (Settings → System).
+  - The GAZE computer itself is still answered on the plain address (the watchdog uses it), and if https can't start (its port taken, a certificate problem), the plain address keeps working for everyone so nobody is locked out.
+  - After updating: phones that installed GAZE as an app from an `http://` address need it installed again from the `https://` one; a Windows Notifier on another computer set up from an `http://` address needs downloading again; another GAZE server added as `http://…:8080` (Settings → Servers) needs its address changed to `https://…:8443` with *trust its own certificate* ticked (it says so); Home Assistant or anything else calling GAZE's plain address from another device must use the https one.
 - **Simpler time-lapse choices.** Under Settings → Recording & storage → Alerts & time-lapse, the picture size is now **Low** (256 × 144) or **High** (384 × 216), and the quickest choice is one picture every 5 seconds. A setup that used one every 2 seconds moves to 5 seconds, and one that used 512 × 288 pictures moves to High.
 - **Windows notifications start off.** A new install no longer shows Windows notifications until they are switched on under Settings → Notifications. Existing installs keep their current choice.
 
