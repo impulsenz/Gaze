@@ -7,6 +7,10 @@
   - in Settings → AI & models, the "Graphics API" choice (CUDA and OpenVINO were for Linux). The AI runs on the graphics card with DirectML, or on the processor, as before.
   - A settings file brought over from a Linux or Mac GAZE still loads. A Linux or Mac video choice in it is reset (decoding on the processor, the encoder on Automatic); with "Choose automatically" on, GAZE picks the graphics card again at start.
 - **Checks on Windows.** The automatic checks for each change (tests, the page tests and the settings search list) now run on Windows, where GAZE runs, instead of Linux.
+- **More room for the pictures on the Alerts page.** The kinds of alert and the "Describe what you're looking for" search now share one row with the other filters, so on a wide screen the alerts start about 70 pixels higher (a narrower window puts them on a second row together).
+  - Each day's heading is a thin line instead of a box. Clicking it still folds the day away.
+  - "Fold all groups" has moved into the **View** menu, next to Columns and Group by.
+  - The "Show:" label is gone, and the button that shows every kind of alert again is now called **All kinds** (it was "All alerts", like the first drop-down).
 
 ## 1.0.53 — December 2026
 - **GAZE is opened on its secure address only.** Phones, tablets and other computers use `https://<computer>:8443`; the plain address (`http://…:8080`) now sends them there, so passwords and video are always encrypted on the network. Settings → System shows one port, the secure one, and https can no longer be turned off (an older setup that had it off gets it back on port 8443).

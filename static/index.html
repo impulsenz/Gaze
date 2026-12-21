@@ -222,7 +222,6 @@
       <select id="f-seen" class="list-only" title="Show new (not yet viewed) or viewed alerts, or only the alerts the cameras themselves reported (ONVIF)"><option value="">All alerts</option><option value="new">New only</option><option value="viewed">Viewed only</option><option value="src:camera">Camera’s own (ONVIF)</option><option value="src:gaze">Not camera’s own</option></select>
       <button id="f-seen-all" class="list-only" title="Mark every new alert as viewed">✓ Dismiss all new</button>
       <select id="f-who" class="list-only" title="Only alerts with this person or vehicle (People &amp; vehicles)" hidden><option value="">Anyone</option></select>
-      <span class="spacer"></span>
       <div class="dropdown">
         <button id="f-cams-btn">All cameras ▾</button>
         <div class="popover fc-pop" id="f-cams-pop" hidden></div>
@@ -238,19 +237,19 @@
           <select id="rec-cols"><option value="">Auto</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option>7</option><option>8</option><option>9</option><option>10</option></select>
           <label class="small muted" for="rec-group">Group by</label>
           <select id="rec-group"><option value="day">Day</option><option value="part">Time of day</option><option value="hour">Hour</option></select>
+          <button type="button" class="small" id="rec-collapse" title="Fold every group away, or open them all again (or click a group's own heading)">− Fold all groups</button>
         </div>
       </div>
       <button id="f-refresh" class="list-only" title="Load the list again">↻ <span class="rf-t">Refresh</span></button>
-      <button id="f-tlx" class="tl-only" title="Download a sped-up video of a camera's day (or any time), made from its time-lapse pictures">🎞 <span class="rf-t">Time-lapse video</span></button>
-    </div>
-    <div id="rec-list">
-      <!-- Alerts: what to show, the search by description, the count and fold-all, on one row (wrapping on narrow screens). -->
-      <div class="al-bar">
+      <!-- Alerts: the kinds to show, the search by description and its count. On the same row as the rest when they fit; else a row of their own. -->
+      <div class="al-find list-only">
         <div class="chips" id="f-types"></div>
         <form class="ds-bar" id="ds-bar" hidden><input type="search" id="ds-q" placeholder="🔎 Describe what you're looking for — e.g. a red car, someone carrying a box" autocomplete="off"><button class="primary small" id="ds-go">Search</button><button type="button" class="small" id="ds-clear" hidden>✕ Clear</button><span class="muted small" id="ds-info"></span></form>
         <span class="muted small" id="rec-count"></span>
-        <button type="button" class="small" id="rec-collapse" title="Fold every group away (−) or open them all (+)">− All</button>
       </div>
+      <button id="f-tlx" class="tl-only" title="Download a sped-up video of a camera's day (or any time), made from its time-lapse pictures">🎞 <span class="rf-t">Time-lapse video</span></button>
+    </div>
+    <div id="rec-list">
       <div class="cards" id="rec-cards"></div>
     </div>
 

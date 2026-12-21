@@ -273,7 +273,7 @@ dt { color: var(--muted); } dd { margin: 0; text-align: right; word-break: break
 .preview .t { text-align: center; font-size: 12px; padding: 2px 6px; font-variant-numeric: tabular-nums; background: rgba(0,0,0,.8); }
 
 /* recordings */
-.filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+.filters { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; margin-bottom: 8px; }
 .popover { position: absolute; z-index: 30; background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 10px;
   padding: 12px; box-shadow: 0 12px 40px rgba(0,0,0,.55); }
 /* Settings → Notifications: the Test row under the kinds. */
@@ -341,16 +341,18 @@ dt { color: var(--muted); } dd { margin: 0; text-align: right; word-break: break
 .rc .thumb .dur { position: absolute; right: 6px; bottom: 6px; background: rgba(0,0,0,.7); font-size: 11px; padding: 0 5px; border-radius: 3px; }
 .rc .thumb .kind { position: absolute; left: 6px; top: 6px; }
 .rc .body { padding: 8px 10px; font-size: 13px; flex: 1; }
-.dayhead { grid-column: 1 / -1; color: var(--muted); font-weight: 600; margin: 8px 0 0; font-size: 13px; }
-button.dayhead.fold { display: flex; align-items: center; gap: 8px; text-align: left; background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; color: var(--text); cursor: pointer; }
-button.dayhead.fold .pm { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 5px; background: var(--panel); border: 1px solid var(--border); font-weight: 700; color: var(--accent); }
+.dayhead { grid-column: 1 / -1; color: var(--muted); font-weight: 600; margin: 4px 0 -4px; font-size: 13px; }
+/* Alerts: each group's heading is a thin line (the pictures get the room); a click folds it away or opens it. */
+button.dayhead.fold { display: flex; align-items: center; gap: 6px; text-align: left; background: none; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; padding: 1px 2px 3px; color: var(--text); cursor: pointer; }
+button.dayhead.fold:hover:not(:disabled) { color: var(--accent); }
+button.dayhead.fold .pm { display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 4px; background: var(--panel2); border: 1px solid var(--border); font-weight: 700; font-size: 12px; line-height: 1; color: var(--accent); }
 button.dayhead.fold.shut { opacity: .85; }
 /* No shrink when pressed (the rule for every button): across the whole width it moved the −/+ box out from under the pointer, and the click was lost. */
-button.dayhead.fold:active { transform: none; background: var(--panel3); }
-.al-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 10px; }
-.al-bar #f-types { flex: 0 1 auto; }
-.al-bar #rec-count:empty { display: none; }
-.al-bar #rec-collapse { margin-left: auto; }
+button.dayhead.fold:active { transform: none; }
+/* The Alerts toolbar: the kinds and the description search come last, on the same row when they fit, else on a row of their own. */
+.al-find { display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; }
+#rec-count:empty { display: none; }
+#rec-collapse { margin-top: 6px; }
 #f-seen-all:disabled { display: none; }
 #f-seen, #f-who { max-width: 170px; }
 
@@ -1190,7 +1192,7 @@ table.where td:first-child { width: 44px; }
   #f-types::-webkit-scrollbar, #rec-timeline .controls::-webkit-scrollbar { display: none; }
   #f-types > *, #rec-timeline .controls > * { flex: none; }
   .dash-bar, .filters { flex-wrap: wrap; }
-  .dash-bar .spacer, .filters .spacer, #rec-timeline .controls .spacer { display: none; }
+  .dash-bar .spacer, #rec-timeline .controls .spacer { display: none; }
   .filters { gap: 6px; padding-bottom: 2px; margin-bottom: 4px; }
   .filters .page-title { font-size: 20px; margin-right: 4px; }
   #dash-info { display: none; }
@@ -1544,7 +1546,6 @@ dialog.wn-dlg ul { margin: 0; padding-left: 20px; display: grid; gap: 8px; line-
 .tl-top-l, .tl-top-r { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
 .tl-top .filters { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 0; padding: 0; }
 .tl-top .filters .page-title { font-size: 14px; margin: 0 4px 0 0; white-space: nowrap; }
-.tl-top .filters .spacer { display: none; }
 .tl-top button { padding: 4px 10px; font-size: 13px; white-space: nowrap; }
 /* (The camera and date choices open down, or up when there's no room below: placeFilterPop.) */
 .tl-top .filters .popover { top: auto; bottom: calc(100% + 6px); left: 0; right: auto; overflow-y: auto; }
@@ -1625,7 +1626,7 @@ table.modes tr.mode-on td { border-bottom: 1px solid var(--border); }
 .ov-cam .oc-pic img { width: 100%; height: 100%; object-fit: cover; display: block; }
 @media (max-width: 760px) { .ov-cam { grid-template-columns: 1fr; } .ov-cam > .row { grid-column: auto; } .ov-cam .oc-pic { grid-row: auto; } }
 
-.ds-bar { display: flex; flex: 1 1 320px; align-items: center; gap: 6px; min-width: 0; }
+.ds-bar { display: flex; flex: 1 1 300px; align-items: center; gap: 6px; min-width: 0; }
 .ds-bar[hidden] { display: none; }
 .ds-bar input[type=search] { flex: 1; min-width: 160px; padding-top: 5px; padding-bottom: 5px; }
 

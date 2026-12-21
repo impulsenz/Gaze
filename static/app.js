@@ -6000,9 +6000,9 @@ function renderFilters() {
   const types = filterTypes();
   // A kind no camera raises any more can't stay ticked out of sight.
   for (const k of [...rec.types]) if (!types.some(t => t[0] === k)) rec.types.delete(k);
-  $('f-types').innerHTML = '<span class="muted" style="padding:3px 4px">Show:</span>' + types.map(([k, v]) =>
+  $('f-types').innerHTML = types.map(([k, v]) =>
     `<label><input type="checkbox" value="${k}" ${rec.types.has(k) ? 'checked' : ''}>${v}</label>`).join('') +
-    (rec.types.size ? '<button class="small" id="f-types-clear">All alerts</button>' : '');
+    (rec.types.size ? '<button type="button" class="small" id="f-types-clear" title="Show every kind of alert, also motion without a recognised object">All kinds</button>' : '');
   $('f-types').querySelectorAll('input').forEach(i => i.onchange = () => { i.checked ? rec.types.add(i.value) : rec.types.delete(i.value); saveTypes(); renderFilters(); loadRecordings(); });
   const clr = $('f-types-clear'); if (clr) clr.onclick = () => { rec.types.clear(); saveTypes(); renderFilters(); loadRecordings(); };
 }
@@ -6307,7 +6307,7 @@ function renderRecordings() {
     };
     box.appendChild(card);
   });
-  $('rec-collapse').textContent = keys.some(k => !recFolded.has(k.key)) ? '− All' : '+ All';
+  $('rec-collapse').textContent = keys.some(k => !recFolded.has(k.key)) ? '− Fold all groups' : '+ Open all groups';
   heatEmptyHint();
 }
 // ⇩ on an alert card and in an opened alert: the alert's own clip, or the recordings of its time, a few seconds either side.
