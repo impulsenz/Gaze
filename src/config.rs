@@ -749,6 +749,8 @@ pub struct NotifyConfig {
     pub digest: DigestConfig,
     /// Windows notifications on this computer (from the GAZE icon by the
     /// clock) for alerts of the chosen kinds, once the AI has confirmed them.
+    /// Off in a new install (1.0.53); absent in an older file = on, as it was then.
+    #[serde(default = "desktop_in_old_files")]
     pub desktop: bool,
     /// Windows notifications choose their own cameras and kinds
     /// (`desktop_kinds`) instead of following `objects` and `cameras`.
@@ -1004,6 +1006,12 @@ impl EmailConfig {
     }
 }
 
+/// A settings file from before 1.0.53 without `notify.desktop` had Windows
+/// notifications on: keep them on (a new install starts with them off).
+fn desktop_in_old_files() -> bool {
+    true
+}
+
 impl Default for NotifyConfig {
     fn default() -> Self {
         Self {
@@ -1024,7 +1032,7 @@ impl Default for NotifyConfig {
             health: true,
             email: EmailConfig::default(),
             digest: DigestConfig::default(),
-            desktop: true,
+            desktop: false,
             desktop_own: false,
             desktop_kinds: Default::default(),
             parcels: ParcelNotify::default(),
@@ -2510,6 +2518,17 @@ pub fn redact(text: &str, url: &str) -> String {
 mod tests {
     use super::*;
     use chrono::NaiveDate;
+
+    #[test]
+    fn windows_notifications_start_off_but_old_files_keep_them() {
+        assert!(!Config::default().notify.desktop, "a new install starts with Windows notifications off");
+        let (old, _) = Config::from_toml("[notify]\nenabled = false\n").unwrap();
+        assert!(old.notify.desktop, "a file from before the switch's default changed keeps them on");
+        let (off, _) = Config::from_toml("[notify]\ndesktop = false\n").unwrap();
+        assert!(!off.notify.desktop);
+        let saved = toml::to_string(&Config::default()).unwrap();
+        assert!(!Config::from_toml(&saved).unwrap().0.notify.desktop, "a new install's saved file stays off");
+    }
 
     #[test]
     fn the_notification_table_starts_from_the_old_choices() {

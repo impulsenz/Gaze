@@ -1,5 +1,8 @@
 # What's new in GAZE
 
+## Unreleased
+- **Windows notifications start off.** A new install no longer shows Windows notifications until they are switched on under Settings → Notifications. Existing installs keep their current choice.
+
 ## 1.0.52 — December 2026
 - **Time-lapses on the sign-in page.** Now and then a place is shown as GAZE's two kinds of time-lapse:
   - a **24-hour time-lapse**: a whole day in 30 seconds, with the clock running, a warm dusk and dawn, and the lights coming on at night;
