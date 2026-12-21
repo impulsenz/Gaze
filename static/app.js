@@ -5985,7 +5985,36 @@ function camsPop() {
   camsMenu($('f-cams-pop'), rec.cameras, (set) => { rec.cameras = set; rec.prevCameras = null; rec.backView = null; tl.hd = null; camsLabel(); reloadRec(); });
   camsLabel();
 }
-function camsLabel() { $('f-cams-btn').textContent = camsText(rec.cameras) + ' ▾'; }
+function camsLabel() { $('f-cams-btn').textContent = camsText(rec.cameras) + ' ▾'; phCams(); }
+// Recordings on a phone: the cameras along the top, a picture of each. Tap one to review just it, tap more to add
+// them, tap a chosen one again to take it away; All: every camera. (The same choice as the cameras menu.)
+function phCams() {
+  const box = $('ph-cams'), on = narrow() && rec.mode === 'timeline' && !!(status && status.cameras);
+  box.hidden = !on; if (!on) return;
+  const cams = status.cameras, all = !rec.cameras.size, key = cams.map(c => c.id + ':' + c.name).join('|');
+  if (box.dataset.k !== key) {
+    box.dataset.k = key;
+    box.innerHTML = '<button type="button" class="ph-all" title="Every camera"><i>▦</i>All</button>' + cams.map(c =>
+      `<button type="button" class="fc-tile" data-id="${esc(c.id)}" title="${esc(c.name)}"><span class="fc-pic"><img alt=""><span class="fc-none">📷</span></span><span class="fc-name">${esc(c.name)}</span></button>`).join('');
+    box.querySelectorAll('.fc-tile').forEach(t => camPic(t.dataset.id, t.querySelector('img')));
+  }
+  box.querySelector('.ph-all').classList.toggle('on', all);
+  box.querySelectorAll('.fc-tile').forEach(t => { const sel = !all && rec.cameras.has(t.dataset.id); t.classList.toggle('on', sel); t.setAttribute('aria-pressed', sel); });
+}
+$('ph-cams').addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b || !status) return;
+  let s = new Set(rec.cameras);
+  if (b.classList.contains('ph-all')) s = new Set();
+  else if (!s.size) s.add(b.dataset.id);
+  else if (s.has(b.dataset.id)) s.delete(b.dataset.id);
+  else s.add(b.dataset.id);
+  // (Every camera chosen: all of them.)
+  if (s.size === status.cameras.length) s = new Set();
+  if (s.size === rec.cameras.size && [...s].every(id => rec.cameras.has(id))) return;
+  rec.cameras = s; rec.prevCameras = null; rec.backView = null; tl.hd = null;
+  if (tl.solo) tlSolo(null);
+  camsLabel(); reloadRec();
+});
 function renderFilters() {
   if (!status) return;
   // Cameras
@@ -5995,7 +6024,10 @@ function renderFilters() {
   const today = startOfDay(new Date()).getTime(), f0 = startOfDay(rec.from).getTime();
   let label = rec.last24 ? 'Last 24 hours' : rec.from.getFullYear() <= 2000 ? 'All time' : same ? (f0 === today ? 'Today' : f0 === today - 86400000 ? 'Yesterday' : fmtDay(rec.from)) : `${fmtDay(rec.from)} – ${fmtDay(rec.to)}`;
   if (rec.todFrom || rec.todTo) label += `, ${rec.todFrom || '00:00'}–${rec.todTo || '23:59'}`;
-  $('f-date-btn').textContent = '📅 ' + label;
+  // (A phone shows just 📅, outlined when a day other than the last 24 hours is chosen: the line across its
+  // timeline, or the alerts' day headings, say which.)
+  $('f-date-btn').innerHTML = `📅<span class="dt-w"> ${esc(label)}</span>`; $('f-date-btn').title = label;
+  $('f-date-btn').classList.toggle('set', !rec.last24);
   // Types
   const types = filterTypes();
   // A kind no camera raises any more can't stay ticked out of sight.
@@ -9397,13 +9429,20 @@ async function tlOpenAt(camId, T) {
 // at the bottom. Drag, click, scroll the wheel to move through the day.
 // (Along the bottom by default: the setting was renamed in 1.7.45 so that
 // everyone starts there again; the button still switches.)
-const tlVertical = () => store.get('tl-vertical2', false) === true && innerWidth > 900;
+// A phone always has it, under the camera pictures (wirePhoneTimeline).
+const tlVertical = () => narrow() || (store.get('tl-vertical2', false) === true && innerWidth > 900);
 function applyTlOrient() {
-  const v = tlVertical();
+  const v = tlVertical(), ph = narrow();
   $('rec-timeline').classList.toggle('vert', v);
+  $('rec-timeline').classList.toggle('ph', ph);
   $('vtl').hidden = !v;
-  // The top bar: above the timeline on the right when it runs down the side, else above the pictures.
-  if (v) $('vtl-col').prepend($('tl-top')); else if ($('tl-top').parentElement !== $('rec-timeline')) $('rec-timeline').insertBefore($('tl-top'), $('tl-videos'));
+  // The top bar: above the timeline on the right when it runs down the side, else (and on a phone) above the pictures.
+  if (v && !ph) $('vtl-col').prepend($('tl-top')); else if ($('tl-top').parentElement !== $('rec-timeline')) $('rec-timeline').insertBefore($('tl-top'), $('tl-videos'));
+  // A phone: zoom with the other buttons, under the timeline (the top has the cameras to review).
+  const zb = document.querySelector('.tl-zoom-btns');
+  if (ph && zb.parentElement !== $('tl-live').parentElement) $('tl-live').before(zb);
+  else if (!ph && !zb.closest('.tl-top-r')) $('tl-left').before(zb);
+  phCams();
   $('tl-orient').textContent = store.get('tl-vertical2', false) === true ? '⇄ Horizontal' : '⇅ Vertical';
   $('tl-vmerge').textContent = tlMerged() ? '▥ By camera' : '▮ Merge cameras';
   layoutSoon();
@@ -9433,9 +9472,13 @@ function vtlGeom() {
 }
 let lastVtlW = 0;
 // Merged is the default (its own key, so an old choice of by camera doesn't keep the old default).
-const tlMerged = () => store.get('tl-merge', true) !== false;
+// (A phone: always one line; its cameras are chosen above the pictures.)
+const tlMerged = () => narrow() || store.get('tl-merge', true) !== false;
 function drawVTimeline() {
   const box = $('vtl'); if (!box || box.hidden || tl.winStart == null) return;
+  // A phone: the moment shown stays on the line across the timeline, which moves under it (wirePhoneTimeline).
+  const ph = narrow();
+  if (ph && tl.T != null) tl.winStart = tl.T - PH_AT * tl.zoom * 1000;
   const W0 = tl.winStart, span = tl.zoom * 1000, pct = (t) => (t - W0) / span * 100;
   const cams = tl.data.filter(x => !tl.solo || x.camera === tl.solo);
   const merged = tlMerged() || cams.length < 2;
@@ -9444,7 +9487,8 @@ function drawVTimeline() {
   // (Merged: one wide line; by camera: a narrow line each. The alert pictures take all the width left:
   // layoutTlVideos gives this panel every bit of the page the camera pictures can't use.)
   const geom = vtlGeom(), LW = geom.LW;
-  const TW = Math.max(60, Math.min(420, box.clientWidth - (58 + lanes.length * (LW + 4) + 8) - 12)), TH = Math.round(TW * 9 / 16);
+  // (A phone's timeline is short: its pictures no taller than 40 % of it, so more alerts get a picture of their own.)
+  const TW = Math.max(60, Math.min(420, box.clientWidth - (58 + lanes.length * (LW + 4) + 8) - 12, ph ? Math.round(box.clientHeight * 0.4 * 16 / 9) : 420)), TH = Math.round(TW * 9 / 16);
   box.style.setProperty('--vt-w', TW + 'px'); box.style.setProperty('--vt-h', TH + 'px');
   const HEAD = merged ? 0 : 84, H = Math.max(200, box.clientHeight - HEAD - 28);
   const gap = 15000 / span * 100;
@@ -9515,7 +9559,7 @@ function drawVTimeline() {
   // slide flashed and had to be decoded again), instead of being rebuilt with the rest.
   const keep = new Map([...box.querySelectorAll('.vevt[data-k]')].map(x => [x.dataset.k, x]));
   box.innerHTML = `<div class="vheads" style="height:${HEAD}px" ${merged ? 'hidden' : ''}>${heads}</div>
-    <div class="vbar" id="vbar" style="top:${HEAD}px"><div class="vgrid" style="left:58px;width:${lanesW}px">${grid}</div><div class="vax">${axis}</div>${laneHtml}${sel}
+    <div class="vbar" id="vbar" style="top:${HEAD}px">${ph && nowP < 100 ? `<div class="vfuture" style="top:${Math.max(0, nowP)}%"></div>` : ''}<div class="vgrid" style="left:58px;width:${lanesW}px">${grid}</div><div class="vax">${axis}</div>${laneHtml}${sel}
       <div class="vevs" style="left:${58 + lanesW + 8}px">${thumbHtml}</div>
       ${nowP >= 0 && nowP <= 100 ? `<div class="vnow" style="top:${nowP}%;width:${lanesW + 12}px" title="Now"><em>NOW</em></div>` : ''}
       <div class="vhead" id="vhead"><em></em></div><div class="vhover" id="vhover" hidden><em></em></div></div>`;
@@ -9550,10 +9594,32 @@ function paintVStrips() {
 }
 function drawVHead() {
   const h = $('vhead'); if (!h) return;
-  const p = (tl.T - tl.winStart) / (tl.zoom * 1000);
+  const span = tl.zoom * 1000, ph = narrow();
+  // A phone's timeline moves with the moment shown (playing, live): drawn again once that has gone a pixel.
+  if (ph && tl.T != null) {
+    const b = $('vbar');
+    if (b && Math.abs(tl.T - PH_AT * span - tl.winStart) / span * b.clientHeight >= 1) { drawVTimeline(); return; }
+  }
+  const p = (tl.T - tl.winStart) / span;
   h.hidden = !(p >= 0 && p <= 1);
   h.style.top = p * 100 + '%';
-  const em = h.querySelector('em'); if (em) em.textContent = fmtTime(new Date(tl.T));
+  const em = h.querySelector('em'); if (em) em.textContent = ph ? phWhen(tl.T) : fmtTime(new Date(tl.T));
+}
+// The moment on a phone's timeline line: its time, and its day when that isn't today ("Yesterday", "Sat 19 Dec").
+function phWhen(t) {
+  const d = new Date(t), day = new Date(t).setHours(0, 0, 0, 0), y = new Date(); y.setHours(0, 0, 0, 0);
+  const today = y.getTime(); y.setDate(y.getDate() - 1);
+  return (day === today ? '' : day === y.getTime() ? 'Yesterday ' : fmtDate(d, 'ddd D MMM ')) + fmtTime(d);
+}
+// Let go of the timeline down the side after dragging through the time-lapse: the videos come first (what was asked of
+// the time-lapse while dragging is dropped, and loads again once they show), then playing carries on (at now: live).
+function vtlLetGo(was) {
+  tl.dragging = false; srcSeeked();
+  document.querySelectorAll('#tl-videos video').forEach(v => { v._want = null; });
+  cutSpriteDownloads();
+  drawTimeline(); tlExtendBack();
+  if (tlAtNow()) tlGoLive(); else { tlSync(true); if (was) tlPlay(true); }
+  hideSpritesWhenReady().then(() => { if (page === 'recordings' && !tl.dragging) prefetchSprites(); });
 }
 (function wireVTimeline() {
   const box = $('vtl');
@@ -9582,15 +9648,16 @@ function drawVHead() {
     }
     raf = requestAnimationFrame(edgeStep);
   };
-  box.addEventListener('contextmenu', (e) => tlMenu(e, tAt(e)));
+  // (A phone's touches: wirePhoneTimeline.)
+  box.addEventListener('contextmenu', (e) => { if (narrow()) { e.preventDefault(); return; } tlMenu(e, tAt(e)); });
   // Double-click: open a camera there (tlDblOpen; as across, not after an alert or a clip handle).
   let special = 0;
   box.addEventListener('dblclick', (e) => {
-    if (performance.now() - special < 800 || document.querySelector('dialog[open]') || !box.querySelector('.vbar')) return;
+    if (narrow() || performance.now() - special < 800 || document.querySelector('dialog[open]') || !box.querySelector('.vbar')) return;
     e.preventDefault(); tlDblOpen(e, tAt(e), null);
   });
   box.addEventListener('pointerdown', (e) => {
-    if (e.button === 2) return;
+    if (e.button === 2 || narrow()) return;
     // Clip start / end handles: drag to change the clip.
     const hd = e.target.closest('.vh');
     if (hd) { e.preventDefault(); special = performance.now(); handle = hd.classList.contains('in') ? 'in' : 'out'; box.setPointerCapture(e.pointerId); return; }
@@ -9615,6 +9682,7 @@ function drawVHead() {
     tl.T = Math.min(t, Date.now()); drawHead(); previewAll();
   });
   box.addEventListener('pointermove', (e) => {
+    if (narrow()) return;
     const bar = box.querySelector('.vbar'), g = $('vhover');
     if (bar && g) {
       const r = bar.getBoundingClientRect(), p = (e.clientY - r.top) / r.height;
@@ -9634,18 +9702,14 @@ function drawVHead() {
   box.addEventListener('pointerleave', () => { const g = $('vhover'); if (g) g.hidden = true; });
   const end = () => {
     if (handle) { handle = null; drawTimeline(); tlSync(true); hideSpritesWhenReady(); return; }
-    if (!drag) return; drag = false; tl.dragging = false; srcSeeked();
+    if (!drag) return; drag = false;
     cancelAnimationFrame(raf); raf = 0; lastY = null;
-    document.querySelectorAll('#tl-videos video').forEach(v => { v._want = null; });
-    cutSpriteDownloads();
-    drawTimeline(); tlExtendBack();
-    if (tlAtNow()) tlGoLive(); else { tlSync(true); if (was) tlPlay(true); }
-    hideSpritesWhenReady().then(() => { if (page === 'recordings' && !tl.dragging) prefetchSprites(); });
+    vtlLetGo(was);
   };
   box.addEventListener('pointerup', end); box.addEventListener('pointercancel', end);
   // The wheel moves up / down it, as on the timeline across; Ctrl + wheel zooms.
   box.addEventListener('wheel', (e) => {
-    const bar = box.querySelector('.vbar'); if (!bar || tl.winStart == null) return;
+    const bar = box.querySelector('.vbar'); if (!bar || tl.winStart == null || narrow()) return;
     const r = bar.getBoundingClientRect(), frac = Math.min(Math.max((e.clientY - r.top) / r.height, 0), 1);
     tlWheel(e, tl.winStart + frac * tl.zoom * 1000, frac, (d) => {
       const span = tl.zoom * 1000, max = Math.max(tl.winStart, Date.now() - span * 0.95), min = Math.min(tl.winStart, tlMinStart());
@@ -9654,6 +9718,92 @@ function drawVHead() {
       slideDraw(); clearTimeout(slideDraw.t); slideDraw.t = setTimeout(() => { drawTimeline(); prefetchSprites(); }, 160);
     });
   }, {passive: false});
+})();
+
+
+// ---------- Recordings on a phone: the timeline moves under a line ----------
+// The camera pictures at the top, the timeline down the rest of the screen. The moment shown is the line across
+// the timeline (PH_AT of the way down) and the timeline moves under it as a list scrolls: drag it up or down (a
+// flick carries on, slowing down), tap an alert's picture to watch it, tap anywhere else to go to that moment,
+// pinch (or − +) to zoom. Letting go plays on from there (at now: live). Earlier is up, as down the side.
+const PH_AT = 0.5;
+(function wirePhoneTimeline() {
+  const box = $('vtl'), pts = new Map();
+  let g = null, raf = 0, was = false;
+  const msPx = () => tl.zoom * 1000 / Math.max(1, ($('vbar') || box).clientHeight);
+  // No later than now, nor earlier than the footage there is (older days load as it gets near: tlExtendBack).
+  const clamp = (t) => Math.min(Date.now(), Math.max(tlMinStart(), t));
+  const tAt = (y) => { const b = $('vbar'); if (!b || tl.winStart == null) return null; const r = b.getBoundingClientRect(); return tl.winStart + (y - r.top) / r.height * tl.zoom * 1000; };
+  const start = () => { if (tl.dragging) return; tlLeaveLive(); was = tl.playing; if (was) tlPlay(false); tl.dragging = true; };
+  const moveTo = (t) => { tl.T = clamp(t); slideDraw(); previewSoon(); knownPreviewsSoon(); };
+  const finish = () => { cancelAnimationFrame(raf); raf = 0; if (tl.dragging) vtlLetGo(was); was = false; };
+  // A smooth move to a moment tapped on (or on from a flick: v pixels a millisecond, slowing down).
+  const glide = (to) => {
+    const from = tl.T, t0 = performance.now();
+    const step = (now) => { const k = Math.min(1, (now - t0) / 260); moveTo(from + (to - from) * (1 - (1 - k) ** 3)); if (k < 1) raf = requestAnimationFrame(step); else finish(); };
+    raf = requestAnimationFrame(step);
+  };
+  const fling = (v) => {
+    let last = performance.now();
+    const step = (now) => {
+      const dt = Math.min(40, now - last), before = tl.T; last = now;
+      moveTo(tl.T - v * dt * msPx()); v *= 0.997 ** dt;
+      if (Math.abs(v) < 0.03 || tl.T === before) finish(); else raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+  };
+  box.addEventListener('pointerdown', (e) => {
+    if (!narrow() || e.button > 0) return;
+    pts.set(e.pointerId, {x: e.clientX, y: e.clientY});
+    try { box.setPointerCapture(e.pointerId); } catch { /* already let go */ }
+    // Two fingers: a pinch zooms (about the line).
+    if (pts.size === 2) { const [a, b] = [...pts.values()]; g = {pinch: true, d: Math.hypot(a.x - b.x, a.y - b.y)}; return; }
+    if (pts.size > 2) return;
+    // (A touch while it is still moving stops it there, and is no tap.)
+    const moving = !!raf; cancelAnimationFrame(raf); raf = 0;
+    g = {y: e.clientY, T: tl.T, moved: false, stop: moving, target: e.target, hist: [[e.timeStamp, e.clientY]]};
+  });
+  box.addEventListener('pointermove', (e) => {
+    if (!narrow() || !pts.has(e.pointerId)) return;
+    pts.set(e.pointerId, {x: e.clientX, y: e.clientY});
+    if (!g) return;
+    if (g.pinch) {
+      if (pts.size < 2) return;
+      const [a, b] = [...pts.values()], d = Math.hypot(a.x - b.x, a.y - b.y);
+      if (d > g.d * 1.35) { tlZoomStep(1); g.d = d; } else if (d < g.d / 1.35) { tlZoomStep(-1); g.d = d; }
+      return;
+    }
+    if (!g.moved) { if (Math.abs(e.clientY - g.y) < 8) return; g.moved = true; start(); g.y = e.clientY; g.T = tl.T; }
+    moveTo(g.T - (e.clientY - g.y) * msPx());
+    g.hist.push([e.timeStamp, e.clientY]); if (g.hist.length > 8) g.hist.shift();
+  });
+  const up = (e) => {
+    if (!pts.delete(e.pointerId) || !g) return;
+    if (g.pinch) { if (!pts.size) { g = null; finish(); } return; }
+    const s = g; g = null;
+    if (!s.moved) {
+      if (e.type === 'pointercancel' || s.stop) return finish();
+      // A tap: an alert's picture (several: which one), an alert's bar, a learned state's ◆ — or a moment to go to.
+      const t = s.target.closest ? s.target : s.target.parentElement;
+      const ev = t && t.closest('.vevt');
+      if (ev) {
+        const gr = tl.vgroups[+ev.dataset.g]; if (!gr) return;
+        if (gr.evs.length === 1) tlOpenAlert(gr.evs[0]._cam, new Date(gr.evs[0].start).getTime(), gr.evs[0].id);
+        else openAlertPicker(ev, gr, (x) => tlOpenAlert(x._cam || gr.cam, new Date(x.start).getTime(), x.id));
+        return;
+      }
+      const bar = t && t.closest('.vev'); if (bar) return tlOpenAlert(bar.dataset.cam, +bar.dataset.t);
+      const sm = t && t.closest('.stm'); if (sm) return tlOpenState(sm.dataset.cam, +sm.dataset.t, +sm.dataset.every);
+      const to = tAt(e.clientY); if (to == null || tl.T == null) return;
+      start(); glide(clamp(to));
+      return;
+    }
+    // Let go while moving: it carries on, slowing down. (Held still first: it stops there.)
+    const h = s.hist, b = h[h.length - 1], a = h.find(x => b[0] - x[0] < 100) || b;
+    const v = e.timeStamp - b[0] < 80 && b[0] > a[0] ? (b[1] - a[1]) / (b[0] - a[0]) : 0;
+    if (Math.abs(v) < 0.25) finish(); else fling(v);
+  };
+  box.addEventListener('pointerup', up); box.addEventListener('pointercancel', up);
 })();
 
 
@@ -9668,6 +9818,14 @@ function layoutTlVideos() {
   const box = $('tl-videos'), root = $('rec-timeline');
   if (!box || !root || root.hidden || document.fullscreenElement) return;
   const els = [...box.querySelectorAll(':scope > .surface')];
+  // A phone: as wide as the screen — one camera (or the one enlarged) across all of it, up to four two across, then
+  // three, then four — and the timeline takes the rest of the screen under them.
+  box.classList.toggle('ph-many', narrow() && !tl.solo && els.length > 1);
+  if (narrow() && els.length) {
+    const n = tl.solo ? 1 : els.length;
+    box.classList.remove('fit'); box.style.gridTemplateColumns = `repeat(${n === 1 ? 1 : n <= 4 ? 2 : n <= 9 ? 3 : 4}, minmax(0, 1fr))`;
+    return;
+  }
   if (innerWidth <= 900 || !els.length) { box.classList.remove('fit'); box.style.gridTemplateColumns = ''; return; }
   const mode = store.get('tl-layout', 'auto'), n = tl.solo ? 1 : els.length, gap = 8;
   box.classList.add('fit');
@@ -9736,6 +9894,15 @@ function vtlChosen() {
 $('tl-layout').value = store.get('tl-layout', 'auto');
 $('tl-layout').onchange = () => { store.set('tl-layout', val('tl-layout')); layoutTlVideos(); };
 window.addEventListener('resize', layoutSoon);
+// The timeline down the page drawn again for its new size (a phone's gets what the pictures leave: more or
+// fewer cameras, one enlarged, the browser's bars showing or hiding).
+if ('ResizeObserver' in window) {
+  let seen = '';
+  new ResizeObserver(() => {
+    const b = $('vtl'), k = b.clientWidth + 'x' + b.clientHeight;
+    if (k !== seen && b.clientHeight) { seen = k; requestAnimationFrame(drawVTimeline); }
+  }).observe($('vtl'));
+}
 
 // The file still being recorded keeps growing: ask for its newer preview
 // every half minute (the old one stays in use meanwhile).

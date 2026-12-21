@@ -12,6 +12,14 @@
   - "Fold all groups" has moved into the **View** menu, next to Columns and Group by.
   - The "Show:" label is gone, and the button that shows every kind of alert again is now called **All kinds** (it was "All alerts", like the first drop-down).
 
+- **GAZE on a phone: made for reviewing footage and alerts.** On a phone (or a browser window narrower than 760 pixels) GAZE is now laid out for watching, checking alerts and going through recordings, with nothing to set up:
+  - **Recordings** fits on one screen: a strip of camera pictures at the top, the videos, a timeline that runs down the screen, and one row of buttons. Tap a camera's picture to watch just that camera, tap more pictures to add them (tap again to take one away), or **All** for every camera.
+  - The **timeline** moves under a fixed line in the middle of the screen, which shows the time being played. Drag it with a finger to go back or forward; flick it and it carries on and slows down; pinch with two fingers to see more or less time; tap a moment to go there, or tap an alert's picture to watch that alert. Dragging back to now goes live. Earlier is at the top, as on a computer.
+  - **Alerts** start higher on the screen: the page title is gone (the tab bar shows which page you're on), the filters share one row, and *Dismiss all new* only shows when there are new alerts.
+  - **More** has only what a phone needs: Summaries, Evidence, Home / Away / Night, the colours and Sign out. Settings, insights, the System page, passwords, two-step sign-in and the Windows Notifier are on the computer.
+  - A camera's own page keeps the sound, talk, snapshot and its recordings; the switches for streams, motion and AI boxes are on the computer. *Resume recording* still shows when a camera's recording was paused.
+  - The update and task notices no longer cover the phone's screen.
+
 ## 1.0.53 — December 2026
 - **GAZE is opened on its secure address only.** Phones, tablets and other computers use `https://<computer>:8443`; the plain address (`http://…:8080`) now sends them there, so passwords and video are always encrypted on the network. Settings → System shows one port, the secure one, and https can no longer be turned off (an older setup that had it off gets it back on port 8443).
   - The browser warns once about GAZE's own certificate (*Advanced → Continue*), unless a Tailscale certificate is used (Settings → System).

@@ -53,16 +53,13 @@
   <div class="dropdown user-menu" id="user-menu" hidden>
     <button type="button" id="um-btn" class="small" title="Your account"><i class="ni">👤</i><i class="ni ni-more" aria-hidden="true">☰</i> <span id="um-name"></span><span class="hide-sm"> ▾</span></button>
     <div class="popover" id="um-pop" hidden>
-      <!-- Phones: this is the "More" sheet — the pages and buttons the tab bar has no room for. -->
+      <!-- Phones: this is the "More" sheet — what the tab bar has no room for. A phone is for watching and
+           reviewing: the day's summaries and the kept clips, Home / Away / Night, colours, signing out (the
+           insights, system and account pages are on the computer). -->
       <div class="phone-only um-more">
         <div class="um-grid">
           <a href="#summaries" class="um-tile"><i>🎬</i>Summaries</a>
-          <a href="#stats" class="um-tile"><i>📈</i>Statistics</a>
-          <a href="#storage" class="um-tile admin-only"><i>💾</i>Storage</a>
-          <a href="#heat" class="um-tile"><i>🔥</i>Heat map</a>
-          <a href="#plan" class="um-tile"><i>🗺️</i>Plan</a>
           <a href="#evidence" class="um-tile"><i>🗄️</i>Evidence</a>
-          <a href="#system" class="um-tile"><i>📊</i>System</a>
         </div>
         <div class="um-sec" id="um-mode-box" hidden><div class="muted small">Notifications</div><div class="um-mode" id="um-mode"></div></div>
         <div class="um-row">
@@ -230,6 +227,8 @@
         <button id="f-date-btn">📅 Today</button>
         <div class="popover" id="f-date-pop" hidden></div>
       </div>
+      <!-- Recordings on a phone: the cameras to review, a picture of each (app.js phCams). -->
+      <div class="ph-cams" id="ph-cams" hidden></div>
       <div class="dropdown list-only">
         <button id="f-view-btn" title="How the alerts are laid out">View ▾</button>
         <div class="popover f-view-pop" id="f-view-pop" hidden>
@@ -273,8 +272,8 @@
         <span id="tl-export1" class="row"></span>
         <button id="tl-clear" hidden>Clear</button>
         <span class="timecode" id="tl-sel-info"></span>
-        <button id="tl-prev-ev" title="Previous alert">⏮ Alert</button>
-        <button id="tl-next-ev" title="Next alert">Alert ⏭</button>
+        <button id="tl-prev-ev" title="Previous alert">⏮<span class="tl-w"> Alert</span></button>
+        <button id="tl-next-ev" title="Next alert"><span class="tl-w">Alert </span>⏭</button>
         <button id="tl-live" title="Watch what's happening now on every camera (Play, dragging or clicking the timeline goes back to the recordings)">● Live</button>
         <button id="tl-sound" title="Sound on or off. 🔈 on a camera's picture turns that camera on or off; several can play at once.">🔇 Sound</button><input type="range" id="tl-vol" class="tl-vol" min="0" max="1" step="0.05" title="Volume">
         <select id="tl-speed"><option value="1">1×</option><option value="2">2×</option><option value="4">4×</option><option value="8">8×</option><option value="16">16×</option></select>

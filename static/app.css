@@ -1140,15 +1140,19 @@ table.where td:first-child { width: 44px; }
      pages, Home / Away / Night, full screen, delete footage, updates, the account) is in the More sheet;
      the readings bar is left out (System has them). */
   header .brand, header #bw, header #dl-chip, header #upd-btn, header #wd-chip, header #app-fs, header #wipe-btn, header .mode-menu, #hw-bar { display: none !important; }
+  /* Nor the notices of updates and of the computer's own tasks: they are seen to on the computer. */
+  #upd-bar, #task-bar { display: none !important; }
   /* Nothing pushes the page sideways: a wide table scrolls inside its own box. */
   main table { display: block; max-width: 100%; overflow-x: auto; }
   nav a[data-page=system], nav a[data-page=logs], nav a.ins-btn, nav a[data-page=evidence], nav a[data-page=settings] { display: none; }
   /* View-only: on a phone GAZE is for watching and reviewing. Layout editing, stream and AI-box switches,
-     groups, list tools and the admin buttons stay on the computer (settings: phoneSettingsNote). */
+     groups, list tools and the admin buttons stay on the computer (settings: phoneSettingsNote); a camera's
+     own page keeps sound, talk, snapshot and its recordings (and Resume recording when it was paused). */
   #grp-prev, #grp-next, #grp-manage, #grid-stream, #dash-bar .live-boxes-btn, #dash-layouts, #dash-edit, #dash-auto, #dash-cancel, #dash-save, #wall-btn, #dash-bar .wall-only,
   #f-who, #page-recordings .dropdown:has(#f-view-btn), #f-refresh, #f-tlx, #rec-collapse,
-  #um-upd, #um-wipe, #um-tokens, #um-restart, #um-pop .um-row,
-  #ad-case, #ad-unseen, #ad-del, .rc .thumb .tools [data-a=del] { display: none !important; }
+  #um-upd, #um-wipe, #um-tokens, #um-restart, #um-pop .um-row, #um-role, #um-pass, #um-2fa, #um-notifier,
+  #ad-case, #ad-unseen, #ad-del, .rc .thumb .tools [data-a=del],
+  #focus-stream, #focus-rec:not(.primary), #focus-motion, .focus-actions .live-boxes-btn, #focus-edit, #focus-info { display: none !important; }
   .dash-bar { margin-bottom: 6px !important; }
   .phone-set-note { text-align: center; padding: 28px 18px; margin-top: 8px; }
   .phone-set-note .psn-ic { font-size: 44px; line-height: 1; margin-bottom: 8px; }
@@ -1172,7 +1176,7 @@ table.where td:first-child { width: 44px; }
     max-height: calc(100vh - 90px); overflow-y: auto; padding: 12px; border-radius: 14px; box-shadow: 0 -8px 30px var(--feed-shadow); z-index: 60; }
   #um-pop button, #um-pop .btn, #um-pop select { width: 100%; margin-top: 6px; min-height: 48px; justify-content: flex-start; }
   .um-more { padding-bottom: 10px; margin-bottom: 8px; border-bottom: 1px solid var(--border); }
-  .um-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .um-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
   .um-tile { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-height: 68px; padding: 6px 2px;
     border: 1px solid var(--border); border-radius: 12px; background: var(--panel2); color: var(--text); text-decoration: none; font-size: 12.5px; text-align: center; }
   .um-tile i { font-style: normal; font-size: 24px; line-height: 1; }
@@ -1186,18 +1190,25 @@ table.where td:first-child { width: 44px; }
   #um-pop .um-row button[hidden] { display: none; }
   #um-pop .um-row #um-wipe { background: var(--panel2); color: var(--red); border-color: color-mix(in srgb, var(--red) 45%, transparent); }
 
-  /* Toolbars: one row that scrolls sideways instead of filling the screen. */
-  #f-types, #rec-timeline .controls {
-    flex-wrap: nowrap !important; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
-  #f-types::-webkit-scrollbar, #rec-timeline .controls::-webkit-scrollbar { display: none; }
-  #f-types > *, #rec-timeline .controls > * { flex: none; }
+  /* Toolbars: one row that scrolls sideways instead of filling the screen (the alert kinds: below). */
+  #f-types::-webkit-scrollbar { display: none; }
+  #f-types > * { flex: none; }
   .dash-bar, .filters { flex-wrap: wrap; }
   .dash-bar .spacer, #rec-timeline .controls .spacer { display: none; }
   .filters { gap: 6px; padding-bottom: 2px; margin-bottom: 4px; }
-  .filters .page-title { font-size: 20px; margin-right: 4px; }
+  /* (No page title: the tab bar says which page.) */
+  .filters .page-title { display: none; }
+  /* Alerts: which alerts, the cameras and the day on one row; Dismiss all new under it (while there are new
+     ones); then the kinds, in a row that scrolls sideways. */
+  #f-seen, #page-recordings .filters > .dropdown:has(#f-cams-btn) { flex: 1 1 0; min-width: 0; }
+  #f-cams-btn { width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #f-seen-all { order: 1; flex: 1 1 100%; }
+  #f-seen-all:disabled { display: none; }
+  #page-recordings .al-find { order: 2; flex-basis: 100%; }
   #dash-info { display: none; }
   /* Filter chips: big enough to tap, in one sideways row. */
-  #f-types { display: flex; gap: 6px; padding: 2px 0 6px; flex-basis: 100%; min-width: 0; }
+  #f-types { display: flex; gap: 6px; padding: 2px 0 6px; flex-basis: 100%; min-width: 0;
+    flex-wrap: nowrap !important; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
   #f-types label { min-height: 40px; display: inline-flex; align-items: center; padding: 0 14px; font-size: 14px; }
   #f-types label input { display: none; }
   /* Alert cards: one per row, big pictures. */
@@ -1229,14 +1240,50 @@ table.where td:first-child { width: 44px; }
   .surface.has-pov:not(.pov-idle) .pov-osdbox .ov.bl, .surface.has-pov:not(.pov-idle) .pov-osdbox .ov.br,
   .surface.has-pov:not(.pov-idle) .pov-osdbox .ov.bc { bottom: 70px; }
 
-  /* Timeline page: the pictures, then the timeline to scrub with a thumb,
-     then the buttons. */
-  #rec-timeline { display: flex; flex-direction: column; }
-  #rec-timeline .tl-videos { order: 1; grid-template-columns: minmax(0, 1fr); }
-  #rec-timeline .tl { order: 2; margin-top: 8px; }
-  #rec-timeline .controls { order: 3; margin-top: 8px; gap: 6px; }
-  #rec-timeline .legend { order: 4; }
-  #rec-timeline .hint { order: 5; }
+  /* Recordings (app.js wirePhoneTimeline, phCams): one screen, nothing to scroll. Along the top the day and the
+     cameras to review, then their pictures, the timeline down the rest of the screen (the moment shown is the
+     line across it; drag it, flick it, tap an alert), and play, alerts, speed, zoom and live under a thumb.
+     Clip editing, downloads, the key and the layout choices stay on the computer. */
+  #rec-timeline { display: flex; flex-direction: column; gap: 6px; height: calc(100vh - 80px - env(safe-area-inset-bottom)); height: calc(100dvh - 80px - env(safe-area-inset-bottom)); }
+  #rec-timeline > .tl-top { flex: none; margin: 0; padding: 0; background: none; border: 0; box-shadow: none; flex-wrap: nowrap; }
+  #rec-timeline .tl-top-l { flex: 1; flex-wrap: nowrap; }
+  #rec-timeline .tl-top .filters { flex-wrap: nowrap; min-width: 0; flex: 1; }
+  #rec-timeline .tl-top .filters .dropdown:has(#f-cams-btn), #rec-timeline .tl-top .spacer, #rec-timeline .tl-top-r, .dt-w { display: none; }
+  #f-date-btn { min-width: 46px; height: 46px; padding: 0; font-size: 20px; justify-content: center; }
+  #f-date-btn.set { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent2); }
+  #rec-timeline .tl-videos { flex: none; gap: 4px; }
+  #rec-timeline > .vtl-col { display: flex; flex: 1; min-height: 140px; }
+  #rec-timeline .vtl-col > .vtl { display: block; position: relative; flex: 1; min-height: 0; user-select: none; -webkit-user-select: none; touch-action: none; -webkit-touch-callout: none;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+  #rec-timeline .controls { flex: none; flex-wrap: nowrap !important; margin: 0; gap: 5px; }
+  #rec-timeline .controls > * { flex: 1 1 auto; min-width: 0; padding: 0 6px; justify-content: center; }
+  #rec-timeline .controls > .tl-zoom-btns { display: contents; }
+  #tl-play { order: 0; flex-grow: 2; } #tl-prev-ev { order: 1; } #tl-next-ev { order: 2; } #tl-speed { order: 3; } #tl-zout { order: 4; } #tl-zin { order: 5; } #tl-live { order: 6; flex-grow: 2; }
+  #rec-timeline .tl-w, #rec-timeline .tl, #rec-timeline .legend, #rec-timeline .hint, #rec-timeline .vtl-split,
+  #tl-back10, #tl-fwd10, #tl-in, #tl-out, #tl-export1, #tl-clear, #tl-sel-info, #tl-sound, #tl-vol, #tl-time, #tl-case-clip, #tl-export,
+  #rec-timeline .tl-pick, #tl-orient, #tl-vmerge, #rec-timeline .rec-boxes-btn, #tl-case-pic { display: none !important; }
+  /* Several cameras: small pictures, so only their names (the time is on the line) and a smaller speaker. */
+  .tl-videos.ph-many .ov-rclock { display: none; }
+  .tl-videos.ph-many .ovtext.name { font-size: 11px; }
+  .tl-videos.ph-many .fsbtn { min-width: 30px; min-height: 30px; font-size: 14px; padding: 0; }
+  /* The cameras to review: a picture of each, in a row that scrolls sideways; chosen ones outlined. */
+  .ph-cams { display: flex; gap: 6px; flex: 1; min-width: 0; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; padding: 2px; }
+  .ph-cams::-webkit-scrollbar { display: none; }
+  .ph-cams button { flex: none; position: relative; width: 76px; height: 44px; min-height: 0; padding: 0; border-radius: 8px; overflow: hidden; background: var(--panel2); border: 2px solid var(--border); color: var(--text); }
+  .ph-cams button.on { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent2); }
+  .ph-cams .ph-all { width: 52px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0; font-size: 12px; font-weight: 600; }
+  .ph-cams .ph-all i { font-style: normal; font-size: 17px; line-height: 1; }
+  .ph-cams .fc-pic { position: absolute; inset: 0; background: var(--pic-glass); }
+  .ph-cams .fc-pic img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .ph-cams .fc-pic img:not([src]) { visibility: hidden; }
+  .ph-cams .fc-none { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; font-size: 16px; opacity: .6; }
+  .ph-cams .fc-nopic .fc-none { display: flex; }
+  .ph-cams .fc-name { position: absolute; left: 0; right: 0; bottom: 0; padding: 8px 4px 2px; font-size: 10.5px; line-height: 1.1; text-align: left;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--pic-text); background: linear-gradient(transparent, var(--pic-glass)); }
+  /* The timeline: the line across it is the moment shown, its time (and day) beside it in big figures. */
+  #rec-timeline .vhead { height: 2px; margin-top: -1px; }
+  #rec-timeline .vhead em { font-size: 13px; padding: 3px 8px; }
+  .vfuture { position: absolute; left: 0; right: 0; bottom: 0; background: repeating-linear-gradient(135deg, transparent 0 6px, var(--panel2) 6px 12px); opacity: .6; pointer-events: none; }
   .tl-axis span { font-size: 10.5px; }
 
   /* Settings: a list of the sections (with the search above it); a section opens on its own screen,
@@ -1289,9 +1336,6 @@ table.where td:first-child { width: 44px; }
 
 /* Alerts → "New faces & plates to name" */
 .nf-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
-
-/* Settings → Profiles */
-@media (max-width: 760px) { .upd-bar { top: 0; } }
 
 /* "You're now running GAZE x" after an update */
 dialog.wn-dlg { width: min(640px, 94vw); padding: 0; }
@@ -1909,7 +1953,8 @@ select option, select optgroup { background-color: var(--panel); color: var(--te
 .hw-i.lv-warn em { color: var(--amber); } .hw-i.lv-warn .hw-meter > i { background: var(--amber); }
 .hw-i.lv-bad em { color: var(--red); } .hw-i.lv-bad .hw-meter > i { background: var(--red); }
 body.has-hw-bar main { padding-bottom: 52px; --hw-h: 36px; }
-@media (max-width: 760px) { .hw-bar { gap: 2px 12px; padding: 4px 8px; font-size: 11.5px; bottom: calc(60px + env(safe-area-inset-bottom)); } .hw-meter { display: none; } body.has-hw-bar main { padding-bottom: 64px; } }
+/* (A phone has no readings bar: no room kept for it.) */
+@media (max-width: 760px) { body.has-hw-bar main { padding-bottom: 8px; --hw-h: 0px; } }
 /* Full screen: the same readings in a drawer that slides up from the bottom. */
 .hw-drawer { position: absolute; left: 50%; right: auto; bottom: 0; transform: translate(-50%, 100%); z-index: 60; border: 1px solid var(--border);
   border-bottom: 0; border-radius: 12px 12px 0 0; padding: 10px 18px; background: rgba(18, 20, 26, .88); color: #e6e8ec;
