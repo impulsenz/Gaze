@@ -62,7 +62,7 @@ pub fn key(data_dir: &std::path::Path, renew: bool) -> String {
     rand_core::OsRng.fill_bytes(&mut b);
     let k: String = b.iter().map(|x| format!("{x:02x}")).collect();
     // Only the owner may read it: it opens every camera's picture.
-    let _ = crate::sync::write_atomic_private(&p, k.as_bytes());
+    let _ = crate::sync::write_atomic(&p, k.as_bytes());
     k
 }
 

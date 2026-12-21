@@ -1,8 +1,8 @@
 //! Updates from GitHub releases (Settings → About).
 //!
-//! GitHub builds GAZE for Windows and Linux when a version is tagged
-//! (.github/workflows/release.yml). GAZE checks the newest release now and
-//! then; to update it downloads the program for this system, checks its
+//! GitHub builds GAZE for Windows when a new version reaches the default
+//! branch (.github/workflows/release.yml). GAZE checks the newest release now
+//! and then; to update it downloads the new GAZE.exe, checks its
 //! SHA-256 (and the release signature, in builds made with a release key:
 //! signing.rs), puts it in place of the running one (the old one is kept as
 //! `nvr.old`) and restarts — as a Windows service too. With automatic
@@ -525,11 +525,6 @@ async fn install_from(version: String, url: String, sha_url: String) -> Result<(
         if got < 1_000_000 {
             let _ = std::fs::remove_file(&new);
             bail!("the download looks wrong ({got} bytes); nothing was changed");
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755))?;
         }
         with(|s| s.state = "installing".into());
         let (n2, e2) = (new.clone(), exe.clone());

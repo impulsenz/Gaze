@@ -10,7 +10,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const BIN = process.env.GAZE_BIN || path.join(__dirname, '..', '..', 'target', 'debug', 'nvr');
+const BIN = process.env.GAZE_BIN || path.join(__dirname, '..', '..', 'target', 'debug', process.platform === 'win32' ? 'nvr.exe' : 'nvr');
 const PORT = process.env.GAZE_PORT || '18182';
 const BASE = `http://127.0.0.1:${PORT}`;
 // A 1x1 green PNG: the picker stretches it over each tile.
@@ -18,6 +18,9 @@ const TILE = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQV
 
 (async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gaze-plan-'));
+  // Not offered the watchdog (as if its "Don't ask me again" was ticked): its box would cover the page.
+  fs.mkdirSync(path.join(dir, 'nvr-data'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'nvr-data', 'watchdog-dont-ask'), '');
   fs.writeFileSync(path.join(dir, 'nvr.toml'), `[server]\nlisten = "127.0.0.1:${PORT}"\nhttps_port = 0\n\n[[cameras]]\nid = "cam1"\nname = "Gate"\nurl = "rtsp://127.0.0.1:1/x"\n`);
   const server = spawn(BIN, ['--dir', dir], { stdio: 'ignore' });
   const stop = () => { try { server.kill(); } catch {} };

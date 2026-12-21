@@ -1,7 +1,8 @@
 # Quality gates: run on every push to main, on pull requests and by hand.
+# GAZE is a Windows program, so they run on Windows:
 #
-# - tests (GAZE and the watchdog) and clippy's correctness / suspicious lints
-#   on Linux;
+# - formatting, tests (GAZE and the watchdog) and clippy's correctness /
+#   suspicious lints;
 # - the page smoke test: every page and settings section in both themes, no
 #   script errors (tools/e2e/smoke.js, with Playwright's Chromium);
 # - the timeline scroll test: moving back along the Recordings timeline loads
@@ -12,9 +13,7 @@
 # - a browser that last ran another build is wiped and signed out
 #   (tools/e2e/update-wipe.js);
 # - the Settings search list has every setting on the pages
-#   (tools/e2e/settings-index.js --check);
-# - a Windows compile check: the service, tray, watchdog and updater code only
-#   compiles on Windows, and until now was first built by the release.
+#   (tools/e2e/settings-index.js --check).
 # (Dependency advisories: security.yml.)
 name: Quality
 
@@ -30,13 +29,20 @@ permissions:
   contents: read
 
 jobs:
-  linux:
-    runs-on: ubuntu-latest
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
     steps:
+      # The files exactly as they are in the repository: Windows' git would
+      # change their line endings, which the tests and page checks read.
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
+          components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
       - name: Formatting (cargo fmt; settings in rustfmt.toml)
         run: cargo fmt --check
@@ -46,16 +52,16 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D clippy::correctness -D clippy::suspicious
       - name: Page script syntax
         run: node --check static/app.js
+      - name: ffmpeg for the page tests (with H.265 for the evidence export test)
+        run: command -v ffmpeg || choco install ffmpeg -y --no-progress
       - name: Page smoke test (every page, both themes)
         run: |
           cargo build --locked
           npm install --no-save --no-package-lock playwright@1
-          npx playwright install --with-deps chromium
+          npx playwright install chromium
           node tools/e2e/smoke.js
       - name: Timeline scroll test (older days load, stops at the end of the footage)
-        run: |
-          command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
-          node tools/e2e/timeline-scroll.js
+        run: node tools/e2e/timeline-scroll.js
       - name: Evidence export test (ZIP made in the background, H.265 clip plays or says why not)
         run: node tools/e2e/case-export.js
       - name: Floor plan test
@@ -64,12 +70,3 @@ jobs:
         run: node tools/e2e/update-wipe.js
       - name: Settings search covers every setting
         run: node tools/e2e/settings-index.js --check
-
-  windows:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Compile check (GAZE and the watchdog)
-        run: cargo check --locked --all-targets

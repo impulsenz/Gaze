@@ -236,14 +236,6 @@ fn main() -> Result<()> {
     let exe = exe();
     match *AFTER.locked() {
         Some(tray::Action::Restart) if res.is_ok() => {
-            // Unix: replace this process (same process for systemd & co).
-            #[cfg(unix)]
-            {
-                use std::os::unix::process::CommandExt;
-                let e = std::process::Command::new(&exe).args(std::env::args_os().skip(1)).exec();
-                return Err(e.into());
-            }
-            #[cfg(not(unix))]
             std::process::Command::new(exe).args(std::env::args_os().skip(1).filter(|a| a != "--open")).spawn()?;
         }
         Some(tray::Action::BecomeService) => {
@@ -315,7 +307,7 @@ async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
             if path.exists()
                 && let Ok(b) = std::fs::read(&path)
             {
-                let _ = crate::sync::write_atomic_private(&good, &b);
+                let _ = crate::sync::write_atomic(&good, &b);
             }
             x
         }
@@ -335,7 +327,6 @@ async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
             }
         }
     };
-    config::private_file(&path);
     // Logs, statistics and AI models live next to the config file.
     let data_dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new(".")).join("nvr-data");
     std::fs::create_dir_all(&data_dir).with_context(|| format!("creating {}", data_dir.display()))?;
@@ -623,17 +614,7 @@ async fn shutdown_signal() {
 }
 
 async fn os_signal() {
-    let ctrl_c = tokio::signal::ctrl_c();
-    #[cfg(unix)]
-    {
-        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("install SIGTERM handler");
-        tokio::select! {
-            _ = ctrl_c => {}
-            _ = term.recv() => {}
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = ctrl_c.await;
+    let _ = tokio::signal::ctrl_c().await;
 }
 
 /// Smart search (descriptions) was removed in 0.5.7: delete its models

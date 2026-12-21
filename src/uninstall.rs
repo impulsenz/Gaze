@@ -41,8 +41,6 @@ pub struct Plan {
     /// Removed in every case.
     pub service: bool,
     pub watchdog: bool,
-    /// Uninstalling can be done from here (Windows).
-    pub supported: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -92,7 +90,6 @@ pub fn plan(cfg: &Config, data_dir: &Path, program: &Path) -> Plan {
         evidence_bytes,
         service: crate::winservice::installed(),
         watchdog: crate::watchdog_ctl::installed(data_dir),
-        supported: cfg!(windows),
     }
 }
 
@@ -209,7 +206,7 @@ pub fn start(cfg: &Config, data_dir: &Path, everything: bool, evidence: bool) ->
 
 #[cfg(not(windows))]
 pub fn start(_cfg: &Config, _data_dir: &Path, _everything: bool, _evidence: bool) -> Result<()> {
-    anyhow::bail!("uninstalling from GAZE is for the Windows program: here, stop GAZE and delete its folder")
+    anyhow::bail!("uninstalling is for Windows")
 }
 
 /// Windows' Installed apps lists GAZE, with Uninstall running `GAZE.exe --uninstall`.

@@ -10,7 +10,9 @@
 # - "Run workflow" is started by hand on the default branch and the version
 #   in Cargo.toml has no release yet (e.g. to retry a failed release).
 #
-# Windows only. GAZE installations find the release, download GAZE.exe and
+# GAZE is a Windows program: it is built on Windows (the small jobs that read
+# the version and publish the release run on Linux, GitHub's quickest
+# machines). GAZE installations find the release, download GAZE.exe and
 # update themselves (Settings → About). The watchdog is attached too, with
 # its own version file (GAZE-Watchdog.version): it updates only when that
 # changes. On another branch, "Run workflow" only builds (the program is
@@ -62,14 +64,7 @@ jobs:
     needs: version
     # A push that doesn't release builds nothing.
     if: needs.version.outputs.release == 'true' || github.event_name == 'workflow_dispatch'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            exe: target/release/nvr.exe
-            asset: GAZE.exe
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -86,7 +81,7 @@ jobs:
         shell: bash
         run: |
           mkdir dist
-          cp "${{ matrix.exe }}" "dist/${{ matrix.asset }}"
+          cp "target/release/nvr.exe" "dist/GAZE.exe"
           # The optional watchdog (its own program, built from the same source).
           cp "target/release/gaze-watchdog.exe" "dist/GAZE-Watchdog.exe"
           # The watchdog's own version (its VERSION in src/watchdog/main.rs, not
@@ -96,12 +91,12 @@ jobs:
           # GAZE hands it out from its Settings tab, downloaded from here.
           cp "target/release/gaze-notifier.exe" "dist/GAZE-Windows-Notifier.exe"
           cd dist
-          sha256sum "${{ matrix.asset }}" | cut -d' ' -f1 > "${{ matrix.asset }}.sha256"
+          sha256sum "GAZE.exe" | cut -d' ' -f1 > "GAZE.exe.sha256"
           sha256sum "GAZE-Watchdog.exe" | cut -d' ' -f1 > "GAZE-Watchdog.exe.sha256"
           sha256sum "GAZE-Windows-Notifier.exe" | cut -d' ' -f1 > "GAZE-Windows-Notifier.exe.sha256"
       - uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.asset }}
+          name: GAZE-windows
           path: dist/*
 
   release:

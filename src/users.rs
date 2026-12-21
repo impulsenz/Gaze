@@ -302,7 +302,7 @@ fn read_accounts(file: &Path) -> (Vec<User>, bool) {
                 // install that hasn't saved since it was updated.
                 let good = good_copy(file);
                 if !users.is_empty() && std::fs::read(&good).ok().as_deref() != Some(&b[..]) {
-                    let _ = crate::sync::write_atomic_private(&good, &b);
+                    let _ = crate::sync::write_atomic(&good, &b);
                 }
                 return (users, false);
             }
@@ -316,7 +316,7 @@ fn read_accounts(file: &Path) -> (Vec<User>, bool) {
     match std::fs::read(&good).ok().and_then(|b| serde_json::from_slice::<Vec<User>>(&b).ok().filter(|u| !u.is_empty()).map(|u| (u, b))) {
         Some((users, bytes)) => {
             tracing::warn!("accounts: using the last good copy ({} account(s)), and putting it back", users.len());
-            let _ = crate::sync::write_atomic_private(file, &bytes);
+            let _ = crate::sync::write_atomic(file, &bytes);
             (users, false)
         }
         None => {
@@ -331,17 +331,6 @@ fn read_accounts(file: &Path) -> (Vec<User>, bool) {
 fn digest(token: &str) -> String {
     use sha2::{Digest, Sha256};
     Sha256::digest(token.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// Only the owner may read these files (passwords hashes, sessions).
-fn private(path: &Path) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-    }
-    #[cfg(not(unix))]
-    let _ = path;
 }
 
 /// Checked when the user name doesn't exist, so a wrong name takes as
@@ -391,8 +380,6 @@ impl Users {
     pub fn open(data_dir: &Path) -> Self {
         let file = data_dir.join("users.json");
         let sessions_file = data_dir.join("sessions.json");
-        private(&file);
-        private(&sessions_file);
         let (users, damaged) = read_accounts(&file);
         let mut sessions: HashMap<String, Session> = crate::sync::read_json(&sessions_file).unwrap_or_default();
         sessions.retain(|_, s| s.expires > Utc::now() && users.iter().any(|u| u.username == s.user));
@@ -407,7 +394,7 @@ impl Users {
             let text = format!(
                 "GAZE's accounts file (users.json) couldn't be read, so nobody can sign in.\n\nTo make a new admin account, open GAZE in a browser on this computer and enter this code:\n\n    {code}\n\nThe code changes every time GAZE starts, and this file is deleted once the account is made.\n"
             );
-            match crate::sync::write_atomic_private(&code_file, text.as_bytes()) {
+            match crate::sync::write_atomic(&code_file, text.as_bytes()) {
                 Ok(()) => tracing::error!("the accounts file can't be read: the code for a new admin account is in {}", code_file.display()),
                 Err(e) => tracing::error!("the accounts file can't be read, and the code for a new admin account couldn't be written to {}: {e}", code_file.display()),
             }
@@ -429,9 +416,9 @@ impl Users {
 
     fn save(&self) -> Result<()> {
         let b = serde_json::to_vec_pretty(&*self.users.reader())?;
-        crate::sync::write_atomic_private(&self.file, &b)?;
+        crate::sync::write_atomic(&self.file, &b)?;
         // The last good copy, read if this file is ever damaged.
-        let _ = crate::sync::write_atomic_private(&good_copy(&self.file), &b);
+        let _ = crate::sync::write_atomic(&good_copy(&self.file), &b);
         Ok(())
     }
 
@@ -496,7 +483,7 @@ impl Users {
     fn save_sessions(&self) {
         let s = self.sessions.locked();
         if let Ok(b) = serde_json::to_vec(&*s) {
-            let _ = crate::sync::write_atomic_private(&self.sessions_file, &b);
+            let _ = crate::sync::write_atomic(&self.sessions_file, &b);
         }
     }
 

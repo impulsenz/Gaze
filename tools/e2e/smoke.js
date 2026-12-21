@@ -14,7 +14,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const BIN = process.env.GAZE_BIN || path.join(__dirname, '..', '..', 'target', 'debug', 'nvr');
+const BIN = process.env.GAZE_BIN || path.join(__dirname, '..', '..', 'target', 'debug', process.platform === 'win32' ? 'nvr.exe' : 'nvr');
 const PORT = process.env.GAZE_PORT || '18181';
 const BASE = `http://127.0.0.1:${PORT}`;
 const SHOTS = process.env.SHOTS;
@@ -31,6 +31,9 @@ const EXPECTED = [/\/live\/[^/]+\/(frame\.jpg|stream\.mjpeg)/, /\/snapshot\// /*
 
 (async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gaze-smoke-'));
+  // Not offered the watchdog (as if its "Don't ask me again" was ticked): its box would cover the page.
+  fs.mkdirSync(path.join(dir, 'nvr-data'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'nvr-data', 'watchdog-dont-ask'), '');
   // Two cameras that can't be reached: enough for the pages to show their players
   // (a page with no cameras hides layout bugs that only appear beside them).
   const cam = (id, name) => `\n[[cameras]]\nid = "${id}"\nname = "${name}"\nurl = "rtsp://127.0.0.1:1/${id}"\n`;

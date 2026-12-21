@@ -70,10 +70,6 @@ pub fn decode_args(hw: &HardwareConfig, keep_on_gpu: bool) -> Vec<String> {
     let mut a: Vec<String> = Vec::new();
     match hw.hwaccel.as_str() {
         "none" | "" => return a,
-        "vaapi" => {
-            a.extend(["-hwaccel", "vaapi", "-hwaccel_device"].map(String::from));
-            a.push(hw.vaapi_device().into());
-        }
         other => {
             a.push("-hwaccel".into());
             a.push(other.into());
@@ -88,20 +84,20 @@ pub fn decode_args(hw: &HardwareConfig, keep_on_gpu: bool) -> Vec<String> {
 
 /// True when decoder and encoder are on the same GPU API so frames never leave the GPU.
 pub fn full_gpu_pipeline(hw: &HardwareConfig) -> bool {
-    matches!((hw.hwaccel.as_str(), hw.resolved_encoder()), ("cuda", "h264_nvenc") | ("qsv", "h264_qsv") | ("vaapi", "h264_vaapi"))
+    matches!((hw.hwaccel.as_str(), hw.resolved_encoder()), ("cuda", "h264_nvenc") | ("qsv", "h264_qsv"))
 }
 
 /// Does this ffmpeg encode with this GPU encoder here? (Tried once on a tiny
 /// picture, then remembered; blocking: call it off the async threads.)
-pub fn encoder_works(ffmpeg: &str, hw: &HardwareConfig, encoder: &str) -> bool {
+pub fn encoder_works(ffmpeg: &str, encoder: &str) -> bool {
     use crate::sync::MutexExt;
     static TRIED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, bool>>> = std::sync::LazyLock::new(Default::default);
     if let Some(r) = TRIED.locked().get(encoder) {
         return *r;
     }
-    let (pre, out) = encoder_args(encoder, hw, false);
+    let out = encoder_args(encoder, false);
     let mut c = crate::load::std_cmd(ffmpeg);
-    c.args(["-v", "error", "-nostdin"]).args(&pre).args(["-f", "lavfi", "-i", "color=c=black:s=256x144:r=5:d=0.6"]).args(&out).args(["-f", "null", "-"]);
+    c.args(["-v", "error", "-nostdin"]).args(["-f", "lavfi", "-i", "color=c=black:s=256x144:r=5:d=0.6"]).args(&out).args(["-f", "null", "-"]);
     c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     let ok = c.status().is_ok_and(|s| s.success());
     TRIED.locked().insert(encoder.to_string(), ok);
@@ -115,14 +111,13 @@ pub async fn gpu_encoder(ffmpeg: &str, hw: &HardwareConfig) -> Option<String> {
     if enc == "libx264" {
         return None;
     }
-    let (f, h, e) = (ffmpeg.to_string(), hw.clone(), enc.clone());
-    tokio::task::spawn_blocking(move || encoder_works(&f, &h, &e)).await.unwrap_or(false).then_some(enc)
+    let (f, e) = (ffmpeg.to_string(), enc.clone());
+    tokio::task::spawn_blocking(move || encoder_works(&f, &e)).await.unwrap_or(false).then_some(enc)
 }
 
-/// H.264 encoder options: (before input, after input).
-pub fn encoder_args(encoder: &str, hw: &HardwareConfig, frames_on_gpu: bool) -> (Vec<String>, Vec<String>) {
+/// H.264 encoder options (after the input).
+pub fn encoder_args(encoder: &str, frames_on_gpu: bool) -> Vec<String> {
     let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-    let mut pre = Vec::new();
     let mut out = match encoder {
         "h264_nvenc" => s(&["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "23"]),
         "h264_qsv" => {
@@ -132,25 +127,13 @@ pub fn encoder_args(encoder: &str, hw: &HardwareConfig, frames_on_gpu: bool) -> 
             }
             v
         }
-        "h264_vaapi" => {
-            let mut v = Vec::new();
-            if !frames_on_gpu {
-                pre = vec!["-vaapi_device".into(), hw.vaapi_device().into()];
-                v = s(&["-vf", "format=nv12,hwupload"]);
-            }
-            v.extend(s(&["-c:v", "h264_vaapi", "-qp", "23"]));
-            v
-        }
-        "h264_videotoolbox" => s(&["-c:v", "h264_videotoolbox", "-b:v", "4M"]),
         "h264_amf" => s(&["-c:v", "h264_amf", "-quality", "balanced", "-rc", "cqp", "-qp_i", "23", "-qp_p", "23"]),
         "h264_mf" => s(&["-c:v", "h264_mf", "-b:v", "4M"]),
-        "h264_rkmpp" => s(&["-c:v", "h264_rkmpp", "-b:v", "4M"]),
-        "h264_v4l2m2m" => s(&["-c:v", "h264_v4l2m2m", "-pix_fmt", "yuv420p", "-b:v", "4M"]),
         _ => s(&["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p"]),
     };
     // Regular keyframes so files split cleanly and seeking is fast.
     out.extend(s(&["-force_key_frames", "expr:gte(t,n_forced*2)"]));
-    (pre, out)
+    out
 }
 
 /// ffprobe sits next to ffmpeg.
@@ -274,18 +257,6 @@ pub struct Capabilities {
     pub hwaccels: Vec<String>,
     /// H.264 encoders compiled into ffmpeg.
     pub encoders: Vec<String>,
-    /// Linux graphics devices (/dev/dri/renderD*): several on a computer
-    /// with two graphics cards, or a Proxmox host sharing one (SR-IOV).
-    pub render_nodes: Vec<String>,
-}
-
-/// The Linux graphics devices VAAPI can use, in order (renderD128 first).
-pub fn render_nodes() -> Vec<String> {
-    let mut v: Vec<String> = std::fs::read_dir("/dev/dri")
-        .map(|d| d.flatten().filter_map(|e| e.file_name().to_str().filter(|n| n.starts_with("renderD")).map(|n| format!("/dev/dri/{n}"))).collect())
-        .unwrap_or_default();
-    v.sort_by_key(|n| (n.len(), n.clone()));
-    v
 }
 
 pub async fn capabilities(ffmpeg: &str) -> Capabilities {
@@ -300,9 +271,6 @@ pub async fn capabilities(ffmpeg: &str) -> Capabilities {
         let text = String::from_utf8_lossy(&o.stdout);
         caps.encoders =
             crate::config::ENCODERS.iter().filter(|e| **e != "auto").filter(|e| text.lines().any(|l| l.split_whitespace().nth(1) == Some(**e))).map(|e| e.to_string()).collect();
-    }
-    if cfg!(target_os = "linux") {
-        caps.render_nodes = render_nodes();
     }
     caps
 }
@@ -326,8 +294,8 @@ pub async fn test_hardware(ffmpeg: &str, hw: &HardwareConfig) -> HwTest {
 
     // Encoder.
     let encoder = hw.resolved_encoder().to_string();
-    let (pre, out) = encoder_args(&encoder, hw, false);
-    let enc = run(crate::load::cmd(ffmpeg).args(["-hide_banner", "-loglevel", "error", "-y"]).args(&pre).args(lavfi).args(&out).arg(&clip), 30).await;
+    let out = encoder_args(&encoder, false);
+    let enc = run(crate::load::cmd(ffmpeg).args(["-hide_banner", "-loglevel", "error", "-y"]).args(lavfi).args(&out).arg(&clip), 30).await;
     let encoder_res = match enc {
         Ok(o) if o.status.success() => TestResult { ok: true, message: format!("{encoder} works") },
         Ok(o) => TestResult { ok: false, message: format!("{encoder} failed: {}", first_error(&o.stderr)) },
@@ -450,13 +418,7 @@ pub async fn auto_hardware(ffmpeg: &str, caps: &Capabilities, cur: &HardwareConf
     let mut hw = HardwareConfig { hwaccel: "none".into(), encoder: "libx264".into(), gpu_substreams: false, ..cur.clone() };
     // NVIDIA's own (CUDA) first: it decodes on the card with the least
     // copying; the others are measured too.
-    let decoders: &[&str] = if cfg!(windows) {
-        &["cuda", "d3d11va", "qsv", "dxva2"]
-    } else if cfg!(target_os = "macos") {
-        &["videotoolbox"]
-    } else {
-        &["cuda", "qsv", "vaapi"]
-    };
+    let decoders: &[&str] = &["cuda", "d3d11va", "qsv", "dxva2"];
     let dir = std::env::temp_dir();
     let (big, small) = (dir.join(format!("gaze-bench-hd-{}.mp4", std::process::id())), dir.join(format!("gaze-bench-sd-{}.mp4", std::process::id())));
     let make = |size: &str, out: &std::path::Path| {
@@ -473,9 +435,8 @@ pub async fn auto_hardware(ffmpeg: &str, caps: &Capabilities, cur: &HardwareConf
         let cpu_small = decode_cost(ffmpeg, &HardwareConfig { hwaccel: "none".into(), ..cur.clone() }, &small).await;
         let mut best: Option<(HardwareConfig, f64, Option<f64>)> = None;
         for t in candidates(caps, decoders, cur) {
-            let d = if t.hwaccel == "vaapi" { format!("vaapi ({})", t.vaapi_device()) } else { t.hwaccel.clone() };
             let Some(cost) = decode_cost(ffmpeg, &t, &big).await else { continue };
-            tracing::info!("GPU test: {d} decoding uses {:.2}s of processor time (processor alone: {:.2}s)", cost, cpu_big.unwrap_or(f64::NAN));
+            tracing::info!("GPU test: {} decoding uses {:.2}s of processor time (processor alone: {:.2}s)", t.hwaccel, cost, cpu_big.unwrap_or(f64::NAN));
             if best.as_ref().is_none_or(|b| cost < b.1) {
                 let sm = decode_cost(ffmpeg, &t, &small).await;
                 best = Some((t, cost, sm));
@@ -485,7 +446,6 @@ pub async fn auto_hardware(ffmpeg: &str, caps: &Capabilities, cur: &HardwareConf
             && cpu_big.is_none_or(|c| cost < c * 0.9)
         {
             hw.hwaccel = t.hwaccel;
-            hw.device = t.device;
             // Sub-streams on the card too when that's cheaper there.
             hw.gpu_substreams = matches!((sm, cpu_small), (Some(g), Some(c)) if g < c * 0.9);
             tracing::info!("GPU test: chose {} (sub-streams on the {})", hw.hwaccel, if hw.gpu_substreams { "graphics card" } else { "processor" });
@@ -495,7 +455,6 @@ pub async fn auto_hardware(ffmpeg: &str, caps: &Capabilities, cur: &HardwareConf
         for t in candidates(caps, decoders, cur) {
             if test_hardware(ffmpeg, &t).await.decoder.ok {
                 hw.hwaccel = t.hwaccel;
-                hw.device = t.device;
                 hw.gpu_substreams = true;
                 break;
             }
@@ -503,48 +462,23 @@ pub async fn auto_hardware(ffmpeg: &str, caps: &Capabilities, cur: &HardwareConf
     }
     let _ = std::fs::remove_file(&big);
     let _ = std::fs::remove_file(&small);
-    // Encoders, best first; each is tried before it's used. VAAPI encodes on
-    // the device chosen for decoding, else on the first that works.
-    'enc: for e in ["h264_nvenc", "h264_amf", "h264_qsv", "h264_vaapi", "h264_rkmpp", "h264_videotoolbox", "h264_mf", "h264_v4l2m2m"] {
+    // Encoders, best first; each is tried before it's used.
+    for e in ["h264_nvenc", "h264_amf", "h264_qsv", "h264_mf"] {
         if !caps.encoders.iter().any(|x| x == e) {
             continue;
         }
-        let devices: Vec<String> = if e != "h264_vaapi" || hw.hwaccel == "vaapi" || !cur.device.trim().is_empty() || caps.render_nodes.is_empty() {
-            vec![hw.device.clone()]
-        } else {
-            caps.render_nodes.clone()
-        };
-        for device in devices {
-            let t = HardwareConfig { hwaccel: "none".into(), encoder: e.into(), device: device.clone(), ..hw.clone() };
-            if test_hardware(ffmpeg, &t).await.encoder.ok {
-                hw.encoder = e.into();
-                if e == "h264_vaapi" {
-                    hw.device = device;
-                }
-                break 'enc;
-            }
+        let t = HardwareConfig { hwaccel: "none".into(), encoder: e.into(), ..hw.clone() };
+        if test_hardware(ffmpeg, &t).await.encoder.ok {
+            hw.encoder = e.into();
+            break;
         }
-    }
-    // The default device needs no setting.
-    if hw.device == "/dev/dri/renderD128" && cur.device.trim().is_empty() {
-        hw.device.clear();
     }
     hw
 }
 
-/// The decoders to try: each one this ffmpeg has; VAAPI once per graphics
-/// device (unless one is set), so a second card or a shared one is found.
+/// The decoders to try: each one this ffmpeg has.
 fn candidates(caps: &Capabilities, decoders: &[&str], cur: &HardwareConfig) -> Vec<HardwareConfig> {
-    let mut v = Vec::new();
-    for d in decoders.iter().filter(|d| caps.hwaccels.iter().any(|h| h == *d)) {
-        let base = HardwareConfig { hwaccel: d.to_string(), encoder: "libx264".into(), ..cur.clone() };
-        if *d == "vaapi" && cur.device.trim().is_empty() && caps.render_nodes.len() > 1 {
-            v.extend(caps.render_nodes.iter().map(|n| HardwareConfig { device: n.clone(), ..base.clone() }));
-        } else {
-            v.push(base);
-        }
-    }
-    v
+    decoders.iter().filter(|d| caps.hwaccels.iter().any(|h| h == *d)).map(|d| HardwareConfig { hwaccel: d.to_string(), encoder: "libx264".into(), ..cur.clone() }).collect()
 }
 
 // ---------- camera probe ----------
@@ -1110,10 +1044,7 @@ async fn export_once(
     cmd.args(["-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-y"]);
     // (Decoded on the graphics card too; the pictures come back for resizing.)
     let (pre, enc_out) = match gpu {
-        Some((hw, enc)) => {
-            let (pre, out) = encoder_args(enc, hw, false);
-            ([decode_args(hw, false), pre].concat(), out)
-        }
+        Some((hw, enc)) => (decode_args(hw, false), encoder_args(enc, false)),
         None => (vec![], ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p"].map(String::from).to_vec()),
     };
     if size.is_some() {
@@ -1277,8 +1208,8 @@ pub async fn web_copy(ffmpeg: &str, hw: &crate::config::HardwareConfig, input: &
         }
         WebPlan::Encode => {
             let enc = gpu_encoder(ffmpeg, hw).await.unwrap_or_else(|| "libx264".into());
-            let (pre, args) = encoder_args(&enc, hw, false);
-            c.args(&pre).arg("-i").arg(input).args(["-map", "0:v:0", "-map", "0:a:0?"]).args(&args).args(["-c:a", "aac", "-b:a", "64k"]);
+            let args = encoder_args(&enc, false);
+            c.arg("-i").arg(input).args(["-map", "0:v:0", "-map", "0:a:0?"]).args(&args).args(["-c:a", "aac", "-b:a", "64k"]);
         }
     }
     c.args(["-movflags", "+faststart", "-f", "mp4"]).arg(out);
@@ -1447,13 +1378,12 @@ mod tests {
 
     #[test]
     fn gpu_args() {
-        let hw = HardwareConfig { hwaccel: "cuda".into(), encoder: "auto".into(), device: String::new(), ..Default::default() };
+        let hw = HardwareConfig { hwaccel: "cuda".into(), encoder: "auto".into(), ..Default::default() };
         assert!(full_gpu_pipeline(&hw));
         assert_eq!(decode_args(&hw, true), ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"]);
-        let hw = HardwareConfig { hwaccel: "vaapi".into(), encoder: "h264_vaapi".into(), device: String::new(), ..Default::default() };
-        let (pre, out) = encoder_args("h264_vaapi", &hw, false);
-        assert_eq!(pre, ["-vaapi_device", "/dev/dri/renderD128"]);
-        assert!(out.contains(&"format=nv12,hwupload".to_string()));
+        // Quick Sync takes the processor's pictures as nv12; frames already on the card go as they are.
+        assert_eq!(encoder_args("h264_qsv", false)[..2], ["-pix_fmt", "nv12"]);
+        assert_eq!(encoder_args("h264_qsv", true)[..2], ["-c:v", "h264_qsv"]);
         assert_eq!(parse_rate("15/1"), Some(15.0));
         assert_eq!(parse_rate("0/0"), None);
         assert_eq!(clean_line("[h264_nvenc @ 0x5560a47] Cannot load libcuda.so.1"), "Cannot load libcuda.so.1");
@@ -1462,25 +1392,14 @@ mod tests {
     }
 
     #[test]
-    fn vaapi_tried_on_each_graphics_device() {
-        let caps = super::Capabilities {
-            hwaccels: vec!["vaapi".into(), "qsv".into()],
-            render_nodes: vec!["/dev/dri/renderD128".into(), "/dev/dri/renderD129".into()],
-            ..Default::default()
-        };
-        let cur = HardwareConfig::default();
-        let c = super::candidates(&caps, &["cuda", "qsv", "vaapi"], &cur);
-        let got: Vec<(String, String)> = c.iter().map(|h| (h.hwaccel.clone(), h.device.clone())).collect();
-        assert_eq!(got, [("qsv".into(), "".into()), ("vaapi".into(), "/dev/dri/renderD128".into()), ("vaapi".into(), "/dev/dri/renderD129".into())]);
-        // A device chosen in the settings is the only one tried.
-        let cur = HardwareConfig { device: "/dev/dri/renderD129".into(), ..Default::default() };
-        let c = super::candidates(&caps, &["vaapi"], &cur);
-        assert_eq!(c.len(), 1);
-        assert_eq!(c[0].vaapi_device(), "/dev/dri/renderD129");
-        // New encoders have arguments of their own.
-        for e in ["h264_rkmpp", "h264_v4l2m2m"] {
-            let (_, out) = super::encoder_args(e, &cur, false);
-            assert!(out.windows(2).any(|w| w[0] == "-c:v" && w[1] == e), "{e}: {out:?}");
+    fn only_the_decoders_this_ffmpeg_has_are_tried() {
+        let caps = super::Capabilities { hwaccels: vec!["d3d11va".into(), "qsv".into()], ..Default::default() };
+        let c = super::candidates(&caps, &["cuda", "d3d11va", "qsv", "dxva2"], &HardwareConfig::default());
+        assert_eq!(c.iter().map(|h| h.hwaccel.as_str()).collect::<Vec<_>>(), ["d3d11va", "qsv"]);
+        // Every encoder the settings offer has arguments of its own.
+        for e in crate::config::ENCODERS.iter().filter(|e| **e != "auto") {
+            let out = super::encoder_args(e, false);
+            assert!(out.windows(2).any(|w| w[0] == "-c:v" && w[1] == *e), "{e}: {out:?}");
         }
     }
 

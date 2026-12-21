@@ -32,16 +32,16 @@ node tools/e2e/smoke.js            # SHOTS=/some/folder keeps a screenshot of ea
 
 It runs with two unreachable cameras (so pages show their players) and also opens the Recordings date picker in both themes, failing if anything is drawn over it. It reads `SECTIONS` from `static/app.js`, so a new settings page is covered
 automatically. It does **not** check how pages look or what buttons do, and
-the cameras can't be reached (see the expected-failure list in the script). Not in
-CI yet.
+the cameras can't be reached (see the expected-failure list in the script). In
+CI (Quality).
 
 ## In CI (`.github/workflows/`)
 
 | Workflow | Does |
 |---|---|
-| `release.yml` | Builds `GAZE.exe` and `GAZE-Watchdog.exe` (+ `GAZE-Watchdog.version`) on Windows and publishes the release (pushes to `main` and `v*` tags). Windows only |
+| `release.yml` | Builds `GAZE.exe`, `GAZE-Watchdog.exe` (+ `GAZE-Watchdog.version`) and `GAZE-Windows-Notifier.exe` on Windows and publishes the release (pushes to `main` and `v*` tags) |
 | `security.yml` | `cargo audit` when `main`'s dependencies change, and weekly |
-| `quality.yml` | Pushes to `main`, pull requests, by hand: tests, clippy correctness lints, **Windows compile check** |
+| `quality.yml` | Pushes to `main`, pull requests, by hand, **on Windows**: formatting, tests, clippy correctness lints, the page tests in `tools/e2e/` (smoke, timeline scroll, evidence export, floor plan, update wipe) and the Settings search list |
 
 ## Considered, not installed
 
@@ -51,7 +51,6 @@ CI yet.
 | `cargo-deny` | Useful for licence/duplicate-crate policy; add when a policy is decided |
 | `cargo-machete` / `cargo-udeps` | Checked unused dependencies by script instead (all 35 used); `udeps` needs nightly |
 | `cargo-bloat`, `cargo flamegraph`, `heaptrack` | Add when a specific CPU/memory question needs profiling on real cameras |
-| `cargo fmt --check` | 850 differences: not enforced (see `TECH-DEBT.md` X-2) |
 | Bundle analysers | There is no bundler; the page is one served file (221 KB gzipped) |
 
 ## Rule

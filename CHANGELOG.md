@@ -1,5 +1,13 @@
 # What's new in GAZE
 
+## Unreleased
+- **GAZE is a Windows program.** It is made, tested and released for 64-bit Windows 10 and 11 only, so the parts that were there for Linux and macOS are gone:
+  - the Docker image, the Linux service file and the Linux guide;
+  - in Settings → Hardware, the Linux and Mac video choices (VAAPI, VideoToolbox, Rockchip, Raspberry Pi) and the "Graphics card device" box. The Windows choices are unchanged: NVIDIA, Intel Quick Sync, Direct3D 11 and DXVA2 decoding; NVENC, Quick Sync, AMD AMF and Media Foundation encoding;
+  - in Settings → AI & models, the "Graphics API" choice (CUDA and OpenVINO were for Linux). The AI runs on the graphics card with DirectML, or on the processor, as before.
+  - A settings file brought over from a Linux or Mac GAZE still loads. A Linux or Mac video choice in it is reset (decoding on the processor, the encoder on Automatic); with "Choose automatically" on, GAZE picks the graphics card again at start.
+- **Checks on Windows.** The automatic checks for each change (tests, the page tests and the settings search list) now run on Windows, where GAZE runs, instead of Linux.
+
 ## 1.0.53 — December 2026
 - **GAZE is opened on its secure address only.** Phones, tablets and other computers use `https://<computer>:8443`; the plain address (`http://…:8080`) now sends them there, so passwords and video are always encrypted on the network. Settings → System shows one port, the secure one, and https can no longer be turned off (an older setup that had it off gets it back on port 8443).
   - The browser warns once about GAZE's own certificate (*Advanced → Continue*), unless a Tailscale certificate is used (Settings → System).

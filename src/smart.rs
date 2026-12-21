@@ -41,10 +41,6 @@ pub struct Overview {
     pub checked: Option<DateTime<Local>>,
     /// Why there is nothing to show, when there isn't.
     pub note: String,
-    /// GAZE can install smartmontools itself (Windows).
-    pub can_install: bool,
-    /// Elsewhere: the command that installs it.
-    pub install_hint: String,
     /// An install is running.
     pub installing: bool,
 }
@@ -148,14 +144,8 @@ pub fn parse(name: &str, json: &str) -> Result<Drive> {
 }
 
 fn program() -> String {
-    #[cfg(windows)]
-    {
-        let p = r"C:\Program Files\smartmontools\bin\smartctl.exe";
-        if std::path::Path::new(p).exists() {
-            return p.to_string();
-        }
-    }
-    "smartctl".into()
+    let p = r"C:\Program Files\smartmontools\bin\smartctl.exe";
+    if std::path::Path::new(p).exists() { p.to_string() } else { "smartctl".into() }
 }
 
 async fn smartctl(args: &[&str]) -> Result<String> {
@@ -169,10 +159,7 @@ async fn smartctl(args: &[&str]) -> Result<String> {
 
 /// Look at every drive smartctl can see.
 pub async fn scan() -> Overview {
-    let mut o = Overview { checked: Some(Local::now()), can_install: cfg!(windows), installing: INSTALLING.load(std::sync::atomic::Ordering::Relaxed), ..Default::default() };
-    if !cfg!(windows) {
-        o.install_hint = "sudo apt install smartmontools   (or your distribution's package manager)".into();
-    }
+    let mut o = Overview { checked: Some(Local::now()), installing: INSTALLING.load(std::sync::atomic::Ordering::Relaxed), ..Default::default() };
     let list = match smartctl(&["--scan", "-j"]).await {
         Ok(t) => t,
         Err(e) => {
@@ -203,13 +190,12 @@ pub async fn scan() -> Overview {
     o
 }
 
-/// Install smartmontools (Windows): download the installer, check its
-/// fingerprint, run it quietly, then look at the drives. Elsewhere the
-/// system's package manager does it (the page shows the command).
+/// Install smartmontools: download the installer, check its fingerprint, run
+/// it quietly, then look at the drives.
 pub async fn install() -> Result<Overview> {
     use std::sync::atomic::Ordering;
     if !cfg!(windows) {
-        anyhow::bail!("install smartmontools with your system's package manager, e.g. sudo apt install smartmontools");
+        anyhow::bail!("smartmontools' installer is for Windows");
     }
     if INSTALLING.swap(true, Ordering::SeqCst) {
         anyhow::bail!("it is being installed already");

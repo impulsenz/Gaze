@@ -69,7 +69,7 @@ fn job_of(args: &str) -> &'static str {
         "Motion detection (decoding video)"
     } else if a.contains("image2pipe") || a.contains("mjpeg") {
         "Live pictures (JPEG)"
-    } else if a.contains("libx264") || a.contains("nvenc") || a.contains("_qsv") || a.contains("_amf") || a.contains("h264_mf") || a.contains("_vaapi") {
+    } else if a.contains("libx264") || a.contains("nvenc") || a.contains("_qsv") || a.contains("_amf") || a.contains("h264_mf") {
         "Converting video (H.264)"
     } else if a.contains("segment") {
         "Recording"
@@ -111,7 +111,6 @@ pub struct Monitor {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum GpuSource {
     NvidiaSmi,
-    Sysfs,
     WindowsCounters,
     None,
 }
@@ -191,10 +190,7 @@ impl Monitor {
         tokio::spawn(redetect_gpu(gpu.clone()));
         let mut tick = tokio::time::interval(Duration::from_secs(FINE_SECS as u64));
         // The card's real name (Windows counters only say "GPU").
-        #[cfg(windows)]
         let card_name = windows_gpu_name().await;
-        #[cfg(not(windows))]
-        let card_name: Option<String> = None;
         let mut minute: Vec<Sample> = Vec::new();
         let mut held_gpu: Option<(std::time::Instant, GpuReading)> = None;
         // Network traffic: what every network adapter (not the computer
@@ -648,10 +644,7 @@ async fn detect_gpu() -> GpuSource {
     if run_cmd("nvidia-smi", NVSMI_ARGS, 10).await.is_some_and(|t| parse_nvidia_smi(&t).is_some()) {
         return GpuSource::NvidiaSmi;
     }
-    if cfg!(target_os = "linux") && sysfs_busy().is_some() {
-        return GpuSource::Sysfs;
-    }
-    if cfg!(windows) && read_windows_counters().await.is_some() {
+    if read_windows_counters().await.is_some() {
         return GpuSource::WindowsCounters;
     }
     GpuSource::None
@@ -693,7 +686,6 @@ async fn read_gpu(source: GpuSource) -> Option<GpuReading> {
             // be the one answering "[N/A]": the reading came and went).
             parse_nvidia_smi(&recent_lines(&st, Duration::from_millis(2500))?)
         }
-        GpuSource::Sysfs => sysfs_busy().map(|util| GpuReading { util, mem: None, name: Some("GPU".into()), temp: None }),
         GpuSource::WindowsCounters => {
             // (Restarted every minute: programs that started using the
             // graphics card since are counted from then.)
@@ -721,12 +713,6 @@ fn parse_nvidia_smi(text: &str) -> Option<GpuReading> {
             Some(GpuReading { util: num(1)?, mem, name: f.first().map(|s| s.to_string()), temp: num(4) })
         })
         .reduce(|a, b| if b.util > a.util { b } else { a })
-}
-
-/// AMD (and some Intel) GPUs on Linux expose a busy percentage.
-fn sysfs_busy() -> Option<f32> {
-    let rd = std::fs::read_dir("/sys/class/drm").ok()?;
-    rd.flatten().filter_map(|e| std::fs::read_to_string(e.path().join("device/gpu_busy_percent")).ok()).filter_map(|s| s.trim().parse::<f32>().ok()).reduce(f32::max)
 }
 
 /// Windows: total CPU as Task Manager shows it ("% Processor Utility"),
@@ -804,8 +790,7 @@ fn parse_single_counter(text: &str) -> Option<f32> {
     data.rsplit("\",\"").next()?.trim_matches('"').trim().parse().ok()
 }
 
-/// The graphics card's name on Windows (any vendor).
-#[cfg(windows)]
+/// The graphics card's name (any vendor).
 pub async fn windows_gpu_name() -> Option<String> {
     let text = run_cmd("powershell", &["-NoProfile", "-Command", "(Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name) -join ' + '"], 20).await?;
     let n = text.trim().to_string();

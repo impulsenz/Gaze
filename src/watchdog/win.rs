@@ -403,14 +403,12 @@ mod imp {
                 }
                 ID_PAUSE => (cfg.toggle_pause)(&cfg.data),
                 ID_LOG => open(&super::super::dir_of(&cfg.data).join("watchdog.log").to_string_lossy()),
-                ID_EXIT => {
-                    if cfg.companion || ask(hwnd, "Stop the watchdog? GAZE is then no longer watched, and not opened again if it stops.", "GAZE Watchdog") {
-                        Shell_NotifyIconW(NIM_DELETE, &icon_data(hwnd));
-                        if !cfg.companion {
-                            let _ = std::fs::remove_file(super::super::dir_of(&cfg.data).join("watchdog.lock"));
-                        }
-                        std::process::exit(0);
+                ID_EXIT if cfg.companion || ask(hwnd, "Stop the watchdog? GAZE is then no longer watched, and not opened again if it stops.", "GAZE Watchdog") => {
+                    Shell_NotifyIconW(NIM_DELETE, &icon_data(hwnd));
+                    if !cfg.companion {
+                        let _ = std::fs::remove_file(super::super::dir_of(&cfg.data).join("watchdog.lock"));
                     }
+                    std::process::exit(0);
                 }
                 _ => {}
             }

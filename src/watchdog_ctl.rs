@@ -212,12 +212,11 @@ pub fn summary(data: &Path) -> Value {
     }
     let on_purpose = dir(data).join("stopped-on-purpose").exists();
     let installed = installed(data);
-    let ask_install = cfg!(windows) && !installed && !data.join("watchdog-dont-ask").exists();
+    let ask_install = !installed && !data.join("watchdog-dont-ask").exists();
     let st = status(data);
     let running = installed && alive(&st);
     let a = AUTO.lock().unwrap_or_else(|e| e.into_inner());
     let v = json!({
-        "supported": cfg!(windows),
         "installed": installed,
         // The page offers to install it (a box with Install / No, and "don't ask me again").
         "ask_install": ask_install,
@@ -244,7 +243,6 @@ pub fn overview(data: &Path, mgr: &Manager) -> Value {
         settings = defaults.clone();
     }
     json!({
-        "supported": cfg!(windows),
         "installed": installed(data),
         "running": alive(&st),
         "exe": exe_path(data),

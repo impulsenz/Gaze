@@ -48,13 +48,17 @@ python3 tools/audit/config_usage.py     # dead-setting scan
 node tools/e2e/settings-index.js        # after changing a settings page: rebuilds the Settings search list (CI: --check)
 ```
 
-**Windows-only code** (service, tray, watchdog, updater) only compiles on
-Windows, and the release workflow is the only place it was built. Check it
-from Linux before pushing:
+**GAZE is a Windows program** (64-bit Windows 10/11). Releases and the
+Quality workflow run on Windows only. The code still builds and passes its
+tests on Linux, because development sessions run there: keep that working
+with small `#[cfg(not(windows))]` stand-ins, but add no Linux or macOS
+features, settings, packaging or docs. The Windows-only parts (service, tray,
+watchdog, updater, DirectML) don't compile on Linux: check them before
+pushing:
 
 ```bash
 rustup target add x86_64-pc-windows-gnu && sudo apt-get install -y gcc-mingw-w64-x86-64
-CARGO_TARGET_DIR=/tmp/wintarget cargo check --target x86_64-pc-windows-gnu
+CARGO_TARGET_DIR=/tmp/wintarget cargo check --target x86_64-pc-windows-gnu --all-targets
 ```
 
 Look at pages in a browser when you change them (Playwright is available;
@@ -67,7 +71,7 @@ builds when a push to it raises `version` in `Cargo.toml` and the head commit
 is titled `Version x.y.z`. Each release: bump `Cargo.toml` **and** the `nvr`
 entry in `Cargo.lock`, add a `CHANGELOG.md` section, run the tests, commit
 `Version x.y.z`, push to the default branch (and to your session's working
-branch if the session requires it). Releases also publish `GAZE-Watchdog.exe` and `GAZE-Notifier.exe`.
+branch if the session requires it). Releases also publish `GAZE-Watchdog.exe` and `GAZE-Windows-Notifier.exe`.
 
 ## Style of work
 

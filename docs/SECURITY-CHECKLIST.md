@@ -100,7 +100,7 @@ See the S-entries in `TECH-DEBT.md`.
 ## Added in 1.2.2
 
 - [ ] A program or library GAZE downloads and then runs or loads (go2rtc, Piper,
-      DirectML, the OpenVINO/CUDA runtimes) is checked against a SHA-256 pinned
+      the DirectML runtime) is checked against a SHA-256 pinned
       in the code **before** it is unpacked (`jobs::verify_sha256`; a failing file
       is deleted). Pins are for a fixed version; a floating "latest" URL can't be
       pinned (ffmpeg: checked against the list BtbN publishes next to it, see TECH-DEBT X-1).

@@ -193,9 +193,7 @@ impl Recorder {
                     d => format!("{d} decode → {encoder}"),
                 });
             }
-            let (pre, out) = ffmpeg::encoder_args(encoder, hw, keep);
-            cmd.args(pre);
-            out_args = out;
+            out_args = ffmpeg::encoder_args(encoder, keep);
             if cam.record_fps > 0 {
                 out_args.extend(["-r".to_string(), cam.record_fps.to_string()]);
             }

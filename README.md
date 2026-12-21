@@ -5,8 +5,8 @@ your own computer to tell people, vehicles and animals from trees and headlights
 footage, alerts and settings in one web page. No account and no cloud: pictures leave the computer only
 if you turn on notifications, cloud backup or live streaming.
 
-One program, written in Rust. On Windows it installs itself, sits in the tray, can run as a service and
-updates itself; it also runs on Linux (and Docker).
+One Windows program, written in Rust. It installs itself, sits in the tray, can run as a service and
+updates itself.
 
 ## Features
 
@@ -56,9 +56,8 @@ one Live page, settings backup, and a watchdog that restarts GAZE if it stops.
 
 ## Requirements
 
+- A 64-bit Windows 10 or 11 PC. Nothing else: ffmpeg and the AI parts download themselves on first run.
 - IP cameras with RTSP. A sub-stream is strongly recommended (grid, motion and AI use it).
-- Windows: nothing else — ffmpeg and the AI parts download themselves on first run.
-- Linux: ffmpeg with ffprobe on the PATH.
 
 ## Installing
 
@@ -66,9 +65,7 @@ one Live page, settings backup, and a watchdog that restarts GAZE if it stops.
 and run it. It installs itself and adds Start menu and desktop shortcuts that open GAZE in your browser.
 `GAZE-Watchdog.exe` (optional, same page) keeps it running.
 
-**Linux and Docker:** see [docs/LINUX.md](docs/LINUX.md).
-
-**From source:** install [Rust](https://rustup.rs) and ffmpeg, then:
+**From source:** install [Rust](https://rustup.rs) (with the Visual Studio C++ build tools it asks for), then:
 
 ```bash
 git clone https://github.com/impulsenz/Gaze.git
@@ -80,8 +77,8 @@ cd Gaze
 cargo build --release
 ```
 
-The program is `target/release/nvr` (`nvr.exe` on Windows). Run it from the folder that should hold its
-settings and recordings.
+The program is `target\release\nvr.exe`. Run it from the folder that should hold its settings and
+recordings.
 
 ## First run
 

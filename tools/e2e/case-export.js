@@ -7,12 +7,16 @@ const { spawn, execFileSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const BIN = process.env.GAZE_BIN || path.join(__dirname, '..', '..', 'target', 'debug', 'nvr');
+const { pathToFileURL } = require('url');
+const BIN = process.env.GAZE_BIN || path.join(__dirname, '..', '..', 'target', 'debug', process.platform === 'win32' ? 'nvr.exe' : 'nvr');
 const PORT = process.env.GAZE_PORT || '18198';
 const BASE = `http://127.0.0.1:${PORT}`;
 const fail = (m) => { console.error('FAIL: ' + m); process.exitCode = 1; };
 (async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gaze-case-'));
+  // Not offered the watchdog (as if its "Don't ask me again" was ticked): its box would cover the page.
+  fs.mkdirSync(path.join(dir, 'nvr-data'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'nvr-data', 'watchdog-dont-ask'), '');
   fs.writeFileSync(path.join(dir, 'nvr.toml'), `[server]\nlisten = "127.0.0.1:${PORT}"\nhttps_port = 0\n\n[[cameras]]\nid = "front"\nname = "Front"\nurl = "rtsp://127.0.0.1:1/front"\n`);
   const cam = path.join(dir, 'recordings', 'front');
   fs.mkdirSync(cam, { recursive: true });
@@ -48,7 +52,7 @@ const fail = (m) => { console.error('FAIL: ' + m); process.exitCode = 1; };
     const out = path.join(dir, label);
     fs.mkdirSync(out);
     fs.writeFileSync(out + '.zip', await r.body());
-    execFileSync('python3', ['-I', '-c', 'import zipfile,sys; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])', out + '.zip', out]);
+    execFileSync(process.platform === 'win32' ? 'python' : 'python3', ['-I', '-c', 'import zipfile,sys; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])', out + '.zip', out]);
     return out;
   };
   const check = async (out, label, expectPlay) => {
@@ -56,7 +60,7 @@ const fail = (m) => { console.error('FAIL: ' + m); process.exitCode = 1; };
     const web = files.filter((n) => /\.web\.mp4$/.test(n));
     if (expectPlay !== web.length > 0) fail(`${label}: browser copy ${web.length ? 'present' : 'missing'}`);
     const page = await ctx.newPage();
-    await page.goto('file://' + path.join(out, 'Start Here.html'));
+    await page.goto(pathToFileURL(path.join(out, 'Start Here.html')).href);
     await page.click('.card');
     await page.waitForTimeout(2500);
     const st = await page.evaluate(() => { const v = document.querySelector('#screen video'); return v ? { w: v.videoWidth, ready: v.readyState, err: !!v.error, note: !!document.querySelector('.noplay') } : null; });

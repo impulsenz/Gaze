@@ -52,10 +52,6 @@ pub fn places() -> Vec<Place> {
         for d in &disks {
             let mp = d.mount_point().to_path_buf();
             let s = mp.display().to_string();
-            // Skip system/virtual mounts on Linux and macOS.
-            if ["/boot", "/proc", "/sys", "/dev", "/run", "/snap", "/var/lib", "/System/Volumes"].iter().any(|x| s.starts_with(x)) {
-                continue;
-            }
             let label = d.name().to_string_lossy().trim().to_string();
             let name = if label.is_empty() || label == s { s.clone() } else { format!("{s} ({label})") };
             add(name, mp, &mut out);

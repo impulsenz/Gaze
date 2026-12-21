@@ -45,47 +45,20 @@ impl<T> RwLockExt<T> for RwLock<T> {
 }
 
 /// Replace `path` with `bytes`: written to `<path>.tmp`, flushed to the disk,
-/// then renamed over it (on Unix the folder is flushed too, so the rename
-/// itself is kept).
+/// then renamed over it.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    write_atomic_with(path, bytes, false)
-}
-
-/// The same, for files only the owner may read (passwords, sessions, the
-/// settings with camera passwords): on Unix the file is made that way before
-/// anything is written into it.
-pub fn write_atomic_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    write_atomic_with(path, bytes, true)
-}
-
-fn write_atomic_with(path: &Path, bytes: &[u8], private: bool) -> std::io::Result<()> {
     use std::io::Write;
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
-    // A temporary file left by a crash may have other permissions: start afresh.
+    // A temporary file left by a crash: start afresh.
     let _ = std::fs::remove_file(&tmp);
     {
-        let mut o = std::fs::OpenOptions::new();
-        o.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        if private {
-            use std::os::unix::fs::OpenOptionsExt;
-            o.mode(0o600);
-        }
-        #[cfg(not(unix))]
-        let _ = private;
-        let mut f = o.open(&tmp)?;
+        let mut f = std::fs::File::create(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
     }
-    std::fs::rename(&tmp, path)?;
-    #[cfg(unix)]
-    {
-        let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-        let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
-    }
-    Ok(())
+    std::fs::rename(&tmp, path)
 }
 
 /// Read a saved JSON file. None when there is none yet; also None when it
@@ -140,14 +113,9 @@ mod tests {
         let f = dir.join("things.json");
         assert_eq!(read_json::<Vec<u32>>(&f), None, "none yet");
         write_atomic(&f, b"[1,2]").unwrap();
-        write_atomic_private(&f, b"[1,2,3]").unwrap();
+        write_atomic(&f, b"[1,2,3]").unwrap();
         assert_eq!(read_json::<Vec<u32>>(&f), Some(vec![1, 2, 3]));
         assert!(!dir.join("things.json.tmp").exists(), "no temporary file left");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o600);
-        }
         // Cut short (a power cut): not "nothing", and a copy is kept.
         std::fs::write(&f, b"[1,2,").unwrap();
         assert_eq!(read_json::<Vec<u32>>(&f), None);

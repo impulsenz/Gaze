@@ -31,31 +31,23 @@ pub fn status(camera: &str) -> Option<Status> {
 static GPU_FAILED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
 
 /// Video options for converting the stream with `encoder` at a steady
-/// bitrate (what live services want), keyframes every 2 s at 25 fps:
-/// (before input, after input). `filter`: the privacy areas, if any.
-fn stream_encoder(encoder: &str, hw: &crate::config::HardwareConfig, filter: Option<String>) -> (Vec<String>, Vec<String>) {
+/// bitrate (what live services want), keyframes every 2 s at 25 fps (after
+/// the input). `filter`: the privacy areas, if any.
+fn stream_encoder(encoder: &str, filter: Option<String>) -> Vec<String> {
     let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
     let rate = s(&["-b:v", "3000k", "-maxrate", "3500k", "-bufsize", "6000k", "-g", "50"]);
-    let mut pre = Vec::new();
-    let mut vf: Vec<String> = filter.into_iter().collect();
     let mut out = match encoder {
         "h264_nvenc" => s(&["-c:v", "h264_nvenc", "-preset", "p4", "-tune", "ll", "-rc", "cbr"]),
         "h264_qsv" => s(&["-pix_fmt", "nv12", "-c:v", "h264_qsv", "-preset", "veryfast"]),
         "h264_amf" => s(&["-c:v", "h264_amf", "-usage", "lowlatency", "-rc", "cbr"]),
-        "h264_vaapi" => {
-            pre = vec!["-vaapi_device".into(), hw.vaapi_device().into()];
-            vf.push("format=nv12,hwupload".into());
-            s(&["-c:v", "h264_vaapi"])
-        }
-        "h264_videotoolbox" => s(&["-c:v", "h264_videotoolbox", "-realtime", "1"]),
         "h264_mf" => s(&["-c:v", "h264_mf"]),
         _ => s(&["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-pix_fmt", "yuv420p"]),
     };
     out.extend(rate);
-    if !vf.is_empty() {
-        out.extend(["-vf".to_string(), vf.join(",")]);
+    if let Some(f) = filter {
+        out.extend(["-vf".to_string(), f]);
     }
-    (pre, out)
+    out
 }
 
 /// The address with the stream key hidden, for logs.
@@ -79,9 +71,9 @@ async fn stream(mgr: &Arc<Manager>, cam: &CameraConfig) -> anyhow::Result<()> {
     let convert = hevc || !rt.cfg.privacy.is_empty();
     let gpu = if convert && !GPU_FAILED.locked().contains(&cam.id) { crate::ffmpeg::gpu_encoder(&ffmpeg, &cfg.hardware).await } else { None };
     let encoder = gpu.clone().unwrap_or_else(|| "libx264".into());
-    let (pre, video) = stream_encoder(&encoder, &cfg.hardware, rt.cfg.privacy_filter());
+    let video = stream_encoder(&encoder, rt.cfg.privacy_filter());
     let mut cmd = crate::load::cmd(&ffmpeg);
-    cmd.args(["-hide_banner", "-loglevel", "error", "-fflags", "+genpts"]).args(&pre);
+    cmd.args(["-hide_banner", "-loglevel", "error", "-fflags", "+genpts"]);
     if gpu.is_some() {
         // Decoded on the graphics card too (H.265 is the heavy part to decode).
         cmd.args(crate::ffmpeg::decode_args(&cfg.hardware, false));
@@ -149,9 +141,8 @@ async fn stream(mgr: &Arc<Manager>, cam: &CameraConfig) -> anyhow::Result<()> {
     let last = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("the stream stopped").trim().to_string();
     // The graphics card gave up straight away: the processor next time.
     // (Only for the card's own errors: a wrong key or a dropped connection isn't its fault.)
-    let card_error = ["nvenc", "qsv", "amf", "vaapi", "videotoolbox", "h264_mf", "cuda", "hwaccel", "hwupload", "device", "Cannot load", "encoder"]
-        .iter()
-        .any(|w| err.to_lowercase().contains(&w.to_lowercase()));
+    let card_error =
+        ["nvenc", "qsv", "amf", "h264_mf", "cuda", "hwaccel", "hwupload", "device", "Cannot load", "encoder"].iter().any(|w| err.to_lowercase().contains(&w.to_lowercase()));
     if gpu.is_some() && card_error && started.elapsed() < Duration::from_secs(30) {
         warn!("[{}] live stream: the graphics card couldn't convert it ({last}): using the processor", cam.name);
         GPU_FAILED.locked().insert(cam.id.clone());
@@ -202,14 +193,10 @@ pub async fn run(mgr: Arc<Manager>) {
 mod tests {
     #[test]
     fn converting_on_the_graphics_card_keeps_a_steady_rate_and_the_privacy_areas() {
-        let hw = crate::config::HardwareConfig::default();
-        let (pre, out) = super::stream_encoder("h264_nvenc", &hw, Some("drawbox=x=0".into()));
-        assert!(pre.is_empty());
-        let o = out.join(" ");
+        let o = super::stream_encoder("h264_nvenc", Some("drawbox=x=0".into())).join(" ");
         assert!(o.contains("-c:v h264_nvenc") && o.contains("-b:v 3000k") && o.contains("-g 50") && o.contains("-vf drawbox=x=0"), "{o}");
-        let (pre, out) = super::stream_encoder("h264_vaapi", &hw, Some("drawbox=x=0".into()));
-        assert_eq!(pre[0], "-vaapi_device");
-        assert!(out.join(" ").contains("-vf drawbox=x=0,format=nv12,hwupload"));
-        assert!(super::stream_encoder("libx264", &hw, None).1.join(" ").contains("libx264"));
+        let o = super::stream_encoder("h264_qsv", None).join(" ");
+        assert!(o.contains("-pix_fmt nv12 -c:v h264_qsv") && !o.contains("-vf"), "{o}");
+        assert!(super::stream_encoder("libx264", None).join(" ").contains("libx264"));
     }
 }

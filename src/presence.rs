@@ -103,10 +103,7 @@ async fn pings(device: &str) -> bool {
         return false;
     }
     let mut c = crate::load::cmd("ping");
-    #[cfg(windows)]
     c.args(["-n", "1", "-w", "1500", device]);
-    #[cfg(not(windows))]
-    c.args(["-c", "1", "-W", "2", device]);
     c.stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).kill_on_drop(true);
     match tokio::time::timeout(Duration::from_secs(4), c.output()).await {
         Ok(Ok(o)) => String::from_utf8_lossy(&o.stdout).to_ascii_lowercase().contains("ttl="),

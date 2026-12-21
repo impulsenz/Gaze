@@ -2310,17 +2310,15 @@ function dropStillWhenShown(v) {
 let bootSeen = null, reloadingForBoot = false, serverWasDown = false;
 // ---------- The watchdog: online or offline in the title bar, and the offer to install it ----------
 // A chip says "Watchdog online" (running and watching GAZE; amber while it is busy: starting GAZE, updating…) or
-// "Watchdog offline" (not running, watching switched off, or, for an administrator on Windows, not installed); its
+// "Watchdog offline" (not running, watching switched off, or, for an administrator, not installed); its
 // tooltip says more. An administrator's click opens Settings → Watchdog, to install it, start it or switch watching
 // on. Not installed: once per visit a box also offers to install it (and to stop asking).
 let wdAsked = false;
 function paintWatchdog(w) {
-  // The watchdog is for Windows: elsewhere its Settings link isn't shown (unless installed).
-  const wl = document.querySelector('#side a[data-s=watchdog]'); if (wl && w) wl.hidden = !w.supported && !w.installed;
   const chip = $('wd-chip'); if (!chip) return;
   const admin = isAdmin();
   if (w && !w.installed && w.ask_install && !wdAsked && admin) { wdAsked = true; askInstallWatchdog(); }
-  if (!w || (!w.installed && !(w.supported && admin))) { chip.hidden = true; return; }
+  if (!w || (!w.installed && !admin)) { chip.hidden = true; return; }
   chip.hidden = false;
   const st = w.status || {};
   const online = w.installed && w.running && st.state !== 'paused';
@@ -10346,7 +10344,7 @@ function sysLiveCards(c) {
   const s = c.sample, card = sysCard;
   const bd = (c.breakdown || []).slice(0, 6).map(([w, v]) => `<div class="cpu-bd"><span>${esc(w)}</span><b>${v.toFixed(1)}%</b></div>`).join('');
   return card('CPU', s.cpu.toFixed(0) + '%', `${esc(c.cpu_name || 'CPU')} · ${c.cores} threads<br>NVR + ffmpeg: ${s.nvr_cpu.toFixed(1)}%${bd ? `<details class="cpu-where" ${cpuWhereOpen ? 'open' : ''}><summary>Where GAZE's share goes</summary>${bd}</details>` : ''}`, s.cpu) +
-    card('GPU', s.gpu != null ? s.gpu.toFixed(0) + '%' : '–', s.gpu != null ? `${esc(c.gpu_name || 'GPU')}${c.gpu_temp != null ? ' · ' + c.gpu_temp.toFixed(0) + ' °C' : ''}${s.gpu_mem != null ? ' · memory ' + s.gpu_mem.toFixed(0) + '%' : ''}${c.moved_to_cpu ? `<br>${c.moved_to_cpu} video job${c.moved_to_cpu === 1 ? '' : 's'} moved to the CPU while the GPU was busy` : ''}` : 'No GPU readings available (NVIDIA needs nvidia-smi; AMD on Linux and any GPU on Windows are read automatically).', s.gpu) +
+    card('GPU', s.gpu != null ? s.gpu.toFixed(0) + '%' : '–', s.gpu != null ? `${esc(c.gpu_name || 'GPU')}${c.gpu_temp != null ? ' · ' + c.gpu_temp.toFixed(0) + ' °C' : ''}${s.gpu_mem != null ? ' · memory ' + s.gpu_mem.toFixed(0) + '%' : ''}${c.moved_to_cpu ? `<br>${c.moved_to_cpu} video job${c.moved_to_cpu === 1 ? '' : 's'} moved to the CPU while the GPU was busy` : ''}` : 'No GPU readings: Windows doesn’t report this graphics card’s use.', s.gpu) +
     card('Memory', s.ram.toFixed(0) + '%', `${fmtBytes(c.ram_used)} of ${fmtBytes(c.ram_total)}<br>NVR + ffmpeg: ${fmtBytes(c.nvr_ram_used || 0)} (${(s.nvr_ram || 0).toFixed(1)}%)`, s.ram) +
     card('Network', `↓ ${fmtBits(s.net_in)}`, `↑ ${fmtBits(s.net_out)} out<br>All of this computer's network traffic`, null);
 }
@@ -12689,7 +12687,7 @@ function pickFolder(initial, title) {
             <div class="row" style="margin-top:8px"><input type="text" id="fs-new" placeholder="New folder name" style="flex:1"><button type="button" id="fs-mk">Create folder</button></div>
             ${l.writable ? '' : '<div class="err" style="margin-top:8px">The NVR cannot write to this folder. Choose another or change its permissions.</div>'}`
           : '<div class="muted">Choose a drive above, or type a path.</div>'}
-          <div class="hint" style="margin-top:8px">Network drives: type the share path (e.g. <code>\\\\NAS\\cameras</code> on Windows, or a mounted folder like <code>/mnt/nas</code>). Cloud drives: pick the synced folder, e.g. Google Drive for desktop's <code>G:\\My Drive</code>.</div>
+          <div class="hint" style="margin-top:8px">Network drives: type the share path (e.g. <code>\\\\NAS\\cameras</code>) or pick a mapped drive letter. Cloud drives: pick the synced folder, e.g. Google Drive for desktop's <code>G:\\My Drive</code>.</div>
         </div>
         <div class="foot"><button type="button" data-close>Cancel</button><button type="button" class="primary" id="fs-ok" ${l.path && l.writable ? '' : 'disabled'}>Use this folder</button></div>`;
       f.querySelectorAll('[data-close]').forEach(b => b.onclick = () => done(null));
@@ -12735,7 +12733,7 @@ async function renderStorage(body) {
     <div id="a-form">
     <div class="sf"><label for="a-dir">Folder${tip('Each camera gets its own folder inside. A network share or another drive. Every file is checked after it is moved.')}</label>
       <div class="sf-row"><input type="text" id="a-dir" value="${esc(ar.dir || '')}" placeholder="\\\\NAS\\cameras  or  D:\\Archive" class="grow"><button type="button" class="small" id="a-pick">Choose…</button></div></div>
-    <div class="sf"><label for="a-user">Share login${tip('Only if the NAS share asks for a user name and password (Windows). Leave empty for a drive or an open share.')}</label>
+    <div class="sf"><label for="a-user">Share login${tip('Only if the NAS share asks for a user name and password. Leave empty for a drive or an open share.')}</label>
       <div class="sf-row"><input type="text" id="a-user" value="${esc(ar.user || '')}" placeholder="user (optional)" autocomplete="off" class="grow"><input type="password" id="a-pass" placeholder="${ar.has_password ? '•••••• (saved)' : 'password'}" autocomplete="new-password" class="grow"></div></div>
     <div class="sf"><label for="a-ret">Keep there for</label>
       <div class="sf-row"><input type="number" id="a-ret" min="0" value="${ar.retention_days || 0}"><span class="muted">days (0 = no age limit)</span></div></div>
@@ -13005,10 +13003,10 @@ async function renderWatchdog(body) {
   const c = w.settings, num = (k, min, max, unit, id) => `<div class="row"><input type="number" id="wd-${id}" min="${min}" max="${max}" value="${c[k]}" style="width:90px"><span class="muted">${unit}</span></div>`;
   const installCard = `<div class="card wd-install"><h2>GAZE Watchdog <span class="muted small">(optional)</span></h2>
     <p style="margin-top:0">A small separate program that <b>watches GAZE</b> and <b>opens it again</b> if it crashes or stops answering. It starts with Windows, so after the computer restarts it opens GAZE too. It's made for GAZE only.</p>
-    ${w.supported ? `<div class="radio-cards"><label><input type="radio" name="wd-mode" value="login" checked><b>When I sign in (recommended)</b><small>Starts when you sign in to Windows, with its own icon next to the clock. No administrator rights needed. Works with GAZE as a normal program.</small></label>
+    <div class="radio-cards"><label><input type="radio" name="wd-mode" value="login" checked><b>When I sign in (recommended)</b><small>Starts when you sign in to Windows, with its own icon next to the clock. No administrator rights needed. Works with GAZE as a normal program.</small></label>
       <label><input type="radio" name="wd-mode" value="service"><b>As its own Windows service</b><small>Starts with the computer, before anyone signs in, and Windows restarts the watchdog itself if it ever stops. Windows asks for administrator permission once. Its icon shows next to the clock when you sign in. Best with GAZE running as a Windows service too.</small></label></div>
       <div class="actions"><button class="primary" id="wd-install">⇩ Download and install the watchdog</button><span id="wd-msg" class="small"></span></div>
-      <div class="hint">Downloads GAZE-Watchdog.exe from GAZE's releases (checked against its checksum) into GAZE's data folder.</div>` : '<div class="err">The watchdog is for Windows.</div>'}</div>`;
+      <div class="hint">Downloads GAZE-Watchdog.exe from GAZE's releases (checked against its checksum) into GAZE's data folder.</div></div>`;
   body.innerHTML = `<div id="wd-top"></div>${w.installed ? '' : installCard}
   ${w.installed ? `<form class="card" id="f-wd"><h2>Watchdog settings</h2>
     <h3>How GAZE is checked</h3><div class="form">
@@ -13195,14 +13193,11 @@ function renderAi(body) {
     <p class="muted" style="margin-top:0">When a camera sees motion, a picture is checked for people, vehicles and animals. Turn it on per camera, on the <i>AI</i> tab of its window.</p>
     <div class="radio-cards">${PROVIDERS.map(([k, t, dsc]) => `<label><input type="radio" name="ai-p" value="${k}" ${a.provider === k ? 'checked' : ''}><b>${t}</b><small>${dsc}</small></label>`).join('')}</div>
     <div class="form" style="margin-top:14px">
-      <label for="ai-device">Run AI on${tip('The graphics card (GPU) is much faster and leaves the processor free for video. On Windows it works with any recent NVIDIA, AMD or Intel graphics (DirectX 12); on Linux with NVIDIA (CUDA) or Intel (OpenVINO). The add-on downloads by itself the first time; until then, or if the graphics card can’t be used, the processor takes over.')}</label><div><select id="ai-device">
+      <label for="ai-device">Run AI on${tip('The graphics card (GPU) is much faster and leaves the processor free for video. It works with any recent NVIDIA, AMD or Intel graphics (DirectX 12, through DirectML). The add-on downloads by itself the first time; until then, or if the graphics card can’t be used, the processor takes over.')}</label><div><select id="ai-device">
         <option value="gpu" ${a.device !== 'cpu' ? 'selected' : ''}>Graphics card (GPU) — recommended</option>
         <option value="cpu" ${a.device === 'cpu' ? 'selected' : ''}>Processor (CPU)</option></select>
         <div class="hint">For object recognition and faces &amp; plates.</div>
         <div class="hint" id="ai-device-st"></div></div>
-      <label for="ai-accel" class="ai-accel-row">Graphics API${tip('Automatic is right for most: DirectML on Windows; on Linux CUDA if an NVIDIA card with CUDA 12 and cuDNN 9 is installed, otherwise OpenVINO (Intel graphics, or just the processor, which it runs faster than GAZE’s built-in one). The add-on downloads by itself the first time (OpenVINO about 85 MB, CUDA about 250 MB). Changing this takes a restart of GAZE.')}</label><div class="ai-accel-row"><select id="ai-accel">${[['auto', 'Automatic (recommended)'], ['directml', 'DirectML (Windows)'], ['cuda', 'NVIDIA CUDA (Linux)'], ['openvino', 'Intel OpenVINO (Linux)']].filter(([k]) => k === 'auto' || ((status && status.ai_accelerators) || []).includes(k) || a.accelerator === k).map(([k, t]) => `<option value="${k}" ${(a.accelerator || 'auto') === k ? 'selected' : ''}>${t}</option>`).join('')}</select>
-        <span class="ai-ov-row"> <select id="ai-ovdev" title="OpenVINO device">${[['AUTO:GPU,CPU', 'Intel graphics if present, else processor'], ['GPU', 'Intel graphics only'], ['CPU', 'Processor only'], ['NPU', 'Intel NPU']].map(([k, t]) => `<option value="${k}" ${(a.openvino_device || 'AUTO:GPU,CPU') === k ? 'selected' : ''}>${t}</option>`).join('')}</select></span>
-        <div class="hint">Changing the graphics API takes a restart of GAZE. CUDA needs the CUDA 12 and cuDNN 9 libraries installed.</div></div>
       <label class="p-builtin" for="ai-model">AI model${tip('Bigger models recognise more, from further away, but take longer for each picture. Small or Medium suits most computers; Nano for an older PC with many cameras.')}</label><div class="p-builtin"><select id="ai-model">
         <option value="yolox_nano" ${a.builtin_model === 'yolox_nano' ? 'selected' : ''}>Nano — fastest (≈30 ms), good for small PCs</option>
         <option value="yolox_tiny" ${a.builtin_model === 'yolox_tiny' ? 'selected' : ''}>Tiny — balanced (≈90 ms), recommended</option>
@@ -13247,14 +13242,12 @@ function renderAi(body) {
   fillModels($('ai-stmodel'), 'picture', a.states_model || '');
   const smodelRow = () => { $('ai-smodel').disabled = !chk('ai-search'); };
   $('ai-search').addEventListener('change', smodelRow); smodelRow();
-  const accelRows = () => { const none = !((status && status.ai_accelerators) || []).length; document.querySelectorAll('.ai-accel-row').forEach(e => e.hidden = none || val('ai-device') === 'cpu'); document.querySelectorAll('.ai-ov-row').forEach(e => e.hidden = val('ai-accel') === 'cuda' || val('ai-accel') === 'directml' || (val('ai-accel') === 'auto' && !(((status && status.ai_accelerators) || []).includes('openvino')))); };
-  $('ai-device').addEventListener('change', accelRows); $('ai-accel').addEventListener('change', accelRows); accelRows();
   api('api/search/status').then(s => { const el = $('ai-search-st'); if (el && a.search) el.textContent = s.downloading ? 'Downloading the search model (420 MB)…' : s.error ? 'Problem: ' + s.error : s.waiting ? `Looking at alert pictures: ${s.waiting} to go.` : s.ready ? 'Ready — search on the Alerts page.' : 'Starting…'; }).catch(() => {});
   const form = () => ({...settings.ai, search: chk('ai-search'), provider: document.querySelector('input[name=ai-p]:checked').value, builtin_model: val('ai-model'),
     custom_model: val('ai-cpath').trim(), custom_size: +val('ai-csize') || 640, custom_labels: val('ai-clabels').split('\n').map(x => x.trim()).filter(Boolean),
     search_model: val('ai-smodel') === 'Xenova/clip-vit-base-patch32' ? '' : val('ai-smodel'),
     states_model: val('ai-stmodel') === 'Xenova/clip-vit-base-patch32' ? '' : val('ai-stmodel'),
-    verify_model: val('ai-verify'), night_boost: chk('ai-night'), device: val('ai-device'), accelerator: val('ai-accel'), openvino_device: val('ai-ovdev')});
+    verify_model: val('ai-verify'), night_boost: chk('ai-night'), device: val('ai-device')});
   const showStatus = () => {
     if ($('ai-device-st') && status) $('ai-device-st').innerHTML = `Running on: <b>${esc(status.ai_device || '')}</b>`;
     const s = status && status.ai; if (!s) return;
@@ -13299,10 +13292,9 @@ function renderAi(body) {
 
 // ---------- GPU ----------
 const DEC_LABELS = {none: 'Off (CPU)', auto: 'Automatic (use any GPU found)', cuda: 'NVIDIA (CUDA/NVDEC)', qsv: 'Intel Quick Sync (QSV)',
-  vaapi: 'VAAPI – Intel/AMD on Linux', videotoolbox: 'Apple VideoToolbox (macOS)', d3d11va: 'Direct3D 11 (Windows, any GPU)', dxva2: 'DXVA2 (older Windows)'};
+  d3d11va: 'Direct3D 11 (any GPU)', dxva2: 'DXVA2 (older graphics cards)'};
 const ENC_LABELS = {auto: 'Automatic', libx264: 'CPU (libx264)', h264_nvenc: 'NVIDIA NVENC', h264_qsv: 'Intel Quick Sync',
-  h264_vaapi: 'VAAPI (Linux Intel/AMD)', h264_videotoolbox: 'Apple VideoToolbox', h264_amf: 'AMD AMF (Windows)', h264_mf: 'Windows Media Foundation',
-  h264_rkmpp: 'Rockchip MPP (RK3588 and other Rockchip boards)', h264_v4l2m2m: 'V4L2 (Raspberry Pi 4 and other boards)'};
+  h264_amf: 'AMD AMF', h264_mf: 'Windows Media Foundation'};
 // Live card: which GPU, what it's used for, how busy it is.
 let gpuTimer = null;
 async function paintGpuNow() {
@@ -13315,7 +13307,7 @@ async function paintGpuNow() {
     : `decoding full-quality streams you watch with ${esc(DEC_LABELS[h.hwaccel] || h.hwaccel)}` + (h.encoder && h.encoder !== 'auto' ? `, encoding with ${esc(h.encoder)}` : '');
   const fallback = (status ? status.cameras : []).filter(x => (x.recorder || x.buffer || {}).gpu_fallback).map(x => x.name);
   el.innerHTML = s.gpu == null
-    ? `<b>${esc(c.gpu_name || 'No GPU readings')}</b><div class="hint">GAZE can't read GPU usage on this computer (NVIDIA needs nvidia-smi; AMD on Linux and any GPU on Windows are read automatically).</div><div>GPU acceleration: ${using}.</div>`
+    ? `<b>${esc(c.gpu_name || 'No GPU readings')}</b><div class="hint">Windows doesn't report this graphics card's use (NVIDIA cards are also read through nvidia-smi, installed with their driver).</div><div>GPU acceleration: ${using}.</div>`
     : `<div class="gpu-row"><div><b>${esc(c.gpu_name || 'GPU')}</b>${c.gpu_temp != null ? ` · ${c.gpu_temp.toFixed(0)} °C` : ''}<div class="muted small">read via ${esc(c.gpu_source || '')}</div></div>
        <div class="gpu-pct"><span>${s.gpu.toFixed(0)}%</span><div class="bar"><div style="width:${Math.min(100, s.gpu).toFixed(0)}%"></div></div><small>in use now${s.gpu_mem != null ? ` · memory ${s.gpu_mem.toFixed(0)}%` : ''}</small></div></div>
        <div style="margin-top:8px">GPU acceleration: ${using}.</div>
@@ -13337,14 +13329,11 @@ async function renderHardware(body) {
         <div class="hint">“Automatic” picks the encoder that matches the decoder.</div></div>
       <span></span><div><label class="check"><input type="checkbox" id="h-bal" ${h.balance !== false ? 'checked' : ''}> Share the work between graphics card and processor${tip('When the graphics card is busy (85% or more, e.g. a game) and the processor has room, new live views, conversions and exports run on the processor instead, and motion detection moves to whichever has room — and back when the graphics card is free again.')}</label>
         <div class="hint">Keeps GAZE smooth while you game or edit video on this computer.</div></div>
-      <label for="h-dev" class="vaapi">Graphics card device</label><div class="vaapi"><input type="text" id="h-dev" value="${esc(h.device)}" placeholder="/dev/dri/renderD128" list="h-dev-list"><datalist id="h-dev-list">${(caps.render_nodes || []).map(n => `<option value="${esc(n)}">`).join('')}</datalist><div class="hint">Linux only, for a computer with more than one graphics device (two cards, or a Proxmox host sharing one). Leave empty: the automatic choice tries each one${(caps.render_nodes || []).length ? ` (found here: ${esc(caps.render_nodes.join(', '))})` : ''}.</div></div>
     </div>
     <div class="actions"><button class="primary">Save</button><button type="button" id="h-test">Test selected options</button></div>
     <div id="h-result" style="margin-top:12px"></div></form>`;
   $('h-dec').value = h.hwaccel; $('h-enc').value = h.encoder;
-  const sync = () => document.querySelectorAll('.vaapi').forEach(e => e.hidden = !(val('h-dec') === 'vaapi' || val('h-enc') === 'h264_vaapi'));
-  $('h-dec').onchange = $('h-enc').onchange = sync; sync();
-  const form = () => ({auto: chk('h-auto'), hwaccel: val('h-dec'), encoder: val('h-enc'), device: val('h-dev').trim(), gpu_substreams: !!h.gpu_substreams, balance: chk('h-bal')});
+  const form = () => ({auto: chk('h-auto'), hwaccel: val('h-dec'), encoder: val('h-enc'), gpu_substreams: !!h.gpu_substreams, balance: chk('h-bal')});
   // Choosing by hand switches "automatically" off.
   ['h-dec', 'h-enc'].forEach(id => $(id).addEventListener('change', () => { $('h-auto').checked = false; }));
   $('f-hw').onsubmit = (e) => {
@@ -13734,9 +13723,8 @@ async function renderSystemSettings(body) {
       ${o.drives.length ? `<table class="users"><thead><tr><th>Drive</th><th>Type</th><th>Size</th><th>Temp</th><th>Age</th><th>Health</th></tr></thead><tbody>${o.drives.map(d => `<tr><td><b>${esc(d.model || d.name)}</b><div class="muted small">${esc(d.name)}</div></td><td>${esc(d.kind)}</td><td>${d.size_gb ? (d.size_gb >= 1000 ? (d.size_gb / 1000).toFixed(1) + ' TB' : d.size_gb + ' GB') : ''}</td><td>${d.temperature_c != null ? d.temperature_c + ' °C' : ''}</td><td>${d.power_on_hours != null ? Math.round(d.power_on_hours / 24) + ' days' : ''}</td><td>${tag(d.health)}${d.problems.map(x => `<div class="small">${esc(x)}</div>`).join('')}${d.note ? `<div class="muted small">${esc(d.note)}</div>` : ''}</td></tr>`).join('')}</tbody></table>` : `<p class="muted" style="margin-top:0">${esc(o.note || 'Not checked yet.')}</p>`}
       ${o.installed ? '' : `<div class="dr-install"><b>Recommended: smartmontools</b>
         <div class="muted small">A free, open-source program (smartmontools.org) that reads each drive's own health report — the standard tool for it. GAZE only reads from it; it never writes to your drives.</div>
-        ${o.can_install ? `<div class="row" style="margin-top:8px"><button type="button" class="primary" id="dr-install" ${o.installing ? 'disabled' : ''}>${o.installing ? 'Installing…' : '⬇ Install smartmontools'}</button>
-          <span class="muted small">Downloads the installer (1.4 MB), checks it is the genuine one, installs it quietly and checks your drives. Windows may ask for administrator permission.</span></div>`
-          : `<div class="small" style="margin-top:6px">Install it with: <code>${esc(o.install_hint || 'your package manager')}</code></div>`}</div>`}
+        <div class="row" style="margin-top:8px"><button type="button" class="primary" id="dr-install" ${o.installing ? 'disabled' : ''}>${o.installing ? 'Installing…' : '⬇ Install smartmontools'}</button>
+          <span class="muted small">Downloads the installer (1.4 MB), checks it is the genuine one, installs it quietly and checks your drives. Windows may ask for administrator permission.</span></div></div>`}
       <div class="actions"><button type="button" id="dr-scan">Check now</button><span class="muted small" style="margin-left:auto">${o.checked ? 'Last checked ' + fmtDate(o.checked) : ''}</span></div></div>`;
   };
   body.insertAdjacentHTML('beforeend', await driveCard());
@@ -13762,7 +13750,6 @@ async function uninstallDialog() {
   let p; try { p = await api('api/uninstall'); } catch (e) { dlg.querySelector('.body').innerHTML = `<p class="errc">${esc(e.message)}</p>`; return; }
   const always = ['the program and its shortcuts (desktop and Start menu)', 'starting with Windows, and GAZE in Windows’ Installed apps', p.service ? 'its Windows service' : '', p.watchdog ? 'the watchdog' : ''].filter(Boolean);
   dlg.querySelector('.body').innerHTML = `
-    ${p.supported ? '' : '<p class="errc">Uninstalling from here is for the Windows program. On this computer, stop GAZE and delete its folder.</p>'}
     <p style="margin-top:0">Always removed: ${always.join(', ')}.</p>
     <div><label class="ck"><input type="radio" name="un-what" value="keep" checked> <b>Keep my recordings, settings and evidence</b> <span class="muted small">— left where they are (${esc(p.data)}${p.footage.length ? ' and the recordings folders' : ''}); installing GAZE again picks them up</span></label></div>
     <div style="margin-top:8px"><label class="ck"><input type="radio" name="un-what" value="all"> <b>Remove everything</b> <span class="muted small">— also settings, alerts, faces and learned states (${fmtBytes(p.data_bytes)}) and every camera's recordings (${fmtBytes(p.footage_bytes)})</span></label></div>
@@ -13772,7 +13759,7 @@ async function uninstallDialog() {
       <p class="errc small">Deleted footage can't be brought back. Export anything you want to keep first (Evidence → Export).</p>
       <div class="row" style="gap:8px"><label for="un-confirm" style="margin:0">Type <b>DELETE</b> to confirm</label><input id="un-confirm" autocomplete="off" style="width:160px"></div>
     </div>
-    <div class="actions"><button type="button" data-x>Cancel</button><button type="button" class="danger" id="un-go" ${p.supported ? '' : 'disabled'}>Uninstall</button></div>
+    <div class="actions"><button type="button" data-x>Cancel</button><button type="button" class="danger" id="un-go">Uninstall</button></div>
     <p class="hint">GAZE closes, then removes itself. An installed GAZE app in Edge or Chrome stays in the browser: remove it there (edge://apps or chrome://apps).</p>`;
   dlg.querySelectorAll('[data-x]').forEach(b => b.onclick = close);
   const all = () => dlg.querySelector('input[name=un-what]:checked').value === 'all';
@@ -15681,7 +15668,7 @@ function renderVoice(body) {
   body.innerHTML = `<form class="card" id="f-tts"><h2>Voice &amp; talking${tip('Used by 💬 Say… on the live view of a camera with two-way audio: type words and the camera\u2019s speaker says them. The computer running GAZE makes the speech, so nothing is sent to the internet.')}</h2>
     <div class="form">
       <label for="v-voice">Voice</label><div><div class="row"><select id="v-voice" style="flex:1"><option value="">The computer's default voice</option>${t.voice ? `<option value="${esc(t.voice)}" selected>${esc(t.voice.replace(/^\w+:/, ''))}</option>` : ''}</select><span class="spinner small" id="v-load"></span></div>
-        <div class="hint">More voices: download natural-sounding ones below (they run on this computer, nothing goes online), or on Windows add them in Settings → Time &amp; language → Speech (then restart GAZE).</div></div>
+        <div class="hint">More voices: download natural-sounding ones below (they run on this computer, nothing goes online), or add Windows' own in Settings → Time &amp; language → Speech (then restart GAZE).</div></div>
       <label>Download voices${tip('Free voices from the open-source Piper project, which run on this computer. The first one also downloads the voice engine (about 20 MB); each voice is 20\u2013110 MB.')}</label><div><div class="dl-voices" id="v-dl"><span class="muted small">Loading…</span></div></div>
       <label for="v-rate">Speed</label><div class="row"><input type="range" id="v-rate" min="-10" max="10" value="${t.rate || 0}" style="flex:1"><span class="muted" id="v-rate-v" style="width:70px"></span></div>
       <label for="v-vol">Loudness</label><div class="row"><input type="range" id="v-vol" min="10" max="100" step="5" value="${t.volume || 100}" style="flex:1"><span class="muted" id="v-vol-v" style="width:70px"></span></div>

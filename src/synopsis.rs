@@ -137,14 +137,6 @@ pub fn pick_sources(rt: &CameraRuntime, from: DateTime<Local>, to: DateTime<Loca
 
 /// ffmpeg, quietly and at low priority (never slows recording or live view).
 fn low_cmd(ffmpeg: &str) -> std::process::Command {
-    #[cfg(unix)]
-    {
-        if std::process::Command::new("nice").arg("true").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success()) {
-            let mut c = std::process::Command::new("nice");
-            c.args(["-n", "10", ffmpeg]);
-            return c;
-        }
-    }
     #[allow(unused_mut)]
     let mut c = crate::load::std_cmd(ffmpeg);
     #[cfg(windows)]
@@ -1103,16 +1095,12 @@ fn encode_to(ffmpeg: &str, out: &Path, run: impl FnOnce(&mut dyn FnMut(&[u8]) ->
     // The graphics card's H.264 encoder when one is set up and works here; libx264 otherwise.
     let gpu = hw().and_then(|h| {
         let enc = h.resolved_encoder().to_string();
-        (enc != "libx264" && crate::ffmpeg::encoder_works(ffmpeg, &h, &enc)).then(|| (crate::ffmpeg::encoder_args(&enc, &h, false), enc))
+        (enc != "libx264" && crate::ffmpeg::encoder_works(ffmpeg, &enc)).then(|| (crate::ffmpeg::encoder_args(&enc, false), enc))
     });
-    if let Some(((pre, _), _)) = &gpu {
-        c.args(["-y", "-v", "error"]).args(pre);
-    } else {
-        c.args(["-y", "-v", "error"]);
-    }
+    c.args(["-y", "-v", "error"]);
     c.args(["-f", "rawvideo", "-pix_fmt", "rgb24", "-s", &format!("{W}x{H}"), "-r", &OUT_FPS.to_string(), "-i", "-"]);
     match &gpu {
-        Some(((_, out_args), enc)) => {
+        Some((out_args, enc)) => {
             tracing::debug!("daily summary: encoding with {enc}");
             c.args(out_args).args(["-movflags", "+faststart"]).arg(&tmp);
         }

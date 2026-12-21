@@ -1,8 +1,8 @@
 //! Text to speech for a camera's speaker: type words on the live view and
-//! the camera says them. On Windows, the voices built into Windows: the
-//! classic desktop voices (System.Speech, "sapi:NAME") and the newer ones
-//! added in Settings → Time & language → Speech ("onecore:NAME"). Elsewhere
-//! espeak-ng / espeak, or ffmpeg's flite voice.
+//! the camera says them. The voices built into Windows: the classic desktop
+//! voices (System.Speech, "sapi:NAME") and the newer ones added in Settings →
+//! Time & language → Speech ("onecore:NAME"); or a downloaded natural voice
+//! (piper.rs).
 
 use crate::config::TtsConfig;
 use anyhow::{Context, Result, bail};
@@ -182,24 +182,9 @@ async fn system_voices() -> Vec<Voice> {
         }
         out
     }
+    // (Windows' own voices only: GAZE is a Windows program.)
     #[cfg(not(windows))]
-    {
-        let mut out = Vec::new();
-        for prog in ["espeak-ng", "espeak"] {
-            if let Ok(o) = crate::load::cmd(prog).arg("--voices").output().await
-                && o.status.success()
-            {
-                for l in String::from_utf8_lossy(&o.stdout).lines().skip(1) {
-                    let f: Vec<&str> = l.split_whitespace().collect();
-                    if f.len() >= 4 {
-                        out.push(Voice { id: f[1].to_string(), name: f[3].replace('_', " "), lang: f[1].to_string() });
-                    }
-                }
-                break;
-            }
-        }
-        out
-    }
+    Vec::new()
 }
 
 /// Make a WAV file of the text being said.
@@ -271,40 +256,8 @@ $r.ReadBytes($b)
     }
     #[cfg(not(windows))]
     {
-        let speed = (175 + t.rate.clamp(-10, 10) * 12).to_string();
-        for prog in ["espeak-ng", "espeak"] {
-            let mut c = crate::load::cmd(prog);
-            c.arg("-s").arg(&speed);
-            if !t.voice.is_empty() {
-                c.arg("-v").arg(&t.voice);
-            }
-            let r = c.arg("-w").arg(wav).arg("--").arg(text).output().await;
-            if let Ok(o) = r
-                && o.status.success()
-                && wav.exists()
-            {
-                return Ok(());
-            }
-        }
-        // ffmpeg's own voice, when it was built with it.
-        let esc: String = text
-            .chars()
-            .map(|c| match c {
-                '\'' | ':' | '\\' | ',' | ';' | '[' | ']' | '=' => ' ',
-                c => c,
-            })
-            .collect();
-        let o = crate::load::cmd(ffmpeg)
-            .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
-            .arg(format!("flite=text='{esc}'"))
-            .arg(wav)
-            .output()
-            .await
-            .context("couldn't start ffmpeg")?;
-        if o.status.success() && wav.exists() {
-            return Ok(());
-        }
-        bail!("no text-to-speech voice on this computer (install espeak-ng)")
+        let _ = (ffmpeg, t);
+        bail!("only the downloaded voices speak here: Windows' own voices are on Windows")
     }
 }
 

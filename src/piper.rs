@@ -9,13 +9,10 @@ use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-/// SHA-256 of the engine files of the pinned release (see `ENGINE`).
-fn engine_sha256(file: &str) -> &'static str {
-    match file {
-        "piper_windows_amd64.zip" => "f3c58906402b24f3a96d92145f58acba6d86c9b5db896d207f78dc80811efcea",
-        _ => "a50cb45f355b7af1f6d758c1b360717877ba0a398cc8cbe6d2a7a3a26e225992",
-    }
-}
+/// The engine's file in the pinned release (see `ENGINE`), its SHA-256 and a
+/// rough size for the progress bar.
+const ENGINE_FILE: &str = "piper_windows_amd64.zip";
+const ENGINE_SHA256: &str = "f3c58906402b24f3a96d92145f58acba6d86c9b5db896d207f78dc80811efcea";
 
 const ENGINE: &str = "https://github.com/rhasspy/piper/releases/download/2023.11.14-2/";
 const VOICE_BASE: &str = "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/";
@@ -48,7 +45,7 @@ fn dir() -> PathBuf {
 }
 
 fn exe() -> PathBuf {
-    dir().join("piper").join(if cfg!(windows) { "piper.exe" } else { "piper" })
+    dir().join("piper").join("piper.exe")
 }
 
 fn model(id: &str) -> PathBuf {
@@ -125,12 +122,10 @@ pub async fn download(id: &str) -> Result<()> {
     let res = async {
         std::fs::create_dir_all(dir())?;
         if !exe().exists() {
-            let (file, n) = if cfg!(windows) { ("piper_windows_amd64.zip", 10_000_000) } else { ("piper_linux_x86_64.tar.gz", 10_000_000) };
-            let arc = dir().join(file);
-            crate::jobs::download("the voice engine (Piper)", &format!("{ENGINE}{file}"), &arc, n).await?;
-            let want = engine_sha256(file);
+            let arc = dir().join(ENGINE_FILE);
+            crate::jobs::download("the voice engine (Piper)", &format!("{ENGINE}{ENGINE_FILE}"), &arc, 10_000_000).await?;
             let arc1 = arc.clone();
-            tokio::task::spawn_blocking(move || crate::jobs::verify_sha256(&arc1, "voice engine", want)).await??;
+            tokio::task::spawn_blocking(move || crate::jobs::verify_sha256(&arc1, "voice engine", ENGINE_SHA256)).await??;
             let (a, d) = (arc.clone(), dir());
             tokio::task::spawn_blocking(move || unpack(&a, &d)).await??;
             let _ = std::fs::remove_file(&arc);
@@ -149,15 +144,8 @@ pub async fn download(id: &str) -> Result<()> {
 }
 
 fn unpack(archive: &Path, to: &Path) -> Result<()> {
-    if archive.extension().is_some_and(|e| e == "zip") {
-        let mut z = zip::ZipArchive::new(std::fs::File::open(archive)?).context("reading the voice engine download")?;
-        z.extract(to).context("unpacking the voice engine")?;
-    } else {
-        let ok = std::process::Command::new("tar").arg("-xzf").arg(archive).arg("-C").arg(to).status()?.success();
-        if !ok {
-            bail!("unpacking the voice engine failed");
-        }
-    }
+    let mut z = zip::ZipArchive::new(std::fs::File::open(archive)?).context("reading the voice engine download")?;
+    z.extract(to).context("unpacking the voice engine")?;
     Ok(())
 }
 

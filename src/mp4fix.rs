@@ -131,15 +131,7 @@ pub fn commit(part: &Path, dest: &Path) -> std::io::Result<()> {
     if let Ok(f) = std::fs::File::open(part) {
         let _ = f.sync_all();
     }
-    std::fs::rename(part, dest)?;
-    // Also flush the folder entry (where the platform allows it).
-    #[cfg(unix)]
-    if let Some(dir) = dest.parent()
-        && let Ok(d) = std::fs::File::open(dir)
-    {
-        let _ = d.sync_all();
-    }
-    Ok(())
+    std::fs::rename(part, dest)
 }
 
 /// Check and repair the recordings in `dir` changed in the last `hours`.

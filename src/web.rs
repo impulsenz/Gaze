@@ -535,7 +535,6 @@ async fn status_value(m: &Arc<Manager>, user: &Option<axum::Extension<CurrentUse
         "ai": m.ai.get().status(),
         // Where the AI models run (GPU or processor, and why).
         "ai_device": crate::infer::status(),
-        "ai_accelerators": crate::infer::choices(),
         // A newer GAZE (for the notice at the top; admins only use it).
         "update": {"available": upd.available, "latest": upd.latest, "state": upd.state,
             "done": upd.done, "total": upd.total, "error": upd.error, "published": upd.published},
@@ -5155,7 +5154,7 @@ async fn play_converted(State(m): App, Path((id, kind, name)): Path<(String, Str
 /// seconds (see `play_converted`).
 fn converter(ffmpeg: &str, hw: &crate::config::HardwareConfig, gpu: bool, src: &std::path::Path, q: &PlayQuery) -> tokio::process::Command {
     let encoder = if gpu { hw.resolved_encoder() } else { "libx264" };
-    let (pre, mut out) = ffmpeg::encoder_args(encoder, hw, false);
+    let mut out = ffmpeg::encoder_args(encoder, false);
     if encoder == "libx264" {
         // Speed matters more than size here.
         if let Some(i) = out.iter().position(|a| a == "veryfast") {
@@ -5177,8 +5176,7 @@ fn converter(ffmpeg: &str, hw: &crate::config::HardwareConfig, gpu: bool, src: &
         if gpu {
             cmd.args(ffmpeg::decode_args(hw, false));
         }
-        cmd.args(pre)
-            .args(["-ss", &format!("{:.3}", q.t.max(0.0)), "-i"])
+        cmd.args(["-ss", &format!("{:.3}", q.t.max(0.0)), "-i"])
             .arg(src)
             .args(["-map", "0:v:0", "-map", "0:a:0?", "-vf", if q.lite { "fps='min(15,source_fps)',scale='min(854,iw)':-2" } else { "scale='min(1920,iw)':-2" }])
             .args(out)
@@ -6409,7 +6407,7 @@ async fn safe_config_save(State(m): App, Json(r): Json<SafeText>) -> Response {
         return err(StatusCode::BAD_REQUEST, format!("still not right: {e:#}"));
     }
     let _ = std::fs::copy(&m.cfg_path, m.cfg_path.with_extension("toml.broken"));
-    if let Err(e) = crate::sync::write_atomic_private(&m.cfg_path, r.text.as_bytes()) {
+    if let Err(e) = crate::sync::write_atomic(&m.cfg_path, r.text.as_bytes()) {
         return err(StatusCode::INTERNAL_SERVER_ERROR, e);
     }
     tracing::info!("settings file fixed from the web page; restarting");
@@ -6427,7 +6425,7 @@ async fn safe_config_restore(State(m): App) -> Response {
         return err(StatusCode::BAD_REQUEST, format!("the last good copy can't be read either: {e:#}"));
     }
     let _ = std::fs::copy(&m.cfg_path, m.cfg_path.with_extension("toml.broken"));
-    if let Err(e) = crate::sync::write_atomic_private(&m.cfg_path, text.as_bytes()) {
+    if let Err(e) = crate::sync::write_atomic(&m.cfg_path, text.as_bytes()) {
         return err(StatusCode::INTERNAL_SERVER_ERROR, e);
     }
     tracing::info!("settings restored from the last good copy; restarting");

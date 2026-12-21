@@ -9,7 +9,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const BIN = process.env.GAZE_BIN || path.join(__dirname, '..', '..', 'target', 'debug', 'nvr');
+const BIN = process.env.GAZE_BIN || path.join(__dirname, '..', '..', 'target', 'debug', process.platform === 'win32' ? 'nvr.exe' : 'nvr');
 const PORT = process.env.GAZE_PORT || '18191';
 const BASE = `http://127.0.0.1:${PORT}`;
 const HOUR = 3600000;
@@ -17,6 +17,9 @@ const fail = (m) => { console.error('FAIL: ' + m); process.exitCode = 1; };
 
 (async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gaze-scrub-'));
+  // Not offered the watchdog (as if its "Don't ask me again" was ticked): its box would cover the page.
+  fs.mkdirSync(path.join(dir, 'nvr-data'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'nvr-data', 'watchdog-dont-ask'), '');
   fs.writeFileSync(path.join(dir, 'nvr.toml'), `[server]\nlisten = "127.0.0.1:${PORT}"\nhttps_port = 0\n\n[[cameras]]\nid = "front"\nname = "Front"\nurl = "rtsp://127.0.0.1:1/front"\n`);
   const cam = path.join(dir, 'recordings', 'front');
   fs.mkdirSync(path.join(cam, '.scrub'), { recursive: true });

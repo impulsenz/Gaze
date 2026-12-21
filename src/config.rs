@@ -7,16 +7,11 @@ use chrono::{Datelike, NaiveDateTime, NaiveTime, Timelike};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-pub const HWACCELS: &[&str] = &["none", "auto", "cuda", "qsv", "vaapi", "videotoolbox", "d3d11va", "dxva2"];
-/// (`h264_rkmpp`: Rockchip boards such as RK3588, with ffmpeg-rockchip or
-/// jellyfin-ffmpeg; `h264_v4l2m2m`: Raspberry Pi 4 and other V4L2 encoders.)
-pub const ENCODERS: &[&str] = &["auto", "libx264", "h264_nvenc", "h264_qsv", "h264_vaapi", "h264_videotoolbox", "h264_amf", "h264_mf", "h264_rkmpp", "h264_v4l2m2m"];
+/// The video decoders and encoders Windows' ffmpeg builds offer (GAZE is a
+/// Windows program).
+pub const HWACCELS: &[&str] = &["none", "auto", "cuda", "qsv", "d3d11va", "dxva2"];
+pub const ENCODERS: &[&str] = &["auto", "libx264", "h264_nvenc", "h264_qsv", "h264_amf", "h264_mf"];
 pub const AI_PROVIDERS: &[&str] = &["none", "builtin"];
-/// Accelerators for the AI ("auto": DirectML on Windows; on Linux CUDA when
-/// an NVIDIA card with its libraries is there, else OpenVINO) and the
-/// OpenVINO devices (see infer.rs).
-pub const AI_ACCELERATORS: &[&str] = &["auto", "directml", "cuda", "openvino"];
-pub const OPENVINO_DEVICES: &[&str] = &["AUTO:GPU,CPU", "GPU", "CPU", "NPU"];
 pub const BUILTIN_MODELS: &[&str] = &["yolox_nano", "yolox_tiny", "yolox_s", "yolox_m", "yolox_l"];
 /// Motion mask grid size: one cell per pixel motion detection looks at
 /// (a 640×360 picture shrunk 4×).
@@ -550,13 +545,10 @@ pub struct HardwareConfig {
     /// Choose the GPU decoder and encoder automatically at start-up (the
     /// first that works on this computer). Off: use the choices below.
     pub auto: bool,
-    /// GPU video decoding: none, auto, cuda, qsv, vaapi, videotoolbox, d3d11va, dxva2.
+    /// GPU video decoding: none, auto, cuda, qsv, d3d11va, dxva2.
     pub hwaccel: String,
     /// H.264 encoder used when recordings are converted.
     pub encoder: String,
-    /// GPU device (VAAPI only), e.g. /dev/dri/renderD128. Empty: the first
-    /// that works (the automatic choice tries each, `ffmpeg::render_nodes`).
-    pub device: String,
     /// Also decode the low-resolution sub-streams on the GPU. Usually not
     /// worth it: copying frames back from the GPU costs more than decoding
     /// small streams on the CPU.
@@ -568,15 +560,11 @@ pub struct HardwareConfig {
 
 impl Default for HardwareConfig {
     fn default() -> Self {
-        Self { auto: true, hwaccel: "none".into(), encoder: "auto".into(), device: String::new(), gpu_substreams: false, balance: true }
+        Self { auto: true, hwaccel: "none".into(), encoder: "auto".into(), gpu_substreams: false, balance: true }
     }
 }
 
 impl HardwareConfig {
-    pub fn vaapi_device(&self) -> &str {
-        if self.device.trim().is_empty() { "/dev/dri/renderD128" } else { self.device.trim() }
-    }
-
     /// The concrete encoder to use, resolving "auto" from the decoder choice.
     pub fn resolved_encoder(&self) -> &str {
         if self.encoder != "auto" {
@@ -585,8 +573,6 @@ impl HardwareConfig {
         match self.hwaccel.as_str() {
             "cuda" => "h264_nvenc",
             "qsv" => "h264_qsv",
-            "vaapi" => "h264_vaapi",
-            "videotoolbox" => "h264_videotoolbox",
             _ => "libx264",
         }
     }
@@ -618,12 +604,6 @@ pub struct AiConfig {
     pub night_boost: bool,
     /// Where the AI runs: "gpu" (the graphics card, via DirectML) or "cpu".
     pub device: String,
-    /// Which accelerator "gpu" means: "auto", "directml" (Windows), "cuda" or
-    /// "openvino" (Linux). Changing it takes a restart.
-    pub accelerator: String,
-    /// With OpenVINO: "AUTO:GPU,CPU" (the graphics if there is one, else the
-    /// processor), "GPU", "CPU" or "NPU".
-    pub openvino_device: String,
     /// Look for faces in alerts and name known people.
     pub faces: bool,
     /// Read number plates of vehicles in alerts.
@@ -669,8 +649,6 @@ impl Default for AiConfig {
             verify_model: String::new(),
             night_boost: true,
             device: "gpu".into(),
-            accelerator: "auto".into(),
-            openvino_device: "AUTO:GPU,CPU".into(),
             faces: true,
             plates: true,
             search: false,
@@ -2039,13 +2017,21 @@ impl Config {
             self.ai.provider = "builtin".into();
             changed = true;
         }
-        // 1.2: accelerator settings (older files have none, or a typo).
-        if !AI_ACCELERATORS.contains(&self.ai.accelerator.as_str()) {
-            self.ai.accelerator = "auto".into();
+        // (1.0.54: `ai.accelerator` and `ai.openvino_device` are gone: the
+        // graphics card runs the AI with DirectML, the only choice on
+        // Windows; CUDA and OpenVINO were for Linux.)
+        // 1.0.54: GAZE is a Windows program. Decoders and encoders of Linux
+        // (VAAPI, Rockchip, V4L2) and macOS (VideoToolbox) aren't in Windows'
+        // ffmpeg: a settings file brought from there uses the processor
+        // (the automatic choice, if on, picks the graphics card again).
+        if !HWACCELS.contains(&self.hardware.hwaccel.as_str()) {
+            tracing::warn!("settings: the video decoder \"{}\" isn't available on Windows: using the processor", self.hardware.hwaccel);
+            self.hardware.hwaccel = "none".into();
             changed = true;
         }
-        if !OPENVINO_DEVICES.contains(&self.ai.openvino_device.as_str()) {
-            self.ai.openvino_device = "AUTO:GPU,CPU".into();
+        if !ENCODERS.contains(&self.hardware.encoder.as_str()) {
+            tracing::warn!("settings: the video encoder \"{}\" isn't available on Windows: choosing automatically", self.hardware.encoder);
+            self.hardware.encoder = "auto".into();
             changed = true;
         }
         // 0.6.70: car, truck, bus and motorcycle are one "vehicle".
@@ -2215,12 +2201,6 @@ impl Config {
         if !AI_PROVIDERS.contains(&ai.provider.as_str()) {
             bail!("unknown AI provider \"{}\"", ai.provider);
         }
-        if !AI_ACCELERATORS.contains(&ai.accelerator.as_str()) {
-            bail!("unknown accelerator \"{}\"", ai.accelerator);
-        }
-        if !OPENVINO_DEVICES.contains(&ai.openvino_device.as_str()) {
-            bail!("unknown OpenVINO device \"{}\"", ai.openvino_device);
-        }
         if !ai.verify_model.is_empty() && !BUILTIN_MODELS.contains(&ai.verify_model.as_str()) {
             bail!("unknown AI model \"{}\" for double-checking", ai.verify_model);
         }
@@ -2294,9 +2274,9 @@ impl Config {
         // Camera passwords and API keys are in here: only the owner reads it.
         // (Sealed on Windows: see secrets.rs.)
         let text = crate::secrets::seal(&self.to_toml()?);
-        crate::sync::write_atomic_private(path, text.as_bytes()).with_context(|| format!("replacing {}", path.display()))?;
+        crate::sync::write_atomic(path, text.as_bytes()).with_context(|| format!("replacing {}", path.display()))?;
         // What was just saved is good: the copy safe mode starts from.
-        let _ = crate::sync::write_atomic_private(&path.with_extension("toml.good"), text.as_bytes());
+        let _ = crate::sync::write_atomic(&path.with_extension("toml.good"), text.as_bytes());
         Ok(())
     }
 
@@ -2404,19 +2384,6 @@ pub fn stream_url_ok(url: &str) -> bool {
 pub fn talk_url_ok(url: &str) -> bool {
     let u = url.trim();
     crate::tapo::is_tapo(u) && u.len() > "tapo://".len() && !u.chars().any(|c| c.is_control() || c.is_whitespace())
-}
-
-/// Hide the password in a URL like `rtsp://user:pass@host/...`.
-/// Only the owner may read this file (Unix; on Windows the user's own
-/// folders already are).
-pub fn private_file(path: &Path) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-    }
-    #[cfg(not(unix))]
-    let _ = path;
 }
 
 /// A backup without passwords: what stands in for a camera's password.
@@ -2630,6 +2597,23 @@ mod tests {
         assert_eq!(cfg.notify.kinds_for("new", Channel::Phone), Vec::<String>::new(), "cameras were chosen: not this one");
     }
 
+    /// A settings file from a Linux or macOS GAZE (1.0.53 or older) still
+    /// loads: its graphics card choices become ones Windows has, and the
+    /// removed AI choices are dropped on the next save.
+    #[test]
+    fn linux_and_macos_settings_load_on_windows() {
+        let old = "[hardware]\nhwaccel = \"vaapi\"\nencoder = \"h264_videotoolbox\"\ndevice = \"/dev/dri/renderD128\"\n\n[ai]\ndevice = \"gpu\"\naccelerator = \"openvino\"\nopenvino_device = \"GPU\"\n";
+        let (cfg, migrated) = Config::from_toml(old).expect("loads");
+        assert!(migrated);
+        assert_eq!((cfg.hardware.hwaccel.as_str(), cfg.hardware.encoder.as_str()), ("none", "auto"));
+        assert_eq!(cfg.ai.device, "gpu", "the choice of graphics card or processor stays");
+        let saved = toml::to_string(&cfg).unwrap();
+        assert!(!saved.contains("openvino") && !saved.contains("accelerator") && !saved.contains("renderD128"), "{saved}");
+        // Windows' own choices are kept as they are.
+        let (w, _) = Config::from_toml("[hardware]\nhwaccel = \"d3d11va\"\nencoder = \"h264_amf\"\n").unwrap();
+        assert_eq!((w.hardware.hwaccel.as_str(), w.hardware.encoder.as_str()), ("d3d11va", "h264_amf"));
+    }
+
     fn at(day: u32, h: u32, m: u32) -> NaiveDateTime {
         // 2026-11-02 is a Monday.
         NaiveDate::from_ymd_opt(2026, 11, day).unwrap().and_hms_opt(h, m, 0).unwrap()
@@ -2762,11 +2746,6 @@ mod tests {
         assert!(Config::from_toml(std::str::from_utf8(&saved).unwrap()).is_ok());
         assert_eq!(std::fs::read(path.with_extension("toml.good")).unwrap(), saved);
         assert!(!path.with_extension("toml.tmp").exists());
-        #[cfg(unix)]
-        for f in [path.clone(), path.with_extension("toml.good")] {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o600, "{}", f.display());
-        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

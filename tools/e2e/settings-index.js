@@ -8,8 +8,8 @@
 //   node tools/e2e/settings-index.js           # writes static/settings-index.json
 //   node tools/e2e/settings-index.js --check   # fails if a setting on the pages is missing from it (CI)
 //
-// Settings the test install can't show (Windows only, or only once something
-// is set up) are listed in EXTRA below; keep them up to date by hand.
+// Settings the test install can't show (only once something is set up, such
+// as the watchdog) are listed in EXTRA below; keep them up to date by hand.
 // Options (environment): GAZE_BIN, GAZE_PORT (default 18183).
 const { chromium } = require('playwright');
 const { spawn } = require('child_process');
@@ -19,7 +19,7 @@ const path = require('path');
 
 const ROOT = path.join(__dirname, '..', '..');
 const OUT = path.join(ROOT, 'static', 'settings-index.json');
-const BIN = process.env.GAZE_BIN || path.join(ROOT, 'target', 'debug', 'nvr');
+const BIN = process.env.GAZE_BIN || path.join(ROOT, 'target', 'debug', process.platform === 'win32' ? 'nvr.exe' : 'nvr');
 const PORT = process.env.GAZE_PORT || '18183';
 const BASE = `http://127.0.0.1:${PORT}`;
 const CHECK = process.argv.includes('--check');
@@ -38,7 +38,7 @@ const EXTRA = [
   ['menu', 'Change password', '', 'password account'],
   ['menu', 'Two-step sign-in', '', '2fa two factor authenticator code totp'],
   ['menu', 'API tokens', '', 'token api home assistant other gaze servers'],
-  // Windows only (the test install runs on Linux).
+  // Only once the watchdog is installed.
   ['watchdog', 'Restart GAZE if it crashes or stalls', '', 'watchdog crash hang restart'],
   ['watchdog', 'Start with Windows', '', 'watchdog startup boot service'],
   ['watchdog', 'Checks every', '', 'watchdog interval'],
@@ -66,6 +66,9 @@ const STOP = new Set('the and for with this that from you your are can its not b
 
 (async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gaze-index-'));
+  // Not offered the watchdog (as if its "Don't ask me again" was ticked): its box would cover the page.
+  fs.mkdirSync(path.join(dir, 'nvr-data'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'nvr-data', 'watchdog-dont-ask'), '');
   const cam = (id, name) => `\n[[cameras]]\nid = "${id}"\nname = "${name}"\nurl = "rtsp://127.0.0.1:1/${id}"\n`;
   fs.writeFileSync(path.join(dir, 'nvr.toml'), `[server]\nlisten = "127.0.0.1:${PORT}"\nhttps_port = 0\n` + cam('front', 'Front Door') + cam('garage', 'Garage'));
   const server = spawn(BIN, ['--dir', dir], { stdio: 'ignore' });

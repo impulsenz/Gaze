@@ -206,8 +206,9 @@ No version has been published in that repository. See
 [section 2](#2-publishing-a-new-version).
 
 **"no ready-made updates for this kind of computer"**
-Releases are built for 64-bit Windows. On other systems, build GAZE
-yourself; see the README.
+GAZE is a 64-bit Windows program: releases are built for 64-bit Windows
+only. A copy built from source on another kind of computer (for
+development) doesn't update itself.
 
 **The workflow fails with "Resource not accessible by integration"**
 The workflow isn't allowed to create releases. Allow *Read and write

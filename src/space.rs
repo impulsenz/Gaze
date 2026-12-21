@@ -416,27 +416,15 @@ fn walk_count(dir: &Path) -> u64 {
     rd.flatten().map(|e| if e.path().is_dir() { walk_count(&e.path()) } else { 1 }).sum()
 }
 
-/// Which disk a folder is on (its nearest folder that exists, as `sysmon::disk_space` measures): the device on
-/// Linux and macOS; on Windows the drive or network share its path starts with (a mapped drive letter and the
-/// share's own path count as two). None when it can't be told.
+/// Which disk a folder is on (its nearest folder that exists, as `sysmon::disk_space` measures): the drive or
+/// network share its path starts with (a mapped drive letter and the share's own path count as two). None when it
+/// can't be told.
 fn disk_id(path: &Path) -> Option<String> {
     let p = path.ancestors().find(|a| !a.as_os_str().is_empty() && a.exists())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        std::fs::metadata(p).ok().map(|m| m.dev().to_string())
-    }
-    #[cfg(windows)]
-    {
-        match std::path::absolute(p).ok()?.components().next()? {
-            std::path::Component::Prefix(x) => Some(x.as_os_str().to_string_lossy().to_lowercase()),
-            _ => None,
-        }
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = p;
-        None
+    match std::path::absolute(p).ok()?.components().next()? {
+        std::path::Component::Prefix(x) => Some(x.as_os_str().to_string_lossy().to_lowercase()),
+        // Paths without a drive are only on a Linux test machine: one disk there.
+        _ => Some("/".into()),
     }
 }
 
