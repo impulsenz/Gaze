@@ -7,6 +7,9 @@
   - After updating: phones that installed GAZE as an app from an `http://` address need it installed again from the `https://` one; a Windows Notifier on another computer set up from an `http://` address needs downloading again; another GAZE server added as `http://…:8080` (Settings → Servers) needs its address changed to `https://…:8443` with *trust its own certificate* ticked (it says so); Home Assistant or anything else calling GAZE's plain address from another device must use the https one.
 - **Simpler time-lapse choices.** Under Settings → Recording & storage → Alerts & time-lapse, the picture size is now **Low** (256 × 144) or **High** (384 × 216), and the quickest choice is one picture every 5 seconds. A setup that used one every 2 seconds moves to 5 seconds, and one that used 512 × 288 pictures moves to High.
 - **Windows notifications start off.** A new install no longer shows Windows notifications until they are switched on under Settings → Notifications. Existing installs keep their current choice.
+- **Sign-in page.**
+  - In the 24-hour time-lapse the sun crosses the sky, and at night the moon crosses it while the stars slowly turn.
+  - The grass is left short behind the lawn mower, row by row. He finishes before dusk and never mows in the dark.
 
 ## 1.0.52 — December 2026
 - **Time-lapses on the sign-in page.** Now and then a place is shown as GAZE's two kinds of time-lapse:

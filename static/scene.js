@@ -570,8 +570,8 @@
     for (let x = 0; x <= W; x += 40) g.lineTo(x, y - h * (0.5 + 0.5 * Math.sin(x / 180 + r() * 0.4)) - r() * 14);
     g.lineTo(W, y); g.closePath(); fill(g, c);
   }
-  // Grass tufts, only where the picture is already grass (never on a drive, path or paving).
-  function tufts(g, r, x0, x1, y0, y1, n, c) {
+  // Grass tufts, only where the picture is already grass (never on a drive, path or paving); `len` < 1: mowed short.
+  function tufts(g, r, x0, x1, y0, y1, n, c, len = 1) {
     const cw = g.canvas.width, ch = g.canvas.height, img = g.getImageData(0, 0, cw, ch).data, T = g.getTransform();
     const lawn = [P.grass, P.grass2].map((h) => { const m = /^#([0-9a-f]{6})$/i.exec(h); return m ? [0, 8, 16].map((b) => (parseInt(m[1], 16) >> (16 - b)) & 255) : null; }).filter(Boolean);
     const onGrass = (x, y) => {
@@ -581,8 +581,24 @@
       return lawn.some(([R0, G0, B0]) => Math.abs(img[k] - R0) + Math.abs(img[k + 1] - G0) + Math.abs(img[k + 2] - B0) < 12);
     };
     g.strokeStyle = c; g.lineWidth = 1.6; g.beginPath();
-    for (let i = 0; i < n; i++) { const x = x0 + r() * (x1 - x0), y = y0 + r() * (y1 - y0), s = sc(y) * 7; if (!onGrass(x, y) || !onGrass(x - s * 0.6, y - s) || !onGrass(x + s * 0.5, y - s * 1.1)) continue; g.moveTo(x - s * 0.6, y - s); g.lineTo(x, y); g.lineTo(x + s * 0.5, y - s * 1.1); }
+    for (let i = 0; i < n; i++) { const x = x0 + r() * (x1 - x0), y = y0 + r() * (y1 - y0), s = sc(y) * 7 * len; if (!onGrass(x, y) || !onGrass(x - s * 0.6, y - s) || !onGrass(x + s * 0.5, y - s * 1.1)) continue; g.moveTo(x - s * 0.6, y - s); g.lineTo(x, y); g.lineTo(x + s * 0.5, y - s * 1.1); }
     g.stroke();
+  }
+  // Where a lawn has been mowed: a grid of 8-px cells over its rows, filled in under the mower as it goes; the
+  // picture shows the short-grass copy of the lawn there (bgMowed).
+  function mowMap(y0, y1) { const cols = Math.ceil(W / 8), rows = Math.ceil((y1 - y0) / 8); return { y0, y1, cols, rows, cut: new Uint8Array(cols * rows), any: false }; }
+  function mowCut(m, a) {
+    // The cut runs from under the person to the front of the deck, 98 px ahead (as drawn), and half a row (16 px)
+    // either side, so the turns at the ends of the rows join up. Every bit of the way since the last frame is cut,
+    // however far he went in it (a time-lapse, a slow frame).
+    const x0 = a.mx ?? a.x, y0 = a.my ?? a.y, n = Math.max(1, Math.ceil(Math.hypot(a.x - x0, a.y - y0) / 12));
+    a.mx = a.x; a.my = a.y;
+    for (let k = 1; k <= n; k++) {
+      const x = x0 + ((a.x - x0) * k) / n, y = y0 + ((a.y - y0) * k) / n, xa = x - a.dir * 20 * a.s, xb = x + a.dir * 98 * a.s;
+      const c0 = Math.max(0, Math.floor(Math.min(xa, xb) / 8)), c1 = Math.min(m.cols - 1, Math.floor(Math.max(xa, xb) / 8));
+      const r0 = Math.max(0, Math.floor((y - 16 - m.y0) / 8)), r1 = Math.min(m.rows - 1, Math.floor((y + 16 - m.y0) / 8));
+      for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) { m.cut[r * m.cols + c] = 1; m.any = true; }
+    }
   }
   function road(g, r, y) {
     rect(g, P.pave, 0, y, W, 32);
@@ -653,8 +669,8 @@
       ell(g, P.shadow, x, y, 30, 5);
     } };
     const cams = [cam(456, 246, { side: -1, aim: 0.9 }), cam(240, 246, { side: 1, aim: 0.8, dome: 1 }), cam(1344, 392, { side: -1, flood: 1, aim: 2.6 })];
-    return { name: 'BACKYARD', lawn: [470, 770], cams, props: [tree, line_], alert: 'Person in the backyard',
-      bg(g, L) {
+    return { name: 'BACKYARD', lawn: [470, 770], mow: mowMap(496, 770), cams, props: [tree, line_], alert: 'Person in the backyard',
+      bg(g, L, mowed) {
         const r = seeded(11);
         hills(g, r, 470, P.hill2, 150); hills(g, r, 470, P.hill, 100);
         for (let i = 0; i < 6; i++) { const x = 560 + i * 170 + r() * 40; poly(g, P.roof2, [x, 360, x + 60, 300, x + 120, 360]); rect(g, P.render2, x + 10, 360, 100, 20); }
@@ -690,17 +706,20 @@
         // lawn
         rect(g, P.grass, 0, 496, W, 274); rect(g, P.grass, 470, 498, W, 10);
         for (let k = 0; k < 9; k++) poly(g, P.grass2, [480 + k * 130, 500, 545 + k * 130, 500, 545 + k * 150 - 160, 770, 480 + k * 150 - 160, 770]);
-        tufts(g, r, 0, W, 520, 760, 260, P.grass3);
+        tufts(g, r, 0, W, 520, 760, 260, P.grass3, mowed ? 0.35 : 1);
+        if (mowed) { g.globalAlpha = 0.12; rect(g, P.white, 0, 496, W, 274); g.globalAlpha = 1; }
         for (const [x, y] of [[360, 520], [420, 560], [470, 606], [520, 652], [560, 700]]) { ell(g, shade(P.stone, -0.15), x, y + 3, 30 * sc(y), 9 * sc(y)); ell(g, P.stone, x, y, 30 * sc(y), 9 * sc(y)); }
         circ(g, P.cloth1, 650, 660, 9); rect(g, P.white, 643, 658, 14, 3);
         road(g, r, 770);
       },
       spawns: [
         { day: 1, every: [70, 999], first: 0, make: () => {
+          // Up and down the whole lawn, a row at a time, from the front row to the back.
           const ys = [760, 728, 696, 664, 632, 600, 568, 536], pts = [[-90, ys[0]]];
-          ys.forEach((y, i) => { if (i) pts.push([i % 2 ? 1350 : 380, y]); pts.push([i % 2 ? 380 : 1350, y]); });
+          ys.forEach((y, i) => { if (i) pts.push([i % 2 ? 1500 : 70, y]); pts.push([i % 2 ? 70 : 1500, y]); });
           pts.push([-120, 520]);
-          return person({ pts, item: 'mower', speed: 46, lookAs: { hair: 'cap', hat: P.cloth3, top: P.cloth2, long: false } });
+          // In the 24-hour time-lapse he goes faster still, so the whole lawn is done in the day (by about 16:00).
+          return person({ pts, item: 'mower', speed: mode === 'tl24' ? 320 : 46, homeAtDusk: true, lookAs: { hair: 'cap', hat: P.cloth3, top: P.cloth2, long: false } });
         } },
         { day: 1, every: [26, 50], first: 8, make: () => person({ pts: [[W + 80, 512], [1200, 506, 3], [960, 506, 3], [700, 506, 3], [-80, 512]], item: 'can', speed: 40, lookAs: { hair: pick(['bun', 'short', 'long']) } }) },
         { day: 1, every: [40, 70], first: 12, make: fetchGame },
@@ -1051,27 +1070,58 @@
   // one picture a day for a year, with the seasons changing). Only the backyard and the street have the trees for it.
   let mode = 'live', day = -1, flick = 0;
   const TL_SPEED = 5, SEASONS = ['SPRING', 'SUMMER', 'AUTUMN', 'WINTER'];
-  let sky = null, bg = null, layer = null, lctx = null, S = 1, OX = 0, OY = 0, cacheS = 1, raf = 0, last = 0, running = false;
+  let sky = null, bg = null, bgMowed = null, layer = null, lctx = null, S = 1, OX = 0, OY = 0, cacheS = 1, raf = 0, last = 0, running = false;
   const hudCam = auth.querySelector('.hud-cam'), hudAi = auth.querySelector('.hud.ai'), hudAlert = auth.querySelector('.hud.alert');
 
+  // The time-lapse's clock: 10:00 when a 24-hour time-lapse starts, round to 10:00 the next day.
+  const tlHour = () => (10 + (sceneT / SCENE_SECS) * 24) % 24;
+  function sunAt(g, x, y) { glow(g, x, y, 190, P.sunglow); circ(g, P.sun, x, y, 44); circ(g, shade(P.sun, 0.35), x - 10, y - 10, 20); }
+  function moonAt(g, x, y) {
+    glow(g, x, y, 150, P.moonglow); circ(g, P.moon, x, y, 40);
+    for (const [dx, dy, rr] of [[-12, -8, 8], [10, 6, 6], [-4, 16, 4], [14, -14, 3]]) circ(g, shade(P.moon, -0.08), x + dx, y + dy, rr);
+  }
+  // Across the sky from the left (p = 0, low behind the houses) over the top to the right (p = 1).
+  const skyArc = (p, top) => [W * 0.06 + p * W * 0.88, 470 - (470 - top) * Math.sin(Math.PI * Math.min(1, Math.max(0, p)))];
+  // The time-lapse's stars turn about a pole far above the picture, a little each hour, as the night goes by.
+  const POLE = [W / 2, -1400], TURN = 0.7;
+  let STARS = null;
+  const stars = () => STARS || (STARS = (() => {
+    const r = seeded(7), out = [];
+    for (let i = 0; i < 300; i++) out.push({ d: 1400 + r() * 360, a: -0.52 - TURN + r() * (1.04 + TURN), al: 0.25 + r() * 0.75, sz: r() < 0.08 ? 1.9 : 1.1 });
+    return out;
+  })());
+  // The sun, or the moon and the stars, where the time-lapse's clock puts them (drawn each frame).
+  function skyBodies(g) {
+    const h = tlHour();
+    if (!night) { const [x, y] = skyArc((h - 6) / 12, 90); sunAt(g, x, y); return; }
+    const p = ((h < 12 ? h + 24 : h) - 18) / 12;   // 0 at dusk, 1 at dawn
+    for (const st of stars()) {
+      const a = st.a + p * TURN, x = POLE[0] + st.d * Math.sin(a), y = POLE[1] + st.d * Math.cos(a);
+      if (x < -4 || x > W + 4 || y < -4 || y > 364) continue;
+      g.globalAlpha = st.al; circ(g, P.star, x, y, st.sz);
+    }
+    g.globalAlpha = 1;
+    const [x, y] = skyArc(p, 120); moonAt(g, x, y);
+  }
   function buildSky() {
     const c = document.createElement('canvas'); c.width = Math.ceil(W * cacheS); c.height = Math.ceil(H * cacheS);
     const g = c.getContext('2d'); g.scale(cacheS, cacheS);
     const gr = g.createLinearGradient(0, 0, 0, 480); gr.addColorStop(0, night ? P.skyn1 : P.skyd1); gr.addColorStop(1, night ? P.skyn2 : P.skyd2);
     g.fillStyle = gr; g.fillRect(0, 0, W, H);
+    // In the 24-hour time-lapse they move (skyBodies); otherwise they stand still, drawn here once.
+    if (mode === 'tl24') return c;
     if (night) {
       const r = seeded(7);
       for (let i = 0; i < 170; i++) { g.globalAlpha = 0.25 + r() * 0.75; circ(g, P.star, r() * W, r() * 360, r() < 0.08 ? 1.9 : 1.1); }
-      g.globalAlpha = 1; glow(g, 1290, 118, 150, P.moonglow); circ(g, P.moon, 1290, 118, 40);
-      for (const [x, y, rr] of [[-12, -8, 8], [10, 6, 6], [-4, 16, 4], [14, -14, 3]]) circ(g, shade(P.moon, -0.08), 1290 + x, 118 + y, rr);
-    } else { glow(g, 1290, 118, 190, P.sunglow); circ(g, P.sun, 1290, 118, 44); circ(g, shade(P.sun, 0.35), 1280, 108, 20); }
+      g.globalAlpha = 1; moonAt(g, 1290, 118);
+    } else sunAt(g, 1290, 118);
     return c;
   }
-  function buildBg() {
+  function buildBg(mowed = false) {
     const c = document.createElement('canvas'); c.width = Math.ceil(W * cacheS); c.height = Math.ceil(H * cacheS);
     const g = c.getContext('2d'); g.scale(cacheS, cacheS);
     const L = night ? [] : null;
-    cur.bg(g, L);
+    cur.bg(g, L, mowed);
     if (night) {
       g.globalCompositeOperation = 'source-atop'; g.fillStyle = P.veil; g.fillRect(0, 0, W, H); g.globalCompositeOperation = 'source-over';
       for (const l of L) {
@@ -1089,7 +1139,8 @@
     }
     return c;
   }
-  function rebuild() { if (!cur) return; sky = buildSky(); bg = buildBg(); }
+  // (The mowed copy of a lawn is made when the mower first cuts.)
+  function rebuild() { if (!cur) return; sky = buildSky(); bg = buildBg(); bgMowed = null; }
 
   function populate() {
     for (const sp of cur.spawns) {
@@ -1118,7 +1169,7 @@
   function hud() {
     if (!hudCam) return;
     let txt = `LIVE · CAM ${curI + 1} · ${cur.name}`;
-    if (mode === 'tl24') { const h = (10 + (sceneT / SCENE_SECS) * 24) % 24, m = Math.floor((h % 1) * 6) * 10; txt = `TIME-LAPSE · 24 HOURS · ${String(Math.floor(h)).padStart(2, '0')}:${String(m).padStart(2, '0')} · CAM ${curI + 1}`; }
+    if (mode === 'tl24') { const h = tlHour(), m = Math.floor((h % 1) * 6) * 10; txt = `TIME-LAPSE · 24 HOURS · ${String(Math.floor(h)).padStart(2, '0')}:${String(m).padStart(2, '0')} · CAM ${curI + 1}`; }
     else if (mode === 'tlyear') txt = `LONG-TERM TIME-LAPSE · 1 PICTURE A DAY · DAY ${Math.max(1, day + 1)} · ${SEASONS[Math.min(3, Math.floor(Math.max(0, day) / 91.25))]}`;
     if (hudCam.textContent !== txt) hudCam.textContent = txt;
   }
@@ -1162,8 +1213,10 @@
     const sdt = mode === 'tl24' ? dt * TL_SPEED : dt;   // a time-lapse runs everything faster
     simT += sdt;
     if (mode === 'tl24') {
-      const h = (10 + (sceneT / SCENE_SECS) * 24) % 24, dark = h >= 18 || h < 6;
+      const h = tlHour(), dark = h >= 18 || h < 6;
       if (dark !== night) { night = dark; rebuild(); }
+      // No mowing in the dark: late in the afternoon the mower is pushed briskly away to the nearer side.
+      if (h >= 16.5 || h < 6) for (const a of actors) if (a.homeAtDusk && !a.home) { a.home = true; a.speed = Math.max(a.speed, 100); a.pts = [[a.x < W / 2 ? -160 : W + 160, a.y]]; a.i = 0; a.wait = 0; a.still = false; }
       hud();
     } else if (mode === 'tlyear') {
       // a new picture every 1/12 s: the clouds and the light differ each day
@@ -1177,6 +1230,7 @@
     dt = sdt;
     for (const a of actors) { a.upd(dt); if (a.cat && !a.gone) { a.seen += dt; if ((a.confT = (a.confT || 0) + dt) > 0.7) { a.confT = 0; a.conf = Math.max(80, Math.min(99, a.conf + Math.round(rnd(-1.6, 1.6)))); } } }
     if (cur.tick) cur.tick(dt);
+    if (cur.mow) for (const a of actors) if (a.item === 'mower' && !a.gone && !a.still) mowCut(cur.mow, a);
     if (pending.length) { for (const a of pending) if (a.upd == null) a.upd = (d) => follow(a, d); actors.push(...pending); pending = []; }
     actors = actors.filter((a) => !a.gone);
     if (mode !== 'tlyear') for (const c of clouds) { c.x += c.v * dt * (mode === 'tl24' ? 3 : 1); if (c.x + c.spr.left > W + 20) c.x = -c.spr.left - c.spr.cw - 20; }
@@ -1202,6 +1256,7 @@
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.drawImage(sky, OX, OY, W * S, H * S);
     worldOn(ctx);
+    if (mode === 'tl24') skyBodies(ctx);
     for (const c of clouds) {
       const sp = c.spr;
       ctx.globalAlpha = night ? 0.1 * c.a : c.a;
@@ -1210,6 +1265,19 @@
     ctx.globalAlpha = 1;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.drawImage(bg, OX, OY, W * S, H * S);
+    const mw = cur.mow;
+    if (mw && mw.any) {
+      if (!bgMowed) bgMowed = buildBg(true);
+      ctx.save(); worldOn(ctx); ctx.beginPath();
+      for (let r = 0; r < mw.rows; r++) {
+        for (let c = 0; c < mw.cols; c++) {
+          if (!mw.cut[r * mw.cols + c]) continue;
+          let e = c; while (e + 1 < mw.cols && mw.cut[r * mw.cols + e + 1]) e++;
+          ctx.rect(c * 8, mw.y0 + r * 8, (e - c + 1) * 8, Math.min(8, mw.y1 - mw.y0 - r * 8)); c = e;
+        }
+      }
+      ctx.clip(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.drawImage(bgMowed, OX, OY, W * S, H * S); ctx.restore();
+    }
     const season = mode === 'tlyear' ? Math.min(3, Math.floor(Math.max(0, day) / 91.25)) : 1, keep = { leaf: P.leaf, leaf2: P.leaf2, leaf3: P.leaf3 };
     if (mode === 'tlyear') {
       worldOn(ctx);
@@ -1270,7 +1338,7 @@
     }
     if (mode === 'tl24') {
       // dusk and dawn: the light fades before night and comes back after it, warm at the edges
-      const h = (10 + (sceneT / SCENE_SECS) * 24) % 24, dk = h >= 17 && h < 18 ? (h - 17) : h >= 6 && h < 7 ? 7 - h : 0, warm = Math.max(0, 1 - Math.abs(h - 18) / 1.5, 1 - Math.abs(h - 6) / 1.5);
+      const h = tlHour(), dk = h >= 17 && h < 18 ? (h - 17) : h >= 6 && h < 7 ? 7 - h : 0, warm = Math.max(0, 1 - Math.abs(h - 18) / 1.5, 1 - Math.abs(h - 6) / 1.5);
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       if (warm > 0) { ctx.globalAlpha = warm * 0.5; ctx.fillStyle = P.dusk; ctx.fillRect(0, 0, cv.width, cv.height); }
       if (dk > 0) { ctx.globalAlpha = dk * 0.9; ctx.fillStyle = P.veil; ctx.fillRect(0, 0, cv.width, cv.height); }
