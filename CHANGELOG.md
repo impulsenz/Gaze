@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## Unreleased
+## 1.0.53 — December 2026
 - **GAZE is opened on its secure address only.** Phones, tablets and other computers use `https://<computer>:8443`; the plain address (`http://…:8080`) now sends them there, so passwords and video are always encrypted on the network. Settings → System shows one port, the secure one, and https can no longer be turned off (an older setup that had it off gets it back on port 8443).
   - The browser warns once about GAZE's own certificate (*Advanced → Continue*), unless a Tailscale certificate is used (Settings → System).
   - The GAZE computer itself is still answered on the plain address (the watchdog uses it), and if https can't start (its port taken, a certificate problem), the plain address keeps working for everyone so nobody is locked out.
