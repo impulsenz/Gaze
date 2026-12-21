@@ -52,9 +52,18 @@ pub fn stream_name(camera: &str, sub: bool) -> String {
 }
 
 /// Where a camera stream is read from right now: through go2rtc when it's
-/// chosen and running, otherwise the camera itself.
+/// chosen and running and can read that address, otherwise the camera
+/// itself. A camera brought in from another GAZE (`gaze://`) is always read
+/// directly: GAZE fetches it with its token (`ffmpeg::gaze_url`), and go2rtc
+/// has no stream for it, so sending it there only failed (and every ten
+/// minutes cost the recording a gap).
 pub fn source(camera_url: &str, camera: &str, sub: bool) -> String {
-    if healthy() { format!("rtsp://127.0.0.1:{RTSP_PORT}/{}", stream_name(camera, sub)) } else { camera_url.to_string() }
+    if healthy() && reads(camera_url) { format!("rtsp://127.0.0.1:{RTSP_PORT}/{}", stream_name(camera, sub)) } else { camera_url.to_string() }
+}
+
+/// Whether go2rtc can read this camera address itself.
+fn reads(url: &str) -> bool {
+    !source_for(url).is_empty()
 }
 
 /// go2rtc's settings for these cameras: every main and sub-stream, the RTSP
@@ -69,9 +78,12 @@ pub fn yaml(cameras: &[crate::config::CameraConfig]) -> String {
     out += "webrtc:\n  listen: \"\"\nrtmp:\n  listen: \"\"\nsrtp:\n  listen: \"\"\n";
     out += "log:\n  level: warn\n";
     out += "streams:\n";
+    // (Only the addresses go2rtc can read: the others are read directly, see `source`.)
     for c in cameras.iter().filter(|c| c.enabled) {
-        out += &format!("  {}: {}\n", stream_name(&c.id, false), q(&source_for(&c.url)));
-        if c.has_sub() {
+        if reads(&c.url) {
+            out += &format!("  {}: {}\n", stream_name(&c.id, false), q(&source_for(&c.url)));
+        }
+        if c.has_sub() && reads(&c.live_url) {
             out += &format!("  {}: {}\n", stream_name(&c.id, true), q(&source_for(&c.live_url)));
         }
     }
@@ -324,7 +336,18 @@ mod tests {
         assert_eq!(source("rtsp://cam/main", "front", false), "rtsp://cam/main");
         HEALTHY.store(true, Ordering::Relaxed);
         assert_eq!(source("rtsp://cam/main", "front", true), "rtsp://127.0.0.1:18554/front_sub");
+        // A camera from another GAZE: read directly, never through go2rtc (which has no stream for it).
+        assert_eq!(source("gaze://other:8443/front?token=x", "remote", false), "gaze://other:8443/front?token=x");
+        assert_eq!(source("gazes://other:8443/front?token=x", "remote", true), "gazes://other:8443/front?token=x");
         HEALTHY.store(false, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn cameras_from_another_gaze_are_left_out_of_go2rtc() {
+        let mut c = CameraConfig { id: "remote".into(), url: "gazes://other:8443/front?token=x".into(), ..Default::default() };
+        c.live_url = "gazes://other:8443/front?token=x&sub=1".into();
+        let y = yaml(&[c]);
+        assert!(!y.contains("remote_main") && !y.contains("remote_sub") && !y.contains("gaze"), "{y}");
     }
 }
 
