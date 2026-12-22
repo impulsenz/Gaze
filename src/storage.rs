@@ -1244,7 +1244,7 @@ mod tests {
         assert!(utc_names("ffmpeg"));
     }
 
-    /// UTC-1, on Windows: the ffmpeg GAZE downloads for its users on first start (`getffmpeg`: download, checksum,
+    /// On Windows: the ffmpeg GAZE downloads for its users on first start (`getffmpeg`: download, checksum,
     /// unzip) follows the time zone it's given, so recordings there are named in UTC. A download of over 100 MB, so
     /// it runs only when `GAZE_TEST_DOWNLOAD_FFMPEG` is set: the Quality checks' own step sets it, runs this test
     /// alone and looks for the line it prints at the end (a test that was skipped prints nothing).
@@ -1271,7 +1271,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let followed = followed.unwrap_or_else(|e| panic!("couldn't check how {version} names files: {e:#}"));
         assert!(followed, "{version} ignores the time zone it's given: on Windows, recordings would keep local-time names");
-        println!("UTC-1 checked: {version} names files by the time zone it's given, so recordings are named in UTC");
+        println!("UTC names checked: {version} names files by the time zone it's given, so recordings are named in UTC");
     }
 
     #[test]

@@ -1,5 +1,8 @@
 # What's new in GAZE
 
+## Unreleased
+- **Checked on Windows: recordings are named in UTC.** GAZE names recordings in UTC so that the hour repeated when the clocks go back can't record over the first one, but only when its ffmpeg follows the time zone it is given, and that had never been checked on Windows. The automatic checks now download ffmpeg the way GAZE does on a new install and check it, every time: the current build does, so recordings on Windows are named in UTC. (GAZE still checks its own ffmpeg each time it starts, and says which names it uses in Settings → Logs.)
+
 ## 1.0.54 — December 2026
 - **GAZE is a Windows program.** It is made, tested and released for 64-bit Windows 10 and 11 only, so the parts that were there for Linux and macOS are gone:
   - the Docker image, the Linux service file and the Linux guide;

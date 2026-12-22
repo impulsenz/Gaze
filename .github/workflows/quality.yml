@@ -59,7 +59,7 @@ jobs:
         run: |
           set -o pipefail
           cargo test --locked downloaded_ffmpeg_names_files_in_utc -- --nocapture 2>&1 | tee "$RUNNER_TEMP/utc-names.txt"
-          grep -q "UTC-1 checked:" "$RUNNER_TEMP/utc-names.txt"
+          grep -q "UTC names checked:" "$RUNNER_TEMP/utc-names.txt"
       - name: Clippy (correctness and suspicious code)
         run: cargo clippy --locked --all-targets -- -D clippy::correctness -D clippy::suspicious
       - name: Page script syntax

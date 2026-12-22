@@ -280,7 +280,11 @@ deep storage <archive dir>/<camera folder>/*.mp4     archive::retention (days, G
   make a new recording take an existing one's name. `storage::utc_names`
   checks once at start that this ffmpeg follows `TZ` (`tz_followed`) and
   otherwise keeps local names; `storage::parse_start` reads both forms and
-  lists sort by start time, not by name, so older local names mix in.
+  lists sort by start time, not by name, so older local names mix in. On
+  Windows the Quality checks download ffmpeg as GAZE does on first start
+  (`getffmpeg::fetch_into`) and run `tz_followed` on it, in a step of their
+  own (test `downloaded_ffmpeg_names_files_in_utc`, run only when
+  `GAZE_TEST_DOWNLOAD_FFMPEG` is set).
 
 ## State (no database)
 
