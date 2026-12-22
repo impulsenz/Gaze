@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## Unreleased
+## 1.0.54 — December 2026
 - **GAZE is a Windows program.** It is made, tested and released for 64-bit Windows 10 and 11 only, so the parts that were there for Linux and macOS are gone:
   - the Docker image, the Linux service file and the Linux guide;
   - in Settings → Hardware, the Linux and Mac video choices (VAAPI, VideoToolbox, Rockchip, Raspberry Pi) and the "Graphics card device" box. The Windows choices are unchanged: NVIDIA, Intel Quick Sync, Direct3D 11 and DXVA2 decoding; NVENC, Quick Sync, AMD AMF and Media Foundation encoding;
