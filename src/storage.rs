@@ -1254,6 +1254,8 @@ mod tests {
         if std::env::var_os("GAZE_TEST_DOWNLOAD_FFMPEG").is_none() {
             return;
         }
+        // (GAZE sets up the encryption for https when it starts: main.rs.)
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let dir = std::env::temp_dir().join(format!("gaze-ffmpeg-test-{}", std::process::id()));
         let mut fetched = crate::getffmpeg::fetch_into(&dir).await;
         if let Err(e) = &fetched {
