@@ -15,6 +15,8 @@ map. **Update it when the structure changes** (see `CLAUDE.md`).
 | go2rtc | external, optional | Camera connection layer instead of direct connections (for the addresses it can read: cameras from another GAZE, `gaze://`, are always read directly, `go2rtc::source`) |
 | Browser | `static/` (served from the binary) | Plain JavaScript page, no framework, no build step |
 
+The programs GAZE runs and keeps running (ffmpeg's recorders, relays, live and motion decoders, live streaming; go2rtc; Piper; the readings) are started with `load::SpawnTied::spawn_tied`: `kill_on_drop` ends them when GAZE closes normally, and on Windows they also join one job object of GAZE's (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, `load::tie`), so Windows ends them, and any program they started (go2rtc's own ffmpeg), when GAZE ends any other way (a crash, Task Manager, the watchdog's restart). Before, an old recorder kept writing the same clock-aligned files beside the new one after a restart. What must outlive GAZE is started with plain `spawn`: the watchdog, the restart helper (`--restart-service`), GAZE starting itself again (`launch.rs`, `main.rs`), the uninstaller, Explorer and the browser. Programs GAZE waits for (`output()`: probes, finishing a file under a temporary name) aren't tied: they end on their own. A program that can't join runs on as before, with one warning in the log; the test `load::tied_tests` ends a stand-in GAZE by force on Windows and checks its programs end too.
+
 ## Camera → disk and browser
 
 ```

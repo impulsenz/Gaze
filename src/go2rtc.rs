@@ -14,6 +14,7 @@
 //!
 //! The FFmpeg pipeline is untouched and stays the default.
 
+use crate::load::SpawnTied;
 use crate::sync::MutexExt;
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
@@ -209,7 +210,7 @@ async fn serve(mgr: &Arc<crate::manager::Manager>) -> Result<()> {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true)
-        .spawn()
+        .spawn_tied()
         .with_context(|| format!("can't start {}", exe.display()))?;
     // Its warnings go to GAZE's log (camera passwords hidden).
     if let Some(err) = child.stderr.take() {

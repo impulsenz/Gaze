@@ -16,6 +16,7 @@
 //! by itself when ready and stays in System → Downloads.
 
 use crate::config::LongLapse;
+use crate::load::SpawnTied;
 use crate::manager::Manager;
 use crate::sync::MutexExt;
 use anyhow::{Context, Result, bail};
@@ -275,7 +276,7 @@ async fn make_video_inner(mgr: &Manager, dir: &Path, pics: &[Pic], fps: u32, dl:
     let n = pics.len() as u64;
     let mut set = job.setter();
     let run = async {
-        let mut child = cmd.spawn().context("could not run ffmpeg")?;
+        let mut child = cmd.spawn_tied().context("could not run ffmpeg")?;
         let (stdout, mut stderr) = (child.stdout.take().context("no output")?, child.stderr.take().context("no output")?);
         let errs = tokio::spawn(async move {
             let mut b = Vec::new();

@@ -2,6 +2,9 @@
 //! background jobs wait while the CPU is busy, the built-in AI checks less
 //! often under heavy load, and video decoding for motion detection moves
 //! between the CPU and the GPU depending on which one has capacity.
+//!
+//! Also how GAZE starts other programs (ffmpeg, go2rtc…): `cmd` (no console
+//! window) and `spawn_tied` (the program ends when GAZE ends, however it ends).
 
 use crate::sync::MutexExt;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -138,6 +141,91 @@ pub fn std_cmd(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     c
 }
 
+/// Start a program that must end with GAZE: the recorders, go2rtc, live view, the AI's pictures, live streaming,
+/// the voices, the readings. `kill_on_drop` ends it when GAZE closes normally; on Windows it also joins a job
+/// object that Windows ends when GAZE ends any other way (a crash, Task Manager, the watchdog's restart). Left
+/// running, an old recorder kept writing the same clock-aligned files beside the new one after a restart and held
+/// a second connection to the camera (WP-1). What must outlive GAZE (the watchdog, the updater, the uninstaller,
+/// GAZE starting itself again, a browser or folder window) is started with plain `spawn`; programs GAZE waits
+/// for (`output`) end on their own.
+pub trait SpawnTied {
+    type Child;
+    fn spawn_tied(&mut self) -> std::io::Result<Self::Child>;
+}
+
+impl SpawnTied for tokio::process::Command {
+    type Child = tokio::process::Child;
+    fn spawn_tied(&mut self) -> std::io::Result<tokio::process::Child> {
+        let child = self.spawn()?;
+        #[cfg(windows)]
+        if let Some(h) = child.raw_handle() {
+            tie(h);
+        }
+        Ok(child)
+    }
+}
+
+impl SpawnTied for std::process::Command {
+    type Child = std::process::Child;
+    fn spawn_tied(&mut self) -> std::io::Result<std::process::Child> {
+        let child = self.spawn()?;
+        #[cfg(windows)]
+        tie(std::os::windows::io::AsRawHandle::as_raw_handle(&child));
+        Ok(child)
+    }
+}
+
+/// Put a program GAZE started into GAZE's job. One job for the whole of GAZE, made the first time, whose handle is
+/// never closed (nor inherited by the programs): when GAZE ends, Windows closes it and ends everything in the job.
+/// If it can't be done the program still runs, as before (recording never depends on this).
+#[cfg(windows)]
+fn tie(process: std::os::windows::io::RawHandle) {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject,
+    };
+    struct Job(HANDLE);
+    // (A handle to a kernel object: usable from any thread.)
+    unsafe impl Send for Job {}
+    unsafe impl Sync for Job {}
+    static JOB: std::sync::OnceLock<Option<Job>> = std::sync::OnceLock::new();
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    let job = JOB.get_or_init(|| {
+        // SAFETY: plain Win32 calls; the limits structure lives across the call and its size is passed with it.
+        unsafe {
+            let h = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if h.is_null() {
+                tracing::warn!("programs GAZE starts can't be tied to it (job object: {}): they may keep running if GAZE is ended by force", std::io::Error::last_os_error());
+                return None;
+            }
+            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let size = std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
+            if SetInformationJobObject(h, JobObjectExtendedLimitInformation, (&raw const info).cast(), size) == 0 {
+                tracing::warn!("programs GAZE starts can't be tied to it (job limits: {}): they may keep running if GAZE is ended by force", std::io::Error::last_os_error());
+                CloseHandle(h);
+                return None;
+            }
+            Some(Job(h))
+        }
+    });
+    let Some(Job(job)) = job else { return };
+    // SAFETY: both are valid handles: the job's is never closed, the program's is owned by its Child, which the caller
+    // holds (opened by CreateProcess with full access, so it can be waited on too).
+    unsafe {
+        if AssignProcessToJobObject(*job, process as HANDLE) != 0 {
+            return;
+        }
+        let why = std::io::Error::last_os_error();
+        // (A program that has already ended can't join, and nothing is left running.)
+        let ended = windows_sys::Win32::System::Threading::WaitForSingleObject(process as HANDLE, 0) == windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+        if !ended && !WARNED.swap(true, Ordering::Relaxed) {
+            tracing::warn!("a program GAZE started couldn't be tied to it ({why}): it may keep running if GAZE is ended by force");
+        }
+    }
+}
+
 /// Lower the priority of a background ffmpeg (previews, thumbnails), so it
 /// never slows down recording or live view.
 pub fn background(cmd: &mut tokio::process::Command) -> &mut tokio::process::Command {
@@ -173,6 +261,79 @@ pub fn disk_slot() -> DiskSlot {
     }
     *n += 1;
     DiskSlot
+}
+
+/// WP-1 on real Windows (the Quality checks run there): a program tied to GAZE ends when GAZE is ended by force.
+/// The test runs this test binary again as a stand-in "GAZE" that starts two tied programs (one each way), ends that
+/// stand-in by force, and checks both programs end too.
+#[cfg(all(test, windows))]
+mod tied_tests {
+    use super::SpawnTied;
+    use std::io::{BufRead, BufReader};
+    use std::time::Duration;
+    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+
+    const STAND_IN: &str = "GAZE_TIED_TEST_STAND_IN";
+
+    /// Has the program with this id ended (within `wait`)?
+    fn ended(pid: u32, wait: Duration) -> bool {
+        // SAFETY: plain Win32 calls on a handle opened and closed here.
+        unsafe {
+            let h = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+            if h.is_null() {
+                return true; // (gone already)
+            }
+            let r = WaitForSingleObject(h, wait.as_millis() as u32);
+            CloseHandle(h);
+            r == WAIT_OBJECT_0
+        }
+    }
+
+    fn ping() -> std::process::Command {
+        let mut c = super::std_cmd("ping");
+        c.args(["-n", "120", "127.0.0.1"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null());
+        c
+    }
+
+    #[test]
+    fn tied_programs_end_when_gaze_is_ended_by_force() {
+        if std::env::var_os(STAND_IN).is_some() {
+            // The stand-in "GAZE": two tied programs, their ids on stdout, then wait to be ended.
+            let mut a = ping().spawn_tied().unwrap();
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            let b = rt.block_on(async { tokio::process::Command::from(ping()).spawn_tied().unwrap() });
+            println!("tied={},{}", a.id(), b.id().unwrap());
+            std::thread::sleep(Duration::from_secs(120));
+            // (Only if it wasn't ended: the test failed then.)
+            let _ = (a.kill(), a.wait());
+            return;
+        }
+        let exe = std::env::current_exe().unwrap();
+        let mut gaze = std::process::Command::new(exe)
+            .args(["load::tied_tests::tied_programs_end_when_gaze_is_ended_by_force", "--exact", "--nocapture", "--test-threads=1"])
+            .env(STAND_IN, "1")
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let out = BufReader::new(gaze.stdout.take().unwrap());
+        let ids: Vec<u32> = out
+            .lines()
+            .map_while(Result::ok)
+            // (After "test <name> ... " on the same line: the harness names a test as it starts it when it runs one at a time.)
+            .find_map(|l| l.split_once("tied=").map(|(_, v)| v.split(',').map(|n| n.trim().parse().unwrap()).collect()))
+            .expect("the stand-in didn't start its programs");
+        assert_eq!(ids.len(), 2);
+        for &id in &ids {
+            assert!(!ended(id, Duration::ZERO), "program {id} should still run while its GAZE does");
+        }
+        // Ended by force, as Task Manager or the watchdog would (TerminateProcess): nothing in the stand-in runs after this.
+        gaze.kill().unwrap();
+        let _ = gaze.wait();
+        for &id in &ids {
+            assert!(ended(id, Duration::from_secs(10)), "program {id} kept running after its GAZE was ended by force");
+        }
+    }
 }
 
 #[cfg(test)]

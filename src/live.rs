@@ -5,6 +5,7 @@
 
 use crate::config::{CameraConfig, redact};
 use crate::ffmpeg;
+use crate::load::SpawnTied;
 use crate::manager::RuntimeEnv;
 use crate::sync::MutexExt;
 use anyhow::{Context, Result, bail};
@@ -229,7 +230,7 @@ impl Live {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true)
-            .spawn()
+            .spawn_tied()
             .context("running ffmpeg")?;
         let stop = CancellationToken::new();
         let _feed = crate::relay::feed(self.relay.subscribe(), child.stdin.take().unwrap(), stop.clone());
@@ -384,7 +385,7 @@ impl Live {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true)
-            .spawn()
+            .spawn_tied()
             .context("starting ffmpeg for live view")?;
         let mut stdout = child.stdout.take().context("no stdout")?;
         let stop_feed = CancellationToken::new();

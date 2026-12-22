@@ -14,6 +14,7 @@
 
 use crate::config::{mask_url, redact};
 use crate::ffmpeg::{self, StreamInfo};
+use crate::load::SpawnTied;
 use crate::sync::MutexExt;
 use bytes::{Bytes, BytesMut};
 use serde::Serialize;
@@ -316,7 +317,7 @@ impl Relay {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        let mut child = match cmd.spawn() {
+        let mut child = match cmd.spawn_tied() {
             Ok(c) => c,
             Err(e) => return (false, Some(format!("cannot start ffmpeg: {e}"))),
         };
@@ -706,7 +707,7 @@ pub async fn grab_rgb_live(relay: &Relay, ffmpeg: &str, w: u32, h: u32) -> anyho
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true)
-        .spawn()?;
+        .spawn_tied()?;
     let stop = CancellationToken::new();
     let _feed = feed(relay.subscribe(), child.stdin.take().unwrap(), stop.clone());
     let mut stdout = child.stdout.take().unwrap();
@@ -750,7 +751,7 @@ pub async fn grab_rgb(relay: &Relay, ffmpeg: &str, w: u32, h: u32) -> anyhow::Re
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true)
-        .spawn()?;
+        .spawn_tied()?;
     let stop = CancellationToken::new();
     let _feed = feed(relay.subscribe(), child.stdin.take().unwrap(), stop.clone());
     let mut out = Vec::new();

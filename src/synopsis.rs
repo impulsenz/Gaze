@@ -33,6 +33,7 @@
 //! deletes or changes footage. Summaries are made one at a time from a queue,
 //! at low priority, waiting while the computer is busy.
 
+use crate::load::SpawnTied;
 use crate::manager::{CameraRuntime, Manager};
 use crate::storage::{self, Recording};
 use crate::sync::MutexExt;
@@ -192,7 +193,7 @@ impl Decoder {
         c.args(["-ss", &format!("{:.3}", s.skip), "-t", &format!("{:.3}", s.dur), "-i"]).arg(&s.path);
         c.args(["-an", "-vf", &vf, "-pix_fmt", "rgb24", "-f", "rawvideo", "-"]);
         c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-        let mut child = c.spawn().context("could not start ffmpeg")?;
+        let mut child = c.spawn_tied().context("could not start ffmpeg")?;
         let out = child.stdout.take().context("no ffmpeg output")?;
         Ok(Decoder { child, out, first: None })
     }
@@ -1109,7 +1110,7 @@ fn encode_to(ffmpeg: &str, out: &Path, run: impl FnOnce(&mut dyn FnMut(&[u8]) ->
         }
     }
     c.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
-    let mut child = c.spawn().context("could not start ffmpeg")?;
+    let mut child = c.spawn_tied().context("could not start ffmpeg")?;
     let mut stdin = child.stdin.take().context("no ffmpeg input")?;
     let mut stderr = child.stderr.take().context("no ffmpeg error output")?;
     let errs = std::thread::spawn(move || {

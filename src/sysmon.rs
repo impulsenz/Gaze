@@ -2,6 +2,7 @@
 //! history (fine-grained for 6 hours, per-minute for 30 days; the per-minute
 //! history is saved to disk so it survives restarts).
 
+use crate::load::SpawnTied;
 use crate::sync::MutexExt;
 use serde::Serialize;
 use std::collections::VecDeque;
@@ -563,7 +564,7 @@ fn stream(name: &'static str, cmd: &'static str, args: Vec<String>, restart_ever
                 info!("system monitor: {cmd} stopped (no longer read)");
                 return;
             }
-            let child = crate::load::cmd(cmd).args(&args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true).spawn();
+            let child = crate::load::cmd(cmd).args(&args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true).spawn_tied();
             let Ok(mut child) = child else {
                 tokio::time::sleep(Duration::from_secs(30)).await;
                 continue;

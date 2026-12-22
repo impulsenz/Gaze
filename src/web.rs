@@ -4,6 +4,7 @@ use crate::config::{CameraConfig, Config, DashboardConfig, mask_url};
 use crate::ffmpeg;
 use crate::library::{self, Query as LibQuery};
 use crate::live::Quality;
+use crate::load::SpawnTied;
 use crate::logs::{self, LogQuery};
 use crate::manager::{Manager, SettingsUpdate};
 use crate::storage;
@@ -2787,7 +2788,7 @@ async fn preview_stream(State(m): App, Path(token): Path<String>) -> Response {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true)
-        .spawn();
+        .spawn_tied();
     let mut child = match child {
         Ok(c) => c,
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e),
@@ -5117,7 +5118,7 @@ async fn play_converted(State(m): App, Path((id, kind, name)): Path<(String, Str
     let mut why = String::new();
     for gpu in tries {
         let mut cmd = converter(&cfg.server.ffmpeg_path, hw, gpu, &src, &q);
-        let mut child = match cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true).spawn() {
+        let mut child = match cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true).spawn_tied() {
             Ok(c) => c,
             Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e),
         };
@@ -5288,7 +5289,7 @@ async fn timelapse_export(State(m): App, user: Option<axum::Extension<CurrentUse
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true)
-        .spawn();
+        .spawn_tied();
     let mut child = match child {
         Ok(c) => c,
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e),
@@ -5342,7 +5343,7 @@ async fn timelapse_export(State(m): App, user: Option<axum::Extension<CurrentUse
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::null())
                 .kill_on_drop(true);
-            let Ok(mut ch) = x.spawn() else { break };
+            let Ok(mut ch) = x.spawn_tied() else { break };
             let mut out = ch.stdout.take().unwrap();
             if tokio::io::copy(&mut out, &mut stdin).await.is_err() {
                 job.fail("the download was stopped");
@@ -6060,7 +6061,7 @@ async fn live_audio(State(m): App, Path(id): Path<String>) -> Response {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true)
-        .spawn();
+        .spawn_tied();
     let mut child = match child {
         Ok(c) => c,
         Err(e) => {
@@ -6723,7 +6724,7 @@ async fn live_stream_mp4(State(m): App, Path(id): Path<String>, Query(lq): Query
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true)
-        .spawn();
+        .spawn_tied();
     let Ok(mut child) = child else { return err(StatusCode::INTERNAL_SERVER_ERROR, "ffmpeg") };
     let stop = tokio_util::sync::CancellationToken::new();
     let feed = crate::relay::feed(relay.subscribe(), child.stdin.take().unwrap(), stop.clone());

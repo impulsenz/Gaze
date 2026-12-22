@@ -4,6 +4,7 @@
 
 use crate::config::{CameraConfig, mask_url, redact};
 use crate::ffmpeg;
+use crate::load::SpawnTied;
 use crate::manager::RuntimeEnv;
 use crate::sync::MutexExt;
 use chrono::{DateTime, Local};
@@ -227,7 +228,7 @@ impl Recorder {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        Ok((cmd.spawn()?, gpu_desc))
+        Ok((cmd.spawn_tied()?, gpu_desc))
     }
 
     /// Supervisor loop; runs until the camera is removed or reconfigured.

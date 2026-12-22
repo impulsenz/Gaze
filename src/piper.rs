@@ -3,6 +3,7 @@
 //! huggingface.co/rhasspy/piper-voices). Downloaded on request (the engine
 //! about 20 MB once, each voice about 60 MB), kept under nvr-data/voices.
 
+use crate::load::SpawnTied;
 use crate::sync::MutexExt;
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
@@ -177,7 +178,7 @@ pub async fn speak(id: &str, text: &str, rate: i32, wav: &Path) -> Result<()> {
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
-        .spawn()
+        .spawn_tied()
         .context("couldn't start the voice engine")?;
     if let Some(mut i) = child.stdin.take() {
         use tokio::io::AsyncWriteExt;

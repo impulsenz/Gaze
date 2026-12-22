@@ -14,6 +14,7 @@
 //! can't keep up (a slow phone connection) is dropped and reconnects, rather
 //! than holding video in memory or slowing the others down.
 
+use crate::load::SpawnTied;
 use crate::relay::Relay;
 use crate::sync::MutexExt;
 use bytes::{Bytes, BytesMut};
@@ -137,7 +138,7 @@ impl LiveMux {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
             .kill_on_drop(true)
-            .spawn()?;
+            .spawn_tied()?;
         let stop = CancellationToken::new();
         let _feed = crate::relay::feed(self.relay.subscribe(), child.stdin.take().expect("stdin"), stop.clone());
         let _stop = stop.drop_guard();

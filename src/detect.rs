@@ -12,6 +12,7 @@ use crate::config::{CameraConfig, redact};
 use crate::events::{Event, EventStore, Label, SeenBox};
 use crate::ffmpeg;
 use crate::imgutil::Frame;
+use crate::load::SpawnTied;
 use crate::manager::RuntimeEnv;
 use crate::sync::MutexExt;
 use anyhow::{Context, Result};
@@ -721,7 +722,7 @@ impl Detector {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true)
-            .spawn()
+            .spawn_tied()
             .context("starting ffmpeg for detection")?;
         let mut stdout = child.stdout.take().context("no stdout")?;
         let stop_feed = CancellationToken::new();

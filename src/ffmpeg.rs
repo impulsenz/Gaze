@@ -1,6 +1,7 @@
 //! Building ffmpeg command lines, GPU acceleration, and capability detection.
 
 use crate::config::{HardwareConfig, redact};
+use crate::load::SpawnTied;
 use anyhow::{Context, Result, bail};
 use base64::Engine;
 use serde::Serialize;
@@ -756,7 +757,7 @@ async fn sprite_with(ffmpeg: &str, file: &std::path::Path, prefix: &std::path::P
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true)
-        .spawn()
+        .spawn_tied()
         .context("starting ffmpeg for previews")?;
     let mut out = child.stdout.take().context("no output")?;
     let frame_len = (tw * th * 3) as usize;
@@ -1091,7 +1092,7 @@ async fn export_once(
     cmd.args(["-movflags", "+faststart"]).arg(out);
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     let res = async {
-        let mut child = cmd.spawn().context("could not run ffmpeg")?;
+        let mut child = cmd.spawn_tied().context("could not run ffmpeg")?;
         let (stdout, mut stderr) = (child.stdout.take().context("no output")?, child.stderr.take().context("no output")?);
         let errs = tokio::spawn(async move {
             let mut b = Vec::new();

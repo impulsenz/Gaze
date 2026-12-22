@@ -7,6 +7,7 @@
 //! so a stream doesn't fill the processor; failing that, the processor does.
 
 use crate::config::CameraConfig;
+use crate::load::SpawnTied;
 use crate::manager::Manager;
 use crate::sync::MutexExt;
 use std::collections::{HashMap, HashSet};
@@ -92,7 +93,7 @@ async fn stream(mgr: &Arc<Manager>, cam: &CameraConfig) -> anyhow::Result<()> {
     if !has_audio {
         cmd.arg("-shortest");
     }
-    let mut child = cmd.args(["-f", "flv", cam.stream_url.trim()]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true).spawn()?;
+    let mut child = cmd.args(["-f", "flv", cam.stream_url.trim()]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true).spawn_tied()?;
     let stop = tokio_util::sync::CancellationToken::new();
     let _feed = crate::relay::feed(relay.subscribe(), child.stdin.take().unwrap(), stop.clone());
     let _stop = stop.drop_guard();

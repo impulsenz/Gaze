@@ -5,6 +5,7 @@
 //! last second of sound. What's heard makes an alert like a person seen.
 
 use crate::config::CameraConfig;
+use crate::load::SpawnTied;
 use crate::manager::Manager;
 use crate::sync::MutexExt;
 use anyhow::{Context, Result};
@@ -186,7 +187,7 @@ async fn listen(mgr: &Arc<Manager>, cam: &CameraConfig) -> Result<()> {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true)
-        .spawn()
+        .spawn_tied()
         .context("starting ffmpeg")?;
     let stop = tokio_util::sync::CancellationToken::new();
     let _feed = crate::relay::feed(relay.subscribe(), child.stdin.take().context("no stdin")?, stop.clone());
