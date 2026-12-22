@@ -1244,6 +1244,34 @@ mod tests {
         assert!(utc_names("ffmpeg"));
     }
 
+    /// UTC-1, on Windows: the ffmpeg GAZE downloads for its users on first start (`getffmpeg`: download, checksum,
+    /// unzip) follows the time zone it's given, so recordings there are named in UTC. A download of over 100 MB, so
+    /// it runs only when `GAZE_TEST_DOWNLOAD_FFMPEG` is set: the Quality checks' own step sets it, runs this test
+    /// alone and looks for the line it prints at the end (a test that was skipped prints nothing).
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn downloaded_ffmpeg_names_files_in_utc() {
+        if std::env::var_os("GAZE_TEST_DOWNLOAD_FFMPEG").is_none() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("gaze-ffmpeg-test-{}", std::process::id()));
+        let mut fetched = crate::getffmpeg::fetch_into(&dir).await;
+        if let Err(e) = &fetched {
+            // (Once more after a pause: the builder replaces its "latest" build every day.)
+            println!("the ffmpeg download failed ({e:#}); trying again in a minute");
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            fetched = crate::getffmpeg::fetch_into(&dir).await;
+        }
+        let ffmpeg = fetched.expect("the ffmpeg download GAZE makes on first start failed").to_string_lossy().into_owned();
+        let out = std::process::Command::new(&ffmpeg).arg("-version").output().expect("the downloaded ffmpeg doesn't run");
+        let version = String::from_utf8_lossy(&out.stdout).lines().next().unwrap_or("?").to_string();
+        let followed = tz_followed(&ffmpeg);
+        let _ = std::fs::remove_dir_all(&dir);
+        let followed = followed.unwrap_or_else(|e| panic!("couldn't check how {version} names files: {e:#}"));
+        assert!(followed, "{version} ignores the time zone it's given: on Windows, recordings would keep local-time names");
+        println!("UTC-1 checked: {version} names files by the time zone it's given, so recordings are named in UTC");
+    }
+
     #[test]
     fn rejects_traversal() {
         let dir = std::env::temp_dir();

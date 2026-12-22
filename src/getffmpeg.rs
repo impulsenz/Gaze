@@ -69,10 +69,17 @@ pub fn own_ffmpeg(data_dir: &Path) -> Option<PathBuf> {
 /// Download ffmpeg into GAZE's own folder; returns the path of ffmpeg.exe.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub async fn fetch(data_dir: &Path) -> Result<PathBuf> {
+    fetch_into(&own_dir(data_dir)).await
+}
+
+/// Download ffmpeg (and ffprobe) into `dir`, checked against the builder's checksum list; returns the path of
+/// ffmpeg.exe. (Also used by the Windows test that checks this ffmpeg names recordings in UTC.)
+#[cfg_attr(not(windows), allow(dead_code))]
+pub async fn fetch_into(dir: &Path) -> Result<PathBuf> {
     if !cfg!(windows) {
         bail!("install ffmpeg with your system's package manager");
     }
-    let dir = own_dir(data_dir);
+    let dir = dir.to_path_buf();
     std::fs::create_dir_all(&dir)?;
     let zip = dir.join("ffmpeg-download.zip");
     crate::jobs::download("ffmpeg (needed to record and play video)", BUILD, &zip, 20_000_000).await?;
