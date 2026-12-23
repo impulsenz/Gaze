@@ -7,7 +7,7 @@
 #   suspicious lints;
 # - recordings are named in UTC with the ffmpeg GAZE downloads for its users
 #   (its first-start download, then the time-zone check: `storage` test
-#   `downloaded_ffmpeg_names_files_in_utc`);
+#   `downloaded_ffmpeg_names_files_in_utc`), and local times are Windows' own (src/clock.rs);
 # - GAZE records a stand-in camera with that ffmpeg: a steady one, one that
 #   keeps dropping out and one that falls silent (src/recording_tests.rs);
 # - the page smoke test: every page and settings section in both themes, no
@@ -76,6 +76,17 @@ jobs:
           set -o pipefail
           cargo test --locked downloaded_ffmpeg_names_files_in_utc -- --nocapture 2>&1 | tee "$RUNNER_TEMP/utc-names.txt"
           grep -q "UTC names checked:" "$RUNNER_TEMP/utc-names.txt"
+      # Local times as Windows tells them (src/clock.rs), around the clock changes and with "Adjust for daylight saving
+      # time automatically" off.
+      - name: Local times in Windows' own time zones
+        run: |
+          before=$(tzutil //g)
+          check() { tzutil //s "$1" && echo "== $1" && GAZE_TEST_ZONE="$2" cargo test --locked --bin gaze-watchdog the_computers_time_zone -- --ignored --nocapture; }
+          check "W. Europe Standard Time" "2026-03-29T00:59:59Z=2026-03-29T01:59:59+01:00 2026-03-29T01:00:00Z=2026-03-29T03:00:00+02:00 2026-10-25T00:59:59Z=2026-10-25T02:59:59+02:00 2026-10-25T01:00:00Z=2026-10-25T02:00:00+01:00"
+          check "W. Europe Standard Time_dstoff" "2026-01-15T12:00:00Z=2026-01-15T13:00:00+01:00 2026-07-15T12:00:00Z=2026-07-15T13:00:00+01:00"
+          check "Newfoundland Standard Time" "2026-01-15T12:00:00Z=2026-01-15T08:30:00-03:30 2026-07-15T12:00:00Z=2026-07-15T09:30:00-02:30"
+          check "AUS Eastern Standard Time" "2026-01-15T12:00:00Z=2026-01-15T23:00:00+11:00 2026-07-15T12:00:00Z=2026-07-15T22:00:00+10:00"
+          tzutil //s "$before"
       # With the ffmpeg the step before downloaded. (These print what they recorded too, or they were skipped.)
       - name: Recording a camera that is steady, drops out, falls silent
         env:
@@ -84,22 +95,6 @@ jobs:
           set -o pipefail
           cargo test --locked recording_tests -- --nocapture 2>&1 | tee "$RUNNER_TEMP/recording.txt"
           test "$(grep -c "recorded for" "$RUNNER_TEMP/recording.txt")" = 3
-      - name: How late pictures are on a busy computer (a measurement, only when asked for)
-        if: inputs.measure
-        continue-on-error: true
-        env:
-          GAZE_TEST_RECORDING: ${{ runner.temp }}/gaze-ffmpeg/ffmpeg.exe
-        run: cargo test --locked how_late_pictures -- --ignored --nocapture
-      - name: The new date code against chrono, in Windows' time zones
-        if: inputs.measure
-        continue-on-error: true
-        run: |
-          before=$(tzutil //g)
-          for zone in "UTC" "W. Europe Standard Time" "W. Europe Standard Time_dstoff" "GMT Standard Time" "Eastern Standard Time" "AUS Eastern Standard Time" "Lord Howe Standard Time" "India Standard Time" "Newfoundland Standard Time" "Egypt Standard Time" "Pacific SA Standard Time" "Morocco Standard Time" "Middle East Standard Time" "Paraguay Standard Time"; do
-            tzutil //s "$zone"; echo "== $(tzutil //g)"
-            cargo test --locked --bin nvr clock_vs_chrono -- --nocapture 2>&1 | grep -E -A3 "same|chrono:|clock:|panicked|test result" || true
-          done
-          tzutil //s "$before"
       # The engine GAZE downloads for its users (ONNX Runtime, from NuGet) against the built-in one.
       - name: The AI engine gives the same answers as the built-in one
         env:
@@ -132,3 +127,19 @@ jobs:
         run: node tools/e2e/update-wipe.js
       - name: Settings search covers every setting
         run: node tools/e2e/settings-index.js --check
+      # (Windows 10 and 11 hand out the processor in shorter turns than the Windows Server this runs on: as they do.)
+      - name: How late pictures are on a busy computer (a measurement, only when asked for)
+        if: inputs.measure
+        env:
+          GAZE_TEST_RECORDING: ${{ runner.temp }}/gaze-ffmpeg/ffmpeg.exe
+        run: |
+          reg add 'HKLM\SYSTEM\CurrentControlSet\Control\PriorityControl' //v Win32PrioritySeparation //t REG_DWORD //d 38 //f
+          cargo test --locked how_late_pictures -- --ignored --nocapture
+      - name: The new date code against chrono, in Windows' time zones
+        if: inputs.measure
+        run: |
+          cd tools/clockcheck
+          for zone in "W. Europe Standard Time" "Egypt Standard Time" "Pacific SA Standard Time" "Morocco Standard Time" "Middle East Standard Time" "Paraguay Standard Time" "Iran Standard Time" "Jordan Standard Time"; do
+            tzutil //s "$zone"; echo "== $(tzutil //g)"
+            cargo test --release clock_vs_chrono -- --nocapture 2>&1 | grep -E -A3 "same|panicked|test result|^error"
+          done
