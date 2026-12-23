@@ -112,6 +112,18 @@ pub fn init(data_dir: &Path) {
     *LOCKER.locked() = Some(l);
 }
 
+/// (Other modules' tests.) A case that holds footage of `camera` between these times.
+#[cfg(test)]
+pub(crate) fn hold_for_test(name: &str, camera: &str, from: DateTime<Local>, to: DateTime<Local>) {
+    let item = serde_json::json!({"id": name, "kind": "clip", "title": name, "camera": camera, "from": from, "to": to, "added": from, "protected": true});
+    let case = Case { id: name.into(), name: name.into(), notes: String::new(), created: from, items: vec![serde_json::from_value(item).unwrap()] };
+    LOCKER.locked().get_or_insert_with(|| Locker { dir: std::env::temp_dir(), cases: Vec::new() }).cases.push(case);
+}
+
+/// There is one locker for the whole program: a test that starts it afresh has it to itself.
+#[cfg(test)]
+pub(crate) static TEST_LOCKER: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
 fn with<R>(f: impl FnOnce(&mut Locker) -> Result<R>) -> Result<R> {
     let mut g = LOCKER.locked();
     let l = g.as_mut().context("the Evidence Locker isn't ready")?;
@@ -563,6 +575,7 @@ mod tests {
     // One locker for the whole program: these steps run as one test.
     #[test]
     fn protection_blocks_deletes_until_unprotected() {
+        let _locker = TEST_LOCKER.write().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("gaze-cases-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         init(&dir);

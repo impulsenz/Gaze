@@ -387,7 +387,7 @@ fn list_now(dir: &Path) -> Vec<Recording> {
 }
 
 /// The recordings in a folder, or None when the folder can't be read (a network drive that is off).
-fn list_try(dir: &Path) -> Option<Vec<Recording>> {
+pub(crate) fn list_try(dir: &Path) -> Option<Vec<Recording>> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return None;
     };
@@ -424,7 +424,11 @@ fn list_try(dir: &Path) -> Option<Vec<Recording>> {
 /// `_YYYY-MM-DD_HH-MM-SS.mp4` (local time: older files, or an ffmpeg that
 /// can't name them in UTC — see `utc_names`).
 pub fn parse_start(name: &str) -> Option<DateTime<Local>> {
-    let stem = name.strip_suffix(".mp4")?;
+    parse_stem(name.strip_suffix(".mp4")?)
+}
+
+/// `parse_start` of a name without its ending.
+pub fn parse_stem(stem: &str) -> Option<DateTime<Local>> {
     let (stem, utc) = match stem.strip_suffix('Z') {
         Some(s) => (s, true),
         None => (stem, false),
@@ -700,6 +704,34 @@ pub fn flush_pending_thumbs() {
     }
 }
 
+/// The Evidence Locker case that holds a recording of the camera `id`, if any. (Also by the camera whose id its name
+/// carries: a camera can use the folder of one that was removed.)
+pub fn held(id: &str, name: &str, from: DateTime<Local>, to: DateTime<Local>) -> Option<String> {
+    crate::cases::locks_time(id, from, to).or_else(|| crate::cases::locks_time(crate::removed::owner(name).filter(|o| *o != id)?, from, to))
+}
+
+/// Many stretches of time, to be asked whether one of them spans a time: looked up, not gone through one by one (90
+/// days of footage is some 26,000 files, each asked about).
+pub struct Spans(Vec<(DateTime<Local>, DateTime<Local>)>);
+
+impl Spans {
+    pub fn of(times: impl Iterator<Item = (DateTime<Local>, DateTime<Local>)>) -> Self {
+        // By start, each with the latest end among those that began no later.
+        let mut v: Vec<_> = times.collect();
+        v.sort_unstable();
+        for i in 1..v.len() {
+            v[i].1 = v[i].1.max(v[i - 1].1);
+        }
+        Spans(v)
+    }
+
+    /// Is there one that had begun by `began` and wasn't over before `lasting`?
+    pub fn any(&self, began: DateTime<Local>, lasting: DateTime<Local>) -> bool {
+        let n = self.0.partition_point(|s| s.0 <= began);
+        n > 0 && self.0[n - 1].1 >= lasting
+    }
+}
+
 /// Something retention may delete.
 enum Item {
     File { dir: PathBuf, name: String },
@@ -719,6 +751,14 @@ struct Candidate {
 }
 
 impl Candidate {
+    /// The folder it is in.
+    fn dir(&self) -> &Path {
+        match &self.item {
+            Item::File { dir, .. } => dir,
+            Item::Clip { store, .. } => store.dir(),
+        }
+    }
+
     fn delete(&self, why: &str) -> bool {
         match &self.item {
             Item::File { dir, name } => match delete_recording(dir, name) {
@@ -797,14 +837,47 @@ pub fn others_kept_from_all(cfg: &Config, now: DateTime<Local>) -> HashMap<Strin
     cfg.cameras.iter().filter_map(|c| Some((c.id.clone(), others_kept_from(cfg, c, now)?))).collect()
 }
 
-/// How much room the disk holding a folder has: (free, total) bytes, None
-/// when it can't be read.
-type SpaceOf<'a> = &'a dyn Fn(&Path) -> Option<(u64, u64)>;
+/// The disk a folder is on.
+#[derive(Clone)]
+struct Room {
+    /// Which one it is (two disks can be the same size).
+    disk: String,
+    free: u64,
+    total: u64,
+}
+
+/// The room on the disk that holds a folder, None when it can't be read.
+type SpaceOf<'a> = &'a dyn Fn(&Path) -> Option<Room>;
+
+/// What a camera's recordings and alerts take (in a removed camera's folder: only what is GAZE's).
+fn used_in(dir: &Path, removed: bool) -> u64 {
+    let others: u64 = if removed { list(dir).iter().filter(|r| crate::removed::owner(&r.name).is_none()).map(|r| r.size).sum() } else { 0 };
+    camera_usage("", dir).used_bytes.saturating_sub(others)
+}
+
+fn room_of(dir: &Path) -> Option<Room> {
+    let (free, total) = crate::sysmon::disk_space(dir)?;
+    Some(Room { disk: crate::sysmon::disk_id(dir).unwrap_or_else(|| format!("{total} bytes")), free, total })
+}
+
+/// One camera's footage, for the clean-up.
+struct Footage {
+    id: String,
+    dir: PathBuf,
+    days: u64,
+    max_gb: f64,
+    store: Option<Arc<EventStore>>,
+    /// Its older footage moves to deep storage: that (and deep storage's own keep time) replaces the age limit here.
+    archived: bool,
+    /// Taken out of the settings (removed.rs): nothing is being written any more, so its newest recording can go too,
+    /// and only GAZE's own recordings go.
+    removed: bool,
+}
 
 /// Apply retention rules once across all cameras. The newest recording of
 /// each camera (possibly still being written) is never deleted.
 pub fn cleanup(cfg: &Config, stores: &HashMap<String, Arc<EventStore>>) -> usize {
-    cleanup_with(cfg, stores, &crate::sysmon::disk_space)
+    cleanup_with(cfg, stores, &room_of)
 }
 
 /// `cleanup`, reading each disk's room with `space_of` (the tests give their
@@ -826,70 +899,69 @@ fn cleanup_inner(cfg: &Config, stores: &HashMap<String, Arc<EventStore>>, space_
     // Footage that was kept because it has not been moved to deep storage yet, while room is needed.
     let mut held_back = false;
     let mut all: Vec<Candidate> = Vec::new();
-    let mut dirs: Vec<PathBuf> = Vec::new();
+    let mut dirs: Vec<(PathBuf, bool)> = Vec::new();
 
     // Alerts may be kept longer (or shorter) than ordinary recordings.
     let alert_days_for = |days: u64| if cfg.storage.alert_retention_days > 0 { cfg.storage.alert_retention_days } else { days };
-    type CameraPlan = (String, PathBuf, u64, f64, Option<Arc<EventStore>>);
-    let mut cams: Vec<CameraPlan> = cfg
-        .cameras
-        .iter()
-        .map(|c| {
-            let days = if c.retention_days > 0 { c.retention_days } else { cfg.storage.retention_days };
-            (c.id.clone(), cfg.camera_dir(c), days, c.max_storage_gb, stores.get(&c.id).cloned())
-        })
-        .collect();
-    // Folders of removed cameras under the default root still age out.
-    if let Ok(rd) = std::fs::read_dir(&cfg.storage.dir) {
-        for e in rd.flatten() {
-            let p = e.path();
-            let same = |a: &Path, b: &Path| a == b || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y);
-            if p.is_dir() && !cams.iter().any(|c| same(&c.1, &p)) {
-                let id = e.file_name().to_string_lossy().to_string();
-                cams.push((id, p, cfg.storage.retention_days, 0.0, None));
-            }
+    let footage = |c: &crate::config::CameraConfig, dir: PathBuf, store: Option<Arc<EventStore>>, archived: bool, removed: bool| Footage {
+        id: c.id.clone(),
+        dir,
+        days: if c.retention_days > 0 { c.retention_days } else { cfg.storage.retention_days },
+        max_gb: c.max_storage_gb,
+        store,
+        archived,
+        removed,
+    };
+    let mut cams: Vec<Footage> = cfg.cameras.iter().map(|c| footage(c, cfg.camera_dir(c), stores.get(&c.id).cloned(), cfg.archive_for(c).is_some(), false)).collect();
+    // What is left of removed cameras goes when its time is up too (or at once, where that was asked for).
+    for r in crate::removed::all(cfg) {
+        if r.delete {
+            removed += crate::removed::delete_footage(cfg, &r).files as usize;
+        } else {
+            cams.push(footage(&r.as_camera(), r.dir.clone(), crate::removed::alerts_of(&r.dir).map(Arc::new), r.deep_plan(cfg).is_some(), true));
         }
     }
 
-    // Cameras whose footage moves to deep storage: the move (and deep
-    // storage's keep time) replaces the age limit on the local disk.
-    let archived: std::collections::HashSet<String> = cfg.cameras.iter().filter(|c| cfg.archive_for(c).is_some()).map(|c| c.id.clone()).collect();
-    for (id, dir, days, max_gb, store) in cams {
-        dirs.push(dir.clone());
+    for Footage { id, dir, days, max_gb, store, archived, removed: gone } in cams {
+        dirs.push((dir.clone(), gone));
         let alert_days = alert_days_for(days);
         let alert_cutoff = (alert_days > 0).then(|| now - CDuration::days(alert_days as i64));
         // The alerts still kept (their times).
-        let alerts: Vec<(DateTime<Local>, DateTime<Local>)> =
-            store.as_ref().map(|s| s.all().iter().filter(|e| alert_cutoff.is_none_or(|c| e.end >= c)).map(|e| (e.start, e.end)).collect()).unwrap_or_default();
-        let in_alert = |a: DateTime<Local>, b: DateTime<Local>| alerts.iter().any(|(s, e)| *s <= b && *e >= a);
+        let alerts = Spans::of(store.iter().flat_map(|s| s.all()).filter(|e| alert_cutoff.is_none_or(|c| e.end >= c)).map(|e| (e.start, e.end)));
+        // (While the list can't be read, any footage may be an alert's.)
+        let known = store.as_ref().is_none_or(|s| s.complete());
+        let in_alert = |a: DateTime<Local>, b: DateTime<Local>| !known || alerts.any(b, a);
         let mut recs = list(&dir);
+        let mut trecs = list(&timeline_dir(&dir));
+        if gone {
+            recs.retain(|r| crate::removed::owner(&r.name).is_some());
+            trecs.retain(|r| crate::removed::owner(&r.name).is_some());
+        }
         // A file ends at the latest where the next one starts (its last
         // write can be much later: files are tidied up afterwards).
-        let ends: Vec<DateTime<Local>> = (0..recs.len()).map(|i| if i == 0 { recs[0].end } else { recs[i].end.min(recs[i - 1].start) }).collect();
-        if !recs.is_empty() {
-            recs.remove(0); // keep newest
+        let mut ends: Vec<DateTime<Local>> = (0..recs.len()).map(|i| if i == 0 { recs[0].end } else { recs[i].end.min(recs[i - 1].start) }).collect();
+        // The newest of a camera may still be being written: never deleted.
+        if !gone {
+            for v in [&mut recs, &mut trecs] {
+                if !v.is_empty() {
+                    v.remove(0);
+                }
+            }
+            if !ends.is_empty() {
+                ends.remove(0);
+            }
         }
         // Footage locked in an Evidence Locker case is never deleted here.
         let locked = |a: DateTime<Local>, b: DateTime<Local>| crate::cases::locks_time(&id, a, b).is_some();
         let mut cands: Vec<Candidate> = recs
             .into_iter()
-            .zip(ends.into_iter().skip(1))
-            .filter(|(r, end)| !locked(r.start, *end))
-            .map(|(r, end)| Candidate {
-                start: r.start,
-                size: r.size,
-                alert: in_alert(r.start, end),
-                needs_copy: archived.contains(&id),
-                item: Item::File { dir: dir.clone(), name: r.name },
-            })
+            .zip(ends)
+            .filter(|(r, end)| held(&id, &r.name, r.start, *end).is_none())
+            .map(|(r, end)| Candidate { start: r.start, size: r.size, alert: in_alert(r.start, end), needs_copy: archived, item: Item::File { dir: dir.clone(), name: r.name } })
             .collect();
         // The timeline copy ages out with the recordings.
         let tdir = timeline_dir(&dir);
-        let mut trecs = list(&tdir);
-        if !trecs.is_empty() {
-            trecs.remove(0);
-        }
-        cands.extend(trecs.into_iter().filter(|r| !locked(r.start, r.end)).map(|r| Candidate {
+        cands.extend(trecs.into_iter().filter(|r| held(&id, &r.name, r.start, r.end).is_none()).map(|r| Candidate {
             start: r.start,
             size: r.size,
             alert: false,
@@ -928,7 +1000,7 @@ fn cleanup_inner(cfg: &Config, stores: &HashMap<String, Arc<EventStore>>, space_
             } else if matches!(c.item, Item::Clip { .. }) {
                 alert_cutoff.is_some_and(|a| c.start < a)
             } else {
-                days > 0 && !archived.contains(&id) && c.start < cutoff
+                days > 0 && !archived && c.start < cutoff
             };
             if old && c.delete("older than retention period") {
                 removed += 1;
@@ -940,7 +1012,7 @@ fn cleanup_inner(cfg: &Config, stores: &HashMap<String, Arc<EventStore>>, space_
         kept.sort_by_key(|c| (c.alert, c.start));
         if max_gb > 0.0 {
             let limit = gb(max_gb);
-            let mut used = camera_usage(&id, &dir).used_bytes;
+            let mut used = used_in(&dir, gone);
             let mut rest = Vec::new();
             for c in kept {
                 if used > limit && c.needs_copy {
@@ -964,7 +1036,7 @@ fn cleanup_inner(cfg: &Config, stores: &HashMap<String, Arc<EventStore>>, space_
         let mut all = all.into_iter();
         if cfg.storage.max_storage_gb > 0.0 {
             let limit = gb(cfg.storage.max_storage_gb);
-            let mut used: u64 = dirs.iter().map(|d| camera_usage("", d).used_bytes).sum();
+            let mut used: u64 = dirs.iter().map(|(d, gone)| used_in(d, *gone)).sum();
             while used > limit {
                 let Some(c) = all.next() else { break };
                 if c.needs_copy {
@@ -981,65 +1053,60 @@ fn cleanup_inner(cfg: &Config, stores: &HashMap<String, Arc<EventStore>>, space_
         rest.extend(all);
         rest.sort_by_key(|c| (c.alert, c.start));
     }
-    {
-        // Check each disk the cameras use.
-        let mut by_disk: HashMap<u64, Vec<&Candidate>> = HashMap::new();
-        for c in &rest {
-            let dir = match &c.item {
-                Item::File { dir, .. } => dir.clone(),
-                Item::Clip { store, .. } => store.dir().to_path_buf(),
-            };
-            let key = space_of(&dir).map(|(_, t)| t).unwrap_or(0);
-            by_disk.entry(key).or_default().push(c);
+    // Room on each disk the cameras use: every file is judged by the disk it is on. (That disk's room is asked once, and
+    // again when files were deleted since, not for each file there is: on a network drive every question is a trip to
+    // the NAS.)
+    struct Disk {
+        room: Room,
+        /// How many files had been deleted when its room was asked.
+        asked: usize,
+        clearing: bool,
+    }
+    let (mut deleted, mut disk_of, mut disks): (usize, HashMap<&Path, Option<String>>, HashMap<String, Disk>) = Default::default();
+    for c in &rest {
+        let id = disk_of.entry(c.dir()).or_insert_with(|| {
+            let room = space_of(c.dir())?;
+            let id = room.disk.clone();
+            disks.entry(id.clone()).or_insert(Disk { room, asked: deleted, clearing: false });
+            Some(id)
+        });
+        // (A disk that can't be read: nothing is deleted there to make room.)
+        let Some(d) = id.as_ref().and_then(|id| disks.get_mut(id)) else { continue };
+        // Always some room kept free (at least 2 GB or 1% of the disk, even when the setting is lower or 0): a full
+        // disk stops recording. Once clearing starts, a little more goes, so it isn't done file by file right at the
+        // edge.
+        let reserve = gb(cfg.storage.min_free_gb).max(gb(2.0)).max(d.room.total / 100);
+        let enough = if d.clearing { reserve + gb(1.0).max(d.room.total / 200) } else { reserve };
+        if d.room.free < enough && d.asked != deleted {
+            // (Two folders of one NAS share its room: what was deleted in the other counts here too.)
+            let Some(room) = space_of(c.dir()) else { continue };
+            (d.room, d.asked) = (room, deleted);
         }
-        for (total, list) in &by_disk {
-            // Always some room kept free (at least 2 GB or 1% of the disk,
-            // even when the setting is lower or 0): a full disk stops
-            // recording. Once clearing starts, a little more goes, so it
-            // isn't done file by file right at the edge.
-            let reserve = gb(cfg.storage.min_free_gb).max(gb(2.0)).max(total / 100);
-            let target = reserve + gb(1.0).max(total / 200);
-            let mut clearing = false;
-            for c in list {
-                let dir = match &c.item {
-                    Item::File { dir, .. } => dir.clone(),
-                    Item::Clip { store, .. } => store.dir().to_path_buf(),
-                };
-                let free = space_of(&dir).map(|(f, _)| f);
-                let need = free.is_some_and(|f| f < if clearing { target } else { reserve });
-                if !need {
-                    break;
-                }
-                clearing = true;
-                if c.needs_copy {
-                    // Not moved to deep storage yet: never deleted for room. The mover is asked to move the oldest
-                    // files now (see `archive::run`); only when the disk is about to be completely full (recording
-                    // would stop) is the oldest footage given up, loudly.
-                    held_back = true;
-                    let emergency = levels_for(cfg.storage.min_free_gb, 0, *total).floor;
-                    if free.is_some_and(|f| f < emergency) {
-                        warn!(
-                            "DISK ALMOST FULL: deleting {} that was not moved to deep storage, to keep recording",
-                            dir.join(match &c.item {
-                                Item::File { name, .. } => name.as_str(),
-                                _ => "",
-                            })
-                            .display()
-                        );
-                        if c.delete("disk almost full — deep storage could not take it in time") {
-                            removed += 1;
-                            pruned(&dir);
-                        }
-                    }
-                    continue;
-                }
-                if c.delete("keeping room free on the disk") {
-                    removed += 1;
-                    pruned(&dir);
-                }
+        if d.room.free >= enough {
+            continue;
+        }
+        d.clearing = true;
+        let why = if !c.needs_copy {
+            "keeping room free on the disk"
+        } else {
+            // Not moved to deep storage yet: never deleted for room. The mover is asked to move the oldest files now
+            // (see `archive::run`); only when the disk is about to be completely full (recording would stop) is the
+            // oldest footage given up, loudly.
+            held_back = true;
+            if d.room.free >= levels_for(cfg.storage.min_free_gb, 0, d.room.total).floor {
+                continue;
             }
+            if let Item::File { dir, name } = &c.item {
+                warn!("DISK ALMOST FULL: deleting {} that was not moved to deep storage, to keep recording", dir.join(name).display());
+            }
+            "disk almost full — deep storage could not take it in time"
+        };
+        if c.delete(why) {
+            deleted += 1;
+            pruned(c.dir());
         }
     }
+    removed += deleted;
     if held_back {
         // Footage kept for deep storage while the disk needs room: move it now, oldest first.
         URGENT_MOVE.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -1175,10 +1242,14 @@ mod tests {
     use super::*;
     use crate::sync::RwLockExt;
 
+    fn disk(name: &str, free_gb: u64, total_gb: u64) -> Option<Room> {
+        Some(Room { disk: name.into(), free: free_gb << 30, total: total_gb << 30 })
+    }
+
     /// A disk with plenty of room (500 GB free of 1 TB), for the clean-up: the real disk's free space would
     /// decide what it deletes (below the reserve it takes even alerts' footage).
-    fn roomy(_: &Path) -> Option<(u64, u64)> {
-        Some((500 << 30, 1 << 40))
+    fn roomy(_: &Path) -> Option<Room> {
+        disk("roomy", 500, 1024)
     }
 
     /// How long listing a camera's folder takes with a month of 5-minute
@@ -1447,7 +1518,7 @@ mod tests {
                 std::fs::write(d.join(format!("{}_{}.mp4", c.id, t.format("%Y-%m-%d_%H-%M-%S"))), b"x").unwrap();
             }
         }
-        cleanup_with(&cfg, &HashMap::new(), &|_| Some((8 << 30, 100 << 30)));
+        cleanup_with(&cfg, &HashMap::new(), &|_| disk("one", 8, 100));
         let with = list(&cfg.camera_dir(&cfg.cameras[0])).len();
         let without = list(&cfg.camera_dir(&cfg.cameras[1])).len();
         assert_eq!(with, 4, "nothing is deleted before deep storage has it");
@@ -1455,6 +1526,157 @@ mod tests {
         assert!(take_urgent_move(), "the mover is asked to hurry");
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&deep);
+    }
+
+    /// Files of `id` every 5 minutes from `first` on, in `dir`.
+    fn record(dir: &Path, id: &str, first: DateTime<Local>, n: i64) {
+        std::fs::create_dir_all(dir).unwrap();
+        for i in 0..n {
+            let t = (first + CDuration::minutes(5 * i)).with_timezone(&chrono::Utc);
+            let f = dir.join(format!("{id}_{}Z.mp4", t.format("%Y-%m-%d_%H-%M-%S")));
+            std::fs::write(&f, b"x").unwrap();
+            // (Last written when it ended, as the real ones.)
+            std::fs::File::options().write(true).open(&f).unwrap().set_modified((t + CDuration::minutes(5)).into()).unwrap();
+        }
+    }
+
+    /// Two drives of the same size: the full one is cleared (oldest first) whatever room the other has, that one is
+    /// left alone, and the room is asked again after each file deleted, not for every file there is.
+    #[test]
+    fn two_drives_of_the_same_size_are_two_drives() {
+        let root = std::env::temp_dir().join(format!("nvr-twin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut cfg = Config::default();
+        cfg.storage.dir = root.join("c");
+        cfg.storage.min_free_gb = 10.0;
+        cfg.storage.retention_days = 0;
+        for (id, place) in [("roomy", "c"), ("full", "d")] {
+            cfg.cameras.push(CameraConfig { id: id.into(), url: "x".into(), storage_dir: root.join(place).display().to_string(), ..Default::default() });
+            // (The roomy drive's footage is the oldest: that used to end the clearing at once.)
+            record(&root.join(place).join(id), id, Local::now() - CDuration::days(if id == "roomy" { 9 } else { 2 }), 40);
+        }
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        let left = |p: &str| std::fs::read_dir(root.join(p)).unwrap().count() as u64;
+        // The full drive: 9 GB free, and 1 GB more with each file gone. (Wanted: 10 GB; once clearing, 11.)
+        let space = |p: &Path| {
+            asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if p.starts_with(root.join("c")) { disk("c", 500, 1000) } else { disk("d", 9 + 40 - left("d/full"), 1000) }
+        };
+        cfg.storage.min_free_gb = 10.0;
+        assert_eq!(cleanup_with(&cfg, &HashMap::new(), &space), 6, "the reserve of a 1,000 GB drive (1%), and half of that once clearing");
+        assert_eq!((left("c/roomy"), left("d/full")), (40, 34));
+        let first = list(&root.join("d").join("full")).last().unwrap().start;
+        assert!(first > Local::now() - CDuration::days(2) + CDuration::minutes(29), "the oldest went");
+        assert!(asked.load(std::sync::atomic::Ordering::Relaxed) < 12, "one question per folder, and per file deleted");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Removed cameras: their footage goes when its days are over, also the newest file, but not what a case holds;
+    /// folders that aren't GAZE's (and other files) stay as they are.
+    #[test]
+    fn removed_cameras_age_out_and_other_folders_are_left_alone() {
+        let _locker = crate::cases::TEST_LOCKER.reader();
+        let root = std::env::temp_dir().join(format!("nvr-gone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut cfg = Config::default();
+        cfg.storage.dir = root.clone();
+        cfg.storage.min_free_gb = 0.0;
+        cfg.storage.retention_days = 7;
+        cfg.storage.alert_retention_days = 0;
+        cfg.cameras.push(CameraConfig { id: "here".into(), url: "x".into(), ..Default::default() });
+        let long_ago = Local::now() - CDuration::days(30);
+        let count = |p: &str| std::fs::read_dir(root.join(p)).map(|rd| rd.flatten().filter(|e| e.path().is_file()).count()).unwrap_or(0);
+        let events = |p: &str| std::fs::create_dir_all(root.join(p).join("events")).unwrap();
+        // Removed today; a case holds its 2nd recording (by the camera's id: the folder has another name).
+        let gone = CameraConfig { id: "gone-cam".into(), name: "Gone".into(), folder: "Old garage".into(), ..Default::default() };
+        record(&root.join("Old garage"), "gone-cam", long_ago, 4);
+        record(&root.join("Old garage").join("timeline"), "gone-cam", long_ago, 4);
+        std::fs::write(root.join("Old garage").join("holiday.mp4"), b"mine").unwrap();
+        crate::removed::note(&mut cfg, &gone, root.join("Old garage"), false);
+        crate::cases::hold_for_test("held", "gone-cam", long_ago + CDuration::minutes(6), long_ago + CDuration::minutes(9));
+        // Its alerts: an old one, and one a case holds.
+        let store = EventStore::open(&root.join("Old garage"));
+        for (id, min) in [("old", 1), ("kept", 7)] {
+            let t = long_ago + CDuration::minutes(min);
+            store.save_detected(serde_json::from_value(serde_json::json!({"id": id, "camera": "gone-cam", "start": t, "end": t})).unwrap());
+        }
+        drop(store);
+        // Removed before GAZE kept a list: told by its files.
+        record(&root.join("Old porch"), "old-porch", long_ago, 3);
+        events("Old porch");
+        // Not GAZE's: copies someone made of a camera's footage, another server's camera, a plain video folder.
+        record(&root.join("Police copies"), "here", long_ago, 3);
+        events("Police copies");
+        record(&root.join("Copied"), "old-porch", long_ago, 3);
+        record(&root.join("Other server"), "drive", long_ago, 3);
+        record(&root.join("Other server"), "drive", Local::now() - CDuration::minutes(12), 2);
+        events("Other server");
+        std::fs::create_dir_all(root.join("Films")).unwrap();
+        std::fs::write(root.join("Films").join("trip_2020-01-01_10-00-00.mp4"), b"x").unwrap();
+        std::fs::write(root.join("Films").join("film.mp4"), b"x").unwrap();
+        // This camera's own footage: all but the newest is past its days.
+        record(&root.join("here"), "here", long_ago, 3);
+
+        cleanup_with(&cfg, &HashMap::new(), &roomy);
+        assert_eq!(count("Old garage"), 2, "the held recording, and the file that isn't GAZE's");
+        assert_eq!(count("Old garage/timeline"), 1, "the held one's light copy");
+        let store = crate::removed::alerts_of(&root.join("Old garage")).unwrap();
+        assert_eq!(store.all().iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["kept"], "alerts go with their footage's days");
+        drop(store);
+        assert_eq!(count("Old porch"), 0);
+        assert_eq!((count("Police copies"), count("Copied"), count("Other server"), count("Films")), (3, 3, 5, 2), "nothing touched");
+        assert_eq!(count("here"), 1, "a camera keeps its newest");
+        // Still listed (something is held); and a folder a camera takes again is that camera's.
+        assert!(crate::removed::finished(&cfg).is_empty());
+        cfg.cameras.push(gone);
+        crate::removed::drop_used(&mut cfg);
+        assert!(cfg.removed.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// "Delete them": everything of the camera goes, in deep storage too, except what a case holds and what isn't
+    /// GAZE's; the folders go when that leaves them empty.
+    #[test]
+    fn deleting_a_cameras_footage_keeps_what_is_held_and_what_is_not_gazes() {
+        let _locker = crate::cases::TEST_LOCKER.reader();
+        let root = std::env::temp_dir().join(format!("nvr-del-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut cfg = Config::default();
+        cfg.storage.dir = root.join("rec");
+        cfg.storage.archive.enabled = true;
+        cfg.storage.archive.dir = root.join("nas");
+        std::fs::create_dir_all(&cfg.storage.archive.dir).unwrap();
+        let start = Local::now() - CDuration::days(3);
+        for id in ["del-all", "del-held"] {
+            let cam = CameraConfig { id: id.into(), name: id.into(), ..Default::default() };
+            let dir = cfg.camera_dir(&cam);
+            record(&dir, id, start, 5);
+            record(&dir.join("timeline"), id, start, 5);
+            record(&cfg.storage.archive.dir.join(id), id, start - CDuration::days(3), 5);
+            std::fs::create_dir_all(dir.join(".thumbs")).unwrap();
+            std::fs::write(dir.join(format!("{id}_2026-01-01_10-00-00Z.part.mp4")), b"x").unwrap();
+            crate::removed::note(&mut cfg, &cam, dir, true);
+        }
+        std::fs::write(cfg.storage.dir.join("del-held").join("notes.txt"), b"mine").unwrap();
+        crate::cases::hold_for_test("deep case", "del-held", start - CDuration::days(3), start - CDuration::days(3) + CDuration::minutes(1));
+
+        let out: Vec<_> = cfg.removed.iter().map(|r| crate::removed::delete_footage(&cfg, r)).collect();
+        // (5 here, 5 of the timeline's copy, 5 in deep storage, and the one that was never finished.)
+        assert_eq!((out[0].files, out[0].locked, out[0].busy, out[0].unreachable), (16, 0, 0, false));
+        assert_eq!((out[1].files, out[1].locked, out[1].case.as_deref()), (15, 1, Some("deep case")));
+        let gone = crate::removed::finished(&cfg);
+        assert_eq!(gone.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["del-all"]);
+        for r in &cfg.removed {
+            crate::removed::sweep(&cfg, r, &root.join("data"));
+        }
+        assert!(!cfg.storage.dir.join("del-all").exists() && !cfg.storage.archive.dir.join("del-all").exists(), "empty folders go");
+        assert!(cfg.storage.dir.join("del-held").join("notes.txt").exists(), "someone's own file stays");
+        assert_eq!(std::fs::read_dir(cfg.storage.archive.dir.join("del-held")).unwrap().count(), 1, "the held recording");
+        // A drive that is off: said so, and tried again later.
+        std::fs::rename(root.join("nas"), root.join("off")).unwrap();
+        let out = crate::removed::delete_footage(&cfg, &cfg.removed[1]);
+        assert!(out.unreachable && crate::removed::finished(&cfg).iter().all(|r| r.id != "del-held"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

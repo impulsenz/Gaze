@@ -860,9 +860,39 @@ pub fn disk_space(path: &std::path::Path) -> Option<(u64, u64)> {
     }
 }
 
+/// Which disk a folder is on (its nearest folder that exists, as `disk_space` measures): the drive, the folder in which
+/// another disk is mounted, or the network share (a mapped drive letter and the share's own path count as two). None
+/// when it can't be told.
+pub fn disk_id(path: &std::path::Path) -> Option<String> {
+    let path = std::path::absolute(path).ok()?;
+    let p = path.ancestors().find(|a| a.exists())?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let name: Vec<u16> = p.as_os_str().encode_wide().chain(Some(0)).collect();
+        let mut root = vec![0u16; name.len() + 2];
+        let ok = unsafe { windows_sys::Win32::Storage::FileSystem::GetVolumePathNameW(name.as_ptr(), root.as_mut_ptr(), root.len() as u32) };
+        let end = root.iter().position(|c| *c == 0)?;
+        (ok != 0 && end > 0).then(|| String::from_utf16_lossy(&root[..end]).to_lowercase())
+    }
+    // (A Linux test machine: the device's number.)
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some(format!("device {}", std::fs::metadata(p).ok()?.dev()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folders_on_one_disk_are_told_from_those_on_another() {
+        let here = std::env::temp_dir();
+        assert!(disk_id(&here).is_some());
+        assert_eq!(disk_id(&here), disk_id(&here.join("not").join("there yet")));
+    }
 
     #[test]
     fn parses_nvidia_smi() {

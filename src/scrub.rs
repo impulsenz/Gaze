@@ -412,22 +412,11 @@ async fn footage(c: &Arc<CameraRuntime>) -> Vec<(&'static str, Recording)> {
     tokio::task::spawn_blocking(move || candidates(&c)).await.unwrap_or_default()
 }
 
-/// The recordings that no light copy spans (give or take 5 seconds at each end). Looked up, not compared one with
-/// the other: 90 days of footage is some 26,000 files of each.
+/// The recordings that no light copy spans (give or take 5 seconds at each end).
 fn without_copy(copies: &[Recording], recs: Vec<Recording>) -> Vec<Recording> {
-    // By start, each with the latest end among the copies that began no later: a recording is spanned exactly when
-    // that end reaches it.
-    let mut spans: Vec<_> = copies.iter().map(|t| (t.start, t.end)).collect();
-    spans.sort_unstable();
-    for i in 1..spans.len() {
-        spans[i].1 = spans[i].1.max(spans[i - 1].1);
-    }
+    let copies = crate::storage::Spans::of(copies.iter().map(|t| (t.start, t.end)));
     let slack = chrono::Duration::seconds(5);
-    let spanned = |r: &Recording| {
-        let began = spans.partition_point(|s| s.0 <= r.start + slack);
-        began > 0 && spans[began - 1].1 >= r.end - slack
-    };
-    recs.into_iter().filter(|r| !spanned(r)).collect()
+    recs.into_iter().filter(|r| !copies.any(r.start + slack, r.end - slack)).collect()
 }
 
 fn file_of(c: &CameraRuntime, kind: &str, name: &str) -> Result<PathBuf> {

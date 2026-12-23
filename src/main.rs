@@ -66,6 +66,7 @@ mod recog;
 mod recorder;
 mod relay;
 mod remote;
+mod removed;
 mod rtmp;
 mod scrub;
 mod secrets;

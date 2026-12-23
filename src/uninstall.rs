@@ -15,8 +15,8 @@
 //! [`start`] hands the list to a small PowerShell clean-up that waits for
 //! GAZE to close, and GAZE then exits. A folder the user chose (the
 //! recordings folder, deep storage) is never deleted whole: only each
-//! camera's own folder in it, and the folder itself only if that leaves it
-//! empty. Windows only; elsewhere the page says what to delete.
+//! camera's own folder in it (also of cameras that were removed), and the
+//! folder itself only if that leaves it empty.
 
 use crate::config::Config;
 use anyhow::Result;
@@ -68,6 +68,10 @@ fn camera_folders(cfg: &Config) -> Vec<(String, PathBuf)> {
         if let (Some(name), true) = (dir.file_name(), cfg.storage.archive.enabled && !cfg.storage.archive.dir.as_os_str().is_empty()) {
             out.push((format!("{} (deep storage)", cam.name), cfg.storage.archive.dir.join(name)));
         }
+    }
+    for r in crate::removed::all(cfg) {
+        out.extend(r.deep_dir(cfg).map(|d| (format!("{} (removed, deep storage)", r.name), d)));
+        out.push((format!("{} (removed)", r.name), r.dir));
     }
     out.retain(|(_, p)| p.exists());
     out.dedup_by(|a, b| a.1 == b.1);

@@ -121,11 +121,11 @@ pub struct Disk {
     pub free: u64,
     /// On another computer (a NAS share).
     pub network: bool,
-    /// What GAZE keeps there: "recordings:<camera>", "deep:<camera>", "data".
+    /// What GAZE keeps there: "recordings:<camera>", "deep:<camera>", "removed:<camera's name>", "data".
     pub holds: Vec<String>,
     /// How much of it GAZE's files take.
     pub gaze: u64,
-    /// (Which disk it is: `disk_id`.)
+    /// (Which disk it is: `sysmon::disk_id`.)
     #[serde(skip)]
     id: Option<String>,
 }
@@ -134,6 +134,8 @@ pub struct Disk {
 pub struct Overview {
     pub updated: DateTime<Local>,
     pub cameras: Vec<CameraSpace>,
+    /// Cameras taken out of the settings, with footage still kept.
+    pub removed: Vec<crate::removed::Left>,
     pub data: Vec<DataPart>,
     pub disks: Vec<Disk>,
     pub data_dir: PathBuf,
@@ -416,25 +418,13 @@ fn walk_count(dir: &Path) -> u64 {
     rd.flatten().map(|e| if e.path().is_dir() { walk_count(&e.path()) } else { 1 }).sum()
 }
 
-/// Which disk a folder is on (its nearest folder that exists, as `sysmon::disk_space` measures): the drive or
-/// network share its path starts with (a mapped drive letter and the share's own path count as two). None when it
-/// can't be told.
-fn disk_id(path: &Path) -> Option<String> {
-    let p = path.ancestors().find(|a| !a.as_os_str().is_empty() && a.exists())?;
-    match std::path::absolute(p).ok()?.components().next()? {
-        std::path::Component::Prefix(x) => Some(x.as_os_str().to_string_lossy().to_lowercase()),
-        // Paths without a drive are only on a Linux test machine: one disk there.
-        _ => Some("/".into()),
-    }
-}
-
-/// The disks these folders are on (a folder: where, what, bytes): one disk per device (`disk_id`), or where that
+/// The disks these folders are on (a folder: where, what, bytes): one disk per device (`sysmon::disk_id`), or where that
 /// can't be told, the same size with about the same room.
 fn disks(entries: Vec<(PathBuf, String, u64)>) -> Vec<Disk> {
     let mut out: Vec<Disk> = Vec::new();
     for (path, what, bytes) in entries {
         let Some((free, total)) = crate::sysmon::disk_space(&path) else { continue };
-        let id = disk_id(&path);
+        let id = crate::sysmon::disk_id(&path);
         let same = |d: &Disk| match (&d.id, &id) {
             (Some(a), Some(b)) => a == b,
             _ => d.total == total && d.free.abs_diff(free) <= total / 100,
@@ -470,8 +460,10 @@ pub fn overview(m: &Manager) -> Overview {
             entries.push((d.clone(), format!("deep:{}", c.id), c.deep.bytes));
         }
     }
+    let removed = crate::removed::left(&cfg);
+    entries.extend(removed.iter().map(|r| (r.dir.clone(), format!("removed:{}", r.name), r.bytes)));
     entries.push((m.data_dir.clone(), "data".to_string(), data.iter().map(|d| d.bytes).sum::<u64>() + cameras.iter().map(|c| c.beside_data).sum::<u64>()));
-    Overview { updated: Local::now(), disks: disks(entries), cameras, data, data_dir: m.data_dir.clone() }
+    Overview { updated: Local::now(), disks: disks(entries), cameras, removed, data, data_dir: m.data_dir.clone() }
 }
 
 static CACHE: std::sync::Mutex<Option<(Instant, Arc<Overview>)>> = std::sync::Mutex::new(None);
@@ -501,6 +493,9 @@ pub struct Ask {
     /// Only say what would go.
     #[serde(default)]
     pub dry_run: bool,
+    /// Instead of the above: everything a removed camera left, by its folder (as `Overview::removed` gives it).
+    #[serde(default)]
+    pub removed: Option<PathBuf>,
 }
 
 /// HD recordings, sub-stream recordings (with the timeline's copy), alerts,

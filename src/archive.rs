@@ -35,20 +35,39 @@ pub struct ArchiveStatus {
 }
 pub static STATUS: LazyLock<Mutex<ArchiveStatus>> = LazyLock::new(Default::default);
 
-/// Files due to move: older than the plan's local time, not the newest one
-/// (it may still be recording) and not touched in the last minute.
-pub fn due(dir: &Path, plan: &ArchivePlan, now: DateTime<Local>) -> Vec<Recording> {
-    let cutoff = now - CDuration::hours(plan.after_hours as i64);
-    let settled = now - CDuration::seconds(60);
-    storage::list(dir).into_iter().skip(1).filter(|r| r.end < cutoff && r.end < settled).collect()
+/// A camera whose footage moves to deep storage.
+struct Source {
+    id: String,
+    name: String,
+    dir: PathBuf,
+    plan: ArchivePlan,
+    /// It was taken out of the settings (removed.rs): nothing is being recorded there any more.
+    gone: bool,
 }
 
-/// Everything but the newest recording (it may still be written), settled for a minute, whatever its age: what the
-/// mover takes when the local disk needs room (see `storage::cleanup`: footage is never deleted for room before it was moved).
-pub fn due_now(dir: &Path, now: DateTime<Local>) -> Vec<Recording> {
-    // (More than two minutes: a finished file's index is saved from then on, and goes with it.)
-    let settled = now - CDuration::seconds(130);
-    storage::list(dir).into_iter().skip(1).filter(|r| r.end < settled).collect()
+/// The cameras with deep storage, and the removed ones whose footage went there.
+fn sources(cfg: &Config) -> Vec<Source> {
+    let cams = cfg.cameras.iter().filter_map(|c| Some(Source { id: c.id.clone(), name: c.name.clone(), dir: cfg.camera_dir(c), plan: cfg.archive_for(c)?, gone: false }));
+    let removed = crate::removed::listed(cfg).into_iter().filter(|r| !r.delete);
+    cams.chain(removed.filter_map(|r| Some(Source { plan: r.deep_plan(cfg)?, id: r.id, name: r.name, dir: r.dir, gone: true }))).collect()
+}
+
+/// Files that ended over `age` ago; not the newest one (it may still be recording), unless the camera is `gone`.
+fn older(dir: &Path, gone: bool, now: DateTime<Local>, age: CDuration) -> Vec<Recording> {
+    let list = storage::list(dir).into_iter().skip(!gone as usize);
+    list.filter(|r| r.end < now - age && (!gone || crate::removed::owner(&r.name).is_some())).collect()
+}
+
+/// How long footage stays on the local disk. In a `hurry` (the disk needs room) it goes whatever its age: footage is
+/// never deleted for room before it was moved (see `storage::cleanup`). Just not within two minutes: a finished file's
+/// index is saved from then on, and goes with it.
+fn stay(plan: &ArchivePlan, hurry: bool) -> CDuration {
+    if hurry { CDuration::seconds(130) } else { CDuration::hours(plan.after_hours as i64).max(CDuration::seconds(60)) }
+}
+
+/// A camera's files that are due to move.
+pub fn due(dir: &Path, plan: &ArchivePlan, now: DateTime<Local>) -> Vec<Recording> {
+    older(dir, false, now, stay(plan, false))
 }
 
 /// Copy a recording's cached previews (`.thumbs/<name>.*`) next to where the recording went, the pages
@@ -128,11 +147,13 @@ pub fn move_one(dir: &Path, plan: &ArchivePlan, r: &Recording) -> anyhow::Result
 pub fn retention(cfg: &Config) -> u64 {
     let now = Local::now();
     let mut removed = 0;
-    let mut all: Vec<(String, std::path::PathBuf, Recording)> = Vec::new();
-    for cam in &cfg.cameras {
-        let Some(plan) = cfg.archive_for(cam) else { continue };
-        let locked = |r: &Recording| crate::cases::locks_time(&cam.id, r.start, r.end).is_some();
+    let mut all: Vec<(PathBuf, Recording)> = Vec::new();
+    for Source { id, plan, gone, .. } in sources(cfg) {
+        let locked = |r: &Recording| storage::held(&id, &r.name, r.start, r.end).is_some();
         for r in storage::list_fresh(&plan.dest) {
+            if gone && crate::removed::owner(&r.name).is_none() {
+                continue;
+            }
             let old = plan.retention_days > 0 && r.end < now - CDuration::days(plan.retention_days as i64);
             if old && !locked(&r) {
                 if storage::delete_recording(&plan.dest, &r.name).is_ok() {
@@ -142,16 +163,16 @@ pub fn retention(cfg: &Config) -> u64 {
                 continue;
             }
             if !locked(&r) {
-                all.push((cam.id.clone(), plan.dest.clone(), r));
+                all.push((plan.dest.clone(), r));
             }
         }
     }
     let max = cfg.storage.archive.max_gb;
     if max > 0.0 {
         let limit = (max * 1_000_000_000.0) as u64;
-        let mut used: u64 = all.iter().map(|x| x.2.size).sum();
-        all.sort_by_key(|x| x.2.start);
-        for (_, dir, r) in all {
+        let mut used: u64 = all.iter().map(|x| x.1.size).sum();
+        all.sort_by_key(|x| x.1.start);
+        for (dir, r) in all {
             if used <= limit {
                 break;
             }
@@ -252,18 +273,18 @@ pub async fn run(mgr: Arc<Manager>) {
         }
         STATUS.locked().running = true;
         let urgent = storage::take_urgent_move();
-        'cams: for cam in &cfg.cameras {
-            let Some(plan) = cfg.archive_for(cam) else { continue };
-            let dir = cfg.camera_dir(cam);
+        let cfg2 = cfg.clone();
+        let cams = tokio::task::spawn_blocking(move || sources(&cfg2)).await.unwrap_or_default();
+        'cams: for Source { name, dir, plan, gone, .. } in cams {
             // The local disk short of room (or the clean-up asked to hurry): move the oldest files now, whatever
             // their age, and stop once there is room again.
             let hurry = urgent || storage::room_levels(&cfg, &dir).is_some_and(|l| l.free < l.soft);
-            let todo = if hurry { due_now(&dir, Local::now()) } else { due(&dir, &plan, Local::now()) };
+            let todo = older(&dir, gone, Local::now(), stay(&plan, hurry));
             if todo.is_empty() {
                 continue;
             }
             let total: u64 = todo.iter().map(|r| r.size).sum();
-            let job = crate::jobs::start("archive", format!("Moving to deep storage — {}", cam.name));
+            let job = crate::jobs::start("archive", format!("Moving to deep storage — {name}"));
             job.total(todo.len() as u64);
             job.transfer(0, total, 0);
             let began = std::time::Instant::now();
@@ -291,13 +312,13 @@ pub async fn run(mgr: Arc<Manager>) {
                         drop(st);
                         // Enough room again: the rest moves when it is due.
                         if hurry && storage::room_levels(&cfg, &dir).is_some_and(|l| l.free >= l.relief) {
-                            info!("[{}] deep storage: the local disk has room again", cam.name);
+                            info!("[{name}] deep storage: the local disk has room again");
                             break;
                         }
                     }
                     Err(e) => {
                         let msg = format!("{e:#}");
-                        warn!("[{}] deep storage: {msg}", cam.name);
+                        warn!("[{name}] deep storage: {msg}");
                         job.fail(&msg);
                         STATUS.locked().last_error = Some(msg);
                         fails += 1;

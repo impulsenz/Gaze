@@ -11168,16 +11168,19 @@ function paintCamSummary() {
   el.textContent = `${cameraCfgs.length} camera${cameraCfgs.length === 1 ? '' : 's'} · ${rec} recording${bad ? ` · ${bad} with problems` : ''}`;
 }
 
+// What stayed after deleting a removed camera's footage (the server's removed::Deleted), and why.
+const removedLeft = (r) => !r ? '' : [r.locked ? `${r.locked.toLocaleString()} recording${r.locked === 1 ? '' : 's'} and alerts stay: the Evidence Locker case “${r.case}” holds them` : '',
+  r.busy ? `${r.busy.toLocaleString()} still in use: deleted in a few minutes` : '', r.unreachable ? 'a drive can’t be reached now: what is there is deleted once it is back' : ''].filter(Boolean).map(s => '. ' + s[0].toUpperCase() + s.slice(1)).join('');
 async function deleteCamera(id) {
   const cfg = cameraCfgs.find(c => c.id === id);
   if (!await askOk(`Delete camera "${cfg.name}"?`)) return;
-  const delRecs = (await askChoice('Its recordings', `Also delete all recordings and alerts from “${esc(cfg.name)}”?`, [['keep', 'Keep them on disk', true], ['del', 'Delete them']])) === 'del';
+  const delRecs = (await askChoice('Its recordings', `Also delete all recordings and alerts from “${esc(cfg.name)}”? Kept ones go once they are older than its keep time, as before (Insights → Storage shows them). What an Evidence Locker case holds always stays.`, [['keep', 'Keep them', true], ['del', 'Delete them']])) === 'del';
   // Gone from the list straight away (deleting recordings can take a while).
   document.querySelectorAll(`#cam-table .cam-card[data-id="${CSS.escape(id)}"]`).forEach(r => r.remove());
   cameraCfgs = cameraCfgs.filter(c => c.id !== id);
   if (status) status.cameras = status.cameras.filter(c => c.id !== id);
   dashSync();
-  try { await api(`api/cameras/${enc(id)}?delete_recordings=${delRecs}`, {method: 'DELETE'}); toast('Camera deleted'); }
+  try { const r = await api(`api/cameras/${enc(id)}?delete_recordings=${delRecs}`, {method: 'DELETE'}); toast(`Camera deleted${removedLeft(r)}`); }
   catch (e) { toast(e.message, true); }
   await refreshStatus(); if (page === 'settings') showSettings('cameras');
 }
@@ -15334,14 +15337,20 @@ function renderStoragePage() {
       <td class="hide-sm muted">${esc(keepTxt)}</td>
       <td class="n"><button type="button" class="small sp-del-cam" data-cam="${esc(c.id)}" title="Delete footage of ${esc(c.name)}…">🗑</button></td></tr>`;
   }).join('');
+  // Cameras taken out of the settings, with footage still kept.
+  const gone = all ? d.removed || [] : [];
+  const goneRows = gone.map((r, i) => `<tr><td>${esc(r.name)} <small class="muted">removed</small></td><td class="muted small">${r.deep ? `${fmtBytes(r.deep)} of it in deep storage` : ''}</td><td class="n"><b>${fmtBytes(r.bytes + r.deep)}</b></td>
+      <td class="hide-sm sp-back">${r.oldest ? esc(day(r.oldest)) : '–'}</td><td class="hide-sm muted">${r.going ? 'what a case holds, or a drive that can’t be reached' : r.keep_days ? `${r.keep_days} days` : 'until room is needed'}</td>
+      <td class="n">${r.going ? '' : `<button type="button" class="small sp-del-gone" data-i="${i}" title="Delete what is left of ${esc(r.name)}…">🗑</button>`}</td></tr>`).join('');
   const camLegend = `<div class="sx-legend">${SP_KINDS.filter(([k]) => cams.some(c => part(c, k))).map(([k, t]) => `<span class="sp-k-${k}"><i></i>${t}</span>`).join('')}</div>`;
   const camCard = `<div class="sx-card"><h3>Cameras${sel.size ? ' <button type="button" class="small sx-allcams" title="Show every camera again">All cameras</button>' : ''}</h3>${camLegend}
-    <table class="sx-cams"><thead><tr><th>Camera</th><th></th><th class="n">Size</th><th class="hide-sm">Back to</th><th class="hide-sm">Kept for</th><th></th></tr></thead><tbody>${camRows || '<tr><td class="muted">No cameras on this computer</td></tr>'}</tbody></table></div>`;
+    <table class="sx-cams"><thead><tr><th>Camera</th><th></th><th class="n">Size</th><th class="hide-sm">Back to</th><th class="hide-sm">Kept for</th><th></th></tr></thead><tbody>${camRows + goneRows || '<tr><td class="muted">No cameras on this computer</td></tr>'}</tbody></table></div>`;
 
   // The disks it's on.
   const diskRows = d.disks.map(k => {
     const rec = k.holds.filter(h => h.startsWith('recordings:')).map(h => camName(h.slice(11)));
     const deep = k.holds.filter(h => h.startsWith('deep:')).map(h => camName(h.slice(5)));
+    rec.push(...k.holds.filter(h => h.startsWith('removed:')).map(h => `${h.slice(8)} (removed)`));
     const what = [rec.length ? `Recordings of ${rec.join(', ')}` : '', deep.length ? `Deep storage of ${deep.join(', ')}` : '', k.holds.includes('data') ? 'GAZE’s data' : ''].filter(Boolean).join(' · ');
     const other = Math.max(0, k.total - k.free - k.gaze), pc = (b) => (b / Math.max(1, k.total) * 100).toFixed(2), low = diskLow(k);
     return `<div class="sp-disk"><b title="${esc(k.path)}">${k.network ? '🌐' : '💽'} ${esc(k.path)}${k.network ? ' <small class="muted">on another computer</small>' : ''}</b><span class="muted small">${esc(what)}</span>
@@ -15376,6 +15385,13 @@ function renderStoragePage() {
   const tv = body.querySelector('.sp-tview'); if (tv) tv.onclick = () => { storageUI.table = !storageUI.table; renderStoragePage(); };
   body.querySelectorAll('.sp-del-kind').forEach(b => b.onclick = () => storageDelete({kinds: [b.dataset.kind], camera: only ? [...sel][0] : ''}));
   body.querySelectorAll('.sp-del-cam').forEach(b => b.onclick = () => storageDelete({camera: b.dataset.cam}));
+  body.querySelectorAll('.sp-del-gone').forEach(b => b.onclick = async () => {
+    const r = gone[+b.dataset.i];
+    if (!await askOk(`Delete all that is left of “${r.name}” (${fmtBytes(r.bytes + r.deep)} of recordings and alerts)? What an Evidence Locker case holds stays. This can’t be undone.`)) return;
+    b.disabled = true;
+    try { const x = await api('api/storage/delete', {method: 'POST', json: {removed: r.dir}}); toast(`Deleted ${fmtBytes(x.bytes)}${removedLeft(x)}`); } catch (e) { toast(e.message, true); }
+    showStorage(true);
+  });
   if (all) {
     const box = body.querySelector('.sp-dls'), keepEl = body.querySelector('.sp-dl-keep');
     loadDownloads(box, keepEl);

@@ -362,6 +362,27 @@ pub struct Config {
     /// Long-term time-lapse (longlapse.rs): one picture a day per entry.
     pub longlapse: Vec<LongLapse>,
     pub cameras: Vec<CameraConfig>,
+    /// Cameras taken out of the settings whose footage is still on a disk (removed.rs; kept by GAZE itself).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<RemovedCamera>,
+}
+
+/// What is remembered of a camera that was removed, for as long as footage of it is still on a disk (removed.rs).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct RemovedCamera {
+    pub id: String,
+    pub name: String,
+    /// Its folder, written out whole: the recordings folder can change later.
+    pub dir: PathBuf,
+    /// "Delete them" was chosen. (Otherwise its footage goes when its days are over, as it would have.)
+    pub delete: bool,
+    /// What it had chosen for itself, as in `CameraConfig`.
+    pub retention_days: u64,
+    pub max_storage_gb: f64,
+    pub archive_mode: String,
+    pub archive_after_hours: u64,
+    pub archive_retention_days: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

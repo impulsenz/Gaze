@@ -412,10 +412,13 @@ async fn status(State(m): App, user: Option<axum::Extension<CurrentUser>>, Query
 /// Free and total space of a drive, and when that was read.
 type DiskRead = (Instant, Option<(u64, u64)>);
 
+/// A reading being taken.
+type DiskReading = tokio::task::JoinHandle<Option<(u64, u64)>>;
+
 /// The last known free and total space of the drive a folder is on, read again in the background when that is 30
 /// seconds old (one read per folder at a time: on a network drive each is a trip to the NAS). Never waits for the
 /// drive. With the reading, if this call started one.
-fn disk_ask(dir: &std::path::Path) -> (Option<DiskRead>, Option<tokio::task::JoinHandle<Option<(u64, u64)>>>) {
+fn disk_ask(dir: &std::path::Path) -> (Option<DiskRead>, Option<DiskReading>) {
     static KNOWN: std::sync::Mutex<Option<HashMap<PathBuf, DiskRead>>> = std::sync::Mutex::new(None);
     static READING: std::sync::Mutex<Option<std::collections::HashSet<PathBuf>>> = std::sync::Mutex::new(None);
     let had = KNOWN.locked().get_or_insert_with(Default::default).get(dir).copied();
@@ -2415,7 +2418,8 @@ struct DeleteQuery {
 
 async fn delete_camera(State(m): App, Path(id): Path<String>, Query(q): Query<DeleteQuery>) -> Response {
     match m.delete_camera(&id, q.delete_recordings).await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        // (What was deleted, and what stays and why.)
+        Ok(d) => Json(d).into_response(),
         Err(e) => bad(e),
     }
 }
@@ -3643,7 +3647,13 @@ async fn storage_overview(State(m): App, Query(q): Query<StorageQuery>) -> Respo
 }
 
 /// Insights → Storage: delete the footage chosen, or only say what would go (`dry_run`).
-async fn storage_delete(State(m): App, Json(ask): Json<crate::space::Ask>) -> Response {
+async fn storage_delete(State(m): App, Json(mut ask): Json<crate::space::Ask>) -> Response {
+    if let Some(dir) = ask.removed.take() {
+        return match m.delete_removed(dir).await {
+            Ok(d) => Json(d).into_response(),
+            Err(e) => bad(e),
+        };
+    }
     match tokio::task::spawn_blocking(move || crate::space::delete(&m, &ask)).await {
         Ok(Ok(o)) => Json(o).into_response(),
         Ok(Err(e)) => bad(e),
@@ -5818,6 +5828,18 @@ async fn delete_all_footage(State(m): App) -> Response {
                 let _ = std::fs::remove_dir_all(dest.join(".thumbs"));
             }
         }
+        // Footage of cameras that were removed.
+        let gone = crate::removed::all(&cfg);
+        for r in &gone {
+            let d = crate::removed::delete_footage(&cfg, r);
+            files += d.files;
+            bytes += d.bytes;
+            kept += d.locked as usize;
+            open_now += d.busy as usize;
+            if d.unreachable {
+                unreachable.push(r.name.clone());
+            }
+        }
         crate::storage::forget_index();
         // Everything made from the footage: the time-lapse pictures for scrubbing, the long-term time-lapse,
         // heat maps, AI boxes, floor-plan walks, daily summaries and the caches of what was indexed. Settings, cameras, people,
@@ -5826,9 +5848,7 @@ async fn delete_all_footage(State(m): App) -> Response {
         // (Every camera in the settings, also ones that are switched off, and folders of removed cameras.)
         let mut dirs: Vec<std::path::PathBuf> = cfg.cameras.iter().map(|c| cfg.camera_dir(c)).collect();
         dirs.extend(m.cameras().iter().map(|c| c.dir.clone()));
-        if let Ok(rd) = std::fs::read_dir(&cfg.storage.dir) {
-            dirs.extend(rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()));
-        }
+        dirs.extend(gone.into_iter().map(|r| r.dir));
         dirs.sort();
         dirs.dedup();
         // In this order: the live pictures the time-lapse is made from first (it is put together from them again every

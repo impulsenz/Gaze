@@ -443,11 +443,12 @@ impl Manager {
     }
 
     /// Validate and persist a new config, then make it current.
-    fn commit(&self, new: Config) -> Result<()> {
+    fn commit(&self, mut new: Config) -> Result<()> {
         if Config::safe_mode().is_some() {
             anyhow::bail!("GAZE is in safe mode because the settings file can't be read — fix it first (the banner at the top of the page)");
         }
         new.validate()?;
+        crate::removed::drop_used(&mut new);
         new.save(&self.cfg_path)?;
         crate::picturelog::configure(&new.storage);
         *self.config.writer() = new;
@@ -602,15 +603,16 @@ impl Manager {
         }
     }
 
-    pub async fn delete_camera(&self, id: &str, delete_recordings: bool) -> Result<()> {
+    /// Take a camera out. Its footage is deleted (what stays, and why, is returned) or kept as long as before: either
+    /// way it stays known (removed.rs) until nothing of it is left.
+    pub async fn delete_camera(&self, id: &str, delete_recordings: bool) -> Result<crate::removed::Deleted> {
         crate::camlog::forget(id);
         let _g = self.edit.lock().await;
         let mut cfg = self.config();
-        let before = cfg.cameras.len();
-        cfg.cameras.retain(|c| c.id != id);
-        if cfg.cameras.len() == before {
-            bail!("camera not found");
-        }
+        let Some(i) = cfg.cameras.iter().position(|c| c.id == id) else { bail!("camera not found") };
+        let cam = cfg.cameras.remove(i);
+        let dir = cfg.camera_dir(&cam);
+        crate::removed::note(&mut cfg, &cam, dir.clone(), delete_recordings);
         cfg.dashboard.remove_camera(id);
         cfg.notify.per_camera.remove(id);
         self.commit(cfg)?;
@@ -619,13 +621,60 @@ impl Manager {
         self.stores.locked().remove(id);
         if let Some(rt) = rt {
             rt.stop().await;
-            if delete_recordings {
-                let dir = rt.dir.clone();
-                tokio::task::spawn_blocking(move || std::fs::remove_dir_all(dir)).await?.context("deleting recordings")?;
-            }
-            info!("deleted camera \"{}\"", rt.cfg.name);
+            rt.events.flush();
         }
-        Ok(())
+        info!("deleted camera \"{}\"", cam.name);
+        self.clear_removed(dir).await
+    }
+
+    /// Delete what a camera that was removed earlier left in `dir`.
+    pub async fn delete_removed(&self, dir: PathBuf) -> Result<crate::removed::Deleted> {
+        let _g = self.edit.lock().await;
+        let mut cfg = self.config();
+        // (Only a folder GAZE itself knows as one: never just any path.)
+        let (c, d) = (cfg.clone(), dir.clone());
+        let found = tokio::task::spawn_blocking(move || crate::removed::all(&c).into_iter().find(|r| r.dir == d)).await?;
+        let r = found.context("that isn't the folder of a camera that was removed")?;
+        cfg.removed.retain(|x| x.dir != dir);
+        cfg.removed.push(crate::config::RemovedCamera { delete: true, ..r });
+        self.commit(cfg)?;
+        self.clear_removed(dir).await
+    }
+
+    /// Delete a removed camera's footage if that was asked for, and forget it when nothing is left.
+    /// (The caller holds `edit`.)
+    async fn clear_removed(&self, dir: PathBuf) -> Result<crate::removed::Deleted> {
+        let cfg = self.config();
+        let (out, gone) = tokio::task::spawn_blocking(move || {
+            let mut out = crate::removed::Deleted::default();
+            if let Some(r) = cfg.removed.iter().find(|r| r.delete && r.dir == dir) {
+                out = crate::removed::delete_footage(&cfg, r);
+                info!("{}", crate::removed::said(r, &out));
+            }
+            (out, crate::removed::finished(&cfg))
+        })
+        .await?;
+        self.forget_removed(gone).await?;
+        Ok(out)
+    }
+
+    /// Nothing is left of these removed cameras: what was made beside their footage goes, and their entry.
+    /// (The caller holds `edit`.)
+    async fn forget_removed(&self, gone: Vec<crate::config::RemovedCamera>) -> Result<()> {
+        if gone.is_empty() {
+            return Ok(());
+        }
+        let mut cfg = self.config();
+        let data = self.data_dir.clone();
+        let (cfg2, gone2) = (cfg.clone(), gone.clone());
+        tokio::task::spawn_blocking(move || {
+            for r in gone2 {
+                crate::removed::sweep(&cfg2, &r, &data);
+            }
+        })
+        .await?;
+        cfg.removed.retain(|r| !gone.contains(r));
+        self.commit(cfg)
     }
 
     pub fn onvif(&self, id: &str) -> Arc<crate::onvif::Onvif> {
@@ -882,6 +931,10 @@ impl Manager {
         }
         if cfg.storage.dir != old.storage.dir {
             std::fs::create_dir_all(&cfg.storage.dir).with_context(|| format!("cannot create {}", cfg.storage.dir.display()))?;
+            // (Footage of removed cameras moves along: see `move_camera_dirs`.)
+            for r in cfg.removed.iter_mut().filter(|r| up_move && r.dir.parent() == Some(&old.storage.dir)) {
+                r.dir = cfg.storage.dir.join(r.dir.file_name().unwrap_or_default());
+            }
         }
         self.apply(old, cfg, up_move).await
     }
@@ -893,9 +946,15 @@ impl Manager {
         if keep_login {
             new.server.listen = old.server.listen.clone();
         }
-        // Stop cameras that no longer exist.
+        // Cameras that aren't in it: stopped, and remembered as removed ones (their footage stays as long as before).
+        for r in &old.removed {
+            if !new.removed.iter().any(|n| n.dir == r.dir) {
+                new.removed.push(r.clone());
+            }
+        }
         for c in &old.cameras {
             if !new.cameras.iter().any(|n| n.id == c.id) {
+                crate::removed::note(&mut new, c, old.camera_dir(c), false);
                 if let Some(rt) = self.camera(&c.id) {
                     rt.stop().await;
                 }
@@ -926,15 +985,14 @@ impl Manager {
                 jobs.push((from, to));
             }
         }
-        // Folders of removed cameras follow the default folder.
-        if only.is_none()
-            && old.storage.dir != new.storage.dir
-            && let Ok(rd) = std::fs::read_dir(&old.storage.dir)
-        {
-            for e in rd.flatten() {
-                let p = e.path();
-                if p.is_dir() && !jobs.iter().any(|j| j.0 == p) && !new.cameras.iter().any(|c| new.camera_dir(c) == p) {
-                    jobs.push((p.clone(), new.storage.dir.join(e.file_name())));
+        // Folders of removed cameras follow the default folder. (Not the other folders there: they aren't GAZE's.)
+        if only.is_none() && old.storage.dir != new.storage.dir {
+            for r in crate::removed::all(old) {
+                if r.dir.parent() == Some(&old.storage.dir)
+                    && r.dir.is_dir()
+                    && let Some(name) = r.dir.file_name()
+                {
+                    jobs.push((r.dir.clone(), new.storage.dir.join(name)));
                 }
             }
         }
@@ -1012,6 +1070,7 @@ impl Manager {
         // Group camera folders by the disk they are on.
         let mut locations: Vec<Location> = Vec::new();
         let default_root = cfg.storage.dir.clone();
+        let mut disks: Vec<Option<String>> = Vec::new();
         let mut roots: Vec<(PathBuf, Vec<&CameraUsageView>)> = vec![(default_root, vec![])];
         for c in &cams {
             let parent = c.usage.dir.parent().map(|p| p.to_path_buf()).unwrap_or_default();
@@ -1028,13 +1087,16 @@ impl Manager {
             let used: u64 = list.iter().map(|c| c.usage.used_bytes).sum();
             let room = free.saturating_sub((cfg.storage.min_free_gb * 1073741824.0) as u64);
             // Same disk as another location: merge.
-            if let Some(l) = locations.iter_mut().find(|l| l.total_bytes == total && l.free_bytes.abs_diff(free) < total / 100) {
+            let disk = crate::sysmon::disk_id(&path);
+            let same = |l: &Location, d: &Option<String>| if disk.is_some() { *d == disk } else { l.total_bytes == total && l.free_bytes.abs_diff(free) < total / 100 };
+            if let Some((l, _)) = locations.iter_mut().zip(&disks).find(|(l, d)| same(l, d)) {
                 l.cameras.extend(list.iter().map(|c| c.name.clone()));
                 l.used_bytes += used;
                 l.bytes_per_day += per_day;
                 l.days_until_full = (l.bytes_per_day > 0.0).then(|| room as f64 / l.bytes_per_day);
                 continue;
             }
+            disks.push(disk);
             locations.push(Location {
                 path,
                 cameras: list.iter().map(|c| c.name.clone()).collect(),
@@ -1105,9 +1167,11 @@ impl Manager {
             let cfg = self.config();
             let stores = self.event_stores();
             let me = self.clone();
-            let _ = tokio::task::spawn_blocking(move || {
+            let gone = tokio::task::spawn_blocking(move || {
+                let mut gone = Vec::new();
                 if n.is_multiple_of(5) {
                     storage::cleanup(&cfg, &stores);
+                    gone = crate::removed::finished(&cfg);
                     // Downloads kept to download again (System → Downloads): past their days or over their size.
                     let n = crate::downloads::tidy(cfg.storage.downloads_keep_days, (cfg.storage.downloads_max_gb * 1e9) as u64);
                     if n > 0 {
@@ -1127,8 +1191,17 @@ impl Manager {
                 if n % 60 == 30 {
                     me.tidy_others(&cfg);
                 }
+                gone
             })
             .await;
+            if let Ok(gone) = gone
+                && !gone.is_empty()
+            {
+                let _g = self.edit.lock().await;
+                if let Err(e) = self.forget_removed(gone).await {
+                    tracing::warn!("couldn't tidy up after a removed camera: {e:#}");
+                }
+            }
             self.previews.locked().retain(|_, v| v.2.elapsed() < Duration::from_secs(1800));
             n += 1;
         }
