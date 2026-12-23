@@ -11241,7 +11241,7 @@ function paintCamSummary() {
 }
 
 // What stayed after deleting a removed camera's footage (the server's removed::Deleted), and why.
-const removedLeft = (r) => !r ? '' : [r.locked ? `${r.locked.toLocaleString()} recording${r.locked === 1 ? '' : 's'} and alerts stay: the Evidence Locker case “${r.case}” holds them` : '',
+const removedLeft = (r) => !r ? '' : [r.locked ? `${r.locked === 1 ? '1 recording or alert stays' : `${r.locked.toLocaleString()} recordings and alerts stay`}: the Evidence Locker case “${r.case}” holds ${r.locked === 1 ? 'it' : 'them'}` : '',
   r.busy ? `${r.busy.toLocaleString()} still in use: deleted in a few minutes` : '', r.unreachable ? 'a drive can’t be reached now: what is there is deleted once it is back' : ''].filter(Boolean).map(s => '. ' + s[0].toUpperCase() + s.slice(1)).join('');
 async function deleteCamera(id) {
   const cfg = cameraCfgs.find(c => c.id === id);

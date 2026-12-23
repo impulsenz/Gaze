@@ -468,9 +468,12 @@ pub fn overview(m: &Manager) -> Overview {
 
 static CACHE: std::sync::Mutex<Option<(Instant, Arc<Overview>)>> = std::sync::Mutex::new(None);
 
-/// `overview`, counted again when older than 3 minutes or when asked (`fresh`).
+/// `overview`, counted again when older than 3 minutes, when a camera was added, removed or renamed since, or when
+/// asked (`fresh`).
 pub fn cached(m: &Manager, fresh: bool) -> Arc<Overview> {
-    if !fresh && let Some((_, o)) = CACHE.locked().as_ref().filter(|(t, _)| t.elapsed() < Duration::from_secs(180)) {
+    let cams = m.cameras();
+    let same = |o: &Overview| cams.iter().filter(|c| c.cfg.remote.is_none()).map(|c| (&c.cfg.id, &c.cfg.name)).eq(o.cameras.iter().map(|c| (&c.id, &c.name)));
+    if !fresh && let Some((_, o)) = CACHE.locked().as_ref().filter(|(t, o)| t.elapsed() < Duration::from_secs(180) && same(o)) {
         return o.clone();
     }
     let o = Arc::new(overview(m));
