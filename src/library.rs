@@ -7,9 +7,9 @@ use crate::storage::{self, Recording};
 use crate::sync::MutexExt;
 use chrono::{DateTime, Duration as CDuration, Local, NaiveTime};
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// Object labels with their own filter tick box; anything else is "other".
 /// Objects with their own button in the Alerts filter; "Other objects"
@@ -211,6 +211,52 @@ pub fn timeline_recordings(rt: &CameraRuntime) -> Vec<Recording> {
     recs
 }
 
+/// Lists of alerts sent lately: which cameras the person may see, the list's mark, and each alert in it with a hash of
+/// what was sent of it.
+type Sent = (Option<Vec<String>>, String, HashMap<String, u64>);
+static SENT: Mutex<VecDeque<Sent>> = Mutex::new(VecDeque::new());
+
+/// The Alerts page asks for its list again every few seconds, and it is long: so only what is different from the one it
+/// has (`mark`, from the answer before) is sent. `{"mark", "all": true, "items": [every alert]}` the first time and when
+/// GAZE no longer knows that list; then `{"mark", "items": [new or changed], "gone": ["camera/id"]}`, or the mark alone.
+pub fn changes<T: Serialize>(items: &[T], mark: &str, visible: &Option<Vec<String>>) -> Option<Vec<u8>> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut all = Vec::with_capacity(items.len());
+    let mut whole = DefaultHasher::new();
+    for i in items {
+        let i = serde_json::to_value(i).ok()?;
+        let (Some(camera), Some(id)) = (i["camera"].as_str(), i["event"]["id"].as_str().or(i["name"].as_str())) else { continue };
+        let (key, text) = (format!("{camera}/{id}"), i.to_string());
+        let mut h = DefaultHasher::new();
+        text.hash(&mut h);
+        (&key, h.finish()).hash(&mut whole);
+        all.push((key, h.finish(), text));
+    }
+    let now = format!("{:016x}", whole.finish());
+    let mut sent = SENT.locked();
+    // (Only against a list of the same cameras: another one's alerts are not to be told, not even that they are gone.)
+    let before = sent.iter().position(|(v, m, _)| m == mark && v == visible).and_then(|n| sent.remove(n));
+    let list = |of: &mut dyn Iterator<Item = &str>| of.collect::<Vec<_>>().join(",");
+    let body = match &before {
+        Some(_) if mark == now => format!(r#"{{"mark":"{now}"}}"#),
+        Some((_, _, had)) => {
+            let new = list(&mut all.iter().filter(|(k, h, _)| had.get(k) != Some(h)).map(|(_, _, t)| t.as_str()));
+            let have: HashSet<&String> = all.iter().map(|(k, _, _)| k).collect();
+            let gone: Vec<&String> = had.keys().filter(|k| !have.contains(k)).collect();
+            format!(r#"{{"mark":"{now}","items":[{new}],"gone":{}}}"#, serde_json::to_string(&gone).ok()?)
+        }
+        None => format!(r#"{{"mark":"{now}","all":true,"items":[{}]}}"#, list(&mut all.iter().map(|(_, _, t)| t.as_str()))),
+    };
+    // Both are kept: another page may still have the one before.
+    sent.extend(before.filter(|b| b.1 != now));
+    sent.retain(|(v, m, _)| !(*m == now && v == visible));
+    sent.push_back((visible.clone(), now, all.into_iter().map(|(k, h, _)| (k, h)).collect()));
+    while sent.len() > 16 {
+        sent.pop_front();
+    }
+    Some(body.into_bytes())
+}
+
 pub fn search(mgr: &Manager, q: &Query) -> Vec<Item> {
     let mut items = Vec::new();
     let cfg = mgr.config();
@@ -300,7 +346,8 @@ pub fn search(mgr: &Manager, q: &Query) -> Vec<Item> {
                 seen: mgr.seen.is_seen(&e.id, e.start),
                 backed_up: backed.as_ref().is_some_and(|b| crate::cloud::alert_backed_up(b, &e.id, e.clip.is_some())),
                 preview,
-                event: Some(e),
+                // (Without the picture's numbers for description search: ten times the rest, and the page has no use for them.)
+                event: Some(Event { meaning: e.meaning.map(|m| crate::events::Meaning { text: m.text, ..Default::default() }), ..e }),
             });
         }
     }
@@ -1126,6 +1173,36 @@ pub fn space_use(rt: &CameraRuntime) -> SpaceUse {
         }
     }
     u
+}
+
+#[cfg(test)]
+mod changes_tests {
+    use serde_json::{Value, json};
+
+    fn ask(items: &[Value], mark: &str, visible: &Option<Vec<String>>) -> Value {
+        serde_json::from_slice(&super::changes(items, mark, visible).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn only_what_changed_is_sent() {
+        let alert = |id: &str, seen: bool| json!({"camera": "changes-door", "event": {"id": id}, "seen": seen});
+        let mut list = vec![alert("3", false), alert("2", false), alert("1", true)];
+        let first = ask(&list, "", &None);
+        assert!(first["all"] == true && first["items"] == json!(list), "the first time: everything");
+        let m1 = first["mark"].as_str().unwrap();
+        assert_eq!(ask(&list, m1, &None), json!({"mark": m1}), "nothing happened");
+        // One viewed, one deleted, one new.
+        list = vec![alert("4", false), alert("3", true), alert("1", true)];
+        let then = ask(&list, m1, &None);
+        assert_eq!(then, json!({"mark": then["mark"], "items": [alert("4", false), alert("3", true)], "gone": ["changes-door/2"]}));
+        // A second page still has the first list.
+        assert_eq!(ask(&list, m1, &None)["gone"], json!(["changes-door/2"]));
+        assert_eq!(ask(&list, then["mark"].as_str().unwrap(), &None), json!({"mark": then["mark"]}));
+        // A list GAZE doesn't know (it was restarted), and one of somebody who sees other cameras: everything again.
+        assert_eq!(ask(&list, "0123", &None)["all"], true);
+        let other = ask(&list, m1, &Some(vec!["changes-door".into()]));
+        assert!(other["all"] == true && other["gone"].is_null());
+    }
 }
 
 #[cfg(test)]

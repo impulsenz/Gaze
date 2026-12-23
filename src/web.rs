@@ -3079,6 +3079,8 @@ struct SearchQuery {
     #[serde(default)]
     events: String,
     limit: Option<usize>,
+    /// The Alerts page: the list it has (empty: none yet). Answered with what changed since (`library::changes`).
+    mark: Option<String>,
     /// The timeline only: just what ended after this time (ms since 1970): the page asks for newer footage and alerts
     /// every few seconds and used to be sent the whole day again each time.
     since: Option<i64>,
@@ -3106,7 +3108,7 @@ fn allowed_cameras(asked: Vec<String>, vis: Option<Vec<String>>) -> Vec<String> 
     }
 }
 
-async fn search(State(m): App, user: Option<axum::Extension<CurrentUser>>, Query(q): Query<SearchQuery>) -> Response {
+async fn search(State(m): App, user: Option<axum::Extension<CurrentUser>>, headers: axum::http::HeaderMap, Query(q): Query<SearchQuery>) -> Response {
     let (from, to) = range(q.from, q.to);
     let t = |s: &Option<String>| s.as_deref().and_then(|x| NaiveTime::parse_from_str(x, "%H:%M").ok());
     // ("to 17:59" means up to the end of that minute.)
@@ -3146,8 +3148,9 @@ async fn search(State(m): App, user: Option<axum::Extension<CurrentUser>>, Query
     // Cameras brought in from other servers: their alerts and recordings
     // are asked for there.
     let far = imported_asked(&m, &asked);
+    let vis = visible(&user);
     if far.is_empty() || !q.who.is_empty() || !q.events.is_empty() {
-        return Json(items).into_response();
+        return alerts_answer(&headers, items, q.mark, vis).await;
     }
     let mut all: Vec<serde_json::Value> = items.into_iter().filter_map(|i| serde_json::to_value(i).ok()).collect();
     let qs = |rid: &str| {
@@ -3183,7 +3186,15 @@ async fn search(State(m): App, user: Option<axum::Extension<CurrentUser>>, Query
     let at = |v: &serde_json::Value| v["start"].as_str().and_then(|s| DateTime::parse_from_rfc3339(s).ok()).map(|t| t.timestamp_millis()).unwrap_or(0);
     all.sort_by_key(|v| std::cmp::Reverse(at(v)));
     all.truncate(limit);
-    Json(all).into_response()
+    alerts_answer(&headers, all, q.mark, vis).await
+}
+
+/// A list of alerts: whole, or what changed since the one the page has.
+async fn alerts_answer<T: serde::Serialize + Send + 'static>(headers: &axum::http::HeaderMap, items: Vec<T>, mark: Option<String>, vis: Option<Vec<String>>) -> Response {
+    match mark {
+        None => json_maybe_gz(headers, items).await,
+        Some(mark) => body_maybe_gz(headers, move || library::changes(&items, &mark, &vis)).await,
+    }
 }
 
 /// The cameras asked for (none: all) that were brought in from another
@@ -3194,9 +3205,13 @@ fn imported_asked(m: &Manager, asked: &[String]) -> Vec<crate::remote::Imported>
 
 /// JSON, gzipped when it is large and the browser takes gzip (a day of 10-second recordings is megabytes of text).
 async fn json_maybe_gz<T: serde::Serialize + Send + 'static>(headers: &axum::http::HeaderMap, value: T) -> Response {
+    body_maybe_gz(headers, move || serde_json::to_vec(&value).ok()).await
+}
+
+async fn body_maybe_gz(headers: &axum::http::HeaderMap, json: impl FnOnce() -> Option<Vec<u8>> + Send + 'static) -> Response {
     let gz_ok = headers.get(header::ACCEPT_ENCODING).and_then(|v| v.to_str().ok()).is_some_and(|v| v.split(',').any(|e| e.trim().split(';').next() == Some("gzip")));
     let out = tokio::task::spawn_blocking(move || -> Option<(Vec<u8>, bool)> {
-        let body = serde_json::to_vec(&value).ok()?;
+        let body = json()?;
         if gz_ok && body.len() > 32 * 1024 {
             use std::io::Write;
             let mut z = flate2::write::GzEncoder::new(Vec::with_capacity(body.len() / 8), flate2::Compression::fast());

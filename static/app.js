@@ -2845,16 +2845,21 @@ function pumpScrub() {
     im.addEventListener('load', done, {once: true}); im.addEventListener('error', done, {once: true});
   }
 }
-// The pages of everything in view (a..b ms) nearest to T are the ones fetched ahead of time.
+// The pages of everything in view (a..b ms) nearest to T are the ones fetched ahead of time. A phone, often on mobile
+// data, only fetches those within 5 minutes of T, and the page still being filled (a new version every 15 seconds)
+// at most every 5 minutes: any other page comes when scrubbing reaches it.
+const SCRUB_PHONE_MS = 300000;
 function scrubWarm(cam, a, b, T) {
   const e = scrub.cams.get(cam); if (!e) return;
-  const list = [];
+  const list = [], phone = isPhone(), now = Date.now();
+  const lately = (url) => { const p = url.slice(0, url.indexOf('?') + 1); for (const [u, im] of scrub.pages) if (u !== url && u.startsWith(p) && now - im._use < SCRUB_PHONE_MS) return true; return false; };
   for (const m of e.hours.values()) {
     if (m.h + HOUR_MS < a || m.h > b) continue;
     for (let n = 0; n < m.pages; n++) {
       if (!m.have.some(r => Math.floor(r[1] / e.per) >= n && Math.floor(r[0] / e.per) <= n)) continue;
-      const mid = m.h + (n + 0.5) * e.per * m.interval * 1000;
-      list.push([Math.abs(mid - T), scrubUrl(cam, m, n)]);
+      const long = e.per * m.interval * 1000, far = Math.abs(m.h + (n + 0.5) * long - T), url = scrubUrl(cam, m, n);
+      if (phone && (far > long / 2 + SCRUB_PHONE_MS || lately(url))) continue;
+      list.push([far, url]);
     }
   }
   list.sort((x, y) => x[0] - y[0]);
@@ -5838,7 +5843,7 @@ async function fillWhoFilter() {
 $('f-who').onchange = () => { rec.who = val('f-who'); loadRecordings(); };
 $('f-seen-all').onclick = async () => {
   await api('api/alerts/seen-all', {method: 'POST'}).catch(e => toast(e.message, true));
-  rec.items.forEach(i => i.seen = true);
+  recList().forEach(i => i.seen = true);
   renderRecordings(); refreshStatus();
   toast('All new alerts dismissed.');
 };
@@ -5853,10 +5858,12 @@ async function refreshAlertList() {
   if (rec.last24 && last24From().getTime() !== rec.from.getTime()) { rec.from = last24From(); rec.to = endOfDay(new Date()); renderFilters(); }
   refreshAlertList.busy = true;
   try {
-    const before = rec.items.map(i => i.event ? i.event.id + i.event.end + (i.event.notes || []).length + i.seen + (i.thumb || '') : i.name).join();
     const r = await fetchRecordings().catch(() => null);
-    // (Not under the pointer: redrawing the cards would start its preview again; done when it leaves.)
-    if (r && r.map(i => i.event ? i.event.id + i.event.end + (i.event.notes || []).length + i.seen + (i.thumb || '') : i.name).join() !== before) { rec.items = r; if (HOVER_PV.on && HOVER_PV.on.isConnected) HOVER_PV.later = true; else renderRecordings(); }
+    if (!r || r === recList() || rec.loading) return;
+    // (An open alert window keeps the list it goes through with ◀ ▶.)
+    if (rec.listItems) rec.listItems = r; else rec.items = r;
+    // (Not under the pointer: the cards would move and its preview start again; done when it leaves.)
+    if (HOVER_PV.on && HOVER_PV.on.isConnected) HOVER_PV.later = true; else renderRecordings();
   } finally { refreshAlertList.busy = false; }
 }
 setInterval(() => { if (!document.hidden) refreshAlertList(); }, 8000);
@@ -6177,11 +6184,26 @@ async function wireDescribeSearch() {
 
 // ---------- list ----------
 // The alert list for the current filters (shares the query with loadRecordings).
+// The list as the server sent it last, and its mark: asked for again with that mark, only what changed since comes back
+// (nothing, mostly). The alerts that didn't change stay the same objects, and the same array comes back if none did.
+let recKept = {mark: '', items: []};
+const recKey = (it) => it.camera + '/' + (it.event ? it.event.id : it.name);
 async function fetchRecordings() {
-  const q = recQuery();
-  const r = await fetch('api/recordings?' + q);
-  if (!r.ok) throw new Error(r.statusText);
-  return r.json();
+  const had = recKept, q = recQuery();
+  q.set('mark', had.mark);
+  const r = await api('api/recordings?' + q);
+  let items = had.items;
+  if (r.all) items = r.items;
+  else if (r.items && (r.items.length || r.gone.length)) {
+    // (Both newest first; what is new is near the top.)
+    const old = new Set([...r.gone, ...r.items.map(recKey)]), rest = had.items.filter(i => !old.has(recKey(i))), at = (i) => Date.parse(i.start);
+    let n = 0;
+    items = [];
+    for (const i of r.items) { const t = at(i); while (n < rest.length && at(rest[n]) > t) items.push(rest[n++]); items.push(i); }
+    items = items.concat(rest.slice(n));
+  }
+  recKept = {mark: r.mark, items};
+  return items;
 }
 function recQuery() {
   const q = new URLSearchParams({from: rec.from.toISOString(), to: rec.to.toISOString(), limit: rec.from.getFullYear() <= 2000 ? 5000 : 2000});
@@ -6200,10 +6222,10 @@ async function loadRecordings() {
   if (!(Date.now() - (loadRecordings.who || 0) < 60000)) { loadRecordings.who = Date.now(); fillWhoFilter(); }
   if (rec.who === '__new') return loadNewFaces();
   rec.loading = true;
+  recShown = REC_STEP;
   try {
-    const r = await fetch('api/recordings?' + recQuery());
-    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
-    rec.items = await r.json();
+    const items = await fetchRecordings();
+    if (rec.listItems) rec.listItems = items; else rec.items = items;
     // Searching by description: only the alerts that match (in time order).
     if (rec.describe) {
       const hit = new Set(rec.describe.hits.map(h => h.id));
@@ -6272,29 +6294,78 @@ async function openAlertsHere(refs, first = 0, after = null) {
 // A click on a link made with alertHref opens openAlertsHere's way (a new tab: the link as it is).
 const plainClick = (e) => !(e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey);
 
+// The Alerts list. Only the first cards are made, and more as you scroll to them; a card is made again only when
+// something on it changed, so a new alert costs one card, not the whole list.
+const REC_STEP = 60;
+let recShown = REC_STEP;
+const recCards = new Map(), recHeads = new Map();  // the cards by recKey, the group headings by group
+// The alerts of the list (behind an open alert window, which may go through others: rec.items).
+const recList = () => rec.listItems || rec.items;
+const recMore = document.createElement('div'); recMore.className = 'rec-more';
+const recMoreSeen = new IntersectionObserver((l) => { if (l.some(e => e.isIntersecting) && recMore.isConnected) { recShown += REC_STEP; renderRecordings(); } }, {rootMargin: '1500px'});
+// The card of an alert, made now if it is further down (null: folded away, or not in the list).
+function recCard(it) {
+  const k = recKey(it), at = recList().findIndex(i => recKey(i) === k);
+  if (at < 0) return null;
+  while (!recCards.has(k) && recMore.isConnected && recShown < at + 1) { recShown += REC_STEP; renderRecordings(); }
+  return recCards.get(k) || null;
+}
 function renderRecordings() {
-  const box = $('rec-cards'), items = rec.items;
+  const box = $('rec-cards'), items = recList();
   $('rec-collapse').hidden = false;
   $('rec-count').textContent = '';
-  if (!items.length) { box.innerHTML = `<div class="empty" style="grid-column:1/-1">No alerts for these filters. Continuous recordings are on the Recordings page.</div>`; return; }
-  box.innerHTML = '';
+  recMoreSeen.disconnect();
+  if (!items.length) { recCards.clear(); box.innerHTML = `<div class="empty" style="grid-column:1/-1">No alerts for these filters. Continuous recordings are on the Recordings page.</div>`; return; }
   // Groups (by day, part of the day or hour), each folded away with − and
   // opened again with +.
   const by = recGroup, counts = new Map(), keys = items.map(it => groupOf(it.start, by));
   keys.forEach(k => counts.set(k.key, (counts.get(k.key) || 0) + 1));
-  let cur = null;
-  items.forEach((it, idx) => {
-    const g = keys[idx];
-    if (g.key !== cur) {
-      cur = g.key;
-      const shut = recFolded.has(g.key), n = counts.get(g.key);
-      const head = document.createElement('button');
-      head.type = 'button'; head.className = 'dayhead fold' + (shut ? ' shut' : ''); head.dataset.g = g.key;
-      head.innerHTML = `<span class="pm">${shut ? '+' : '−'}</span>${esc(g.label)} <span class="muted">· ${n} alert${n === 1 ? '' : 's'}</span>`;
-      head.onclick = () => { recFolded.has(g.key) ? recFolded.delete(g.key) : recFolded.add(g.key); saveFolded(); renderRecordings(); };
-      box.appendChild(head);
-    }
-    if (recFolded.has(g.key)) return;
+  const want = [];
+  let cur = null, n = 0;
+  for (let idx = 0; idx < items.length; idx++) {
+    const it = items[idx], g = keys[idx];
+    if (g.key !== cur) { cur = g.key; want.push(recHead(g, counts.get(g.key))); }
+    if (recFolded.has(g.key)) continue;
+    if (n++ >= recShown) { want.push(recMore); break; }
+    const k = recKey(it), sig = cardSig(it), have = recCards.get(k);
+    // (A card that plays its alert waits until that is over.)
+    const plays = have && HOVER_PV.on && have.contains(HOVER_PV.on);
+    if (plays && have._sig !== sig) HOVER_PV.later = true;
+    const card = have && (have._sig === sig || plays) ? have : makeCard(it);
+    if (card !== have) { card._sig = sig; if (have && have.classList.contains('active')) card.classList.add('active'); recCards.set(k, card); }
+    want.push(card);
+  }
+  // What no longer belongs goes first, so that the rest stays where it is.
+  const keep = new Set(want);
+  [...box.childNodes].forEach(x => { if (!keep.has(x)) x.remove(); });
+  let at = box.firstChild;
+  for (const x of want) { if (x === at) at = at.nextSibling; else box.insertBefore(x, at); }
+  recCards.forEach((c, k) => { if (!keep.has(c)) recCards.delete(k); });
+  recHeads.forEach((h, k) => { if (!keep.has(h)) recHeads.delete(k); });
+  if (recMore.isConnected) recMoreSeen.observe(recMore);
+  $('rec-collapse').textContent = keys.some(k => !recFolded.has(k.key)) ? '− Fold all groups' : '+ Open all groups';
+  heatEmptyHint();
+}
+function recHead(g, n) {
+  const shut = recFolded.has(g.key);
+  let head = recHeads.get(g.key);
+  if (!head) {
+    head = document.createElement('button'); head.type = 'button'; head.dataset.g = g.key;
+    head.onclick = () => { recFolded.has(g.key) ? recFolded.delete(g.key) : recFolded.add(g.key); saveFolded(); renderRecordings(); };
+    recHeads.set(g.key, head);
+  }
+  head.className = 'dayhead fold' + (shut ? ' shut' : '');
+  const html = `<span class="pm">${shut ? '+' : '−'}</span>${esc(g.label)} <span class="muted">· ${n} alert${n === 1 ? '' : 's'}</span>`;
+  if (head._html !== html) head.innerHTML = head._html = html;
+  return head;
+}
+// Everything a card shows: a card with the same is left alone.
+const cardHit = (it) => rec.describe && it.event && rec.describe.hits.find(h => h.id === it.event.id);
+function cardSig(it) {
+  const hit = cardHit(it);
+  return JSON.stringify([it.event || it.name, it.camera_name, it.end, it.seen, it.thumb, it.play, it.preview, it.pending, it.download, it.backed_up, hit && hit.why, !!(status && status.cloud_backup)]);
+}
+function makeCard(it) {
     const card = document.createElement('div');
     // Plain motion is never "new": it's there to look up, not to review.
     const isNew = it.kind === 'event' && !it.seen && it.event.labels.length > 0;
@@ -6313,7 +6384,7 @@ function renderRecordings() {
     // which of them fit what was asked.
     {
       // (The description itself shows when the alert is opened.)
-      const hit = rec.describe && it.event && rec.describe.hits.find(h => h.id === it.event.id);
+      const hit = cardHit(it);
       if (hit && hit.why && hit.why.length) card.insertAdjacentHTML('beforeend', `<div class="rc-desc" title="Why this alert fits the search"><span class="rc-why">${hit.why.map(w => `<i>${esc(w)}</i>`).join('')}</span></div>`);
     }
     // On a phone a tap plays the alert here on its card (phonePlay); elsewhere it opens the alert.
@@ -6334,13 +6405,16 @@ function renderRecordings() {
       try {
         if (it.kind === 'event') await api(`api/cameras/${enc(it.camera)}/events/${enc(it.event.id)}`, {method: 'DELETE'});
         else await api(`api/cameras/${enc(it.camera)}/recordings/${enc(it.name)}`, {method: 'DELETE'});
-        card.remove();
+        dropFromList(it); renderRecordings();
       } catch (err) { toast(err.message, true); }
     };
-    box.appendChild(card);
-  });
-  $('rec-collapse').textContent = keys.some(k => !recFolded.has(k.key)) ? '− Fold all groups' : '+ Open all groups';
-  heatEmptyHint();
+    return card;
+}
+// A deleted alert leaves the list, and the one an open alert window goes through.
+function dropFromList(it) {
+  const k = recKey(it), rest = (l) => l.filter(i => recKey(i) !== k);
+  rec.items = rest(rec.items);
+  if (rec.listItems) rec.listItems = rest(rec.listItems);
 }
 // ⇩ on an alert card and in an opened alert: the alert's own clip, or the recordings of its time, a few seconds either side.
 function downloadItem(it) {
@@ -6492,8 +6566,8 @@ function phonePlay(card, it) {
   }
 }
 function phoneStep(card, dir) {
-  const all = [...document.querySelectorAll('#rec-cards .rc')].filter(c => c._it && (c._it.preview || c._it.play) && c.offsetParent);
-  const next = all[all.indexOf(card) + dir];
+  const all = recList().filter(i => i === card._it || ((i.preview || i.play) && !recFolded.has(groupOf(i.start, recGroup).key)));
+  const to = all[all.indexOf(card._it) + dir], next = to && recCard(to);
   if (!next) { toast(dir > 0 ? 'That was the last alert in the list' : 'That was the first alert in the list'); return; }
   next.scrollIntoView({block: 'center', behavior: 'smooth'});
   phonePlay(next, next._it);
@@ -6602,7 +6676,7 @@ function applyRecCols() {
 $('rec-cols').onchange = (e) => { store.set('rec-cols', +e.target.value || 0); applyRecCols(); };
 applyRecCols();
 $('rec-collapse').onclick = () => {
-  const keys = [...new Set(rec.items.map(it => groupOf(it.start, recGroup).key))];
+  const keys = [...new Set(recList().map(it => groupOf(it.start, recGroup).key))];
   if (keys.some(k => !recFolded.has(k))) keys.forEach(k => recFolded.add(k)); else keys.forEach(k => recFolded.delete(k));
   saveFolded(); renderRecordings();
 };
@@ -6621,7 +6695,8 @@ async function playItem(it, card, keep = false) {
   document.querySelectorAll('.rc.active').forEach(c => c.classList.remove('active'));
   if (card) card.classList.add('active');
   const dlg = $('alert-dialog');
-  if (!dlg.open) dlg.showModal();
+  // (The window goes through the list as it is now: an alert that comes in meanwhile doesn't move it to another one.)
+  if (!dlg.open) { if (!rec.listItems) rec.listItems = rec.items; dlg.showModal(); }
   if (!recPlayer) recPlayer = new Player($('rp-video'), $('rp-controls'), $('rp-msg'), {boxes: true, hold: true, rememberSound: true});
   recPlayer.setHidden(false);
   if (!(keep && rec.items[alertIdx] === it && dlg._dzKey === it.camera + '|' + it.start)) {
@@ -7298,9 +7373,7 @@ function closeAlert() {
 }
 function stepAlert(d) {
   const it = rec.items[alertIdx + d];
-  if (!it) return;
-  const card = [...document.querySelectorAll('#rec-cards .rc')][alertIdx + d];
-  playItem(it, card);
+  if (it) playItem(it, recCards.get(recKey(it)) || null);
 }
 $('ad-close').onclick = closeAlert;
 $('alert-dialog').addEventListener('close', () => {
@@ -7316,8 +7389,7 @@ $('ad-del').onclick = async () => {
   if (!await askOk(`Delete this alert${it.event.clip ? ' and its clip' : ''} from ${fmtDate(it.start)}?`)) return;
   try {
     await api(`api/cameras/${enc(it.camera)}/events/${enc(it.event.id)}`, {method: 'DELETE'});
-    const i = alertIdx;
-    rec.items.splice(i, 1);
+    dropFromList(it);
     closeAlert(); renderRecordings(); refreshStatus();
     toast('Alert deleted');
   } catch (e) { toast(e.message, true); }
