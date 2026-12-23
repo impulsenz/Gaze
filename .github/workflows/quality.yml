@@ -20,7 +20,11 @@
 # - a browser that last ran another build is wiped and signed out
 #   (tools/e2e/update-wipe.js);
 # - the Settings search list has every setting on the pages
-#   (tools/e2e/settings-index.js --check).
+#   (tools/e2e/settings-index.js --check);
+# - in a job of its own, the program as it is released goes on recording when
+#   another program has its port, when it is started twice or ended by force,
+#   as a Windows service, and after an update that keeps crashing
+#   (tools/e2e/program.js).
 # (Dependency advisories: security.yml.)
 name: Quality
 
@@ -143,3 +147,23 @@ jobs:
             tzutil //s "$zone"; echo "== $(tzutil //g)"
             cargo test --release clock_vs_chrono -- --nocapture 2>&1 | grep -E -A3 "same|panicked|test result|^error"
           done
+
+  # The program as people get it (a release build), from outside.
+  program:
+    if: inputs.release || github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'Version ')
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build as for a release
+        run: cargo build --release --locked --bin nvr
+      - name: ffmpeg
+        run: command -v ffmpeg || choco install ffmpeg -y --no-progress
+      - name: GAZE goes on recording (its port taken, started twice, ended by force, as a service, after a bad update)
+        env:
+          GAZE_BIN: target/release/nvr.exe
+        run: node tools/e2e/program.js
