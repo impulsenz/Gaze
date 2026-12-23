@@ -157,14 +157,11 @@ mod win {
     }
 
     /// `--install-service`: create and start the service (elevated).
-    pub fn install(config: &Path, dir: &Path, listen: &str) -> i32 {
+    pub fn install(config: &Path, dir: &Path) -> i32 {
         let exe = std::env::current_exe().unwrap_or_default();
         let config = std::path::absolute(config).unwrap_or(config.to_path_buf());
-        // The normal GAZE is stopping: wait until its web address is free.
-        let t = Instant::now();
-        while std::net::TcpListener::bind(listen).is_err() && t.elapsed() < Duration::from_secs(90) {
-            std::thread::sleep(Duration::from_millis(500));
-        }
+        // The normal GAZE is stopping: wait until it has ended.
+        drop(crate::launch::only_one(&crate::launch::data_dir(&config), Duration::from_secs(90)));
         let Some(scm) = manager(SC_MANAGER_ALL_ACCESS) else {
             msg("GAZE could not set itself up as a Windows service: no permission.", true);
             return 1;
@@ -288,6 +285,11 @@ mod win {
             dwWaitHint: wait_ms,
         };
         unsafe { SetServiceStatus(h, &st) };
+    }
+
+    /// GAZE ends now (if it runs as the service): said to Windows, or it takes it for a crash and starts it again.
+    pub fn stopped() {
+        report(SERVICE_STOPPED, 0);
     }
 
     unsafe extern "system" fn handler(control: u32, _t: u32, _d: *mut c_void, _c: *mut c_void) -> u32 {

@@ -47,6 +47,16 @@ pub fn buffer() -> Arc<LogBuffer> {
     LOGS.get_or_init(|| Arc::new(LogBuffer { entries: Mutex::new(VecDeque::new()), next_id: AtomicU64::new(1), file: Mutex::new(None) })).clone()
 }
 
+/// A fault in GAZE itself (a panic) goes in the log, with where it happened: there is no window to see it in.
+pub fn catch_crashes() {
+    let usual = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |p| {
+        let at = p.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
+        tracing::error!("a fault in GAZE at {at}: {}", p.payload_as_str().unwrap_or("(no message)"));
+        usual(p);
+    }));
+}
+
 impl LogBuffer {
     /// Start writing to a log file as well.
     pub fn set_file(&self, path: PathBuf) {

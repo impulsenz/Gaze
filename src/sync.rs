@@ -1,5 +1,5 @@
-//! State that survives faults: locks that survive a panic elsewhere, and
-//! saved files that survive a power cut.
+//! State that survives faults: locks that survive a panic elsewhere, jobs
+//! that start again after one, and saved files that survive a power cut.
 //!
 //! A `std::sync::Mutex` is "poisoned" when a thread panics while holding it,
 //! and every later `.lock().unwrap()` then panics too, so one fault can bring
@@ -16,6 +16,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::time::{Duration, Instant};
 
 pub trait MutexExt<T> {
     /// Lock, ignoring poisoning.
@@ -41,6 +42,27 @@ impl<T> RwLockExt<T> for RwLock<T> {
     }
     fn writer(&self) -> RwLockWriteGuard<'_, T> {
         self.write().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// Run a job that is there for as long as GAZE (or a camera) is: a fault in it (a panic: `logs::catch_crashes` puts it in
+/// the log) costs a few seconds of that job, not all of it until the next restart. Ends when the job itself ends.
+pub async fn keep_running<F: Future<Output = ()>>(name: &str, mut start: impl FnMut() -> F) {
+    use futures_util::FutureExt;
+    let first = if cfg!(test) { Duration::from_millis(10) } else { Duration::from_secs(2) };
+    let mut wait = first;
+    loop {
+        let began = Instant::now();
+        if std::panic::AssertUnwindSafe(start()).catch_unwind().await.is_ok() {
+            return;
+        }
+        if began.elapsed() > Duration::from_secs(600) {
+            wait = first;
+        }
+        tracing::error!("{name}: stopped by a fault in GAZE (see the line before); starts again in {} s", wait.as_secs());
+        tokio::time::sleep(wait).await;
+        // (Longer each time while it keeps happening.)
+        wait = (wait * 2).min(Duration::from_secs(300));
     }
 }
 
@@ -84,7 +106,7 @@ pub fn put_in_place(tmp: &Path, path: &Path) -> std::io::Result<()> {
         if std::fs::rename(tmp, path).is_ok() {
             return Ok(());
         }
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(100));
     }
     std::fs::rename(tmp, path)
 }
@@ -152,6 +174,24 @@ mod tests {
         assert_eq!(kept.len(), 1, "{kept:?}");
         assert_eq!(std::fs::read(dir.join(&kept[0])).unwrap(), b"[1,2,");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_job_goes_on_after_a_crash_and_ends_when_it_is_done() {
+        let runs = std::sync::Arc::new(Mutex::new(0));
+        let r = runs.clone();
+        keep_running("test", move || {
+            let r = r.clone();
+            async move {
+                *r.locked() += 1;
+                tokio::task::yield_now().await;
+                if *r.locked() < 3 {
+                    panic!("a fault");
+                }
+            }
+        })
+        .await;
+        assert_eq!(*runs.locked(), 3);
     }
 
     #[test]

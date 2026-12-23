@@ -63,6 +63,12 @@ pub struct CameraRuntime {
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
 
+/// One of a camera's jobs, started again if a fault stops it.
+fn kept<F: Future<Output = ()> + Send + 'static>(camera: &str, what: &str, start: impl FnMut() -> F + Send + 'static) -> JoinHandle<()> {
+    let name = format!("[{camera}] {what}");
+    tokio::spawn(async move { crate::sync::keep_running(&name, start).await })
+}
+
 impl CameraRuntime {
     fn start(cfg: CameraConfig, dir: PathBuf, env: Arc<RuntimeEnv>, live: LiveConfig, ai: Arc<AiHandle>, events: Arc<EventStore>) -> Arc<Self> {
         let cancel = CancellationToken::new();
@@ -91,7 +97,8 @@ impl CameraRuntime {
             let buf = EventBuffer::new(&dir, &cfg.name, &env.ffmpeg_path, cfg.detect.pre_seconds, events.clone());
             let spec =
                 RecSpec { label: "event buffer", relay: relay_main.clone(), dir: buf.dir.clone(), prefix: buffer::PREFIX.into(), segment_seconds: buffer::BUFFER_SEGMENT_SECONDS };
-            tasks.push(tokio::spawn(buf.clone().run(cancel.clone())));
+            let (b, c) = (buf.clone(), cancel.clone());
+            tasks.push(kept(&cfg.name, "alert clips", move || b.clone().run(c.clone())));
             (Some(Recorder::new(cfg.clone(), spec, env.clone(), cancel.clone())), Some(buf))
         } else {
             (None, None)
@@ -112,13 +119,15 @@ impl CameraRuntime {
             Recorder::new(c, spec, env.clone(), cancel.clone())
         });
         for r in recorder.iter().chain(buffer_recorder.iter()).chain(timeline_recorder.iter()) {
-            tasks.push(tokio::spawn(r.clone().run()));
+            let r = r.clone();
+            tasks.push(kept(&cfg.name, r.label(), move || r.clone().run()));
         }
 
         let detector =
             (cfg.needs_detector()).then(|| Detector::new(cfg.clone(), env.clone(), ai, events.clone(), event_buffer, relay_sub.clone(), cfg.has_sub().then(|| relay_main.clone())));
         if let Some(d) = &detector {
-            tasks.push(tokio::spawn(d.clone().run(cancel.clone())));
+            let (d, c) = (d.clone(), cancel.clone());
+            tasks.push(kept(&cfg.name, "detection", move || d.clone().run(c.clone())));
         }
 
         // HD view: decodes the main stream only while someone has a camera open.

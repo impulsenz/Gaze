@@ -1,4 +1,6 @@
-# Quality gates: run on every push to main, on pull requests and by hand.
+# Quality gates: run on every push to main, on pull requests, by hand, and
+# before a release is published (release.yml calls them; the push of a
+# "Version x.y.z" commit therefore doesn't start them a second time).
 # GAZE is a Windows program, so they run on Windows:
 #
 # - formatting, tests (GAZE and the watchdog) and clippy's correctness /
@@ -6,6 +8,8 @@
 # - recordings are named in UTC with the ffmpeg GAZE downloads for its users
 #   (its first-start download, then the time-zone check: `storage` test
 #   `downloaded_ffmpeg_names_files_in_utc`);
+# - GAZE records a stand-in camera with that ffmpeg: a steady one, one that
+#   keeps dropping out and one that falls silent (src/recording_tests.rs);
 # - the page smoke test: every page and settings section in both themes, no
 #   script errors (tools/e2e/smoke.js, with Playwright's Chromium);
 # - the timeline scroll test: moving back along the Recordings timeline loads
@@ -27,12 +31,19 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      release:
+        description: Called by release.yml, before publishing
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   windows:
+    if: inputs.release || github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'Version ')
     runs-on: windows-latest
     defaults:
       run:
@@ -55,11 +66,19 @@ jobs:
       # line it prints at the end shows it really ran.
       - name: Recordings named in UTC with the ffmpeg GAZE downloads (first-start download, then the time-zone check)
         env:
-          GAZE_TEST_DOWNLOAD_FFMPEG: "1"
+          GAZE_TEST_DOWNLOAD_FFMPEG: ${{ runner.temp }}/gaze-ffmpeg
         run: |
           set -o pipefail
           cargo test --locked downloaded_ffmpeg_names_files_in_utc -- --nocapture 2>&1 | tee "$RUNNER_TEMP/utc-names.txt"
           grep -q "UTC names checked:" "$RUNNER_TEMP/utc-names.txt"
+      # With the ffmpeg the step before downloaded. (These print what they recorded too, or they were skipped.)
+      - name: Recording a camera that is steady, drops out, falls silent
+        env:
+          GAZE_TEST_RECORDING: ${{ runner.temp }}/gaze-ffmpeg/ffmpeg.exe
+        run: |
+          set -o pipefail
+          cargo test --locked recording_tests -- --nocapture 2>&1 | tee "$RUNNER_TEMP/recording.txt"
+          test "$(grep -c "recorded for" "$RUNNER_TEMP/recording.txt")" = 3
       - name: Clippy (correctness and suspicious code)
         run: cargo clippy --locked --all-targets -- -D clippy::correctness -D clippy::suspicious
       - name: Page script syntax

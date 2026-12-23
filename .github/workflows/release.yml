@@ -10,6 +10,9 @@
 # - "Run workflow" is started by hand on the default branch and the version
 #   in Cargo.toml has no release yet (e.g. to retry a failed release).
 #
+# It is published only once the tests have passed on Windows (quality.yml,
+# run at the same time as the build).
+#
 # GAZE is a Windows program: it is built on Windows (the small jobs that read
 # the version and publish the release run on Linux, GitHub's quickest
 # machines). GAZE installations find the release, download GAZE.exe and
@@ -60,6 +63,15 @@ jobs:
           echo "release=$release" >> "$GITHUB_OUTPUT"
           echo "version $v, release: $release"
 
+  quality:
+    needs: version
+    if: needs.version.outputs.release == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/quality.yml
+    with:
+      release: true
+
   build:
     needs: version
     # A push that doesn't release builds nothing.
@@ -100,8 +112,8 @@ jobs:
           path: dist/*
 
   release:
-    needs: [version, build]
-    if: always() && needs.version.outputs.release == 'true' && needs.build.result == 'success'
+    needs: [version, quality, build]
+    if: needs.version.outputs.release == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

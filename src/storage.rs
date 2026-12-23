@@ -1317,17 +1317,15 @@ mod tests {
 
     /// On Windows: the ffmpeg GAZE downloads for its users on first start (`getffmpeg`: download, checksum,
     /// unzip) follows the time zone it's given, so recordings there are named in UTC. A download of over 100 MB, so
-    /// it runs only when `GAZE_TEST_DOWNLOAD_FFMPEG` is set: the Quality checks' own step sets it, runs this test
-    /// alone and looks for the line it prints at the end (a test that was skipped prints nothing).
+    /// it runs only when `GAZE_TEST_DOWNLOAD_FFMPEG` names a folder for it: the Quality checks' own step does, runs this
+    /// test alone and looks for the line it prints at the end (a test that was skipped prints nothing). The download
+    /// stays there for the next step (`recording_tests`).
     #[cfg(windows)]
     #[tokio::test]
     async fn downloaded_ffmpeg_names_files_in_utc() {
-        if std::env::var_os("GAZE_TEST_DOWNLOAD_FFMPEG").is_none() {
-            return;
-        }
+        let Some(dir) = std::env::var_os("GAZE_TEST_DOWNLOAD_FFMPEG").map(std::path::PathBuf::from) else { return };
         // (GAZE sets up the encryption for https when it starts: main.rs.)
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let dir = std::env::temp_dir().join(format!("gaze-ffmpeg-test-{}", std::process::id()));
         let mut fetched = crate::getffmpeg::fetch_into(&dir).await;
         if let Err(e) = &fetched {
             // (Once more after a pause: the builder replaces its "latest" build every day.)
@@ -1338,9 +1336,7 @@ mod tests {
         let ffmpeg = fetched.expect("the ffmpeg download GAZE makes on first start failed").to_string_lossy().into_owned();
         let out = std::process::Command::new(&ffmpeg).arg("-version").output().expect("the downloaded ffmpeg doesn't run");
         let version = String::from_utf8_lossy(&out.stdout).lines().next().unwrap_or("?").to_string();
-        let followed = tz_followed(&ffmpeg);
-        let _ = std::fs::remove_dir_all(&dir);
-        let followed = followed.unwrap_or_else(|e| panic!("couldn't check how {version} names files: {e:#}"));
+        let followed = tz_followed(&ffmpeg).unwrap_or_else(|e| panic!("couldn't check how {version} names files: {e:#}"));
         assert!(followed, "{version} ignores the time zone it's given: on Windows, recordings would keep local-time names");
         println!("UTC names checked: {version} names files by the time zone it's given, so recordings are named in UTC");
     }

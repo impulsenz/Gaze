@@ -112,7 +112,6 @@ pub async fn serve(mgr: Arc<crate::manager::Manager>, bind: String, port: u16) {
         }
     };
     let trusted = !cfg.https_cert.trim().is_empty();
-    set(Status { on: true, port, source: source.clone(), error: None, trusted });
     // A Tailscale certificate lasts 90 days: fetched again every week and
     // swapped in without a restart.
     if cfg.https_cert.contains("tailscale.crt") {
@@ -133,12 +132,34 @@ pub async fn serve(mgr: Arc<crate::manager::Manager>, bind: String, port: u16) {
             }
         });
     }
-    info!("secure web interface on https://{addr} ({source})");
     // Marked as https for the rest of GAZE (secure sign-in cookie, links).
     let app = crate::web::router(mgr.clone()).layer(axum::middleware::from_fn(mark_https));
-    if let Err(e) = axum_server::bind_rustls(addr, rustls).serve(app.into_make_service_with_connect_info::<std::net::SocketAddr>()).await {
-        warn!("https stopped: {e}");
-        set(Status { port, error: Some(format!("can't use port {port}: {e}")), ..Default::default() });
+    // Another program can have the port (8443 is a common one): tried until it is free. Until then GAZE is opened on its
+    // plain address (`web::https_only`).
+    let mut tries = 0u32;
+    loop {
+        let e = match std::net::TcpListener::bind(addr).and_then(|l| axum_server::from_tcp_rustls(l, rustls.clone())) {
+            Ok(server) => {
+                info!("secure web interface on https://{addr} ({source})");
+                set(Status { on: true, port, source: source.clone(), error: None, trusted });
+                crate::launch::set_address(&mgr.data_dir, |a| a.https_port = port);
+                tries = 0;
+                match server.serve(app.clone().into_make_service_with_connect_info::<std::net::SocketAddr>()).await {
+                    Err(e) => e,
+                    Ok(()) => return,
+                }
+            }
+            Err(e) => e,
+        };
+        if tries == 5 {
+            warn!(
+                "https: port {port} can't be used ({e}): another program has it, or Windows keeps it. It is tried again every half minute; until then GAZE is opened on its plain address. (Another port: Settings → System)"
+            );
+        }
+        set(Status { port, error: Some(format!("port {port} can't be used: {e}")), ..Default::default() });
+        crate::launch::set_address(&mgr.data_dir, |a| a.https_port = 0);
+        tokio::time::sleep(std::time::Duration::from_secs(if tries < 5 { 2 } else { 30 })).await;
+        tries += 1;
     }
 }
 

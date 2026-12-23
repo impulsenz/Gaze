@@ -34,7 +34,18 @@ const QUEUE_CHUNKS: usize = 1024;
 const MAX_GOP_BYTES: usize = 24 * 1024 * 1024;
 /// Disconnect from the camera after nobody has needed the stream this long.
 const IDLE_DISCONNECT: Duration = Duration::from_secs(20);
+/// Wait before the first try after a connection ends; each failed one doubles it…
+const FIRST_BACKOFF: Duration = Duration::from_secs(2);
+/// …up to this long while the camera may just be restarting, and later up to `MAX_BACKOFF`.
+const SOON_BACKOFF: Duration = Duration::from_secs(15);
+const SOON: Duration = Duration::from_secs(600);
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
+/// A connection that lasted this long worked: the wait starts at `FIRST_BACKOFF` again. (A camera with poor Wi-Fi that
+/// drops out every minute lost half its footage to ever longer waits.)
+pub const WORKED: Duration = Duration::from_secs(10);
+/// A connected camera that sends nothing for this long is tried again; a new connection gets longer to begin.
+const SILENT: Duration = Duration::from_secs(20);
+const SILENT_AT_FIRST: Duration = Duration::from_secs(45);
 /// Between attempts after the camera refused the username or password.
 const LOGIN_BACKOFF: Duration = Duration::from_secs(300);
 
@@ -120,7 +131,8 @@ impl Relay {
             audio: Mutex::new(None),
             cancel,
         });
-        tokio::spawn(r.clone().run());
+        let me = r.clone();
+        tokio::spawn(async move { crate::sync::keep_running(&format!("[{}] {}", me.name, me.label), || me.clone().run()).await });
         r
     }
 
@@ -192,10 +204,26 @@ impl Relay {
         rx
     }
 
+    /// End every consumer: they start again and subscribe anew (keeps their timestamps consistent).
+    fn end_consumers(&self) {
+        let mut s = self.shared.locked();
+        s.subs.clear();
+        s.connected = false;
+        s.headers.clear();
+        s.gop.clear();
+        s.gop_ok = false;
+    }
+
     async fn run(self: Arc<Self>) {
-        let mut backoff = Duration::from_secs(2);
+        let mut backoff = FIRST_BACKOFF;
         let mut last_fail: Option<Instant> = None;
+        // Since when no connection has worked.
+        let mut failing: Option<Instant> = None;
         let tag = format!("[{}] {}", self.name, self.label);
+        // (Started again after a fault in the middle of a connection.)
+        if self.shared.locked().connected {
+            self.end_consumers();
+        }
         loop {
             // Wait for someone to need the stream.
             loop {
@@ -248,37 +276,30 @@ impl Relay {
                     self.go2rtc_fails.store(0, Relaxed);
                     *self.bypass_until.locked() = Some(Instant::now() + Duration::from_secs(600));
                     warn!("{tag}: no picture through go2rtc (see the go2rtc lines in the log) — connecting straight to the camera for 10 minutes");
-                    backoff = Duration::from_secs(2);
+                    backoff = FIRST_BACKOFF;
                     last_fail = None;
                     continue;
                 }
             } else if got_data {
                 self.go2rtc_fails.store(0, std::sync::atomic::Ordering::Relaxed);
             }
-            // Ending the connection ends every consumer; they restart and
-            // re-subscribe (keeps their timestamps consistent).
-            {
-                let mut s = self.shared.locked();
-                s.subs.clear();
-                s.connected = false;
-                s.headers.clear();
-                s.gop.clear();
-                s.gop_ok = false;
-            }
+            self.end_consumers();
             if self.cancel.is_cancelled() {
                 return;
             }
             match err {
                 None => {
                     info!("{tag}: disconnected (not needed)");
-                    last_fail = None;
-                    backoff = Duration::from_secs(2);
+                    (last_fail, failing) = (None, None);
+                    backoff = FIRST_BACKOFF;
                 }
                 Some(mut e) => {
-                    if got_data && started.elapsed() > Duration::from_secs(60) {
-                        backoff = Duration::from_secs(2);
+                    if got_data && started.elapsed() >= WORKED {
+                        backoff = FIRST_BACKOFF;
+                        failing = None;
                     } else if last_fail.is_some() {
-                        backoff = (backoff * 2).min(MAX_BACKOFF);
+                        let long = failing.get_or_insert_with(Instant::now).elapsed() > SOON;
+                        backoff = (backoff * 2).min(if long { MAX_BACKOFF } else { SOON_BACKOFF });
                     }
                     // A refused login: said plainly, and tried again only every few minutes (cameras lock
                     // the account after several wrong passwords, and quick retries keep it locked).
@@ -331,16 +352,19 @@ impl Relay {
         let mut buf = BytesMut::with_capacity(256 * 1024);
         let mut chunk = vec![0u8; 64 * 1024];
         let mut got = false;
+        // When the camera last sent something. (Looked at with every idle check: a time limit on the read itself would
+        // start anew each time the idle check comes in between.)
+        let mut last = Instant::now();
         let mut idle_check = tokio::time::interval(Duration::from_secs(2));
         let result: Option<String> = loop {
             tokio::select! {
-                r = tokio::time::timeout(Duration::from_secs(20), stdout.read(&mut chunk)) => {
+                r = stdout.read(&mut chunk) => {
                     let n = match r {
-                        Err(_) => break Some("no data from camera for 20 s".into()),
-                        Ok(Err(e)) => break Some(e.to_string()),
-                        Ok(Ok(0)) => break Some(first_error.locked().clone().unwrap_or_else(|| "camera closed the stream".into())),
-                        Ok(Ok(n)) => n,
+                        Err(e) => break Some(e.to_string()),
+                        Ok(0) => break Some(first_error.locked().clone().unwrap_or_else(|| "camera closed the stream".into())),
+                        Ok(n) => n,
                     };
+                    last = Instant::now();
                     buf.extend_from_slice(&chunk[..n]);
                     // Resynchronise if needed, then forward whole packets.
                     while !buf.is_empty() && buf[0] != 0x47 {
@@ -363,6 +387,10 @@ impl Relay {
                     self.forward(&mut parser, data);
                 }
                 _ = idle_check.tick() => {
+                    let silent = if got { SILENT } else { SILENT_AT_FIRST };
+                    if last.elapsed() > silent {
+                        break Some(format!("no data from camera for {} s", silent.as_secs()));
+                    }
                     // go2rtc started or stopped: reconnect the other way.
                     if self.source() != src {
                         info!("[{}] {}: streaming engine changed — reconnecting", self.name, self.label);
@@ -677,8 +705,16 @@ pub fn pipe_input_args_low_delay() -> Vec<String> {
 /// Feed a relay into a child ffmpeg's stdin until either side stops.
 /// Closing stdin (when the relay ends or `stop` fires) makes ffmpeg finish
 /// its output files cleanly.
-pub fn feed(mut rx: mpsc::Receiver<Bytes>, mut stdin: ChildStdin, stop: CancellationToken) -> tokio::task::JoinHandle<()> {
+pub fn feed(rx: mpsc::Receiver<Bytes>, stdin: ChildStdin, stop: CancellationToken) -> tokio::task::JoinHandle<()> {
+    feed_from(Bytes::new(), rx, stdin, stop)
+}
+
+/// Like `feed`, with what was received already.
+pub fn feed_from(first: Bytes, mut rx: mpsc::Receiver<Bytes>, mut stdin: ChildStdin, stop: CancellationToken) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
+        if stdin.write_all(&first).await.is_err() {
+            return;
+        }
         loop {
             tokio::select! {
                 d = rx.recv() => {

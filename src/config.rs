@@ -440,6 +440,8 @@ impl Default for ServerConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct StorageConfig {
+    /// Keep the computer awake while a camera is set to record and it is plugged in (`awake.rs`).
+    pub keep_awake: bool,
     /// Default root folder; each camera records into its own sub-folder
     /// unless the camera has its own storage folder.
     pub dir: PathBuf,
@@ -509,6 +511,7 @@ pub struct ArchivePlan {
 impl Default for StorageConfig {
     fn default() -> Self {
         Self {
+            keep_awake: true,
             dir: PathBuf::from("recordings"),
             segment_seconds: 300,
             retention_days: 14,

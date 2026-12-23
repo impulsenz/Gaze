@@ -112,6 +112,13 @@ Everything is kept next to the program:
 - **H.265** plays where the browser can; elsewhere GAZE converts it for viewing. Recording is unaffected.
 - **Security.** Keep the login on, and use HTTPS (built in, or a reverse proxy) or a VPN before opening
   GAZE to the internet. Push-to-talk needs HTTPS or localhost.
+- **Virus scanners** read every file as it is written, and with several cameras that never stops. If the
+  computer is slow or recordings have gaps, leave out the recordings folder, and only that one: Windows
+  Security → Virus & threat protection → Manage settings → Exclusions → Add or remove exclusions → Add an
+  exclusion → Folder.
+- **Sleep.** While a camera is set to record and the computer is plugged in, GAZE asks Windows to stay awake
+  (Settings → Recording & storage → Keep this computer awake). On battery it can go to sleep, and then nothing
+  is recorded.
 - **Updates**: see [UPDATES.md](UPDATES.md). How it's built: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Testing without a camera

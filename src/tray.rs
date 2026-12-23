@@ -12,8 +12,6 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 
 pub struct TrayInfo {
-    /// Web address to open, e.g. http://localhost:8080/
-    pub url: String,
     pub recordings: PathBuf,
     pub log: PathBuf,
     /// The settings file (passed again when starting with Windows).
@@ -22,6 +20,13 @@ pub struct TrayInfo {
     pub companion: bool,
     /// GAZE's data folder (`nvr-data`), for the notifications (`desktop.rs`).
     pub data: PathBuf,
+}
+
+impl TrayInfo {
+    /// The web address to open now ("https://localhost:8443/").
+    fn url(&self) -> String {
+        crate::launch::address_of(&self.config).url()
+    }
 }
 
 /// What the user chose in the tray menu.
@@ -212,7 +217,7 @@ mod win {
             d.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON;
             d.hBalloonIcon = icon;
         }
-        *CLICK.lock().unwrap_or_else(|e| e.into_inner()) = format!("{}{}", info.url, it.open);
+        *CLICK.lock().unwrap_or_else(|e| e.into_inner()) = format!("{}{}", info.url(), it.open);
         unsafe { Shell_NotifyIconW(NIM_MODIFY, &d) };
         let old = BALLOON_ICON.swap(icon, Ordering::SeqCst);
         if !old.is_null() {
@@ -281,7 +286,7 @@ mod win {
             let id = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, p.x, p.y, 0, hwnd, null()) as usize;
             DestroyMenu(m);
             match id {
-                ID_OPEN => open(&info.url),
+                ID_OPEN => open(&info.url()),
                 ID_FOLDER => {
                     let _ = std::fs::create_dir_all(&info.recordings);
                     open(&info.recordings.to_string_lossy())
@@ -352,7 +357,7 @@ mod win {
                     match lp as u32 {
                         WM_LBUTTONUP => {
                             if let Some((info, _)) = INFO.get() {
-                                open(&info.url);
+                                open(&info.url());
                             }
                         }
                         WM_RBUTTONUP | WM_CONTEXTMENU => menu(hwnd),

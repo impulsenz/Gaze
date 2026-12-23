@@ -4,14 +4,17 @@
 //! branch (.github/workflows/release.yml). GAZE checks the newest release now
 //! and then; to update it downloads the new GAZE.exe, checks its
 //! SHA-256 (and the release signature, in builds made with a release key:
-//! signing.rs), puts it in place of the running one (the old one is kept as
-//! `nvr.old`) and restarts — as a Windows service too. With automatic
-//! updates on, this happens at night when no alert is going on.
+//! signing.rs), runs it once to see that it works on this computer
+//! (`try_out`), puts it in place of the running one and restarts — as a
+//! Windows service too. With automatic updates on, this happens when no alert
+//! is going on. The program it replaced is kept for a day: if the new one ends
+//! badly three times in its first minutes, the old one is put back
+//! (`went_back`) and that version isn't installed by itself again.
 
 use crate::sync::MutexExt;
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Local};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -315,14 +318,144 @@ fn sibling(exe: &Path, suffix: &str) -> PathBuf {
     exe.with_file_name(format!("{name}{suffix}{ext}"))
 }
 
-/// The previous program, left behind by an update (deleted at start-up;
-/// one still in use stays until next time).
-pub fn clean_old() {
+/// The last update, for the program it put in place (`nvr-data/update.json`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+struct Last {
+    from: String,
+    to: String,
+    /// The program it replaced, kept for a day.
+    old: PathBuf,
+    at: DateTime<Local>,
+    /// Starts of the new one that haven't ended, or ended badly.
+    #[serde(default)]
+    starts: u32,
+    /// It works: it ran for ten minutes, or was closed as it should.
+    #[serde(default)]
+    good: bool,
+    /// It didn't: `from` was put back.
+    #[serde(default)]
+    back: bool,
+}
+
+/// Starts that may end badly before the version before is put back.
+const CHANCES: u32 = 3;
+
+impl Last {
+    fn file(data: &Path) -> PathBuf {
+        data.join("update.json")
+    }
+
+    fn read(data: &Path) -> Option<Self> {
+        serde_json::from_slice(&std::fs::read(Self::file(data)).ok()?).ok()
+    }
+
+    /// The program it replaced is still there on purpose: the new one has to prove itself first, and for a day.
+    fn keeps(&self, program: &Path) -> bool {
+        self.to == VERSION && !self.back && self.old == program && (!self.good || Local::now() - self.at < chrono::Duration::days(1))
+    }
+
+    fn save(&self, data: &Path) {
+        if let Err(e) = crate::sync::write_atomic(&Self::file(data), &serde_json::to_vec(self).unwrap_or_default()) {
+            warn!("couldn't note how the update went: {e}");
+        }
+    }
+
+    /// `version` starts now (this is asked at every start). True: put the version before back.
+    fn starts(&mut self, version: &str) -> bool {
+        if self.good || self.back || self.to != version {
+            return false;
+        }
+        self.starts += 1;
+        self.starts > CHANCES
+    }
+}
+
+/// Asked at every start: a version that has ended badly three times in its first minutes is replaced by the one before
+/// it, which is then to be started.
+pub fn went_back(data: &Path) -> bool {
+    let Some(mut last) = Last::read(data).filter(|l| l.to == VERSION && !l.good && !l.back) else { return false };
+    if last.starts(VERSION) {
+        let put_back =
+            if last.old.is_file() { std::env::current_exe().map_err(Into::into).and_then(|exe| swap_in(&last.old, &exe)) } else { Err(anyhow::anyhow!("it isn't there any more")) };
+        match put_back {
+            Ok(_) => {
+                warn!("GAZE {} ended badly {CHANCES} times just after it was installed: GAZE {} is put back", last.to, last.from);
+                last.back = true;
+            }
+            Err(e) => {
+                warn!("GAZE {} ended badly {CHANCES} times just after it was installed, but GAZE {} couldn't be put back: {e:#}", last.to, last.from);
+                last.good = true;
+            }
+        }
+    }
+    last.save(data);
+    last.back
+}
+
+/// This GAZE, running (in this data folder).
+pub struct Running(pub PathBuf);
+
+impl Running {
+    /// It is closed as it should be, or has run for a while: an update that got this far is fine.
+    pub fn ended_well(&self) {
+        if let Some(mut last) = Last::read(&self.0)
+            && last.to == VERSION
+            && !last.good
+            && !last.back
+        {
+            last.good = true;
+            last.save(&self.0);
+        }
+    }
+}
+
+/// `--check [settings file]`, run by the GAZE that is about to be replaced by this program: does it start on this
+/// computer, and can it read the settings? Says its version.
+pub fn check_program(settings: Option<&Path>) -> i32 {
+    if let Some(Err(e)) = settings.and_then(|p| std::fs::read_to_string(p).ok()).map(|t| crate::config::Config::from_toml(&t)) {
+        eprintln!("it can't read this GAZE's settings: {e:#}");
+        return 1;
+    }
+    println!("{VERSION}");
+    0
+}
+
+/// Run the new program once before it takes this one's place (`check_program`). Versions before 1.0.55 can't be asked.
+async fn try_out(new: &Path, version: &str, settings: &Path) -> Result<()> {
+    if parse_version(version).is_none_or(|v| v < (1, 0, 55)) {
+        return Ok(());
+    }
+    let mut run = crate::load::cmd(new);
+    run.arg("--check").stdin(std::process::Stdio::null()).kill_on_drop(true);
+    // (Settings this version can't read either don't count against the new one.)
+    if crate::config::Config::safe_mode().is_none() {
+        run.arg(settings);
+    }
+    let out = match tokio::time::timeout(Duration::from_secs(60), run.output()).await {
+        Err(_) => bail!("the new version doesn't start on this computer (no answer for a minute); nothing was changed"),
+        Ok(Err(e)) => bail!("Windows can't start the new version ({e}); nothing was changed"),
+        Ok(Ok(o)) => o,
+    };
+    let said = |b: &[u8]| String::from_utf8_lossy(b).trim().chars().take(300).collect::<String>();
+    if !out.status.success() {
+        bail!("the new version doesn't work on this computer ({}: {}); nothing was changed", out.status, said(&out.stderr));
+    }
+    if said(&out.stdout) != version {
+        bail!("the download is GAZE {} instead of {version}; nothing was changed", said(&out.stdout));
+    }
+    Ok(())
+}
+
+/// The previous program, left behind by an update: deleted when the new one
+/// has worked for a day (one still in use stays until next time).
+fn clean_old(data: &Path) {
     if let Ok(exe) = std::env::current_exe() {
         // Left-over copies of GAZE's program next to it (the one replaced by
         // an update, a download that didn't finish). The one replaced may still be closing
         // while this starts: tried again for a minute.
-        let leftovers = left_over_programs(&exe);
+        let last = Last::read(data);
+        let mut leftovers = left_over_programs(&exe);
+        leftovers.retain(|p| !last.as_ref().is_some_and(|l| l.keeps(p)));
         if !leftovers.is_empty() {
             std::thread::spawn(move || {
                 let mut left = leftovers;
@@ -365,13 +498,15 @@ pub(crate) fn left_over_programs(exe: &Path) -> Vec<PathBuf> {
 /// overwriting). Tried a few times — antivirus programs often hold a new
 /// file for a moment — and with another name for the old copy when an
 /// earlier one is still in use (by a copy of GAZE that hasn't restarted).
-pub fn swap_in(new: &Path, exe: &Path) -> Result<()> {
+/// Returns where the replaced program is now.
+pub fn swap_in(new: &Path, exe: &Path) -> Result<PathBuf> {
     let mut last = None;
     for attempt in 0..6 {
         if attempt > 0 {
             std::thread::sleep(Duration::from_millis(500));
         }
-        let old = (1..10).map(|n| sibling(exe, &if n == 1 { ".old".to_string() } else { format!(".old{n}") })).find(|p| !p.exists() || std::fs::remove_file(p).is_ok());
+        let old =
+            (1..10).map(|n| sibling(exe, &if n == 1 { ".old".to_string() } else { format!(".old{n}") })).find(|p| p != new && (!p.exists() || std::fs::remove_file(p).is_ok()));
         let Some(old) = old else { bail!("old copies of GAZE next to it are still in use: restart the computer, then try again") };
         match std::fs::rename(exe, &old) {
             Ok(()) => {
@@ -379,7 +514,7 @@ pub fn swap_in(new: &Path, exe: &Path) -> Result<()> {
                     let _ = std::fs::rename(&old, exe);
                     return Err(anyhow::Error::from(e).context("could not put the new program in place"));
                 }
-                return Ok(());
+                return Ok(old);
             }
             Err(e) => last = Some(e),
         }
@@ -454,25 +589,26 @@ pub fn can_install(tag: &str) -> Result<&'static str> {
 
 /// Install the version with this tag (older or newer), then restart: the
 /// same download, checksum and signature checks as an update.
-pub async fn install_version(repo: &str, tag: &str) -> Result<()> {
+pub async fn install_version(mgr: &crate::manager::Manager, tag: &str) -> Result<()> {
+    let repo = repo(&mgr.config().update);
     let name = can_install(tag)?;
     let url = format!("{}/{repo}/releases/download/{tag}/{name}", web_base());
     let sha_url = format!("{url}.sha256");
-    install_from(tag.trim_start_matches(['v', 'V']).to_string(), url, sha_url).await
+    install_from(mgr, tag.trim_start_matches(['v', 'V']).to_string(), url, sha_url).await
 }
 
 /// Download, check and install the newest release, then restart.
-pub async fn install() -> Result<()> {
+pub async fn install(mgr: &crate::manager::Manager) -> Result<()> {
     let st = status();
     if !st.available {
         bail!("no update available");
     }
-    install_from(st.latest.clone().unwrap_or_default(), st.url.clone(), st.sha_url.clone()).await
+    install_from(mgr, st.latest.clone().unwrap_or_default(), st.url.clone(), st.sha_url.clone()).await
 }
 
 /// Download the program at `url`, check it against `sha_url` (and the
-/// release signature), put it in place and restart.
-async fn install_from(version: String, url: String, sha_url: String) -> Result<()> {
+/// release signature), try it, put it in place and restart.
+async fn install_from(mgr: &crate::manager::Manager, version: String, url: String, sha_url: String) -> Result<()> {
     if with(|s| s.state != "idle") {
         bail!("an update is already in progress");
     }
@@ -527,9 +663,13 @@ async fn install_from(version: String, url: String, sha_url: String) -> Result<(
             bail!("the download looks wrong ({got} bytes); nothing was changed");
         }
         with(|s| s.state = "installing".into());
+        if let Err(e) = try_out(&new, &version, &mgr.cfg_path).await {
+            let _ = std::fs::remove_file(&new);
+            return Err(e);
+        }
         let (n2, e2) = (new.clone(), exe.clone());
-        let swapped = tokio::task::spawn_blocking(move || swap_in(&n2, &e2)).await?;
-        swapped?;
+        let old = tokio::task::spawn_blocking(move || swap_in(&n2, &e2)).await??;
+        Last { from: VERSION.into(), to: version.clone(), old, at: Local::now(), starts: 0, good: false, back: false }.save(&mgr.data_dir);
         anyhow::Ok(())
     }
     .await;
@@ -563,7 +703,11 @@ async fn install_from(version: String, url: String, sha_url: String) -> Result<(
 /// is installed as soon as no alert is going on.
 pub async fn run(mgr: Arc<crate::manager::Manager>) {
     const DAY: Duration = Duration::from_secs(24 * 3600);
-    clean_old();
+    clean_old(&mgr.data_dir);
+    // A version that didn't work here isn't installed by itself again.
+    let failed = Last::read(&mgr.data_dir).filter(|l| l.back);
+    let began = tokio::time::Instant::now();
+    let (mut works, mut cleaned) = (false, began);
     tokio::time::sleep(Duration::from_secs(20)).await;
     let mut announced: Option<String> = None;
     let mut next_check = tokio::time::Instant::now();
@@ -572,6 +716,9 @@ pub async fn run(mgr: Arc<crate::manager::Manager>) {
             next_check = tokio::time::Instant::now()
                 + match check(&repo(&mgr.config().update)).await {
                     Ok(s) => {
+                        if let Some(l) = failed.as_ref().filter(|l| s.latest.as_ref() == Some(&l.to)) {
+                            with(|s| s.error = Some(format!("GAZE {} didn't keep running on this computer, so GAZE {} was put back", l.to, l.from)));
+                        }
                         if s.available && announced != s.latest {
                             info!("update available: GAZE {}", s.latest.clone().unwrap_or_default());
                             announced = s.latest;
@@ -590,9 +737,18 @@ pub async fn run(mgr: Arc<crate::manager::Manager>) {
             && mgr.config().update.auto
             && !busy
             && st.state == "idle"
-            && let Err(e) = install().await
+            && failed.as_ref().is_none_or(|l| st.latest.as_ref() != Some(&l.to))
+            && let Err(e) = install(&mgr).await
         {
             warn!("automatic update failed: {e:#}");
+        }
+        if !works && began.elapsed() > Duration::from_secs(600) {
+            works = true;
+            Running(mgr.data_dir.clone()).ended_well();
+        }
+        if cleaned.elapsed() > DAY {
+            cleaned = tokio::time::Instant::now();
+            clean_old(&mgr.data_dir);
         }
         tokio::time::sleep(Duration::from_secs(60)).await;
     }
@@ -600,6 +756,53 @@ pub async fn run(mgr: Arc<crate::manager::Manager>) {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_version_that_keeps_ending_badly_goes_back() {
+        let new = || Last { from: "1.0.1".into(), to: "1.0.2".into(), old: "x".into(), at: Local::now(), starts: 0, good: false, back: false };
+        let mut l = new();
+        assert_eq!((0..4).map(|_| l.starts("1.0.2")).collect::<Vec<_>>(), [false, false, false, true]);
+        // Another version runs (the old one, or one installed since): nothing to count.
+        let mut l = new();
+        assert!((0..9).all(|_| !l.starts("1.0.3") && l.starts == 0));
+        // It ran well: whatever happens later isn't the update.
+        let mut l = Last { good: true, ..new() };
+        assert!((0..9).all(|_| !l.starts("1.0.2")));
+        // Put back already.
+        let mut l = Last { back: true, ..new() };
+        assert!((0..9).all(|_| !l.starts("1.0.2")));
+    }
+
+    #[test]
+    fn the_program_before_stays_until_the_new_one_has_worked_for_a_day() {
+        let long_ago = Local::now() - chrono::Duration::days(9);
+        let l = |at, good, back| Last { from: "1.0.1".into(), to: VERSION.into(), old: "GAZE.old.exe".into(), at, starts: 1, good, back };
+        let old = Path::new("GAZE.old.exe");
+        assert!(l(Local::now(), true, false).keeps(old) && l(long_ago, false, false).keeps(old));
+        assert!(!l(long_ago, true, false).keeps(old), "it has worked for days");
+        assert!(!l(Local::now(), false, true).keeps(old), "it was put back: what is there now is the one that failed");
+        assert!(!l(Local::now(), true, false).keeps(Path::new("GAZE.old2.exe")), "from an update before");
+        assert!(!Last { to: "0.0.1".into(), ..l(Local::now(), false, false) }.keeps(old), "another version is running");
+    }
+
+    #[test]
+    fn programs_change_places_and_back() {
+        let d = std::env::temp_dir().join(format!("gaze-swap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let (exe, new) = (d.join("GAZE.exe"), d.join("GAZE.new.exe"));
+        std::fs::write(&exe, "one").unwrap();
+        std::fs::write(&new, "two").unwrap();
+        let old = swap_in(&new, &exe).unwrap();
+        assert_eq!((std::fs::read(&exe).unwrap(), std::fs::read(&old).unwrap()), (b"two".to_vec(), b"one".to_vec()));
+        // Back: the one that failed is left for `clean_old`.
+        let failed = swap_in(&old, &exe).unwrap();
+        assert_eq!((std::fs::read(&exe).unwrap(), std::fs::read(&failed).unwrap()), (b"one".to_vec(), b"two".to_vec()));
+        assert_eq!(left_over_programs(&exe), [failed]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn finds_left_over_copies() {
         let d = std::env::temp_dir().join(format!("gaze-left-{}", std::process::id()));
@@ -661,8 +864,6 @@ mod tests {
         assert_eq!(super::urlencoding_decode("v1.0.0%2Bbuild"), "v1.0.0+build");
         assert_eq!(super::urlencoding_decode("v0.5.6"), "v0.5.6");
     }
-
-    use super::*;
 
     #[test]
     fn versions() {

@@ -5482,11 +5482,10 @@ async fn update_install(State(m): App, body: Option<Json<serde_json::Value>>) ->
     {
         return bad(e);
     }
-    let repo = crate::update::repo(&m.config().update);
     tokio::spawn(async move {
         let r = match &tag {
-            Some(t) => crate::update::install_version(&repo, t).await,
-            None => crate::update::install().await,
+            Some(t) => crate::update::install_version(&m, t).await,
+            None => crate::update::install(&m).await,
         };
         if let Err(e) = r {
             tracing::warn!("update failed: {e:#}");

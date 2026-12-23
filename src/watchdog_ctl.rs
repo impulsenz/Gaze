@@ -73,14 +73,23 @@ fn alive(st: &Option<Value>) -> bool {
     st.as_ref().and_then(|s| s["updated"].as_i64()).is_some_and(|t| chrono::Utc::now().timestamp_millis() - t < 20_000)
 }
 
-/// The web port GAZE listens on, from "0.0.0.0:8080".
-fn port(listen: &str) -> u16 {
-    listen.rsplit(':').next().and_then(|p| p.trim().parse().ok()).unwrap_or(8080)
+/// What the watchdog checks: GAZE's own page on this computer.
+fn check_url(port: u16) -> String {
+    format!("http://127.0.0.1:{port}/api/auth/state")
 }
 
-/// What the watchdog checks: GAZE's own page on this computer.
-pub fn check_url(listen: &str) -> String {
-    format!("http://127.0.0.1:{}/api/auth/state", port(listen))
+/// Keep the address the watchdog checks up to date (it is another program's port when GAZE couldn't have its usual one).
+pub fn keep_url(mgr: &Manager) {
+    let data = std::path::absolute(&mgr.data_dir).unwrap_or(mgr.data_dir.clone());
+    if !installed(&data) {
+        return;
+    }
+    let mut m = read_settings(&data, mgr);
+    let url = json!(check_url(crate::launch::own_port(&mgr.config().server.listen)));
+    if m["auto_url"] == json!(true) && m["check_url"] != url {
+        m.insert("check_url".into(), url);
+        let _ = write_settings(&data, &m);
+    }
 }
 
 /// Settings for a new install (or what's missing from the saved ones).
@@ -95,7 +104,7 @@ fn defaults(mgr: &Manager) -> Map<String, Value> {
     m.insert("gaze_args".into(), json!([config.to_string_lossy(), "--dir", cwd.to_string_lossy()]));
     m.insert("launch".into(), json!("auto"));
     m.insert("service_name".into(), json!("GAZE"));
-    m.insert("check_url".into(), json!(check_url(&cfg.server.listen)));
+    m.insert("check_url".into(), json!(check_url(crate::launch::own_port(&cfg.server.listen))));
     m.insert("auto_url".into(), json!(true));
     for (k, v) in [
         ("check_interval_s", 10),
@@ -449,16 +458,7 @@ pub async fn run(mgr: Arc<Manager>) {
             continue;
         }
         let _ = std::fs::remove_file(dir(&data).join("GAZE-Watchdog.old.exe"));
-        let mut m = read_settings(&data, &mgr);
-        let url = check_url(&mgr.config().server.listen);
-        let mut changed = false;
-        if m["auto_url"] == json!(true) && m["check_url"] != json!(url) {
-            m.insert("check_url".into(), json!(url));
-            changed = true;
-        }
-        if changed {
-            let _ = write_settings(&data, &m);
-        }
+        keep_url(&mgr);
     }
 }
 
@@ -468,9 +468,10 @@ mod tests {
 
     #[test]
     fn address_follows_the_web_port() {
-        assert_eq!(check_url("0.0.0.0:8080"), "http://127.0.0.1:8080/api/auth/state");
-        assert_eq!(check_url("[::]:9000"), "http://127.0.0.1:9000/api/auth/state");
-        assert_eq!(check_url("nonsense"), "http://127.0.0.1:8080/api/auth/state");
+        let url = |listen: &str| check_url(crate::launch::own_port(listen));
+        assert_eq!(url("0.0.0.0:8080"), "http://127.0.0.1:8080/api/auth/state");
+        assert_eq!(url("[::]:9000"), "http://127.0.0.1:9000/api/auth/state");
+        assert_eq!(url("nonsense"), "http://127.0.0.1:8080/api/auth/state");
     }
 
     #[test]

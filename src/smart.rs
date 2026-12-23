@@ -291,28 +291,23 @@ pub async fn run(mgr: Arc<Manager>) {
     loop {
         let o = refresh().await;
         let cfg = mgr.config();
-        let n = &cfg.notify;
-        if n.health && n.delivers() {
-            for d in o.drives.iter().filter(|d| d.health == "failing" || d.health == "warning") {
-                let key = format!("{}|{}|{}", d.name, d.model, d.problems.join(";"));
-                if !told.insert(key) {
-                    continue;
-                }
-                let bad = d.health == "failing";
-                let msg = crate::notify::Message {
-                    title: format!("{}: drive {} {}", cfg.server.name, d.name, if bad { "is failing" } else { "needs attention" }),
-                    body: format!("{} {}\n{}", d.model, d.kind, d.problems.join("\n")),
-                    tags: if bad { "rotating_light" } else { "warning" },
-                    priority: if bad { 5 } else { 4 },
-                    click: None,
-                    picture: None,
-                    actions: None,
-                    clip: None,
-                };
-                if let Err(e) = crate::notify::send(n, msg).await {
-                    tracing::warn!("drive health: notification: {e:#}");
-                }
+        for d in o.drives.iter().filter(|d| d.health == "failing" || d.health == "warning") {
+            let key = format!("{}|{}|{}", d.name, d.model, d.problems.join(";"));
+            if !told.insert(key) {
+                continue;
             }
+            let bad = d.health == "failing";
+            let msg = crate::notify::Message {
+                title: format!("{}: drive {} {}", cfg.server.name, d.name, if bad { "is failing" } else { "needs attention" }),
+                body: format!("{} {}\n{}", d.model, d.kind, d.problems.join("\n")),
+                tags: if bad { "rotating_light" } else { "warning" },
+                priority: if bad { 5 } else { 4 },
+                click: None,
+                picture: None,
+                actions: None,
+                clip: None,
+            };
+            crate::notify::warn_about(&mgr, "", "#system", msg).await;
         }
         tokio::time::sleep(EVERY).await;
     }

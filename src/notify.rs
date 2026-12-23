@@ -212,6 +212,34 @@ async fn send_to(cfg: &NotifyConfig, m: Message<'_>, phone: bool, mail: bool, al
     if errors.is_empty() { Ok(()) } else { bail!("{}", errors.join("; ")) }
 }
 
+/// A warning about GAZE itself (a camera offline, recording that stopped, a failing drive): always in the log, and to
+/// the phone, by email and as a Windows notification, each where it is switched on, unless "Warn me when something's
+/// wrong" is off. `camera`: the ID of the camera it is about ("" for none); `open`: the page a click opens.
+pub async fn warn_about(mgr: &Manager, camera: &str, open: &str, m: Message<'_>) {
+    let cfg = mgr.config();
+    let n = &cfg.notify;
+    let name = cfg.cameras.iter().find(|c| c.id == camera).map(|c| format!("[{}] ", c.name)).unwrap_or_default();
+    let line = format!("{name}{}: {}", m.title, m.body.replace('\n', "; "));
+    if m.priority >= 4 {
+        warn!(target: "health", "{line}");
+    } else {
+        info!(target: "health", "{line}");
+    }
+    // (The cameras to be told about, in settings from before the table of kinds.)
+    if !n.health || (!camera.is_empty() && !n.cameras.is_empty() && !n.cameras.iter().any(|c| c == camera)) {
+        return;
+    }
+    if n.desktop {
+        crate::desktop::tell(&mgr.data_dir, camera, &m.title, &m.body, open, None);
+    }
+    if n.delivers() {
+        let title = m.title.clone();
+        if let Err(e) = send(n, m).await {
+            warn!(target: "health", "couldn't send \"{title}\": {e:#}");
+        }
+    }
+}
+
 /// Settings → Notifications → **Test** for one kind ("person", "sound",
 /// "known", "unknown", "package", "state:<id>"): a sample of that
 /// notification, marked as a test, to each channel it is ticked for (with

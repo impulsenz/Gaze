@@ -1,16 +1,17 @@
-//! Health notifications (Settings → Notifications): a camera that went
-//! offline (and when it's back), recording that stopped, and the recordings
-//! drive running out of space. Sent through the same ntfy topic as alerts,
-//! once per problem, so a dead camera doesn't go unnoticed for days.
+//! Health warnings (Settings → Notifications → Warn me when something's
+//! wrong): a camera that went offline (and when it's back), one that keeps
+//! dropping out, recording that stopped, and the recordings drive running out
+//! of space. In the log, and to wherever notifications go
+//! (`notify::warn_about`), once per problem, so a dead camera doesn't go
+//! unnoticed for days.
 
 use crate::manager::Manager;
-use crate::notify::{Message, send};
+use crate::notify::{Message, warn_about};
 use crate::recorder::RecState;
 use crate::relay::RelayState;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tracing::{info, warn};
 
 /// The time of day an `Instant` was, for a notification ("14:02"); `now` is the same moment as `Local::now()`.
 fn wall(now: Instant, at: Instant) -> String {
@@ -23,6 +24,8 @@ const OFFLINE_AFTER: Duration = Duration::from_secs(120);
 const NOT_RECORDING_AFTER: Duration = Duration::from_secs(180);
 /// The disk warning at most this often.
 const DISK_EVERY: Duration = Duration::from_secs(12 * 3600);
+/// How often the cameras are looked at.
+const LOOK: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 struct Watch {
@@ -31,9 +34,57 @@ struct Watch {
     told: bool,
 }
 
+/// How much of the last hour a camera's recording has, of the time it should have been recorded. (Outages that were
+/// told aren't in it: this is for the camera that drops out for a minute again and again, never long enough to count
+/// as offline.)
+#[derive(Default)]
+struct LastHour {
+    /// For each look: how long recording was wanted, and how much of it there is (seconds).
+    looks: VecDeque<(f64, f64)>,
+    /// The recorder's total and restarts, and when they were read.
+    before: Option<(Instant, f64)>,
+    told: bool,
+}
+
+impl LastHour {
+    /// One more look. `total`: what the recorder has recorded so far; `None` while recording isn't wanted, or its
+    /// failure is told already. A camera that starts to drop out: the part of the hour that was recorded.
+    fn look(&mut self, now: Instant, total: Option<f64>) -> Option<f64> {
+        let before = self.before.take();
+        self.before = total.map(|t| (now, t));
+        if let (Some((then, was)), Some(is)) = (before, total)
+            && is >= was
+        {
+            let wanted = (now - then).as_secs_f64();
+            self.looks.push_back((wanted, (is - was).min(wanted)));
+        }
+        let mut sum = self.looks.iter().fold((0.0, 0.0), |s, l| (s.0 + l.0, s.1 + l.1));
+        while sum.0 > 3600.0
+            && let Some(l) = self.looks.pop_front()
+        {
+            sum = (sum.0 - l.0, sum.1 - l.1);
+        }
+        let part = sum.1 / sum.0.max(1.0);
+        // (Half an hour is needed to say anything.)
+        if !self.told && sum.0 >= 1800.0 && part < 0.8 {
+            self.told = true;
+            return Some(part);
+        }
+        // Fine again: a next time is told again.
+        if sum.0 >= 3000.0 && part >= 0.95 {
+            self.told = false;
+        }
+        None
+    }
+}
+
 fn mins(d: Duration) -> String {
     let m = (d.as_secs() + 30) / 60;
     if m < 60 { format!("{m} min") } else { format!("{} h {} min", m / 60, m % 60) }
+}
+
+fn message(title: String, body: String, tags: &'static str, priority: u8) -> Message<'static> {
+    Message { title, body, tags, priority, click: None, picture: None, actions: None, clip: None }
 }
 
 /// A recordings drive with less free space than is to be kept free (or under
@@ -46,20 +97,21 @@ pub fn drive_low(min_free_gb: f64, l: &crate::manager::Location) -> bool {
 pub async fn run(mgr: Arc<Manager>) {
     let mut offline: HashMap<String, Watch> = HashMap::new();
     let mut not_rec: HashMap<String, Watch> = HashMap::new();
+    let mut hours: HashMap<String, LastHour> = HashMap::new();
     let mut disk_told: Option<Instant> = None;
     tokio::time::sleep(Duration::from_secs(60)).await;
     loop {
-        tokio::time::sleep(Duration::from_secs(30)).await;
+        tokio::time::sleep(LOOK).await;
         let cfg = mgr.config();
-        let n = &cfg.notify;
-        let on = n.health && n.delivers();
         let now = Instant::now();
-        let mut out: Vec<Message> = Vec::new();
+        // The camera's ID ("" for the drive), and what to say.
+        let mut out: Vec<(String, Message)> = Vec::new();
         for rt in mgr.cameras() {
             let c = &rt.cfg;
-            if !c.enabled || (!n.cameras.is_empty() && !n.cameras.contains(&c.id)) {
+            if !c.enabled {
                 offline.remove(&c.id);
                 not_rec.remove(&c.id);
+                hours.remove(&c.id);
                 continue;
             }
             // Offline: the camera connection keeps failing.
@@ -72,106 +124,135 @@ pub async fn run(mgr: Arc<Manager>) {
                 let since = *w.since.get_or_insert(now);
                 if !w.told && now - since >= OFFLINE_AFTER {
                     w.told = true;
-                    info!(target: "health", "[{}] offline for {} — telling", c.name, mins(now - since));
-                    out.push(Message {
-                        title: format!("{} is offline", c.name),
-                        body: format!(
-                            "Offline since {}. GAZE can't reach this camera ({}). Nothing is being recorded from it. Check its power and network.",
-                            wall(now, since),
-                            st.error.clone().unwrap_or_else(|| "no answer".into())
+                    let why = st.error.clone().unwrap_or_else(|| "no answer".into());
+                    out.push((
+                        c.id.clone(),
+                        message(
+                            format!("{} is offline", c.name),
+                            format!("Offline since {}. GAZE can't reach this camera ({why}). Nothing is being recorded from it. Check its power and network.", wall(now, since)),
+                            "warning,camera",
+                            4,
                         ),
-                        tags: "warning,camera",
-                        priority: 4,
-                        click: None,
-                        picture: None,
-                        actions: None,
-                        clip: None,
-                    });
+                    ));
                 }
             } else if st.state == RelayState::Connected
                 && let Some(since) = w.since.take()
                 && std::mem::take(&mut w.told)
             {
-                out.push(Message {
-                    title: format!("{} is back online", c.name),
-                    body: format!("Back at {}, after {} offline.", wall(now, now), mins(now - since)),
-                    tags: "white_check_mark,camera",
-                    priority: 3,
-                    click: None,
-                    picture: None,
-                    actions: None,
-                    clip: None,
-                });
+                out.push((
+                    c.id.clone(),
+                    message(format!("{} is back online", c.name), format!("Back at {}, after {} offline.", wall(now, now), mins(now - since)), "white_check_mark,camera", 3),
+                ));
             }
+            let offline_told = w.told;
             // Not recording while it should be (and the camera itself is fine).
+            let rec = rt.recorder.as_ref().map(|r| (r.status(), r.recorded_total()));
+            let wanted = rec.as_ref().is_some_and(|(s, _)| s.scheduled && !s.paused);
             let w = not_rec.entry(c.id.clone()).or_default();
-            let failing = !down
-                && rt.recorder.as_ref().is_some_and(|r| {
-                    let s = r.status();
-                    s.scheduled && !s.paused && matches!(s.state, RecState::Retrying | RecState::Connecting)
-                });
-            if failing {
+            if !down && wanted && rec.as_ref().is_some_and(|(s, _)| matches!(s.state, RecState::Retrying | RecState::Connecting)) {
                 let since = *w.since.get_or_insert(now);
                 if !w.told && now - since >= NOT_RECORDING_AFTER {
                     w.told = true;
-                    let why = rt.recorder.as_ref().and_then(|r| r.status().last_error).unwrap_or_else(|| "it keeps restarting".into());
-                    out.push(Message {
-                        title: format!("{} stopped recording", c.name),
-                        body: format!("Since {}: the camera is connected, but its recording keeps failing: {why}", wall(now, since)),
-                        tags: "warning,red_circle",
-                        priority: 4,
-                        click: None,
-                        picture: None,
-                        actions: None,
-                        clip: None,
-                    });
+                    let why = rec.as_ref().and_then(|(s, _)| s.last_error.clone()).unwrap_or_else(|| "it keeps restarting".into());
+                    out.push((
+                        c.id.clone(),
+                        message(
+                            format!("{} stopped recording", c.name),
+                            format!("Since {}: the camera is connected, but its recording keeps failing: {why}", wall(now, since)),
+                            "warning,red_circle",
+                            4,
+                        ),
+                    ));
                 }
             } else if w.since.take().is_some() && std::mem::take(&mut w.told) {
-                out.push(Message {
-                    title: format!("{} is recording again", c.name),
-                    body: format!("Recording again since {}.", wall(now, now)),
-                    tags: "white_check_mark,red_circle",
-                    priority: 3,
-                    click: None,
-                    picture: None,
-                    actions: None,
-                    clip: None,
-                });
+                out.push((c.id.clone(), message(format!("{} is recording again", c.name), format!("Recording again since {}.", wall(now, now)), "white_check_mark,red_circle", 3)));
+            }
+            // Dropping out again and again.
+            let total = rec.filter(|_| wanted && !offline_told && !w.told).map(|(_, total)| total);
+            if let Some(part) = hours.entry(c.id.clone()).or_default().look(now, total) {
+                out.push((
+                    c.id.clone(),
+                    message(
+                        format!("{} keeps dropping out", c.name),
+                        format!(
+                            "Only {:.0}% of the last hour was recorded: the connection to this camera is lost again and again. Check its Wi-Fi or network cable, and its power supply.",
+                            part * 100.0
+                        ),
+                        "warning,camera",
+                        4,
+                    ),
+                ));
             }
         }
         // The recordings drive: free space below what's to be kept free (the
         // oldest recordings can't be cleared fast enough), or under 2 GB.
         let usage = mgr.usage();
-        let low: Vec<_> = usage.locations.iter().filter(|l| l.total_bytes > 0).filter(|l| drive_low(cfg.storage.min_free_gb, l)).collect();
-        if !low.is_empty() && disk_told.is_none_or(|t| now - t >= DISK_EVERY) {
+        let low: Vec<_> = usage.locations.iter().filter(|l| drive_low(cfg.storage.min_free_gb, l)).collect();
+        if low.is_empty() {
+            disk_told = None;
+        } else if disk_told.is_none_or(|t| now - t >= DISK_EVERY) {
             disk_told = Some(now);
             let l = low[0];
-            out.push(Message {
-                title: "Recordings drive nearly full".into(),
-                body: format!(
-                    "{} has {:.1} GB free of {:.0} GB. GAZE deletes the oldest recordings to make room; if the drive is also used for other files, free some space or set a smaller Maximum storage (Settings → Recording & storage).",
-                    l.path.display(),
-                    l.free_bytes as f64 / 1e9,
-                    l.total_bytes as f64 / 1e9
+            out.push((
+                String::new(),
+                message(
+                    "Recordings drive nearly full".into(),
+                    format!(
+                        "{} has {:.1} GB free of {:.0} GB. GAZE deletes the oldest recordings to make room; if the drive is also used for other files, free some space or set a smaller Maximum storage (Settings → Recording & storage).",
+                        l.path.display(),
+                        l.free_bytes as f64 / 1e9,
+                        l.total_bytes as f64 / 1e9
+                    ),
+                    "warning,floppy_disk",
+                    4,
                 ),
-                tags: "warning,floppy_disk",
-                priority: 4,
-                click: None,
-                picture: None,
-                actions: None,
-                clip: None,
-            });
-        } else if low.is_empty() {
-            disk_told = None;
+            ));
         }
-        if !on {
-            continue;
+        for (camera, m) in out {
+            warn_about(&mgr, &camera, if camera.is_empty() { "#system" } else { "#live" }, m).await;
         }
-        for m in out {
-            let title = m.title.clone();
-            if let Err(e) = send(n, m).await {
-                warn!(target: "health", "couldn't send \"{title}\": {e:#}");
-            }
-        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Looks every 30 s at a camera that records `on` seconds of every `cycle`, for `minutes`.
+    fn watch(h: &mut LastHour, from: Instant, minutes: u32, on: f64, cycle: f64, total: &mut f64) -> Vec<f64> {
+        (0..minutes * 2)
+            .filter_map(|i| {
+                *total += 30.0 * on / cycle;
+                h.look(from + LOOK * (i + 1), Some(*total))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_camera_that_keeps_dropping_out_is_told_once() {
+        let (mut h, mut total) = (LastHour::default(), 0.0);
+        let t = Instant::now();
+        let hour = Duration::from_secs(3600);
+        // A drop now and then is normal.
+        assert!(watch(&mut h, t, 120, 57.0, 60.0, &mut total).is_empty());
+        // Half of it is missing: told once (when that is under 80% of the hour), not every half minute.
+        let told = watch(&mut h, t + hour * 2, 180, 30.0, 60.0, &mut total);
+        assert_eq!(told.len(), 1);
+        assert!(told[0] < 0.8 && told[0] > 0.75, "{told:?}");
+        // Fine for a while, then the same again: told again.
+        assert!(watch(&mut h, t + hour * 5, 120, 60.0, 60.0, &mut total).is_empty());
+        assert_eq!(watch(&mut h, t + hour * 7, 120, 20.0, 60.0, &mut total).len(), 1);
+    }
+
+    #[test]
+    fn time_without_recording_wanted_does_not_count() {
+        let mut h = LastHour::default();
+        let t = Instant::now();
+        // Recording is off, or an outage that was told: nothing to say about it.
+        assert!((0..240).all(|i| h.look(t + LOOK * i, None).is_none()));
+        // The camera's settings were changed: its recorder starts from zero.
+        assert!(h.look(t + LOOK * 241, Some(5000.0)).is_none());
+        assert!(h.look(t + LOOK * 242, Some(10.0)).is_none());
+        assert!(h.looks.is_empty());
     }
 }

@@ -7,6 +7,7 @@ use crate::ffmpeg;
 use crate::load::SpawnTied;
 use crate::manager::RuntimeEnv;
 use crate::sync::MutexExt;
+use bytes::Bytes;
 use chrono::{DateTime, Local};
 use serde::Serialize;
 use std::process::Stdio;
@@ -15,12 +16,15 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Child;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
 /// No new video for this long means the stream is considered stalled.
 const STALL_TIMEOUT: Duration = Duration::from_secs(30);
+/// Between tries when recording itself fails, up to `MAX_BACKOFF`. (A camera that is off or drops out is waited for by
+/// its connection: `Relay::run`.)
+const FIRST_BACKOFF: Duration = Duration::from_secs(2);
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -55,6 +59,8 @@ pub struct RecStatus {
 struct Inner {
     status: RecStatus,
     last_progress: Instant,
+    /// Seconds of video recorded since this recorder was made (all its files).
+    total: f64,
 }
 
 /// What one recorder writes.
@@ -105,9 +111,20 @@ impl Recorder {
                     gpu_error: None,
                 },
                 last_progress: Instant::now(),
+                total: 0.0,
             }),
             cancel,
         })
+    }
+
+    /// What it records ("recording", "event buffer"), as the log says it.
+    pub fn label(&self) -> &'static str {
+        self.spec.label
+    }
+
+    /// Seconds of video recorded since the camera was started or changed.
+    pub fn recorded_total(&self) -> f64 {
+        self.inner.locked().total
     }
 
     pub fn pause(&self) {
@@ -231,23 +248,45 @@ impl Recorder {
         Ok((cmd.spawn_tied()?, gpu_desc))
     }
 
-    /// Supervisor loop; runs until the camera is removed or reconfigured.
+    /// Runs until the camera is removed or reconfigured.
     pub async fn run(self: Arc<Self>) {
-        // Re-check the schedule periodically.
-        let me = self.clone();
-        tokio::spawn(async move {
+        let schedule = async {
             let mut tick = tokio::time::interval(Duration::from_secs(10));
             loop {
-                tokio::select! {
-                    _ = tick.tick() => me.reevaluate(),
-                    _ = me.cancel.cancelled() => return,
-                }
+                tick.tick().await;
+                self.reevaluate();
             }
-        });
-        self.reevaluate();
+        };
+        tokio::select! {
+            _ = self.clone().record() => {}
+            _ = schedule => {}
+        }
+    }
 
+    /// Wait until the camera sends video: its beginning (a new connection starts with several seconds at once, all of
+    /// them to be recorded), and the rest as it comes. `None`: recording isn't wanted any more.
+    async fn camera_sends(&self, want: &mut watch::Receiver<bool>) -> Option<(Bytes, mpsc::Receiver<Bytes>)> {
+        loop {
+            // (Being subscribed is what makes the connection try.)
+            let mut video = self.spec.relay.subscribe();
+            tokio::select! {
+                d = video.recv() => if let Some(first) = d { return Some((first, video)) },
+                _ = wait_until_false(want) => return None,
+                _ = self.cancel.cancelled() => return None,
+            }
+            // It couldn't connect, or lost the camera again.
+            if let Some(e) = self.spec.relay.status().error {
+                self.update(|s| s.last_error = Some(e));
+            }
+            self.set_state(RecState::Retrying);
+        }
+    }
+
+    /// Supervisor loop.
+    async fn record(self: Arc<Self>) {
+        self.reevaluate();
         let mut want = self.want.subscribe();
-        let mut backoff = Duration::from_secs(2);
+        let mut backoff = FIRST_BACKOFF;
         let mut quick_failures = 0u32;
         let tag = format!("[{}] {}", self.cam.name, self.spec.label);
 
@@ -262,9 +301,15 @@ impl Recorder {
             }
 
             self.set_state(RecState::Connecting);
+            let Some((first, video)) = self.camera_sends(&mut want).await else {
+                if self.cancel.is_cancelled() {
+                    self.set_state(RecState::Idle);
+                    return;
+                }
+                continue;
+            };
             // Learn the stream's codec first (needed to tag H.265 correctly).
             if self.spec.relay.info().is_none() {
-                let _connect = self.spec.relay.subscribe();
                 tokio::select! {
                     _ = self.spec.relay.wait_info(Duration::from_secs(15)) => {}
                     _ = self.cancel.cancelled() => { self.set_state(RecState::Idle); return; }
@@ -296,8 +341,7 @@ impl Recorder {
             });
             // Feed the camera stream in; closing it makes ffmpeg finish its file.
             let stop_feed = CancellationToken::new();
-            let _feeder = child.stdin.take().map(|stdin| crate::relay::feed(self.spec.relay.subscribe(), stdin, stop_feed.clone()));
-            let started = Instant::now();
+            let _feeder = child.stdin.take().map(|stdin| crate::relay::feed_from(first, video, stdin, stop_feed.clone()));
             self.inner.locked().last_progress = Instant::now();
             if let Some(stdout) = child.stdout.take() {
                 tokio::spawn(self.clone().read_progress(stdout));
@@ -345,12 +389,16 @@ impl Recorder {
                     "no video received for 30s (stream stalled)".to_string()
                 }
             };
-            warn!("{tag}: {reason}; retrying in {}s", backoff.as_secs());
-            // The file it was writing may end mid-way: make it playable.
-            {
-                let (dir, prefix) = (self.spec.dir.clone(), self.spec.prefix.clone());
-                let _ = tokio::task::spawn_blocking(move || crate::mp4fix::repair_recent(&dir, &prefix, 30)).await;
+            // It recorded: whatever ended it, it goes on as soon as the camera sends again.
+            if self.status().recorded_seconds >= crate::relay::WORKED.as_secs_f64() {
+                backoff = FIRST_BACKOFF;
             }
+            warn!("{tag}: {reason}; retrying in {}s", backoff.as_secs());
+            // The file it was writing may end mid-way: make it playable (during the wait; before anything writes there again).
+            let repair = {
+                let (dir, prefix) = (self.spec.dir.clone(), self.spec.prefix.clone());
+                tokio::task::spawn_blocking(move || crate::mp4fix::repair_recent(&dir, &prefix, 30))
+            };
 
             // GPU fallback: two failures in a row before any video was
             // recorded while using the GPU → switch this camera to the CPU.
@@ -367,7 +415,7 @@ impl Recorder {
                         s.gpu_fallback = true;
                         s.gpu_error = Some(err);
                     });
-                    backoff = Duration::from_secs(1);
+                    backoff = FIRST_BACKOFF;
                 }
             }
 
@@ -378,10 +426,9 @@ impl Recorder {
                 }
             });
             self.set_state(RecState::Retrying);
-            if started.elapsed() > Duration::from_secs(120) {
-                backoff = Duration::from_secs(2);
-            }
-            if !self.wait_or_disabled(&mut want, backoff).await {
+            let go_on = self.wait_or_disabled(&mut want, backoff).await;
+            let _ = repair.await;
+            if !go_on {
                 return;
             }
             backoff = (backoff * 2).min(MAX_BACKOFF);
@@ -408,8 +455,9 @@ impl Recorder {
             };
             let us: i64 = value.trim().parse().unwrap_or(0);
             if us > last_us {
-                last_us = us;
                 let mut inner = self.inner.locked();
+                inner.total += (us - last_us) as f64 / 1e6;
+                last_us = us;
                 inner.last_progress = Instant::now();
                 let s = &mut inner.status;
                 s.recorded_seconds = us as f64 / 1e6;

@@ -4,6 +4,7 @@
 
 mod ai;
 mod archive;
+mod awake;
 mod boxes;
 mod buffer;
 mod camlog;
@@ -64,6 +65,8 @@ mod presence;
 mod ptz_auto;
 mod recog;
 mod recorder;
+#[cfg(test)]
+mod recording_tests;
 mod relay;
 mod remote;
 mod removed;
@@ -102,6 +105,7 @@ mod zones;
 use crate::sync::MutexExt;
 use anyhow::{Context, Result};
 
+use launch::AlreadyRunning;
 use tracing::{error, info, warn};
 
 /// Set by the tray menu or the service manager: stop.
@@ -137,6 +141,10 @@ fn main() -> Result<()> {
         let ok = update::swap_in(std::path::Path::new(&args[2]), std::path::Path::new(&args[3]));
         std::process::exit(if ok.is_ok() { 0 } else { 1 });
     }
+    // An update, tried by the GAZE it is about to replace: `--check [settings file]`.
+    if args.get(1).map(String::as_str) == Some("--check") {
+        std::process::exit(update::check_program(args.get(2).map(std::path::Path::new)));
+    }
     let (mode, path, dir) = winservice::parse_args();
     if let Some(d) = &dir {
         let _ = std::env::set_current_dir(d);
@@ -159,9 +167,8 @@ fn main() -> Result<()> {
     #[cfg(windows)]
     match mode {
         Mode::Install => {
-            let listen = config::Config::load_or_create(&path).map(|(c, _)| c.server.listen).unwrap_or_default();
             let dir = dir.unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
-            std::process::exit(winservice::install(&path, &dir, &listen));
+            std::process::exit(winservice::install(&path, &dir));
         }
         Mode::Uninstall => std::process::exit(winservice::uninstall()),
         Mode::RestartService => std::process::exit(winservice::restart()),
@@ -173,8 +180,11 @@ fn main() -> Result<()> {
             let p = path.clone();
             let ok = winservice::run_service(
                 move || {
-                    if let Ok(rt) = runtime() {
-                        let _ = rt.block_on(run(&p, false));
+                    if let Err(e) = runtime().and_then(|rt| rt.block_on(run(&p, false))) {
+                        error!("{e:#}");
+                        // Ending without saying "stopped" is a crash to Windows, and it starts the service again (after
+                        // 5 seconds, then every minute) until what is in the way is gone.
+                        std::process::exit(1);
                     }
                 },
                 || QUIT.notify_one(),
@@ -189,21 +199,19 @@ fn main() -> Result<()> {
                 // Already running (double-clicked again, or the shortcut):
                 // open it instead of complaining that the port is taken.
                 // Started by Windows at sign-in (--dir): nothing to do.
-                let port = launch::port_of(&path);
+                let at = launch::address_of(&path);
                 // Windows' Installed apps → Uninstall: GAZE's own uninstall page (started first if need be).
                 let uninstalling = args.iter().any(|a| a == "--uninstall");
                 if uninstalling {
                     launch::OPEN_PAGE.get_or_init(|| "#uninstall".into());
                 }
-                if launch::running(port) {
+                if launch::running(at.port) {
                     if uninstalling {
-                        let url = launch::local_url(port, launch::https_port_of(&path));
-                        let _ = load::std_cmd("explorer").arg(format!("{url}#uninstall")).spawn();
+                        let _ = load::std_cmd("explorer").arg(format!("{}#uninstall", at.url())).spawn();
                         return Ok(());
                     }
                     if dir.is_none() {
-                        let url = launch::local_url(port, launch::https_port_of(&path));
-                        launch::open_ui(url, &std::path::absolute("nvr-data").unwrap_or_default());
+                        launch::open_ui(at.url(), &std::path::absolute("nvr-data").unwrap_or_default());
                     }
                     return Ok(());
                 }
@@ -231,27 +239,47 @@ fn main() -> Result<()> {
     let res = runtime()?.block_on(run(&path, true));
     if let Err(e) = &res {
         error!("{e:#}");
+        // Started a second time by Windows or the watchdog (--dir): nothing to tell. By you: here is the one that runs.
+        if e.is::<AlreadyRunning>() {
+            let at = launch::address_of(&path);
+            if dir.is_none() && launch::running(at.port) {
+                launch::open_ui(at.url(), &launch::data_dir(&path));
+            } else if dir.is_none() {
+                tray::fatal("GAZE is already running, but its page doesn't answer. Quit it from its icon next to the clock (or restart the computer), then start it again.");
+            }
+            return Ok(());
+        }
         tray::fatal(&format!("{e:#}"));
     }
     tray::remove();
-    let exe = exe();
+    if res.is_ok() {
+        start_next(&path)?;
+    }
+    res
+}
+
+/// GAZE has ended: start what comes after it (once).
+fn start_next(path: &std::path::Path) -> Result<()> {
+    static DONE: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
+    let mut done = DONE.locked();
+    if std::mem::replace(&mut *done, true) {
+        return Ok(());
+    }
     match *AFTER.locked() {
-        Some(tray::Action::Restart) if res.is_ok() => {
-            std::process::Command::new(exe).args(std::env::args_os().skip(1).filter(|a| a != "--open")).spawn()?;
+        Some(tray::Action::Restart) => {
+            std::process::Command::new(exe()).args(std::env::args_os().skip(1).filter(|a| a != "--open")).spawn()?;
         }
         Some(tray::Action::BecomeService) => {
             // The service is taking over; the icon stays for this user.
-            std::process::Command::new(exe).arg("--companion").arg(&path).spawn()?;
+            std::process::Command::new(exe()).arg("--companion").arg(path).spawn()?;
         }
+        // Closed on purpose (Quit): the watchdog, if there is one, leaves it closed.
         _ => {
-            // Closed on purpose (Quit): the watchdog, if there is one, leaves it closed.
-            if res.is_ok() {
-                let data = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new(".")).join("nvr-data");
-                watchdog_ctl::mark_quit(&std::path::absolute(&data).unwrap_or(data));
-            }
+            let data = launch::data_dir(path);
+            watchdog_ctl::mark_quit(&std::path::absolute(&data).unwrap_or(data));
         }
     }
-    res
+    Ok(())
 }
 
 /// Windows, when GAZE runs as a service: only the tray icon for the
@@ -267,16 +295,14 @@ fn companion(path: &std::path::Path, just_installed: bool) -> Result<()> {
         return Ok(());
     }
     let (cfg, _) = config::Config::load_or_create(path)?;
-    let base = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
-    let port = cfg.server.listen.rsplit(':').next().unwrap_or("8080").to_string();
+    let data = launch::data_dir(path);
     tray::start(
         tray::TrayInfo {
-            url: launch::local_url(port.parse().unwrap_or(8080), cfg.server.https_port),
             recordings: std::path::absolute(&cfg.storage.dir).unwrap_or(cfg.storage.dir.clone()),
-            log: std::path::absolute(base.join("nvr-data").join("nvr.log")).unwrap_or_default(),
+            log: std::path::absolute(data.join("nvr.log")).unwrap_or_default(),
             config: path.to_path_buf(),
             companion: true,
-            data: std::path::absolute(base.join("nvr-data")).unwrap_or_default(),
+            data: std::path::absolute(data).unwrap_or_default(),
         },
         Box::new(|_| QUIT.notify_one()),
     );
@@ -296,6 +322,18 @@ async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
         .init();
     // HTTPS (cloud AI, model download) uses rustls with the ring crypto backend.
     let _ = rustls::crypto::ring::default_provider().install_default();
+
+    // One GAZE per data folder, held until this one has ended (the one before it may still be closing).
+    let data_dir = launch::data_dir(&path);
+    let _only = launch::only_one(&data_dir, std::time::Duration::from_secs(20))?;
+    logs::buffer().set_file(data_dir.join("nvr.log"));
+    logs::catch_crashes();
+    // A new version that keeps failing: the one before it is back in its place, and is started.
+    if update::went_back(&data_dir) {
+        update::restart_now();
+        return Ok(());
+    }
+    let running = update::Running(data_dir.clone());
 
     // A settings file that can't be read: start in safe mode (nothing is
     // saved over it) so it can be fixed from the web page. The cameras keep
@@ -328,15 +366,12 @@ async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
             }
         }
     };
-    // Logs, statistics and AI models live next to the config file.
-    let data_dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new(".")).join("nvr-data");
     std::fs::create_dir_all(&data_dir).with_context(|| format!("creating {}", data_dir.display()))?;
     if first_install {
         prefetch::mark_first_install(&data_dir);
     }
     // GAZE is running: a "closed on purpose" mark for the watchdog no longer holds.
     watchdog_ctl::clear_quit(&data_dir);
-    logs::buffer().set_file(data_dir.join("nvr.log"));
     // Before anything that may delete footage (retention) starts.
     cases::init(&data_dir);
     downloads::init(&data_dir);
@@ -445,55 +480,55 @@ async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
     }
     info!("{} camera(s); recordings in {}", cfg.cameras.len(), cfg.storage.dir.display());
 
+    // Before any camera starts: another GAZE there ends this one, another program doesn't.
     let listen = cfg.server.listen.clone();
+    let (page, usual_port) = launch::page_port(&listen).await?;
     let legacy_login = !cfg.server.password.is_empty();
     let mgr = manager::Manager::new(path.clone(), data_dir, cfg);
     if legacy_login {
         // The old login is now an account: take its password out of the file.
         mgr.config().save(&path)?;
     }
-    tokio::spawn(mgr.clone().housekeeping());
-    tokio::spawn(mgr.clone().privacy_watch());
-    tokio::spawn(mgr.monitor.clone().run());
-    tokio::spawn(cloud::run(mgr.clone()));
-    tokio::spawn(cloud::sweep_shared(mgr.clone()));
-    tokio::spawn(archive::run(mgr.clone()));
-    tokio::spawn(watchdog_ctl::run(mgr.clone()));
+    job(&mgr, "clean-up", manager::Manager::housekeeping);
+    job(&mgr, "keeping awake", awake::run);
+    job(&mgr, "privacy mode", manager::Manager::privacy_watch);
+    job(&mgr, "computer readings", |m| m.monitor.clone().run());
+    job(&mgr, "cloud backup", cloud::run);
+    job(&mgr, "shared links", cloud::sweep_shared);
+    job(&mgr, "deep storage", archive::run);
+    job(&mgr, "watchdog link", watchdog_ctl::run);
     #[cfg(windows)]
     if getffmpeg::MISSING.load(std::sync::atomic::Ordering::SeqCst) {
-        tokio::spawn(getffmpeg::fetch_and_use(mgr.clone()));
+        job(&mgr, "ffmpeg download", getffmpeg::fetch_and_use);
     }
-    tokio::spawn(scrub::run(mgr.clone()));
-    tokio::spawn(hls::keep_indexed(mgr.clone()));
-    tokio::spawn(finalize::run(mgr.clone()));
-    tokio::spawn(discover::daily(mgr.clone()));
-    tokio::spawn(identify::run(mgr.clone()));
-    tokio::spawn(talkmix::run(mgr.clone()));
-    tokio::spawn(notify::run(mgr.clone()));
-    {
-        // Collected email notifications (Settings → Notifications → Email → How often).
-        let m = mgr.clone();
-        tokio::spawn(mail::run_collected(move || m.config().notify.email));
-    }
+    job(&mgr, "scrubbing pictures", scrub::run);
+    job(&mgr, "recording index", hls::keep_indexed);
+    job(&mgr, "finished recordings", finalize::run);
+    job(&mgr, "camera search", discover::daily);
+    job(&mgr, "faces and plates", identify::run);
+    job(&mgr, "talk", talkmix::run);
+    job(&mgr, "notifications", notify::run);
+    // Collected email notifications (Settings → Notifications → Email → How often).
+    job(&mgr, "collected email", |m| mail::run_collected(move || m.config().notify.email));
     // Home / Away / Night: a spoken warning or the siren when a person is seen (if the mode asks).
-    tokio::spawn(siren::respond(mgr.clone()));
-    tokio::spawn(presence::run(mgr.clone()));
+    job(&mgr, "siren and warnings", siren::respond);
+    job(&mgr, "presence", presence::run);
     // Windows notifications, shown by the tray icon (tray.rs).
     if cfg!(windows) {
-        tokio::spawn(desktop::run(mgr.clone()));
+        job(&mgr, "Windows notifications", desktop::run);
     }
-    tokio::spawn(health::run(mgr.clone()));
-    tokio::spawn(longlapse::run(mgr.clone()));
-    tokio::spawn(mqtt::run(mgr.clone()));
-    tokio::spawn(states::run(mgr.clone()));
-    tokio::spawn(smart::run(mgr.clone()));
-    tokio::spawn(digest::run(mgr.clone()));
-    tokio::spawn(synopsis::run(mgr.clone()));
-    tokio::spawn(heatmap::run(mgr.clone()));
-    tokio::spawn(boxes::run(mgr.clone()));
-    tokio::spawn(tracks::run(mgr.clone()));
-    tokio::spawn(hooks::run(mgr.clone()));
-    tokio::spawn(onvif_events::run(mgr.clone()));
+    job(&mgr, "health warnings", health::run);
+    job(&mgr, "time-lapses", longlapse::run);
+    job(&mgr, "MQTT", mqtt::run);
+    job(&mgr, "learned states", states::run);
+    job(&mgr, "drive health", smart::run);
+    job(&mgr, "daily summary", digest::run);
+    job(&mgr, "video summaries", synopsis::run);
+    job(&mgr, "heat maps", heatmap::run);
+    job(&mgr, "AI boxes", boxes::run);
+    job(&mgr, "tracks", tracks::run);
+    job(&mgr, "webhooks", hooks::run);
+    job(&mgr, "cameras' own alerts", onvif_events::run);
     piper::init(&mgr.data_dir);
     library::init(&std::path::absolute(&mgr.data_dir).unwrap_or(mgr.data_dir.clone()));
     hls::init(&std::path::absolute(&mgr.data_dir).unwrap_or(mgr.data_dir.clone()));
@@ -508,17 +543,17 @@ async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
             }
         });
     }
-    tokio::spawn(piper::keep_ready(mgr.clone()));
-    tokio::spawn(prefetch::run(mgr.clone()));
-    tokio::spawn(sound::run(mgr.clone()));
-    tokio::spawn(clip::run(mgr.clone()));
-    tokio::spawn(ptz_auto::run(mgr.clone()));
-    tokio::spawn(rtmp::run(mgr.clone()));
-    tokio::spawn(update::run(mgr.clone()));
+    job(&mgr, "voices", piper::keep_ready);
+    job(&mgr, "AI downloads", prefetch::run);
+    job(&mgr, "sounds", sound::run);
+    job(&mgr, "picture search", clip::run);
+    job(&mgr, "automatic tracking", ptz_auto::run);
+    job(&mgr, "live streaming", rtmp::run);
+    job(&mgr, "updates", update::run);
     // go2rtc, when chosen as the streaming engine (Settings → System).
-    tokio::spawn(go2rtc::run(mgr.clone()));
-    tokio::spawn(infer::run(mgr.clone()));
-    tokio::spawn(storage::watch_roots(mgr.clone()));
+    job(&mgr, "go2rtc", go2rtc::run);
+    job(&mgr, "AI engine", infer::run);
+    job(&mgr, "recording folders", storage::watch_roots);
     if let Some(caps) = bench_later {
         tokio::spawn(ffmpeg::auto_in_background(mgr.clone(), caps));
     }
@@ -528,16 +563,31 @@ async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
         let bind = listen.rsplit_once(':').map(|(h, _)| h.to_string()).unwrap_or_else(|| "0.0.0.0".into());
         tokio::spawn(tls::serve(mgr.clone(), bind, https_port));
     }
-    let listener = tokio::net::TcpListener::bind(&listen)
-        .await
-        .with_context(|| format!("can't use {listen} for the web interface — is GAZE already running? (change [server] listen in the settings file to use another port)"))?;
-    info!("web interface on http://{listen} for this computer; other devices are sent to https");
-    let port = listen.rsplit(':').next().unwrap_or("8080");
+    let port = page.local_addr()?.port();
+    launch::set_address(&mgr.data_dir, |a| a.port = port);
+    watchdog_ctl::keep_url(&mgr);
+    if usual_port {
+        info!("web interface on http://{listen} for this computer; other devices are sent to https");
+    } else {
+        let (m, listen) = (mgr.clone(), listen.clone());
+        tokio::spawn(async move {
+            // The usual port, as soon as it is free.
+            let page = loop {
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                if let Ok(l) = tokio::net::TcpListener::bind(&listen).await {
+                    break l;
+                }
+            };
+            info!("the web interface has its usual port again ({listen})");
+            launch::set_address(&m.data_dir, |a| a.port = page.local_addr().map(|a| a.port()).unwrap_or(a.port));
+            watchdog_ctl::keep_url(&m);
+            serve_page(page, m).await;
+        });
+    }
     let cfg = mgr.config();
     if with_tray {
         tray::start(
             tray::TrayInfo {
-                url: launch::local_url(port.parse().unwrap_or(8080), cfg.server.https_port),
                 recordings: std::path::absolute(&cfg.storage.dir).unwrap_or(cfg.storage.dir.clone()),
                 log: std::path::absolute(mgr.data_dir.join("nvr.log")).unwrap_or_default(),
                 config: mgr.cfg_path.clone(),
@@ -559,10 +609,10 @@ async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
     }
     // Started from the shortcut: open GAZE now it's ready.
     if launch::OPEN_WHEN_READY.swap(false, std::sync::atomic::Ordering::SeqCst) {
-        let url = launch::local_url(port.parse().unwrap_or(8080), mgr.config().server.https_port);
-        let d = mgr.data_dir.clone();
+        let (d, settings) = (mgr.data_dir.clone(), mgr.cfg_path.clone());
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(800));
+            let url = launch::first_url(&settings, https_port > 0);
             match launch::OPEN_PAGE.get() {
                 // A page of GAZE (the app shortcut would open the front page).
                 #[cfg(windows)]
@@ -575,22 +625,42 @@ async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
     }
 
     tokio::select! {
-        res = axum::serve(listener, web::router(mgr.clone()).layer(axum::middleware::from_fn(web::https_only)).into_make_service_with_connect_info::<std::net::SocketAddr>()) => {
-            if let Err(e) = res { error!("server error: {e}"); }
-        }
+        _ = async { serve_page(page, mgr.clone()).await; std::future::pending::<()>().await } => {}
         _ = shutdown_signal() => info!("shutting down"),
     }
+    running.ended_well();
     // Closing must not hang: whatever is still busy in the background (a long listing or copy on a slow network drive
     // that nothing can interrupt) would keep the program open for minutes while the runtime waits for it. Copies are
-    // written under a temporary name and renamed, recordings are finished above, so ending after a few seconds loses nothing.
-    std::thread::spawn(|| {
-        std::thread::sleep(std::time::Duration::from_secs(6));
+    // written under a temporary name and renamed, recordings are finished first (`shutdown`, 8 seconds at most), so ending
+    // after a few seconds loses nothing.
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(10));
         warn!("closing took too long: ended with work still running (nothing is lost: copies are made under a temporary name)");
+        // (An update or a restart: the new one starts, as it would have.)
+        if with_tray && let Err(e) = start_next(&path) {
+            error!("GAZE couldn't be started again: {e:#}");
+        }
+        #[cfg(windows)]
+        winservice::stopped();
         std::process::exit(0);
     });
     mgr.shutdown().await;
     storage::flush_index();
     Ok(())
+}
+
+/// GAZE's page on its plain (http) port, for as long as GAZE runs.
+async fn serve_page(port: tokio::net::TcpListener, mgr: std::sync::Arc<manager::Manager>) {
+    let app = web::router(mgr).layer(axum::middleware::from_fn(web::https_only));
+    if let Err(e) = axum::serve(port, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).await {
+        error!("web interface: {e}");
+    }
+}
+
+/// Start one of GAZE's background jobs; a fault in it doesn't end it until the next restart.
+fn job<F: Future<Output = ()> + Send + 'static>(mgr: &std::sync::Arc<manager::Manager>, name: &'static str, run: impl Fn(std::sync::Arc<manager::Manager>) -> F + Send + 'static) {
+    let mgr = mgr.clone();
+    tokio::spawn(async move { sync::keep_running(name, move || run(mgr.clone())).await });
 }
 
 /// Colored log output only on a terminal that can show it. The Windows console
