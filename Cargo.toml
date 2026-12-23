@@ -59,9 +59,13 @@ rumqttc = { version = "0.25.1", default-features = false }
 qrcode = { version = "0.14.1", default-features = false, features = ["svg"] }
 lettre = { version = "0.11.26", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-rustls", "ring", "webpki-roots"] }
 
+# (Only for the builds that run the tests during development: the time zone, clock.rs.)
+[target.'cfg(not(windows))'.dependencies]
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
 nu-ansi-term = "0.50"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_Console", "Win32_System_Registry", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi", "Win32_System_Services", "Win32_System_Power", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_System_Performance", "Win32_Storage_FileSystem", "Win32_Security", "Win32_Security_Cryptography", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_Console", "Win32_System_Registry", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi", "Win32_System_Services", "Win32_System_Power", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_System_Performance", "Win32_System_Time", "Win32_Storage_FileSystem", "Win32_Security", "Win32_Security_Cryptography", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis"] }
 
 # Optimize dependencies even in debug builds: the built-in AI model is far
 # too slow unoptimized.

@@ -224,21 +224,34 @@ fn how_late_pictures_are_on_a_busy_computer() {
                 let _ = o.kill();
                 let _ = o.wait();
             }
-            let mut ms: Vec<f64> = r.iter().flat_map(|x| x.0.iter().copied()).collect();
+            let mut ms: Vec<f64> = r.iter().flat_map(|x| x.late.iter().copied()).collect();
             ms.sort_by(f64::total_cmp);
-            let at = |p: f64| ms[((ms.len() - 1) as f64 * p) as usize];
+            let at = |p: f64| ms.get((ms.len().saturating_sub(1) as f64 * p) as usize).copied().unwrap_or(f64::NAN);
+            let all = |f: &dyn Fn(&Late) -> f64| r.iter().map(|x| (f(x) * 10.0).round() / 10.0).collect::<Vec<_>>();
             println!(
-                "{load}, {how}: a picture is {:.0} ms on its way (the slowest of 100: {:.0}, the slowest: {:.0}); {} of {} pictures arrived; recorded {:.1?} of {SECS} s; connected {:?} times",
+                "{load}, {how}: a picture is {:.0} ms on its way (the slowest of 100: {:.0}, the slowest: {:.0}); the first came after {:?} s; {:?} of {:?} pictures came; recorded {:?} of {SECS} s; connected {:?} times",
                 at(0.5),
                 at(0.99),
                 at(1.0),
-                ms.len(),
-                r.iter().map(|x| x.3).sum::<usize>(),
-                r.iter().map(|x| x.1).collect::<Vec<_>>(),
-                r.iter().map(|x| x.2).collect::<Vec<_>>(),
+                all(&|x| x.first),
+                all(&|x| x.came as f64),
+                all(&|x| x.sent as f64),
+                all(&|x| x.recorded),
+                all(&|x| x.connections as f64),
             );
         }
     }
+}
+
+struct Late {
+    /// How late each picture got through GAZE (ms), from the 100th on (the first ones wait until ffmpeg knows the stream).
+    late: Vec<f64>,
+    /// When the first one came (seconds).
+    first: f64,
+    came: usize,
+    sent: usize,
+    recorded: f64,
+    connections: usize,
 }
 
 /// When each picture starts in an MPEG-TS video: its time (90 kHz) and place.
@@ -255,9 +268,8 @@ fn pictures(ts: &[u8]) -> Vec<(u64, usize)> {
         .collect()
 }
 
-/// One camera recorded for `secs`: how late each picture got through GAZE (ms), the seconds recorded, the connections, and
-/// how many pictures the camera sent.
-async fn late(name: String, ffmpeg: String, video: Arc<Vec<u8>>, pics: Vec<(u64, usize)>, secs: f64) -> (Vec<f64>, f64, usize, usize) {
+/// One camera recorded for `secs`.
+async fn late(name: String, ffmpeg: String, video: Arc<Vec<u8>>, pics: Vec<(u64, usize)>, secs: f64) -> Late {
     // The camera is another device: its thread goes before everything on this computer.
     let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/video", server.local_addr().unwrap());
@@ -300,6 +312,7 @@ async fn late(name: String, ffmpeg: String, video: Arc<Vec<u8>>, pics: Vec<(u64,
     let task = tokio::spawn(recorder.clone().run());
     let mut rx = relay.subscribe();
     let mut came: Vec<(u64, Instant)> = Vec::new();
+    let began = Instant::now();
     let end = tokio::time::Instant::now() + Duration::from_secs_f64(secs);
     while let Ok(Some(d)) = tokio::time::timeout_at(end, rx.recv()).await {
         let now = Instant::now();
@@ -310,19 +323,23 @@ async fn late(name: String, ffmpeg: String, video: Arc<Vec<u8>>, pics: Vec<(u64,
     let _ = tokio::time::timeout(Duration::from_secs(20), task).await;
     let _ = std::fs::remove_dir_all(&dir);
     let log = log.locked().clone();
-    let Some(first) = came.first().map(|c| c.0) else { return (Vec::new(), recorded, connections.load(std::sync::atomic::Ordering::Relaxed), 0) };
     // A picture is complete once the next one has begun.
     let ms = came
         .iter()
         .filter_map(|(t, at)| {
-            let i = pics.iter().position(|p| p.0 - pics[0].0 == t - first)?;
+            let i = pics.iter().position(|p| p.0 - pics[0].0 == t - came[0].0)?;
             let whole = pics.get(i + 1)?.1 + 188;
             let sent = log.iter().find(|x| x.0 >= whole)?.1;
             Some(at.saturating_duration_since(sent).as_secs_f64() * 1000.0)
         })
-        // (The first ones wait until ffmpeg knows the stream.)
         .skip(100)
         .collect();
-    let n = log.last().map_or(0, |l| pics.iter().filter(|p| p.1 < l.0).count());
-    (ms, recorded, connections.load(std::sync::atomic::Ordering::Relaxed), n)
+    Late {
+        late: ms,
+        first: came.first().map_or(f64::NAN, |c| (c.1 - began).as_secs_f64()),
+        came: came.len(),
+        sent: log.last().map_or(0, |l| pics.iter().filter(|p| p.1 < l.0).count()),
+        recorded,
+        connections: connections.load(std::sync::atomic::Ordering::Relaxed),
+    }
 }

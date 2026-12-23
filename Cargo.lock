@@ -1654,6 +1654,7 @@ dependencies = [
  "jpeg-decoder",
  "jpeg-encoder",
  "lettre",
+ "libc",
  "md-5",
  "nu-ansi-term",
  "ort",

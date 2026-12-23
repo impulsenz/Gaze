@@ -86,9 +86,20 @@ jobs:
           test "$(grep -c "recorded for" "$RUNNER_TEMP/recording.txt")" = 3
       - name: How late pictures are on a busy computer (a measurement, only when asked for)
         if: inputs.measure
+        continue-on-error: true
         env:
           GAZE_TEST_RECORDING: ${{ runner.temp }}/gaze-ffmpeg/ffmpeg.exe
         run: cargo test --locked how_late_pictures -- --ignored --nocapture
+      - name: The new date code against chrono, in Windows' time zones
+        if: inputs.measure
+        continue-on-error: true
+        run: |
+          before=$(tzutil //g)
+          for zone in "UTC" "W. Europe Standard Time" "W. Europe Standard Time_dstoff" "GMT Standard Time" "Eastern Standard Time" "AUS Eastern Standard Time" "Lord Howe Standard Time" "India Standard Time" "Newfoundland Standard Time" "Egypt Standard Time" "Pacific SA Standard Time" "Morocco Standard Time" "Middle East Standard Time" "Paraguay Standard Time"; do
+            tzutil //s "$zone"; echo "== $(tzutil //g)"
+            cargo test --locked --bin nvr clock_vs_chrono -- --nocapture 2>&1 | grep -E -A3 "same|chrono:|clock:|panicked|test result" || true
+          done
+          tzutil //s "$before"
       # The engine GAZE downloads for its users (ONNX Runtime, from NuGet) against the built-in one.
       - name: The AI engine gives the same answers as the built-in one
         env:

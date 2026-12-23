@@ -10,6 +10,9 @@ mod buffer;
 mod camlog;
 mod cases;
 mod clip;
+#[allow(dead_code)]
+mod clock;
+mod clock_vs_chrono;
 mod cloud;
 mod cloudlink;
 mod config;
