@@ -8,6 +8,7 @@
 
 use crate::ai::{AiError, AiHandle, Detection};
 use crate::buffer::EventBuffer;
+use crate::clock::{DateTime, Duration as CDuration, Local};
 use crate::config::{CameraConfig, redact};
 use crate::events::{Event, EventStore, Label, SeenBox};
 use crate::ffmpeg;
@@ -16,7 +17,6 @@ use crate::load::SpawnTied;
 use crate::manager::RuntimeEnv;
 use crate::sync::MutexExt;
 use anyhow::{Context, Result};
-use chrono::{DateTime, Duration as CDuration, Local};
 use serde::{Deserialize, Serialize};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -1026,7 +1026,7 @@ impl Detector {
     }
 
     fn new_event(&self, now: DateTime<Local>) -> Active {
-        let id = format!("ev-{}-{:03}", now.format("%Y%m%d-%H%M%S"), now.timestamp_subsec_millis());
+        let id = format!("ev-{}", now.format("%Y%m%d-%H%M%S-%3f"));
         if let Some(b) = &self.buffer {
             b.hold(&id, now);
         }

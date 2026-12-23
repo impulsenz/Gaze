@@ -476,14 +476,14 @@ pub async fn run(mgr: Arc<crate::manager::Manager>) {
                 continue;
             }
         };
-        let now = chrono::Local::now();
+        let now = crate::clock::Local::now();
         let made_by = tag(&id);
         let mut todo = Vec::new();
         for rt in mgr.cameras() {
             // The last 30 days, and older alerts another picture model looked
             // at (made again with this one, so a changed model finds them too).
-            for e in rt.events.between(now - chrono::Duration::days(3650), now - chrono::Duration::seconds(60)) {
-                let recent = now - e.start < chrono::Duration::days(30);
+            for e in rt.events.between(now - crate::clock::Duration::days(3650), now - crate::clock::Duration::seconds(60)) {
+                let recent = now - e.start < crate::clock::Duration::days(30);
                 if let Some(t) = &e.thumb
                     && (recent || e.meaning.as_ref().is_some_and(|m| m.model != made_by))
                     && !e.meaning.as_ref().is_some_and(|m| &m.thumb == t && m.ver >= crate::events::MEANING_VERSION && m.model == made_by)
@@ -653,14 +653,14 @@ pub async fn search(mgr: &crate::manager::Manager, allowed: Option<&[String]>, q
         let share = (q - top).exp() / (std::iter::once(q).chain(others.iter().copied()).map(|x| (x - top).exp()).sum::<f32>());
         (share, others.iter().all(|&o| q > o) && share >= 0.3, q)
     };
-    let now = chrono::Local::now();
+    let now = crate::clock::Local::now();
     let mut hits: Vec<(Hit, bool, f32)> = Vec::new();
     let mut looked = 0;
     for rt in mgr.cameras() {
         if allowed.is_some_and(|a| !a.contains(&rt.cfg.id)) {
             continue;
         }
-        for e in rt.events.between(now - chrono::Duration::days(days.clamp(1, 3650)), now) {
+        for e in rt.events.between(now - crate::clock::Duration::days(days.clamp(1, 3650)), now) {
             let Some(m) = &e.meaning else { continue };
             // (Made by another picture model: being made again with this one.)
             if m.model != made_by {

@@ -1,11 +1,11 @@
 //! Finding recordings and events for the Recordings page: filtered search,
 //! multi-camera timelines, and the file pieces needed to export a time range.
 
+use crate::clock::{DateTime, Duration as CDuration, Local, NaiveTime};
 use crate::events::Event;
 use crate::manager::{CameraRuntime, Manager};
 use crate::storage::{self, Recording};
 use crate::sync::MutexExt;
-use chrono::{DateTime, Duration as CDuration, Local, NaiveTime};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -118,7 +118,10 @@ fn event_in_tod(start: DateTime<Local>, end: DateTime<Local>, tod: Option<(Naive
         return true;
     }
     // The window opens while the alert is on (that day or the next).
-    [start.date_naive(), start.date_naive() + chrono::Duration::days(1)].iter().filter_map(|d| d.and_time(a).and_local_timezone(Local).earliest()).any(|w| w >= start && w <= end)
+    [start.date_naive(), start.date_naive() + crate::clock::Duration::days(1)]
+        .iter()
+        .filter_map(|d| d.and_time(a).and_local_timezone(Local).earliest())
+        .any(|w| w >= start && w <= end)
 }
 
 fn event_matches(e: &Event, types: &HashSet<String>) -> bool {
@@ -536,9 +539,9 @@ pub struct CalendarDay {
 /// sizes (HD or sub-stream) aren't known yet — they're read in the background, and the page asks again shortly.
 pub fn calendar(mgr: &Manager, cameras: &[String], from: DateTime<Local>, to: DateTime<Local>) -> (Vec<CalendarDay>, bool) {
     let mut settling = false;
-    let mut days: std::collections::BTreeMap<chrono::NaiveDate, CalendarDay> = std::collections::BTreeMap::new();
+    let mut days: std::collections::BTreeMap<crate::clock::NaiveDate, CalendarDay> = std::collections::BTreeMap::new();
     let (first, last) = (from.date_naive(), to.date_naive());
-    let mark_day = |days: &mut std::collections::BTreeMap<chrono::NaiveDate, CalendarDay>, d: chrono::NaiveDate, f: fn(&mut CalendarDay)| {
+    let mark_day = |days: &mut std::collections::BTreeMap<crate::clock::NaiveDate, CalendarDay>, d: crate::clock::NaiveDate, f: fn(&mut CalendarDay)| {
         f(days.entry(d).or_insert_with(|| CalendarDay { day: d.format("%Y-%m-%d").to_string(), ..Default::default() }));
     };
     for rt in mgr.cameras() {
@@ -551,7 +554,7 @@ pub fn calendar(mgr: &Manager, cameras: &[String], from: DateTime<Local>, to: Da
         let moved = deep.iter().flat_map(|d| storage::list_archived(&rt.dir).into_iter().map(move |r| (r, d.clone())));
         let mut names: std::collections::HashMap<PathBuf, Vec<String>> = std::collections::HashMap::new();
         // HD counts on a day only where it was recorded full-time (`full_time_hd`), not just around alerts.
-        let mut hd: std::collections::BTreeMap<chrono::NaiveDate, HdDay> = std::collections::BTreeMap::new();
+        let mut hd: std::collections::BTreeMap<crate::clock::NaiveDate, HdDay> = std::collections::BTreeMap::new();
         for (r, dir) in local.chain(moved).filter(|(r, _)| r.end >= from && r.start <= to) {
             if recording_stream_in(&rt, &dir, &r.name) == "main" {
                 for (d, a, b) in day_parts(r.start, r.end, first, last) {
@@ -624,8 +627,13 @@ impl HdDay {
 }
 
 /// `a`..`b` cut at midnights (this computer's time): each day it touches within `first`..=`last`, with the part on that day.
-fn day_parts(a: DateTime<Local>, b: DateTime<Local>, first: chrono::NaiveDate, last: chrono::NaiveDate) -> Vec<(chrono::NaiveDate, DateTime<Local>, DateTime<Local>)> {
-    let midnight = |d: chrono::NaiveDate| d.and_hms_opt(0, 0, 0).and_then(|t| t.and_local_timezone(Local).earliest());
+fn day_parts(
+    a: DateTime<Local>,
+    b: DateTime<Local>,
+    first: crate::clock::NaiveDate,
+    last: crate::clock::NaiveDate,
+) -> Vec<(crate::clock::NaiveDate, DateTime<Local>, DateTime<Local>)> {
+    let midnight = |d: crate::clock::NaiveDate| d.and_hms_opt(0, 0, 0).and_then(|t| t.and_local_timezone(Local).earliest());
     days_of(a, b, first, last)
         .into_iter()
         .filter_map(|d| {
@@ -638,7 +646,7 @@ fn day_parts(a: DateTime<Local>, b: DateTime<Local>, first: chrono::NaiveDate, l
 
 /// The days (this computer's time) that `a`..`b` touches, kept within `first`..=`last`: a recording
 /// that runs past midnight counts on both days.
-fn days_of(a: DateTime<Local>, b: DateTime<Local>, first: chrono::NaiveDate, last: chrono::NaiveDate) -> Vec<chrono::NaiveDate> {
+fn days_of(a: DateTime<Local>, b: DateTime<Local>, first: crate::clock::NaiveDate, last: crate::clock::NaiveDate) -> Vec<crate::clock::NaiveDate> {
     let (mut d, end) = (a.date_naive().max(first), b.max(a).date_naive().min(last));
     let mut out = Vec::new();
     while d <= end {
@@ -811,7 +819,7 @@ pub fn export_plan(rt: &Arc<CameraRuntime>, from: DateTime<Local>, to: DateTime<
     }
     let mut clips = Vec::new();
     if quality != ExportQuality::Sub {
-        let post = chrono::Duration::seconds(rt.cfg.detect.post_seconds as i64 + 2);
+        let post = crate::clock::Duration::seconds(rt.cfg.detect.post_seconds as i64 + 2);
         for e in rt.events.between(from, to) {
             let (Some(clip), Some(cs)) = (e.clip.clone(), e.clip_start) else { continue };
             let p = rt.events.dir().join(clip);
@@ -1208,7 +1216,7 @@ mod changes_tests {
 #[cfg(test)]
 mod export_tests {
     use super::*;
-    use chrono::TimeZone;
+    use crate::clock::TimeZone;
 
     fn p(name: &str, a: u32, b: u32, main: bool) -> Piece {
         let t = |m| Local.with_ymd_and_hms(2026, 12, 1, 10, m, 0).unwrap();
@@ -1240,7 +1248,7 @@ mod export_tests {
 #[cfg(test)]
 mod tod_tests {
     use super::*;
-    use chrono::TimeZone;
+    use crate::clock::TimeZone;
 
     #[test]
     fn an_alert_going_on_during_an_hour_is_part_of_that_hour() {
@@ -1294,7 +1302,7 @@ mod tod_tests {
 
 #[cfg(test)]
 mod calendar_tests {
-    use chrono::{Local, NaiveDate, TimeZone};
+    use crate::clock::{Local, NaiveDate, TimeZone};
 
     #[test]
     fn a_recording_counts_on_each_day_it_touches_within_the_month() {

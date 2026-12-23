@@ -15,12 +15,12 @@
 //! from the page, as a download too (`web::longlapse_video`): it downloads
 //! by itself when ready and stays in System → Downloads.
 
+use crate::clock::{DateTime, Local, NaiveDate, NaiveTime};
 use crate::config::LongLapse;
 use crate::load::SpawnTied;
 use crate::manager::Manager;
 use crate::sync::MutexExt;
 use anyhow::{Context, Result, bail};
-use chrono::{DateTime, Local, NaiveDate, NaiveTime};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// How long after the chosen time a missing picture is still tried for.
-const LATE: chrono::Duration = chrono::Duration::hours(3);
+const LATE: crate::clock::Duration = crate::clock::Duration::hours(3);
 
 pub fn root(data: &Path) -> PathBuf {
     data.join("longlapse")
@@ -338,7 +338,7 @@ pub fn thumbnail(dir: &Path, name: &str) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
+    use crate::clock::TimeZone;
 
     #[test]
     fn a_picture_is_due_after_its_time_for_three_hours_and_once_a_day() {

@@ -44,7 +44,7 @@ pub fn is_local(remote: &str) -> bool {
 /// How backups are going (shown in Settings).
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct CloudStatus {
-    pub last_upload: Option<chrono::DateTime<chrono::Local>>,
+    pub last_upload: Option<crate::clock::DateTime<crate::clock::Local>>,
     pub uploaded: u64,
     pub waiting: usize,
     pub last_error: Option<String>,
@@ -185,7 +185,7 @@ pub async fn share_file(mgr: &Manager, cfg: &CloudConfig, name: &str, src: &Path
     }
     if let Some(s) = crate::cloudlink::Service::of(&cfg.service) {
         let (place, link, id) = crate::cloudlink::share(mgr, cfg, s, src, &format!("{SHARED_FOLDER}/{name}")).await?;
-        remember_share(&shared_file(mgr), s.key(), &id, chrono::Utc::now());
+        remember_share(&shared_file(mgr), s.key(), &id, crate::clock::Utc::now());
         return Ok((place, link));
     }
     let remote = cfg.remote.trim();
@@ -201,12 +201,12 @@ pub async fn share_file(mgr: &Manager, cfg: &CloudConfig, name: &str, src: &Path
         std::fs::create_dir_all(&dir).with_context(|| format!("can't use {}", dir.display()))?;
         let path = dir.join(&name);
         std::fs::copy(src, &path).with_context(|| format!("can't write {}", path.display()))?;
-        remember_share(&shared_file(mgr), "local", &path.display().to_string(), chrono::Utc::now());
+        remember_share(&shared_file(mgr), "local", &path.display().to_string(), crate::clock::Utc::now());
         return Ok((path.display().to_string(), None));
     }
     let dest = if remote.ends_with(':') || remote.ends_with('/') { format!("{remote}{SHARED_FOLDER}/{name}") } else { format!("{remote}/{SHARED_FOLDER}/{name}") };
     rclone(cfg, &["copyto", &src.to_string_lossy(), &dest], 1800).await?;
-    remember_share(&shared_file(mgr), "rclone", &dest, chrono::Utc::now());
+    remember_share(&shared_file(mgr), "rclone", &dest, crate::clock::Utc::now());
     let link = rclone(cfg, &["link", &dest], 60).await.ok().map(|l| l.trim().to_string()).filter(|l| l.starts_with("http"));
     info!("shared {name} to {dest}");
     Ok((dest, link))
@@ -314,7 +314,7 @@ pub const SHARE_HOURS: i64 = 24;
 /// ever deleted, so a backup is never touched.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Shared {
-    at: chrono::DateTime<chrono::Utc>,
+    at: crate::clock::DateTime<crate::clock::Utc>,
     how: String,
     what: String,
 }
@@ -336,7 +336,7 @@ fn shared_save(path: &Path, list: &[Shared]) {
 }
 
 /// Remember a shared copy; sharing the same file again starts its 24 hours anew.
-fn remember_share(path: &Path, how: &str, what: &str, now: chrono::DateTime<chrono::Utc>) {
+fn remember_share(path: &Path, how: &str, what: &str, now: crate::clock::DateTime<crate::clock::Utc>) {
     let _g = SHARED_LOCK.locked();
     let mut list = shared_load(path);
     list.retain(|s| !(s.how == how && s.what == what));
@@ -345,8 +345,8 @@ fn remember_share(path: &Path, how: &str, what: &str, now: chrono::DateTime<chro
 }
 
 /// Shared copies due to go: older than `SHARE_HOURS`.
-fn shared_due(list: &[Shared], now: chrono::DateTime<chrono::Utc>) -> Vec<Shared> {
-    list.iter().filter(|s| now - s.at >= chrono::Duration::hours(SHARE_HOURS)).cloned().collect()
+fn shared_due(list: &[Shared], now: crate::clock::DateTime<crate::clock::Utc>) -> Vec<Shared> {
+    list.iter().filter(|s| now - s.at >= crate::clock::Duration::hours(SHARE_HOURS)).cloned().collect()
 }
 
 async fn delete_shared(mgr: &Manager, cfg: &CloudConfig, s: &Shared) -> Result<()> {
@@ -379,7 +379,7 @@ pub async fn sweep_shared(mgr: Arc<Manager>) {
     loop {
         tick.tick().await;
         let path = shared_file(&mgr);
-        let now = chrono::Utc::now();
+        let now = crate::clock::Utc::now();
         let due = {
             let _g = SHARED_LOCK.locked();
             shared_due(&shared_load(&path), now)
@@ -395,7 +395,7 @@ pub async fn sweep_shared(mgr: Arc<Manager>) {
                     info!("cloud: deleted a shared copy after {SHARE_HOURS} hours ({} {})", s.how, s.what);
                     gone.push(s);
                 }
-                Err(e) if now - s.at > chrono::Duration::days(7) => {
+                Err(e) if now - s.at > crate::clock::Duration::days(7) => {
                     warn!("cloud: couldn't delete a shared copy ({} {}): {e:#} — no longer trying; delete it by hand", s.how, s.what);
                     gone.push(s);
                 }
@@ -684,7 +684,7 @@ pub async fn run(mgr: Arc<Manager>) {
                         info!("[{}] cloud: uploaded {rel}", cam.name);
                         last_error.clear();
                         let mut st = STATUS.locked();
-                        st.last_upload = Some(chrono::Local::now());
+                        st.last_upload = Some(crate::clock::Local::now());
                         st.uploaded += 1;
                         st.waiting = st.waiting.saturating_sub(1);
                         st.last_error = None;
@@ -721,10 +721,10 @@ mod tests {
     fn shared_copies_go_after_a_day_and_only_those() {
         let path = std::env::temp_dir().join(format!("nvr-shared-{}.json", std::process::id()));
         let _ = std::fs::remove_file(&path);
-        let now = chrono::Utc::now();
-        remember_share(&path, "google", "old", now - chrono::Duration::hours(25));
-        remember_share(&path, "google", "new", now - chrono::Duration::hours(2));
-        remember_share(&path, "local", "/x/GAZE shared/a.mp4", now - chrono::Duration::hours(30));
+        let now = crate::clock::Utc::now();
+        remember_share(&path, "google", "old", now - crate::clock::Duration::hours(25));
+        remember_share(&path, "google", "new", now - crate::clock::Duration::hours(2));
+        remember_share(&path, "local", "/x/GAZE shared/a.mp4", now - crate::clock::Duration::hours(30));
         let due: Vec<String> = shared_due(&shared_load(&path), now).into_iter().map(|s| s.what).collect();
         assert_eq!(due, ["old", "/x/GAZE shared/a.mp4"]);
         // Shared again: its day starts anew, listed once.
@@ -778,7 +778,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("nvr-cloud-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let store = EventStore::open(&dir);
-        let now = chrono::Local::now();
+        let now = crate::clock::Local::now();
         let ev = |id: &str, labels: Vec<Label>| Event {
             id: id.into(),
             camera: "c".into(),

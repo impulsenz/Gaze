@@ -5,9 +5,9 @@
 //! alert they're in and teaches GAZE their face. Each entry lists its alerts
 //! (newest first), so the page can open them.
 
+use crate::clock::{DateTime, Local};
 use crate::events::Event;
 use crate::known::{cosine, unpack};
-use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -172,7 +172,7 @@ mod tests {
 
     fn ev(id: &str, mins: i64, faces: Vec<(&[f32], Option<&str>)>, plates: &[&str]) -> Event {
         let mut e: Event = serde_json::from_value(serde_json::json!({
-            "id": id, "camera": "front", "start": Local::now() - chrono::Duration::minutes(mins),
+            "id": id, "camera": "front", "start": Local::now() - crate::clock::Duration::minutes(mins),
             "end": Local::now(), "labels": [], "motion": true
         }))
         .unwrap();

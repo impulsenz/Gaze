@@ -11,10 +11,10 @@
 //! Folders of cameras removed before GAZE kept this list (1.0.55) are told by the names of their recordings
 //! ([`unlisted`]). Any other folder beside the cameras' isn't GAZE's: nothing in it is touched.
 
+use crate::clock::{DateTime, Duration, Local};
 use crate::config::{ArchivePlan, CameraConfig, Config, RemovedCamera};
 use crate::events::EventStore;
 use crate::storage::{self, Recording};
-use chrono::{DateTime, Duration, Local};
 use serde::Serialize;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};

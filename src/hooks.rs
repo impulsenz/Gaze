@@ -29,19 +29,19 @@ pub async fn send(h: &Webhook, body: &serde_json::Value) -> anyhow::Result<()> {
 
 pub async fn run(mgr: Arc<Manager>) {
     let mut seen: HashSet<String> = HashSet::new();
-    let started = chrono::Local::now();
+    let started = crate::clock::Local::now();
     loop {
         tokio::time::sleep(Duration::from_secs(2)).await;
         let cfg = mgr.config();
         if !cfg.webhooks.iter().any(|h| h.enabled) {
             continue;
         }
-        let now = chrono::Local::now();
+        let now = crate::clock::Local::now();
         for rt in mgr.cameras() {
-            for e in rt.events.between(now - chrono::Duration::minutes(2), now) {
+            for e in rt.events.between(now - crate::clock::Duration::minutes(2), now) {
                 // Announced once its picture is there; not what happened before GAZE started.
                 let Some(thumb) = e.thumb.as_ref() else { continue };
-                if e.start < started - chrono::Duration::seconds(30) || !seen.insert(format!("{}|{}", rt.cfg.id, e.id)) {
+                if e.start < started - crate::clock::Duration::seconds(30) || !seen.insert(format!("{}|{}", rt.cfg.id, e.id)) {
                     continue;
                 }
                 let labels: Vec<String> = e.labels.iter().map(|l| l.label.clone()).collect();

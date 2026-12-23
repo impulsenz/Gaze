@@ -11,9 +11,9 @@
 //! badly three times in its first minutes, the old one is put back
 //! (`went_back`) and that version isn't installed by itself again.
 
+use crate::clock::{DateTime, Local};
 use crate::sync::MutexExt;
 use anyhow::{Context, Result, bail};
-use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -154,17 +154,17 @@ fn retry_time(resp: &reqwest::Response) -> DateTime<Local> {
     let h = |n: &str| resp.headers().get(n).and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<i64>().ok());
     let now = Local::now();
     if let Some(secs) = h("retry-after") {
-        return now + chrono::Duration::seconds(secs.clamp(10, 3600));
+        return now + crate::clock::Duration::seconds(secs.clamp(10, 3600));
     }
     if let Some(reset) = h("x-ratelimit-reset")
         && let Some(t) = DateTime::from_timestamp(reset, 0)
     {
         let t = t.with_timezone(&Local);
         if t > now {
-            return t.min(now + chrono::Duration::hours(1));
+            return t.min(now + crate::clock::Duration::hours(1));
         }
     }
-    now + chrono::Duration::minutes(15)
+    now + crate::clock::Duration::minutes(15)
 }
 
 fn limited(resp: &reqwest::Response) -> bool {
@@ -351,7 +351,7 @@ impl Last {
 
     /// The program it replaced is still there on purpose: the new one has to prove itself first, and for a day.
     fn keeps(&self, program: &Path) -> bool {
-        self.to == VERSION && !self.back && self.old == program && (!self.good || Local::now() - self.at < chrono::Duration::days(1))
+        self.to == VERSION && !self.back && self.old == program && (!self.good || Local::now() - self.at < crate::clock::Duration::days(1))
     }
 
     fn save(&self, data: &Path) {
@@ -776,7 +776,7 @@ mod tests {
 
     #[test]
     fn the_program_before_stays_until_the_new_one_has_worked_for_a_day() {
-        let long_ago = Local::now() - chrono::Duration::days(9);
+        let long_ago = Local::now() - crate::clock::Duration::days(9);
         let l = |at, good, back| Last { from: "1.0.1".into(), to: VERSION.into(), old: "GAZE.old.exe".into(), at, starts: 1, good, back };
         let old = Path::new("GAZE.old.exe");
         assert!(l(Local::now(), true, false).keeps(old) && l(long_ago, false, false).keeps(old));

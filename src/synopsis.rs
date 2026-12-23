@@ -33,12 +33,12 @@
 //! deletes or changes footage. Summaries are made one at a time from a queue,
 //! at low priority, waiting while the computer is busy.
 
+use crate::clock::{DateTime, Duration as CDuration, Local, NaiveDate, TimeZone};
 use crate::load::SpawnTied;
 use crate::manager::{CameraRuntime, Manager};
 use crate::storage::{self, Recording};
 use crate::sync::MutexExt;
 use anyhow::{Context, Result, bail};
-use chrono::{DateTime, Duration as CDuration, Local, NaiveDate, TimeZone};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -1329,7 +1329,7 @@ pub fn parse_id(id: &str, now: DateTime<Local>) -> Option<(DateTime<Local>, Date
             return None;
         }
         let d = NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()?;
-        let t = chrono::NaiveTime::from_hms_opt(hm[..2].parse().ok()?, hm[2..].parse().ok()?, 0)?;
+        let t = crate::clock::NaiveTime::from_hms_opt(hm[..2].parse().ok()?, hm[2..].parse().ok()?, 0)?;
         let to = Local.from_local_datetime(&d.and_time(t)).earliest()?;
         return (to <= now + CDuration::minutes(1)).then(|| (to - CDuration::hours(hours as i64), to.min(now), hours));
     }
@@ -1700,8 +1700,8 @@ pub fn list(mgr: &Manager, visible: Option<&[String]>, limit: usize) -> (Vec<Car
 /// may have been off), as the daily digest does.
 const CATCH_UP: std::time::Duration = std::time::Duration::from_secs(6 * 3600);
 
-fn parse_time(s: &str) -> chrono::NaiveTime {
-    chrono::NaiveTime::parse_from_str(s.trim(), "%H:%M").unwrap_or_else(|_| chrono::NaiveTime::from_hms_opt(6, 30, 0).unwrap())
+fn parse_time(s: &str) -> crate::clock::NaiveTime {
+    crate::clock::NaiveTime::parse_from_str(s.trim(), "%H:%M").unwrap_or_else(|_| crate::clock::NaiveTime::from_hms_opt(6, 30, 0).unwrap())
 }
 
 /// The scheduled time of `now`'s day, if it is time to make today's summaries.

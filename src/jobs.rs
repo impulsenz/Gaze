@@ -12,8 +12,8 @@
 //! commands use `kill_on_drop`). Each such job removes what it left half
 //! made; nothing already finished is undone.
 
+use crate::clock::{DateTime, Local};
 use crate::sync::MutexExt;
-use chrono::{DateTime, Local};
 use serde::Serialize;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};

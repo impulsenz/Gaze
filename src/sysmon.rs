@@ -137,7 +137,7 @@ impl Monitor {
 
     /// History for the last `seconds`, reduced to at most `points` points.
     pub fn history(&self, seconds: i64, points: usize) -> Vec<Point> {
-        let now = chrono::Utc::now().timestamp();
+        let now = crate::clock::Utc::now().timestamp();
         let from = now - seconds;
         // The fine samples (every 5 s) are only kept since GAZE started:
         // before them, the per-minute history (kept on disk) fills in.
@@ -275,7 +275,7 @@ impl Monitor {
                 cpu = u;
             }
             let s = Sample {
-                t: chrono::Utc::now().timestamp(),
+                t: crate::clock::Utc::now().timestamp(),
                 cpu: cpu.min(100.0),
                 nvr_cpu: nvr_cpu.min(100.0),
                 ram: sys.used_memory() as f32 * 100.0 / total as f32,
@@ -418,7 +418,7 @@ fn opt(v: Option<f32>) -> String {
 }
 
 fn load_history(file: &std::path::Path) -> VecDeque<Point> {
-    let cutoff = chrono::Utc::now().timestamp() - (MINUTE_KEEP as i64) * 60;
+    let cutoff = crate::clock::Utc::now().timestamp() - (MINUTE_KEEP as i64) * 60;
     let Ok(text) = std::fs::read_to_string(file) else {
         return VecDeque::new();
     };
@@ -972,7 +972,7 @@ The command completed successfully."#;
     #[test]
     fn history_from_before_network_readings_still_loads() {
         let f = std::env::temp_dir().join(format!("gaze-hist-{}.csv", std::process::id()));
-        let now = chrono::Utc::now().timestamp();
+        let now = crate::clock::Utc::now().timestamp();
         std::fs::write(&f, format!("{},10.0,20.0,5.0,40.0,,,,1.50\n{},10.0,20.0,5.0,40.0,,,,1.50,2048,1024\n", now - 120, now - 60)).unwrap();
         let h = load_history(&f);
         let _ = std::fs::remove_file(&f);

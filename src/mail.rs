@@ -13,11 +13,11 @@
 //! takes the place of the first message. Warnings (priority 4 and up), tests and
 //! the daily report go at once (`collects`); the phone and Windows never wait.
 
+use crate::clock::{DateTime, Local};
 use crate::config::EmailConfig;
 use crate::notify::Message;
 use crate::sync::MutexExt;
 use anyhow::{Context, Result, bail};
-use chrono::{DateTime, Local};
 use lettre::message::{Attachment, Mailbox, MessageBuilder, MultiPart, SinglePart, header::ContentType};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::{AsyncSmtpTransport, AsyncTransport, Tokio1Executor};
@@ -454,7 +454,7 @@ async fn send_collected(dir: &Path, cfg: &EmailConfig, now: DateTime<Local>) -> 
         info!(target: "notify", "email is switched off: {} collected notification(s) not emailed", q.items.len());
         return Ok(None);
     }
-    if cfg.collect_minutes > 0 && now - first < chrono::Duration::minutes(cfg.collect_minutes.into()) {
+    if cfg.collect_minutes > 0 && now - first < crate::clock::Duration::minutes(cfg.collect_minutes.into()) {
         return Ok(None);
     }
     if let Err(e) = send_email(cfg, build_collected(cfg, dir, &q, true)?).await {
@@ -555,7 +555,7 @@ mod tests {
     }
 
     fn at(h: u32, m: u32) -> DateTime<Local> {
-        use chrono::TimeZone;
+        use crate::clock::TimeZone;
         Local.with_ymd_and_hms(2026, 12, 14, h, m, 0).unwrap()
     }
 

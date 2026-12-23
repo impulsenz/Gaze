@@ -7,9 +7,9 @@
 //! (a camera offline, a drive nearly full or failing). No AI model, nothing
 //! new recorded, and recording never depends on it.
 
+use crate::clock::{DateTime, Local, NaiveTime};
 use crate::events::Event;
 use crate::manager::Manager;
-use chrono::{DateTime, Local, NaiveTime};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -196,7 +196,7 @@ async fn warnings(mgr: &Manager) -> Vec<String> {
 /// The digest for the 24 hours ending at `to`, ready to send.
 pub async fn build(mgr: &Manager, to: DateTime<Local>) -> (Digest, Option<Vec<u8>>) {
     let cfg = mgr.config();
-    let from = to - chrono::Duration::hours(24);
+    let from = to - crate::clock::Duration::hours(24);
     let rts: Vec<_> = mgr.cameras().into_iter().filter(|rt| cfg.notify.camera_told(&rt.cfg.id)).collect();
     let cams: Vec<CamDay> = rts.iter().map(|rt| CamDay { name: rt.cfg.name.clone(), events: rt.events.between(from, to) }).collect();
     let warn = warnings(mgr).await;
@@ -229,7 +229,7 @@ fn parse_time(s: &str) -> NaiveTime {
 }
 
 /// A digest missed by more than this (GAZE was off at the time) isn't sent late.
-const CATCH_UP: chrono::Duration = chrono::Duration::hours(6);
+const CATCH_UP: crate::clock::Duration = crate::clock::Duration::hours(6);
 
 /// Runs for as long as GAZE does: once a day, at the chosen time.
 pub async fn run(mgr: Arc<Manager>) {
@@ -280,7 +280,7 @@ mod tests {
     /// A time on 2 June 2026 in this computer's own time zone (the digest
     /// speaks in local times, so the tests do too).
     fn t(h: u32, m: u32) -> DateTime<Local> {
-        use chrono::TimeZone;
+        use crate::clock::TimeZone;
         Local.with_ymd_and_hms(2026, 6, 2, h, m, 0).earliest().unwrap()
     }
 
@@ -290,21 +290,20 @@ mod tests {
     }
 
     fn night(x: DateTime<Local>) -> bool {
-        use chrono::Timelike;
         x.hour() >= 22 || x.hour() < 6
     }
 
     #[test]
     fn a_busy_day_is_counted_and_the_night_called_out() {
-        let from = t(8, 0) - chrono::Duration::hours(24);
+        let from = t(8, 0) - crate::clock::Duration::hours(24);
         let to = t(8, 0);
-        let mut a = ev("a", from + chrono::Duration::hours(15), &["person"]); // 23:00 the day before
+        let mut a = ev("a", from + crate::clock::Duration::hours(15), &["person"]); // 23:00 the day before
         a.faces = vec![serde_json::from_value(serde_json::json!({"file": "f.jpg", "print": "", "name": "Sam"})).unwrap()];
         a.thumb = Some("a.jpg".into());
-        let mut b = ev("b", from + chrono::Duration::hours(2), &["vehicle"]);
+        let mut b = ev("b", from + crate::clock::Duration::hours(2), &["vehicle"]);
         b.plates = vec!["ABC123".into()];
-        let c = ev("c", from + chrono::Duration::hours(3), &["dog"]);
-        let old = ev("old", from - chrono::Duration::hours(1), &["person"]); // before the period
+        let c = ev("c", from + crate::clock::Duration::hours(3), &["dog"]);
+        let old = ev("old", from - crate::clock::Duration::hours(1), &["person"]); // before the period
         let cams = [CamDay { name: "Front".into(), events: vec![a, b, old] }, CamDay { name: "Back".into(), events: vec![c] }];
         let d = compose("Home", from, to, &cams, &["Garage: camera offline".into()], &night);
         assert_eq!(d.alerts, 3);
@@ -321,11 +320,11 @@ mod tests {
 
     #[test]
     fn a_quiet_day_says_so_and_still_shows_problems() {
-        let d = compose("Home", t(8, 0) - chrono::Duration::hours(24), t(8, 0), &[CamDay { name: "Front".into(), events: vec![] }], &[], &night);
+        let d = compose("Home", t(8, 0) - crate::clock::Duration::hours(24), t(8, 0), &[CamDay { name: "Front".into(), events: vec![] }], &[], &night);
         assert_eq!((d.alerts, d.title.as_str()), (0, "Home: a quiet day"));
         assert!(d.body.starts_with("No alerts in the 24 hours since 08:00 yesterday."));
         assert!(!d.body.contains("Needs attention"));
-        let w = compose("Home", t(8, 0) - chrono::Duration::hours(24), t(8, 0), &[], &["Drive D: 1.0 GB free of 500 GB".into()], &night);
+        let w = compose("Home", t(8, 0) - crate::clock::Duration::hours(24), t(8, 0), &[], &["Drive D: 1.0 GB free of 500 GB".into()], &night);
         assert!(w.body.contains("Needs attention:\n – Drive D: 1.0 GB free of 500 GB"));
         assert!(d.picture.is_none());
     }
@@ -333,7 +332,7 @@ mod tests {
     #[test]
     fn long_lists_are_cut_and_the_rest_counted() {
         let from = t(0, 0);
-        let evs: Vec<Event> = (0..8).map(|i| ev(&format!("e{i}"), from + chrono::Duration::minutes(i * 10 + 1), &["person"])).collect();
+        let evs: Vec<Event> = (0..8).map(|i| ev(&format!("e{i}"), from + crate::clock::Duration::minutes(i * 10 + 1), &["person"])).collect();
         let d = compose("Home", from, t(8, 0), &[CamDay { name: "Gate".into(), events: evs }], &[], &|_| true);
         assert_eq!(d.alerts, 8);
         assert_eq!(d.body.matches(" – today 0").count(), 5, "{}", d.body);
@@ -344,7 +343,7 @@ mod tests {
     fn plain_motion_and_the_time_setting_are_handled() {
         // Motion with no label is an alert but not a person, vehicle or animal.
         let from = t(0, 0);
-        let mut m = ev("m", from + chrono::Duration::hours(1), &[]);
+        let mut m = ev("m", from + crate::clock::Duration::hours(1), &[]);
         m.motion = true;
         let d = compose("Home", from, t(8, 0), &[CamDay { name: "Gate".into(), events: vec![m] }], &[], &night);
         assert_eq!(d.alerts, 1);

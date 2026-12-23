@@ -5,10 +5,10 @@
 //! on it. If smartctl isn't installed, or isn't allowed to read the drives
 //! (it usually needs administrator / root rights), the page says so.
 
+use crate::clock::{DateTime, Local};
 use crate::manager::Manager;
 use crate::sync::MutexExt;
 use anyhow::{Context, Result};
-use chrono::{DateTime, Local};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashSet;

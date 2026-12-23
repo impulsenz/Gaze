@@ -4,11 +4,11 @@
 //! Both start from the Live view, or by themselves when a person is seen in a
 //! Home / Away / Night mode that asks for it ([`respond`]).
 
+use crate::clock::{DateTime, Local};
 use crate::config::CameraConfig;
 use crate::manager::Manager;
 use crate::sync::MutexExt;
 use anyhow::{Result, bail};
-use chrono::{DateTime, Local};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -285,7 +285,7 @@ pub async fn respond(m: Arc<Manager>) {
         let mc = cfg.modes.mode(&mode).clone();
         for rt in m.cameras() {
             let cam = &rt.cfg;
-            let fresh = new_people(&mut seen, &cam.id, &rt.events.between(now - chrono::Duration::minutes(2), now), now);
+            let fresh = new_people(&mut seen, &cam.id, &rt.events.between(now - crate::clock::Duration::minutes(2), now), now);
             if !fresh || mc.respond.is_empty() || !cam.talk || !(mc.cameras.is_empty() || mc.cameras.contains(&cam.id)) || crate::notify::snoozed_until(&cam.id).is_some() {
                 continue;
             }
@@ -327,12 +327,12 @@ mod respond_tests {
         let now = Local::now();
         let mut seen = HashMap::new();
         // Alerts from before GAZE looked: not answered.
-        assert!(!new_people(&mut seen, "c", &[ev(now - chrono::Duration::seconds(30), "person")], now));
-        let later = now + chrono::Duration::seconds(5);
+        assert!(!new_people(&mut seen, "c", &[ev(now - crate::clock::Duration::seconds(30), "person")], now));
+        let later = now + crate::clock::Duration::seconds(5);
         assert!(!new_people(&mut seen, "c", &[ev(later, "car")], later));
-        let later2 = later + chrono::Duration::seconds(5);
+        let later2 = later + crate::clock::Duration::seconds(5);
         assert!(new_people(&mut seen, "c", &[ev(later, "car"), ev(later2, "person")], later2));
         // The same alert again (it is still going on): not a second time.
-        assert!(!new_people(&mut seen, "c", &[ev(later2, "person")], later2 + chrono::Duration::seconds(2)));
+        assert!(!new_people(&mut seen, "c", &[ev(later2, "person")], later2 + crate::clock::Duration::seconds(2)));
     }
 }

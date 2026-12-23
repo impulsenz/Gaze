@@ -1,9 +1,9 @@
 //! Configuration stored in a TOML file (default: `nvr.toml`).
 //! The web UI edits it, so it is rewritten whenever settings are saved.
 
+use crate::clock::{NaiveDateTime, NaiveTime};
 use crate::sync::MutexExt;
 use anyhow::{Context, Result, bail};
-use chrono::{Datelike, NaiveDateTime, NaiveTime, Timelike};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -1227,9 +1227,9 @@ impl Schedule {
         let (Some(start), Some(end)) = (Self::parse(&self.start), Self::parse(&self.end)) else {
             return false;
         };
-        let today = now.weekday().num_days_from_monday() as u8;
+        let today = now.date().weekday().num_days_from_monday() as u8;
         let yesterday = (today + 6) % 7;
-        let t = NaiveTime::from_hms_opt(now.hour(), now.minute(), now.second()).unwrap();
+        let t = now.time();
         let has = |d: u8| self.days.contains(&d);
         if start < end {
             has(today) && t >= start && t < end
@@ -2534,7 +2534,7 @@ pub fn redact(text: &str, url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::NaiveDate;
+    use crate::clock::NaiveDate;
 
     #[test]
     fn windows_notifications_start_off_but_old_files_keep_them() {

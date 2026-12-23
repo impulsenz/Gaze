@@ -19,7 +19,7 @@ use tracing::{info, warn};
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct Status {
     pub live: bool,
-    pub since: Option<chrono::DateTime<chrono::Local>>,
+    pub since: Option<crate::clock::DateTime<crate::clock::Local>>,
     pub error: Option<String>,
 }
 static STATUS: LazyLock<Mutex<HashMap<String, Status>>> = LazyLock::new(Default::default);
@@ -97,7 +97,7 @@ async fn stream(mgr: &Arc<Manager>, cam: &CameraConfig) -> anyhow::Result<()> {
     let stop = tokio_util::sync::CancellationToken::new();
     let _feed = crate::relay::feed(relay.subscribe(), child.stdin.take().unwrap(), stop.clone());
     let _stop = stop.drop_guard();
-    STATUS.locked().insert(cam.id.clone(), Status { live: true, since: Some(chrono::Local::now()), error: None });
+    STATUS.locked().insert(cam.id.clone(), Status { live: true, since: Some(crate::clock::Local::now()), error: None });
     info!(
         "[{}] streaming live to {}{}",
         cam.name,

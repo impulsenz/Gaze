@@ -1,8 +1,8 @@
 //! Which alerts have been viewed: everything up to `before`, plus single
 //! alerts viewed since. Kept in `nvr-data/alerts-seen.json`.
 
+use crate::clock::{DateTime, Local};
 use crate::sync::MutexExt;
-use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -64,7 +64,7 @@ impl Seen {
             st.ids.remove(id);
             // Viewed because of "mark all": keep the others, move the line back.
             if st.before.is_some_and(|b| start <= b) {
-                st.before = Some(start - chrono::Duration::milliseconds(1));
+                st.before = Some(start - crate::clock::Duration::milliseconds(1));
             }
         }
         self.save();

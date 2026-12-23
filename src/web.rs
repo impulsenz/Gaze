@@ -1,5 +1,6 @@
 //! HTTP interface: the web UI, JSON API, live video and file playback.
 
+use crate::clock::{DateTime, Local, NaiveTime};
 use crate::config::{CameraConfig, Config, DashboardConfig, mask_url};
 use crate::ffmpeg;
 use crate::library::{self, Query as LibQuery};
@@ -22,7 +23,6 @@ use axum::{
     routing::{get, post, put},
 };
 use base64::Engine;
-use chrono::{DateTime, Local, NaiveTime};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashMap;
@@ -525,7 +525,7 @@ async fn status_value(m: &Arc<Manager>, user: &Option<axum::Extension<CurrentUse
             })
         })
         .collect();
-    let (warnings, errors) = logs::buffer().problems_since(Local::now() - chrono::Duration::hours(1));
+    let (warnings, errors) = logs::buffer().problems_since(Local::now() - crate::clock::Duration::hours(1));
     let upd = crate::update::status();
     json!({
         "name": cfg.server.name,
@@ -569,7 +569,7 @@ async fn status_value(m: &Arc<Manager>, user: &Option<axum::Extension<CurrentUse
         "safe_mode_good_copy": Config::safe_mode().is_some() && m.cfg_path.with_extension("toml.good").is_file(),
         "safe_mode_recording": Config::safe_mode_on_good_copy(),
         "new_cameras": if user.as_ref().is_some_and(|u| u.0.0.role == crate::users::Role::Admin) { m.new_cameras.locked().len() } else { 0 },
-        "problems": { "warnings": warnings, "errors": errors, "error_ids": logs::buffer().error_ids_since(Local::now() - chrono::Duration::days(1)) },
+        "problems": { "warnings": warnings, "errors": errors, "error_ids": logs::buffer().error_ids_since(Local::now() - crate::clock::Duration::days(1)) },
         "monitor": m.monitor.current(),
         "disk": disk.map(|(free, total)| json!({"free": free, "total": total})),
         "other_disks": other_disks(&cfg),
@@ -782,7 +782,7 @@ async fn usage(State(m): App, user: Option<axum::Extension<CurrentUser>>) -> Res
 async fn activity(State(m): App, user: Option<axum::Extension<CurrentUser>>) -> Response {
     let vis = visible(&user);
     let to = Local::now();
-    let from = to - chrono::Duration::hours(24);
+    let from = to - crate::clock::Duration::hours(24);
     let list: Vec<_> = m
         .cameras()
         .into_iter()
@@ -1095,7 +1095,7 @@ async fn stats(State(m): App, user: Option<axum::Extension<CurrentUser>>, Query(
     let chosen = chosen_cameras(q.cameras.as_deref());
     let shown = |id: &str| vis.as_ref().is_none_or(|v| v.iter().any(|x| x == id)) && chosen.as_ref().is_none_or(|c| c.iter().any(|x| x == id));
     let now = Local::now();
-    let from = now - chrono::Duration::days(days);
+    let from = now - crate::clock::Duration::days(days);
     let cams: Vec<_> = m.cameras().into_iter().filter(|rt| shown(&rt.cfg.id)).collect();
     let states: Vec<_> = m.states.all().into_iter().filter(|s| shown(&s.camera)).collect();
     let m2 = m.clone();
@@ -1123,7 +1123,7 @@ async fn heatmaps(State(m): App, user: Option<axum::Extension<CurrentUser>>, Que
     };
     let days = q.days.unwrap_or(7).clamp(1, crate::heatmap::KEEP_DAYS as u32) as i64;
     let now = Local::now();
-    let from = now - chrono::Duration::days(days);
+    let from = now - crate::clock::Duration::days(days);
     let vis = visible(&user);
     let data = m.data_dir.clone();
     let cfg = m.config();
@@ -1348,7 +1348,7 @@ struct ExampleReq {
     /// A moment of the camera's recording to take the picture from (an example from the footage);
     /// none: the camera's picture now.
     #[serde(default)]
-    at: Option<chrono::DateTime<chrono::Local>>,
+    at: Option<crate::clock::DateTime<crate::clock::Local>>,
 }
 
 /// Take the camera's picture now (or at a moment of its recording) as an example of a state.
@@ -1483,7 +1483,7 @@ async fn package_empty_add(State(m): App, user: Option<axum::Extension<CurrentUs
     }
     let res = (|| -> anyhow::Result<String> {
         std::fs::create_dir_all(&dir)?;
-        let name = format!("empty-{}.jpg", chrono::Utc::now().timestamp_millis());
+        let name = format!("empty-{}.jpg", crate::clock::Utc::now().timestamp_millis());
         std::fs::write(dir.join(&name), frame.fit(640).jpeg(85)?)?;
         Ok(name)
     })();
@@ -1543,7 +1543,7 @@ async fn parcel_history(State(m): App, user: Option<axum::Extension<CurrentUser>
     }
     let cfg = m.config();
     let Some(cam) = cfg.cameras.iter().find(|c| c.id == id) else { return err(StatusCode::NOT_FOUND, "camera not found") };
-    let from = chrono::Local::now() - chrono::Duration::days(q.days.clamp(1, crate::detect::PARCEL_HISTORY_DAYS));
+    let from = crate::clock::Local::now() - crate::clock::Duration::days(q.days.clamp(1, crate::detect::PARCEL_HISTORY_DAYS));
     let all = crate::detect::parcel_history(&cfg.camera_dir(cam));
     let before = all.iter().rev().find(|c| c.at < from && c.parcel.is_some()).cloned();
     let changes: Vec<_> = all.into_iter().filter(|c| c.at >= from).collect();
@@ -1611,7 +1611,7 @@ async fn states_history(State(m): App, user: Option<axum::Extension<CurrentUser>
     if let Err(e) = state_for(&m, &user, &id) {
         return e;
     }
-    let from = chrono::Local::now() - chrono::Duration::days(q.days.clamp(1, crate::states::HISTORY_DAYS));
+    let from = crate::clock::Local::now() - crate::clock::Duration::days(q.days.clamp(1, crate::states::HISTORY_DAYS));
     let all = m.states.history(&id);
     let before = all.iter().rev().find(|c| c.at < from).cloned();
     let changes: Vec<_> = all.into_iter().filter(|c| c.at >= from).collect();
@@ -1804,7 +1804,7 @@ fn alert_kinds(c: &crate::config::CameraConfig, ai: &crate::config::AiConfig) ->
 
 fn recent_events(m: &Manager, days: i64) -> Vec<crate::events::Event> {
     let now = Local::now();
-    m.cameras().iter().flat_map(|c| c.events.between(now - chrono::Duration::days(days), now)).collect()
+    m.cameras().iter().flat_map(|c| c.events.between(now - crate::clock::Duration::days(days), now)).collect()
 }
 
 #[derive(Deserialize)]
@@ -1889,7 +1889,7 @@ async fn inbox_assign(State(m): App, Json(r): Json<InboxReq>) -> Response {
             // Alerts with this plate now say whose it is.
             let mut n = 0;
             for c in m.cameras() {
-                for mut e in c.events.between(Local::now() - chrono::Duration::days(30), Local::now()) {
+                for mut e in c.events.between(Local::now() - crate::clock::Duration::days(30), Local::now()) {
                     if !e.plates.iter().any(|p| crate::recog::plate_matches(p, &r.plate)) {
                         continue;
                     }
@@ -2453,7 +2453,7 @@ async fn device_report(State(m): App, Path(id): Path<String>) -> Response {
         Err(e) => return bad(e),
     };
     let r = crate::onvif::Onvif::default().device_report(&t).await;
-    Json(json!({ "report": r, "address": format!("{}:{}", t.host, t.port), "computer_utc": chrono::Utc::now() })).into_response()
+    Json(json!({ "report": r, "address": format!("{}:{}", t.host, t.port), "computer_utc": crate::clock::Utc::now() })).into_response()
 }
 
 #[derive(Deserialize)]
@@ -2502,7 +2502,7 @@ struct TimeReq {
 async fn device_time(State(m): App, Path(id): Path<String>, Json(r): Json<TimeReq>) -> Response {
     let res = async {
         let t = device_target(&m, &id)?;
-        crate::onvif::Onvif::default().set_time(&t, &r.time, r.sync_clock.then(chrono::Utc::now)).await
+        crate::onvif::Onvif::default().set_time(&t, &r.time, r.sync_clock.then(crate::clock::Utc::now)).await
     }
     .await;
     match res {
@@ -2779,7 +2779,7 @@ async fn start_preview(State(m): App, Json(req): Json<StreamReq>) -> Response {
         let q = if q == Quality::Main { "main" } else { "sub" };
         return Json(json!({ "url": format!("live/{}/stream.mjpeg?q={q}", c.cfg.id) })).into_response();
     }
-    let token = format!("{:x}{:x}", Local::now().timestamp_nanos_opt().unwrap_or(0), std::process::id());
+    let token = format!("{:016x}", rand_core::RngCore::next_u64(&mut rand_core::OsRng));
     m.previews.locked().insert(token.clone(), (req.url.trim().to_string(), req.rtsp_transport, Instant::now()));
     Json(json!({ "url": format!("api/preview/{token}") })).into_response()
 }
@@ -3060,8 +3060,8 @@ async fn cloud_disconnect(State(m): App) -> Response {
 struct SearchQuery {
     #[serde(default)]
     cameras: String,
-    from: Option<DateTime<chrono::FixedOffset>>,
-    to: Option<DateTime<chrono::FixedOffset>>,
+    from: Option<DateTime<crate::clock::FixedOffset>>,
+    to: Option<DateTime<crate::clock::FixedOffset>>,
     tod_from: Option<String>,
     tod_to: Option<String>,
     #[serde(default)]
@@ -3090,9 +3090,9 @@ fn split_list(s: &str) -> Vec<String> {
     s.split(',').map(str::trim).filter(|x| !x.is_empty()).map(String::from).collect()
 }
 
-fn range(from: Option<DateTime<chrono::FixedOffset>>, to: Option<DateTime<chrono::FixedOffset>>) -> (DateTime<Local>, DateTime<Local>) {
+fn range(from: Option<DateTime<crate::clock::FixedOffset>>, to: Option<DateTime<crate::clock::FixedOffset>>) -> (DateTime<Local>, DateTime<Local>) {
     let to = to.map(|t| t.with_timezone(&Local)).unwrap_or_else(Local::now);
-    let from = from.map(|t| t.with_timezone(&Local)).unwrap_or(to - chrono::Duration::days(1));
+    let from = from.map(|t| t.with_timezone(&Local)).unwrap_or(to - crate::clock::Duration::days(1));
     (from, to)
 }
 
@@ -3112,7 +3112,7 @@ async fn search(State(m): App, user: Option<axum::Extension<CurrentUser>>, heade
     let (from, to) = range(q.from, q.to);
     let t = |s: &Option<String>| s.as_deref().and_then(|x| NaiveTime::parse_from_str(x, "%H:%M").ok());
     // ("to 17:59" means up to the end of that minute.)
-    let tod_to = t(&q.tod_to).map(|x| x + chrono::Duration::seconds(59));
+    let tod_to = t(&q.tod_to).and_then(|x| NaiveTime::from_hms_opt(x.hour(), x.minute(), 59));
     let tod = match (t(&q.tod_from), tod_to) {
         (Some(a), Some(b)) => Some((a, b)),
         (Some(a), None) => Some((a, NaiveTime::from_hms_opt(23, 59, 59).unwrap())),
@@ -3258,7 +3258,7 @@ async fn timeline(State(m): App, user: Option<axum::Extension<CurrentUser>>, hea
     // Only what is new (a camera from another server is always sent whole).
     if far.is_empty()
         && let Some(ms) = q.since
-        && let Some(cut) = chrono::DateTime::from_timestamp_millis(ms).map(|t| t.with_timezone(&Local))
+        && let Some(cut) = crate::clock::DateTime::from_timestamp_millis(ms).map(|t| t.with_timezone(&Local))
     {
         for c in &mut t {
             c.segments.retain(|s| s.end >= cut);
@@ -3678,8 +3678,8 @@ async fn storage_delete(State(m): App, Json(mut ask): Json<crate::space::Ask>) -
 
 #[derive(Deserialize)]
 struct HlsQuery {
-    from: DateTime<chrono::FixedOffset>,
-    to: DateTime<chrono::FixedOffset>,
+    from: DateTime<crate::clock::FixedOffset>,
+    to: DateTime<crate::clock::FixedOffset>,
     /// Reaches now: a growing playlist (see hls::playlist_as).
     #[serde(default)]
     live: bool,
@@ -3756,15 +3756,15 @@ async fn hls_file_playlist(State(m): App, user: Option<axum::Extension<CurrentUs
 #[derive(Deserialize)]
 struct ExportQuery {
     camera: String,
-    from: DateTime<chrono::FixedOffset>,
-    to: DateTime<chrono::FixedOffset>,
+    from: DateTime<crate::clock::FixedOffset>,
+    to: DateTime<crate::clock::FixedOffset>,
 }
 
 #[derive(Deserialize)]
 struct ExportStart {
     camera: String,
-    from: DateTime<chrono::FixedOffset>,
-    to: DateTime<chrono::FixedOffset>,
+    from: DateTime<crate::clock::FixedOffset>,
+    to: DateTime<crate::clock::FixedOffset>,
     /// "main" (HD), "sub", or "mixed" (HD, the sub-stream filling the gaps).
     #[serde(default)]
     quality: String,
@@ -4417,12 +4417,12 @@ struct CaseItemReq {
     event: Option<String>,
     /// A stretch of recording (kind "clip").
     #[serde(default)]
-    from: Option<DateTime<chrono::FixedOffset>>,
+    from: Option<DateTime<crate::clock::FixedOffset>>,
     #[serde(default)]
-    to: Option<DateTime<chrono::FixedOffset>>,
+    to: Option<DateTime<crate::clock::FixedOffset>>,
     /// The moment of a picture (kind "image").
     #[serde(default)]
-    at: Option<DateTime<chrono::FixedOffset>>,
+    at: Option<DateTime<crate::clock::FixedOffset>>,
     #[serde(default)]
     title: Option<String>,
     #[serde(default)]
@@ -4441,14 +4441,14 @@ async fn cases_add_item(State(m): App, user: Option<axum::Extension<CurrentUser>
     };
     let c = camera!(m, r.camera);
     let ffmpeg_path = m.config().server.ffmpeg_path;
-    let local = |t: DateTime<chrono::FixedOffset>| t.with_timezone(&Local);
+    let local = |t: DateTime<crate::clock::FixedOffset>| t.with_timezone(&Local);
     let ev = r.event.as_deref().and_then(|e| c.events.get(e));
     if r.event.is_some() && ev.is_none() {
         return err(StatusCode::NOT_FOUND, "that alert no longer exists");
     }
     // The time covered.
     let (from, to) = match (r.kind, &ev) {
-        (Kind::Alert, Some(e)) => (e.start - chrono::Duration::seconds(5), e.end.max(e.start + chrono::Duration::seconds(10)) + chrono::Duration::seconds(5)),
+        (Kind::Alert, Some(e)) => (e.start - crate::clock::Duration::seconds(5), e.end.max(e.start + crate::clock::Duration::seconds(10)) + crate::clock::Duration::seconds(5)),
         (Kind::Clip, _) => match (r.from.map(local), r.to.map(local)) {
             (Some(a), Some(b)) if b > a => (a, b),
             _ => return err(StatusCode::BAD_REQUEST, "a clip needs a start and an end"),
@@ -4477,7 +4477,7 @@ async fn cases_add_item(State(m): App, user: Option<axum::Extension<CurrentUser>
     let alert_clip = r.kind == Kind::Alert && ev.as_ref().is_some_and(|e| e.clip.is_some());
     let parts = match r.kind {
         Kind::Alert | Kind::Clip => library::export_parts(&c, from, to),
-        Kind::Image if ev.as_ref().is_none_or(|e| e.thumb.is_none()) => library::export_parts(&c, from, from + chrono::Duration::seconds(2)),
+        Kind::Image if ev.as_ref().is_none_or(|e| e.thumb.is_none()) => library::export_parts(&c, from, from + crate::clock::Duration::seconds(2)),
         Kind::Image => Vec::new(),
     };
     if parts.is_empty() {
@@ -5231,8 +5231,8 @@ static CONVERSIONS: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> = std::sync
 #[derive(Deserialize)]
 struct TimelapseQuery {
     camera: String,
-    from: DateTime<chrono::FixedOffset>,
-    to: DateTime<chrono::FixedOffset>,
+    from: DateTime<crate::clock::FixedOffset>,
+    to: DateTime<crate::clock::FixedOffset>,
     /// Pictures per second in the video (how fast it goes).
     #[serde(default)]
     fps: Option<u32>,
@@ -5633,7 +5633,7 @@ async fn jobs_list(State(m): App, user: Option<axum::Extension<CurrentUser>>) ->
     let now = Local::now();
     let mut identify = 0;
     if cfg.ai.faces || cfg.ai.plates {
-        let week = now - chrono::Duration::days(7);
+        let week = now - crate::clock::Duration::days(7);
         for c in m.cameras() {
             identify += c.events.count_between(week, now, |e| {
                 !e.identified && e.start > week && e.boxes.iter().any(|b| ["person", "vehicle", "car", "truck", "bus", "motorcycle"].contains(&b.label.as_str()))
@@ -5687,7 +5687,7 @@ async fn reidentify(State(m): App, Json(r): Json<RefreshPictures>) -> Response {
     if !(cfg.ai.faces || cfg.ai.plates) {
         return err(StatusCode::BAD_REQUEST, "Faces & plates are off (Settings → People & vehicles)");
     }
-    let since = Local::now() - chrono::Duration::days(r.days.clamp(1, 7));
+    let since = Local::now() - crate::clock::Duration::days(r.days.clamp(1, 7));
     let mut n = 0;
     for c in m.cameras() {
         for e in c.events.between(since, Local::now()) {
@@ -5749,7 +5749,7 @@ async fn delete_all_footage(State(m): App) -> Response {
             kept += store.all().len();
         }
         // Where each camera's footage on this computer starts (the newest file in deep storage ends there at the latest).
-        let local_from: std::collections::HashMap<String, chrono::DateTime<chrono::Local>> =
+        let local_from: std::collections::HashMap<String, crate::clock::DateTime<crate::clock::Local>> =
             m.cameras().iter().filter_map(|c| Some((c.cfg.id.clone(), crate::storage::list(&c.dir).last()?.start))).collect();
         for c in m.cameras() {
             let _ = std::fs::remove_dir_all(crate::talkmix::talk_dir(&c.dir));
@@ -5890,7 +5890,7 @@ async fn delete_all_footage(State(m): App) -> Response {
         }
         // The record of each learned state's changes (◆ on the timelines) and the parcel log: the states, their
         // examples and the parcel settings stay. What an Evidence Locker case holds stays here too.
-        let tomorrow = chrono::Local::now() + chrono::Duration::days(1);
+        let tomorrow = crate::clock::Local::now() + crate::clock::Duration::days(1);
         let changes = m.states.tidy_history(|_| Some(tomorrow));
         for c in &cfg.cameras {
             let id = c.id.clone();
@@ -6229,9 +6229,9 @@ struct LongLapseVideoReq {
     #[serde(default = "ll_fps")]
     fps: u32,
     #[serde(default)]
-    from: Option<chrono::NaiveDate>,
+    from: Option<crate::clock::NaiveDate>,
     #[serde(default)]
-    to: Option<chrono::NaiveDate>,
+    to: Option<crate::clock::NaiveDate>,
 }
 fn ll_fps() -> u32 {
     10
@@ -8183,11 +8183,11 @@ struct UserReq {
 }
 
 /// `UserReq::expires` read: Some(None) clears it, Some(Some(t)) sets it.
-fn expiry_of(r: &UserReq) -> Result<Option<Option<chrono::DateTime<chrono::Utc>>>, &'static str> {
+fn expiry_of(r: &UserReq) -> Result<Option<Option<crate::clock::DateTime<crate::clock::Utc>>>, &'static str> {
     match r.expires.as_deref().map(str::trim) {
         None => Ok(None),
         Some("") => Ok(Some(None)),
-        Some(t) => chrono::DateTime::parse_from_rfc3339(t).map(|d| Some(Some(d.with_timezone(&chrono::Utc)))).map_err(|_| "the end date isn't a date"),
+        Some(t) => crate::clock::DateTime::parse_from_rfc3339(t).map(|d| Some(Some(d.with_timezone(&crate::clock::Utc)))).map_err(|_| "the end date isn't a date"),
     }
 }
 
@@ -8595,8 +8595,8 @@ mod tests {
 
     #[test]
     fn a_video_timelapse_uses_the_sub_stream_once_over() {
-        let t0 = Local::now() - chrono::Duration::hours(2);
-        let at = |m: i64| t0 + chrono::Duration::minutes(m);
+        let t0 = Local::now() - crate::clock::Duration::hours(2);
+        let at = |m: i64| t0 + crate::clock::Duration::minutes(m);
         let seg = |a: i64, b: i64, kind: &'static str, stream: &'static str, name: &str| library::Segment {
             start: at(a),
             end: at(b),

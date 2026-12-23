@@ -4,9 +4,9 @@
 //! clip (`<camera>/events/<event id>.mp4`) covering the event plus the
 //! pre-/post-event time.
 
+use crate::clock::{DateTime, Duration as CDuration, Local};
 use crate::events::EventStore;
 use crate::sync::MutexExt;
-use chrono::{DateTime, Duration as CDuration, Local};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};

@@ -13,7 +13,6 @@ use base64::Engine;
 use serde::Serialize;
 use sha1::{Digest, Sha1};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -91,8 +90,6 @@ pub(crate) fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;")
 }
 
-static NONCE_COUNTER: AtomicU64 = AtomicU64::new(0);
-
 /// WS-Security header: PasswordDigest = Base64(SHA1(nonce + created + password)).
 pub fn security_header(user: &str, pass: &str, nonce: &[u8], created: &str) -> String {
     if user.is_empty() {
@@ -113,11 +110,9 @@ pub fn security_header(user: &str, pass: &str, nonce: &[u8], created: &str) -> S
 }
 
 fn new_nonce() -> Vec<u8> {
-    let mut h = Sha1::new();
-    h.update(chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0).to_le_bytes());
-    h.update(NONCE_COUNTER.fetch_add(1, Ordering::SeqCst).to_le_bytes());
-    h.update(std::process::id().to_le_bytes());
-    h.finalize()[..16].to_vec()
+    let mut b = vec![0u8; 16];
+    rand_core::RngCore::fill_bytes(&mut rand_core::OsRng, &mut b);
+    b
 }
 
 /// Text of the first element whose local name is `name` (any namespace prefix).
@@ -202,7 +197,7 @@ impl Default for Onvif {
 
 impl Onvif {
     pub(crate) async fn call(&self, t: &Target, url: &str, action: &str, body: &str) -> Result<String> {
-        let created = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
+        let created = crate::clock::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
         let header = security_header(&t.user, &t.pass, &new_nonce(), &created);
         let env = format!(
             r#"<?xml version="1.0" encoding="UTF-8"?><s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:tt="http://www.onvif.org/ver10/schema">{header}<s:Body>{body}</s:Body></s:Envelope>"#

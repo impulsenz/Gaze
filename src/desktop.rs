@@ -153,10 +153,10 @@ pub async fn run(mgr: Arc<Manager>) {
             first = true;
             continue;
         }
-        let now = chrono::Local::now();
+        let now = crate::clock::Local::now();
         let mode = cfg.modes.effective(crate::notify::is_night(n, now)).to_string();
         for rt in mgr.cameras() {
-            for e in rt.events.between(now - chrono::Duration::minutes(3), now) {
+            for e in rt.events.between(now - crate::clock::Duration::minutes(3), now) {
                 let key = format!("{}|{}", rt.cfg.id, e.id);
                 if told.contains(&key) {
                     continue;

@@ -51,7 +51,7 @@ pub fn exe_path(data: &Path) -> PathBuf {
 pub fn mark_quit(data: &Path) {
     if exe_path(data).exists() {
         let _ = std::fs::create_dir_all(dir(data));
-        let _ = std::fs::write(dir(data).join("gaze-quit"), chrono::Local::now().to_rfc3339());
+        let _ = std::fs::write(dir(data).join("gaze-quit"), crate::clock::Local::now().to_rfc3339());
     }
 }
 
@@ -70,7 +70,7 @@ fn status(data: &Path) -> Option<Value> {
 
 /// Is the watchdog running? (its status was written in the last 20 seconds)
 fn alive(st: &Option<Value>) -> bool {
-    st.as_ref().and_then(|s| s["updated"].as_i64()).is_some_and(|t| chrono::Utc::now().timestamp_millis() - t < 20_000)
+    st.as_ref().and_then(|s| s["updated"].as_i64()).is_some_and(|t| crate::clock::Utc::now().timestamp_millis() - t < 20_000)
 }
 
 /// What the watchdog checks: GAZE's own page on this computer.
@@ -178,10 +178,10 @@ pub fn command(data: &Path, cmd: &str) -> Result<()> {
     }
     let d = dir(data).join("commands");
     std::fs::create_dir_all(&d)?;
-    std::fs::write(d.join(format!("{}-{cmd}", chrono::Local::now().format("%Y%m%d%H%M%S%3f"))), cmd)?;
+    std::fs::write(d.join(format!("{}-{cmd}", crate::clock::Local::now().format("%Y%m%d%H%M%S%3f"))), cmd)?;
     // Stopped by you: GAZE doesn't start it again by itself (until you start it).
     if cmd == "stop" {
-        let _ = std::fs::write(dir(data).join("stopped-on-purpose"), chrono::Local::now().to_rfc3339());
+        let _ = std::fs::write(dir(data).join("stopped-on-purpose"), crate::clock::Local::now().to_rfc3339());
         tracing::info!("watchdog: stopped on request (GAZE won't start it again until you do)");
     }
     Ok(())
@@ -195,7 +195,7 @@ fn log_tail(data: &Path, lines: usize) -> Vec<String> {
 
 /// "Don't ask me again": the page stops offering to install the watchdog.
 pub fn dont_ask(data: &Path) {
-    let _ = std::fs::write(data.join("watchdog-dont-ask"), chrono::Local::now().to_rfc3339());
+    let _ = std::fs::write(data.join("watchdog-dont-ask"), crate::clock::Local::now().to_rfc3339());
     tracing::info!("watchdog: the offer to install it won't be shown again (Settings → Watchdog still installs it)");
 }
 

@@ -21,7 +21,7 @@ pub struct Status {
     pub connected: bool,
     pub error: Option<String>,
     pub last: Option<String>,
-    pub last_at: Option<chrono::DateTime<chrono::Local>>,
+    pub last_at: Option<crate::clock::DateTime<crate::clock::Local>>,
 }
 static STATUS: Mutex<Option<HashMap<String, Status>>> = Mutex::new(None);
 pub fn status(camera: &str) -> Option<Status> {
@@ -82,7 +82,7 @@ struct Client {
 impl Client {
     /// A SOAP call with WS-Addressing (pull points need it).
     async fn call(&self, url: &str, action: &str, body: &str) -> Result<String> {
-        let created = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
+        let created = crate::clock::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
         let mut nonce = [0u8; 16];
         use rand_core::RngCore;
         rand_core::OsRng.fill_bytes(&mut nonce);
@@ -176,7 +176,7 @@ async fn watch(mgr: &Arc<Manager>, cam: &CameraConfig) -> Result<()> {
             };
             set(&cam.id, |s| {
                 s.last = Some(topic.clone());
-                s.last_at = Some(chrono::Local::now());
+                s.last_at = Some(crate::clock::Local::now());
             });
             crate::camlog::add(&cam.id, "camera", Some(&topic), &camera_said(label, note));
             if let Some(d) = mgr.camera(&cam.id).and_then(|r| r.detector()) {

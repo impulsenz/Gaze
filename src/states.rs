@@ -26,9 +26,9 @@
 //! `HISTORY_DAYS`), and emptied by Delete all footage; the states themselves
 //! and their examples stay (`StateStore::tidy_history`).
 
+use crate::clock::{DateTime, Local};
 use crate::sync::{MutexExt, RwLockExt};
 use anyhow::{Result, bail};
-use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -803,7 +803,7 @@ impl StateStore {
             std::fs::write(dir.join(&name), jpg)?;
             c.pic = name;
         }
-        let cutoff = c.at - chrono::Duration::days(HISTORY_DAYS);
+        let cutoff = c.at - crate::clock::Duration::days(HISTORY_DAYS);
         let mut all = self.history(id);
         let (old, mut keep): (Vec<Change>, Vec<Change>) = all.drain(..).partition(|x| x.at < cutoff);
         for x in old.iter().filter(|x| !x.pic.is_empty()) {
@@ -821,7 +821,7 @@ impl StateStore {
     /// stay. The states and their examples are left as they are. Returns how
     /// many changes went.
     pub fn tidy_history(&self, from: impl Fn(&str) -> Option<DateTime<Local>>) -> usize {
-        let floor = Local::now() - chrono::Duration::days(HISTORY_DAYS);
+        let floor = Local::now() - crate::clock::Duration::days(HISTORY_DAYS);
         let mut gone = 0;
         for st in self.all() {
             let cutoff = from(&st.camera).map_or(floor, |f| f.max(floor));
@@ -1292,7 +1292,7 @@ mod tests {
         let st = StateStore::open(&d);
         let id = st.create("front", "Garage door", None, 10, false, &["open".into(), "closed".into()]).unwrap();
         let now = Local::now();
-        let ch = |days: i64, from: Option<&str>, to: &str| Change { at: now - chrono::Duration::days(days), from: from.map(String::from), to: to.into(), pic: String::new() };
+        let ch = |days: i64, from: Option<&str>, to: &str| Change { at: now - crate::clock::Duration::days(days), from: from.map(String::from), to: to.into(), pic: String::new() };
         st.record_change(&id, ch(100, None, "open"), Some(b"old")).unwrap();
         let old_pic = st.history(&id)[0].pic.clone();
         assert!(st.history_pic(&id, &old_pic).is_some());
@@ -1320,7 +1320,7 @@ mod tests {
         let door = st.create("front", "Garage door", None, 10, false, &["open".into(), "closed".into()]).unwrap();
         let gate = st.create("back", "Gate", None, 10, false, &["open".into()]).unwrap();
         let now = Local::now();
-        let ch = |days: i64, to: &str| Change { at: now - chrono::Duration::days(days), from: Some("x".into()), to: to.into(), pic: String::new() };
+        let ch = |days: i64, to: &str| Change { at: now - crate::clock::Duration::days(days), from: Some("x".into()), to: to.into(), pic: String::new() };
         st.record_change(&door, ch(10, "open"), Some(b"jpg")).unwrap();
         st.record_change(&door, ch(2, "closed"), Some(b"jpg")).unwrap();
         st.record_change(&gate, ch(10, "open"), None).unwrap();
@@ -1336,7 +1336,7 @@ mod tests {
         assert_eq!(pics().len(), 4);
 
         // The front camera keeps 5 days of footage, the back one has no limit (None): only the front's old change goes.
-        let gone = st.tidy_history(|cam| (cam == "front").then(|| now - chrono::Duration::days(5)));
+        let gone = st.tidy_history(|cam| (cam == "front").then(|| now - crate::clock::Duration::days(5)));
         assert_eq!(gone, 1);
         assert_eq!(st.history(&door).iter().map(|c| c.to.as_str()).collect::<Vec<_>>(), ["closed"]);
         assert_eq!(st.history(&gate).len(), 1);
@@ -1344,7 +1344,7 @@ mod tests {
         assert_eq!(pics(), ["1700000000000.jpg".to_string(), kept_pic], "the old change's picture and the orphan went; the example stayed");
 
         // Delete all footage: every change goes, the states and their examples stay.
-        let gone = st.tidy_history(|_| Some(now + chrono::Duration::days(1)));
+        let gone = st.tidy_history(|_| Some(now + crate::clock::Duration::days(1)));
         assert_eq!(gone, 2);
         assert!(st.history(&door).is_empty() && st.history(&gate).is_empty());
         assert!(!st.history_file(&door).exists());
@@ -1365,12 +1365,12 @@ mod tests {
         let door = st.create("front", "Garage door", None, 10, false, &["open".into(), "closed".into()]).unwrap();
         let other = st.create("back", "Gate", None, 10, false, &["open".into()]).unwrap();
         let now = Local::now();
-        let ch = |h: i64, to: &str| Change { at: now - chrono::Duration::hours(h), from: Some("x".into()), to: to.into(), pic: String::new() };
+        let ch = |h: i64, to: &str| Change { at: now - crate::clock::Duration::hours(h), from: Some("x".into()), to: to.into(), pic: String::new() };
         st.record_change(&door, ch(30, "open"), None).unwrap();
         st.record_change(&door, ch(2, "closed"), None).unwrap();
         st.record_change(&door, ch(1, "ajar"), None).unwrap();
         st.record_change(&other, ch(1, "open"), None).unwrap();
-        let m = crate::library::state_marks(&st, "front", now - chrono::Duration::hours(24), now);
+        let m = crate::library::state_marks(&st, "front", now - crate::clock::Duration::hours(24), now);
         assert_eq!(m.iter().map(|x| (x.to.as_str(), x.colour)).collect::<Vec<_>>(), [("closed", Some(1)), ("ajar", None)], "only this camera's, in the window, coloured by label");
         assert_eq!(m[0].name, "Garage door");
         let _ = std::fs::remove_dir_all(&d);

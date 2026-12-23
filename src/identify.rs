@@ -14,7 +14,7 @@ use tracing::{info, warn};
 const VEHICLES: &[&str] = &["vehicle", "car", "truck", "bus", "motorcycle"];
 
 /// The full-quality file and position for a moment of an alert.
-fn hd_source(rt: &CameraRuntime, e: &Event, t: chrono::DateTime<chrono::Local>) -> Option<(PathBuf, f64)> {
+fn hd_source(rt: &CameraRuntime, e: &Event, t: crate::clock::DateTime<crate::clock::Local>) -> Option<(PathBuf, f64)> {
     if let (Some(clip), Some(cs)) = (&e.clip, e.clip_start) {
         let off = (t - cs).num_milliseconds() as f64 / 1000.0;
         return Some((rt.events.dir().join(clip), off.max(0.0)));
@@ -78,17 +78,17 @@ async fn moments_between(
     mgr: &Manager,
     rt: &CameraRuntime,
     e: &Event,
-    from: chrono::DateTime<chrono::Local>,
-    to: chrono::DateTime<chrono::Local>,
+    from: crate::clock::DateTime<crate::clock::Local>,
+    to: crate::clock::DateTime<crate::clock::Local>,
     n: usize,
-) -> Vec<(chrono::DateTime<chrono::Local>, Frame, Vec<SeenBox>)> {
+) -> Vec<(crate::clock::DateTime<crate::clock::Local>, Frame, Vec<SeenBox>)> {
     let cfg = mgr.config();
     let ai = mgr.ai.get();
     let local = rt.cfg.detect.ai && ai.cfg.provider == "builtin";
     let span = (to - from).num_milliseconds().max(1000);
     let mut out = Vec::new();
     for i in 1..=n {
-        let t = from + chrono::Duration::milliseconds(span * i as i64 / (n as i64 + 1));
+        let t = from + crate::clock::Duration::milliseconds(span * i as i64 / (n as i64 + 1));
         if e.thumb_at.is_some_and(|b| (t - b).num_milliseconds().abs() < 700) {
             continue; // that's the picture already looked at
         }
@@ -216,10 +216,10 @@ pub fn rematch(e: &mut Event, known: &crate::known::KnownStore) -> bool {
 
 /// `rematch` for the alerts of the last `days` days. Returns how many changed.
 pub fn recheck_recent(mgr: &Manager, days: i64) -> usize {
-    let now = chrono::Local::now();
+    let now = crate::clock::Local::now();
     let mut n = 0;
     for c in mgr.cameras() {
-        for mut e in c.events.between(now - chrono::Duration::days(days), now) {
+        for mut e in c.events.between(now - crate::clock::Duration::days(days), now) {
             if !e.faces.is_empty() && rematch(&mut e, &mgr.known) {
                 c.events.save(e);
                 n += 1;
@@ -231,9 +231,9 @@ pub fn recheck_recent(mgr: &Manager, days: i64) -> usize {
 
 /// When the AI saw a person in this alert (a second either side), or the
 /// whole alert for alerts made before that was kept.
-fn person_window(e: &Event) -> (chrono::DateTime<chrono::Local>, chrono::DateTime<chrono::Local>) {
+fn person_window(e: &Event) -> (crate::clock::DateTime<crate::clock::Local>, crate::clock::DateTime<crate::clock::Local>) {
     match e.labels.iter().find(|l| l.label == "person").and_then(|l| Some((l.first?, l.last?))) {
-        Some((a, b)) => ((a - chrono::Duration::seconds(1)).max(e.start), (b + chrono::Duration::seconds(1)).min(e.end.max(b))),
+        Some((a, b)) => ((a - crate::clock::Duration::seconds(1)).max(e.start), (b + crate::clock::Duration::seconds(1)).min(e.end.max(b))),
         None => (e.start, e.end),
     }
 }
@@ -253,7 +253,7 @@ pub fn forget_identity(store: &EventStore, mut e: Event) {
 async fn identify(mgr: &Manager, rt: &CameraRuntime, store: &EventStore, mut e: Event) -> anyhow::Result<()> {
     let cfg = mgr.config();
     let (want_faces, want_plates) = (cfg.ai.faces, cfg.ai.plates);
-    let t = e.thumb_at.unwrap_or(e.start + chrono::Duration::seconds(1));
+    let t = e.thumb_at.unwrap_or(e.start + crate::clock::Duration::seconds(1));
     // Faces and plates only from full-quality video: the small stream 2
     // picture isn't sharp enough and gives wrong names.
     let Some((file, off)) = hd_source(rt, &e, t) else {
@@ -333,7 +333,7 @@ async fn identify(mgr: &Manager, rt: &CameraRuntime, store: &EventStore, mut e: 
 /// Replace alert pictures with full-quality ones from the recordings
 /// (System → Tasks → Refresh alert pictures).
 pub async fn refresh_pictures(mgr: Arc<Manager>, days: i64) {
-    let cutoff = chrono::Local::now() - chrono::Duration::days(days);
+    let cutoff = crate::clock::Local::now() - crate::clock::Duration::days(days);
     let ffmpeg = mgr.config().server.ffmpeg_path.clone();
     let mut todo = Vec::new();
     for rt in mgr.cameras() {
@@ -368,7 +368,7 @@ pub async fn refresh_pictures(mgr: Arc<Manager>, days: i64) {
 /// A saved file with the moment `t` in it: the full-quality footage if
 /// there is some, otherwise any recording of the camera (stream 2 or the
 /// timeline copy).
-fn saved_source(rt: &CameraRuntime, e: &Event, t: chrono::DateTime<chrono::Local>) -> Option<(PathBuf, f64)> {
+fn saved_source(rt: &CameraRuntime, e: &Event, t: crate::clock::DateTime<crate::clock::Local>) -> Option<(PathBuf, f64)> {
     if let Some(s) = hd_source(rt, e, t) {
         return Some(s);
     }
@@ -452,7 +452,7 @@ async fn matching_moment(ffmpeg: &str, file: &std::path::Path, off: f64, live: &
 /// recording (full quality when there is one). False when that moment
 /// isn't in a saved file (yet).
 pub async fn sharpen(ffmpeg: &str, rt: &CameraRuntime, e: &mut Event) -> bool {
-    let t = e.thumb_at.unwrap_or(e.start + chrono::Duration::seconds(1));
+    let t = e.thumb_at.unwrap_or(e.start + crate::clock::Duration::seconds(1));
     let Some((file, off)) = saved_source(rt, e, t) else {
         return false;
     };
@@ -492,13 +492,13 @@ pub async fn sharpen(ffmpeg: &str, rt: &CameraRuntime, e: &mut Event) -> bool {
 /// Every alert's picture is made from the saved recording as soon as that
 /// moment has been written (the live picture is only a stand-in until
 /// then). Tried a few times, in case the file wasn't ready.
-async fn sharpen_new(mgr: &Manager, tries: &mut std::collections::HashMap<String, (u8, chrono::DateTime<chrono::Local>)>) {
+async fn sharpen_new(mgr: &Manager, tries: &mut std::collections::HashMap<String, (u8, crate::clock::DateTime<crate::clock::Local>)>) {
     let ffmpeg = mgr.config().server.ffmpeg_path;
-    let now = chrono::Local::now();
+    let now = crate::clock::Local::now();
     for rt in mgr.cameras() {
         let todo: Vec<Event> = rt
             .events
-            .between(now - chrono::Duration::hours(24), now)
+            .between(now - crate::clock::Duration::hours(24), now)
             .into_iter()
             .filter(|e| e.thumb.as_deref().is_some_and(|t| !t.ends_with("-hd.jpg")))
             // The moment of the picture has been written to the file.
@@ -514,7 +514,7 @@ async fn sharpen_new(mgr: &Manager, tries: &mut std::collections::HashMap<String
         for mut e in todo {
             let key = format!("{}:{}", e.id, e.thumb.as_deref().unwrap_or(""));
             let n = tries.get(&key).map(|x| x.0).unwrap_or(0);
-            tries.insert(key, (n + 1, chrono::Local::now()));
+            tries.insert(key, (n + 1, crate::clock::Local::now()));
             crate::load::wait_for_cpu(90, Duration::from_secs(30)).await;
             if sharpen(&ffmpeg, &rt, &mut e).await {
                 // Keep what was added meanwhile (faces, notes).
@@ -548,13 +548,13 @@ pub async fn run(mgr: Arc<Manager>) {
     loop {
         let cfg = mgr.config();
         if cfg.ai.faces || cfg.ai.plates {
-            let cutoff = chrono::Local::now() - chrono::Duration::days(7);
+            let cutoff = crate::clock::Local::now() - crate::clock::Duration::days(7);
             for rt in mgr.cameras() {
                 let store = rt.events.clone();
                 let mut todo: Vec<Event> = store
                     .all()
                     .into_iter()
-                    .filter(|e| !e.identified && e.start > cutoff && (chrono::Local::now() - e.end).num_seconds() > 20 && !rt.in_progress(e))
+                    .filter(|e| !e.identified && e.start > cutoff && (crate::clock::Local::now() - e.end).num_seconds() > 20 && !rt.in_progress(e))
                     .filter(|e| e.boxes.iter().any(|b| b.label == "person" || VEHICLES.contains(&b.label.as_str())))
                     .collect();
                 todo.sort_by_key(|x| std::cmp::Reverse(x.start));
@@ -613,7 +613,7 @@ mod tests {
         let known = crate::known::KnownStore::open(&dir);
         let mum = known.create("person", "Mum", vec![]).unwrap();
         let (a, b) = (print(0.37), print(1.91));
-        let mut e: Event = serde_json::from_value(serde_json::json!({"id": "e", "camera": "c", "start": chrono::Local::now(), "end": chrono::Local::now()})).unwrap();
+        let mut e: Event = serde_json::from_value(serde_json::json!({"id": "e", "camera": "c", "start": crate::clock::Local::now(), "end": crate::clock::Local::now()})).unwrap();
         // Mum's face, not known yet; a stranger; a face someone said was "Gran".
         e.faces = vec![face(&a, None, false), face(&b, None, false), face(&a, Some("Gran"), true)];
         face_notes(&mut e);

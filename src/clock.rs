@@ -2,17 +2,16 @@
 //!
 //! How far the local time is from UTC at a moment is asked of Windows (`zone_offset`), so GAZE always agrees with the
 //! clock in the taskbar: Windows' time-zone updates count, and so does "Adjust for daylight saving time automatically"
-//! being off. That is why this is not a library: chrono, used until 1.0.54, no longer has a maintainer, and the others
-//! bring time-zone tables of their own. The names are chrono's, and what is written into files is the same.
-//! Shared by GAZE and the watchdog (`#[path]`).
+//! being off. That is why this is not a library: chrono, used until 1.0.54, no longer has a maintainer; of the others,
+//! `jiff` brings time-zone tables of its own, and `time` keeps a time's offset when a day is added to it. The names are
+//! chrono's, and what is written into files is the same. Shared by GAZE and the watchdog (`#[path]`).
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::fmt;
-use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
-use std::ops::{Add, AddAssign, Div, Mul, Neg, Sub, SubAssign};
+use std::ops::{Add, Neg, Sub};
 use std::time::{Instant, SystemTime};
 
 const DAY: i64 = 86_400;
@@ -57,46 +56,20 @@ impl Duration {
     pub const fn num_milliseconds(&self) -> i64 {
         (self.0 / 1_000_000) as i64
     }
-    pub fn abs(&self) -> Self {
-        Self(self.0.abs())
-    }
     pub fn from_std(d: std::time::Duration) -> Result<Self, NotATime> {
         i128::try_from(d.as_nanos()).map(Self).map_err(|_| NotATime)
     }
     /// (An error for a negative length.)
-    pub fn to_std(&self) -> Result<std::time::Duration, NotATime> {
+    pub fn to_std(self) -> Result<std::time::Duration, NotATime> {
         let (s, n) = (self.0 / SECOND, self.0 % SECOND);
         if self.0 < 0 { Err(NotATime) } else { u64::try_from(s).map(|s| std::time::Duration::new(s, n as u32)).map_err(|_| NotATime) }
     }
 }
 
-impl Add for Duration {
-    type Output = Self;
-    fn add(self, d: Self) -> Self {
-        Self(self.0 + d.0)
-    }
-}
 impl Sub for Duration {
     type Output = Self;
     fn sub(self, d: Self) -> Self {
         Self(self.0 - d.0)
-    }
-}
-impl AddAssign for Duration {
-    fn add_assign(&mut self, d: Self) {
-        self.0 += d.0;
-    }
-}
-impl Mul<i32> for Duration {
-    type Output = Self;
-    fn mul(self, n: i32) -> Self {
-        Self(self.0 * n as i128)
-    }
-}
-impl Div<i32> for Duration {
-    type Output = Self;
-    fn div(self, n: i32) -> Self {
-        Self(self.0 / n as i128)
     }
 }
 impl Neg for Duration {
@@ -133,7 +106,7 @@ fn day_of(y: i64, m: u32, d: u32) -> i64 {
 }
 
 /// A day, in no time zone.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct NaiveDate(i64);
 
 /// A time of day.
@@ -197,9 +170,6 @@ impl Weekday {
     pub fn num_days_from_monday(&self) -> u32 {
         self.0
     }
-    pub fn num_days_from_sunday(&self) -> u32 {
-        (self.0 + 1) % 7
-    }
 }
 
 impl Add<Duration> for NaiveDate {
@@ -239,18 +209,8 @@ impl NaiveTime {
     pub fn second(&self) -> u32 {
         self.secs % 60
     }
-    pub fn num_seconds_from_midnight(&self) -> u32 {
-        self.secs
-    }
     pub fn format<'a>(&self, pattern: &'a str) -> Written<'a> {
         Written { t: NaiveDate(0).and_time(*self), offset: 0, pattern }
-    }
-}
-
-impl Sub for NaiveTime {
-    type Output = Duration;
-    fn sub(self, t: Self) -> Duration {
-        Duration::seconds(self.secs as i64 - t.secs as i64) + Duration(self.nanos as i128 - t.nanos as i128)
     }
 }
 
@@ -267,6 +227,10 @@ impl NaiveDateTime {
     /// This, as a time in UTC.
     pub fn and_utc(&self) -> DateTime<Utc> {
         DateTime::new(self.secs, self.nanos, &Utc)
+    }
+    /// This, as a time in that zone.
+    pub fn and_local_timezone<Z: TimeZone>(&self, zone: Z) -> LocalResult<DateTime<Z>> {
+        zone.from_local_datetime(self)
     }
     pub fn format<'a>(&self, pattern: &'a str) -> Written<'a> {
         Written { t: *self, offset: 0, pattern }
@@ -286,14 +250,9 @@ impl Sub<Duration> for NaiveDateTime {
         self + -d
     }
 }
-impl Sub for NaiveDateTime {
-    type Output = Duration;
-    fn sub(self, t: Self) -> Duration {
-        self.and_utc() - t.and_utc()
-    }
-}
 
 /// A place a moment's time can be told in.
+#[allow(clippy::wrong_self_convention)]
 pub trait TimeZone: Copy {
     /// Seconds ahead of UTC at a moment.
     fn offset_at(&self, utc: i64) -> i32;
@@ -354,12 +313,6 @@ impl<T> LocalResult<T> {
     pub fn earliest(self) -> Option<T> {
         match self {
             LocalResult::Single(t) | LocalResult::Ambiguous(t, _) => Some(t),
-            LocalResult::None => None,
-        }
-    }
-    pub fn latest(self) -> Option<T> {
-        match self {
-            LocalResult::Single(t) | LocalResult::Ambiguous(_, t) => Some(t),
             LocalResult::None => None,
         }
     }
@@ -494,9 +447,6 @@ impl<Z: TimeZone> DateTime<Z> {
     pub fn with_timezone<Y: TimeZone>(&self, zone: &Y) -> DateTime<Y> {
         DateTime::new(self.secs, self.nanos, zone)
     }
-    pub fn fixed_offset(&self) -> DateTime<FixedOffset> {
-        self.with_timezone(&FixedOffset(self.offset))
-    }
     /// What a clock there shows.
     pub fn naive_local(&self) -> NaiveDateTime {
         NaiveDateTime { secs: self.secs + self.offset as i64, nanos: self.nanos }
@@ -509,6 +459,10 @@ impl<Z: TimeZone> DateTime<Z> {
     }
     pub fn time(&self) -> NaiveTime {
         self.naive_local().time()
+    }
+    /// How far its clocks are ahead of UTC at that moment, in seconds.
+    pub fn offset(&self) -> i32 {
+        self.offset
     }
     /// Seconds since 1970.
     pub fn timestamp(&self) -> i64 {
@@ -545,7 +499,7 @@ impl<Z: TimeZone> DateTime<Z> {
         Written { t: self.naive_local(), offset: self.offset, pattern }
     }
     /// "2026-12-23T14:05:09.250+01:00"
-    pub fn to_rfc3339(&self) -> String {
+    pub fn to_rfc3339(self) -> String {
         Rfc3339(self.naive_local(), self.offset, false).to_string()
     }
 }
@@ -591,7 +545,9 @@ impl Default for Utc {
 impl<Z> From<DateTime<Z>> for SystemTime {
     fn from(t: DateTime<Z>) -> Self {
         let whole = std::time::Duration::from_secs(t.secs.unsigned_abs());
-        (if t.secs < 0 { SystemTime::UNIX_EPOCH - whole } else { SystemTime::UNIX_EPOCH + whole }) + std::time::Duration::from_nanos(t.nanos as u64)
+        // (Windows' times begin in 1601: anything before is 1970, older than every file too.)
+        let secs = if t.secs < 0 { SystemTime::UNIX_EPOCH.checked_sub(whole) } else { SystemTime::UNIX_EPOCH.checked_add(whole) };
+        secs.unwrap_or(SystemTime::UNIX_EPOCH) + std::time::Duration::from_nanos(t.nanos as u64)
     }
 }
 
@@ -607,16 +563,6 @@ impl<Z: TimeZone> Sub<Duration> for DateTime<Z> {
     type Output = Self;
     fn sub(self, d: Duration) -> Self {
         self + -d
-    }
-}
-impl<Z: TimeZone> AddAssign<Duration> for DateTime<Z> {
-    fn add_assign(&mut self, d: Duration) {
-        *self = *self + d;
-    }
-}
-impl<Z: TimeZone> SubAssign<Duration> for DateTime<Z> {
-    fn sub_assign(&mut self, d: Duration) {
-        *self = *self - d;
     }
 }
 impl<Z: TimeZone, Y> Sub<DateTime<Y>> for DateTime<Z> {
@@ -640,11 +586,6 @@ impl<Z, Y> PartialOrd<DateTime<Y>> for DateTime<Z> {
 impl<Z> Ord for DateTime<Z> {
     fn cmp(&self, t: &Self) -> Ordering {
         (self.secs, self.nanos).cmp(&(t.secs, t.nanos))
-    }
-}
-impl<Z> Hash for DateTime<Z> {
-    fn hash<H: Hasher>(&self, h: &mut H) {
-        (self.secs, self.nanos).hash(h);
     }
 }
 
@@ -749,6 +690,18 @@ fn read(mut s: &str, pattern: &str) -> Result<NaiveDateTime, NotATime> {
     if s.is_empty() { Ok(NaiveDateTime { nanos, ..t }) } else { Err(NotATime) }
 }
 
+/// "2026-12-23"
+impl Serialize for NaiveDate {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_str(self)
+    }
+}
+impl<'de> Deserialize<'de> for NaiveDate {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Self::parse_from_str(&String::deserialize(d)?, "%Y-%m-%d").map_err(de::Error::custom)
+    }
+}
+
 /// "2026-12-23T14:05:09.250+01:00"; with `z`, "Z" instead of "+00:00".
 struct Rfc3339(NaiveDateTime, i32, bool);
 
@@ -797,9 +750,10 @@ impl std::str::FromStr for DateTime<FixedOffset> {
             }
             Some(sign @ ('+' | '-')) => {
                 s = &s[1..];
-                let h = if s.len() >= 4 { number(&mut s, 2)? } else { return Err(NotATime) };
+                let two = |s: &mut &str| if s.bytes().take(2).filter(u8::is_ascii_digit).count() == 2 { number(s, 2) } else { Err(NotATime) };
+                let h = two(&mut s)?;
                 s = s.strip_prefix(':').unwrap_or(s);
-                let m = if s.len() == 2 { number(&mut s, 2)? } else { return Err(NotATime) };
+                let m = two(&mut s)?;
                 if h > 23 || m > 59 {
                     return Err(NotATime);
                 }
@@ -843,11 +797,6 @@ impl<Z: TimeZone> fmt::Debug for DateTime<Z> {
         write!(f, "{}", Rfc3339(self.naive_local(), self.offset, true))
     }
 }
-impl fmt::Debug for NaiveDateTime {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "{}", self.format("%Y-%m-%dT%H:%M:%S%.3f"))
-    }
-}
 impl fmt::Display for NaiveDate {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         write!(f, "{}", self.format("%Y-%m-%d"))
@@ -861,5 +810,261 @@ impl fmt::Debug for NaiveDate {
 impl fmt::Debug for NaiveTime {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         write!(f, "{}", self.format("%H:%M:%S%.3f"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Central Europe: an hour ahead of UTC, two from the last Sunday of March, 1:00 UTC, to the last one of October.
+    #[derive(Clone, Copy)]
+    struct Berlin;
+    /// As in Egypt: two hours ahead, three from the last Friday of April, when the clocks go from midnight to 1:00.
+    #[derive(Clone, Copy)]
+    struct Cairo;
+
+    /// The last such day of that month (0 = Monday).
+    fn last(year: i64, month: u32, weekday: i64) -> i64 {
+        let end = day_of(year, month + 1, 1) - 1;
+        end - (end + 3 - weekday).rem_euclid(7)
+    }
+    impl TimeZone for Berlin {
+        fn offset_at(&self, utc: i64) -> i32 {
+            let y = civil(utc.div_euclid(DAY)).0;
+            if (last(y, 3, 6) * DAY + 3600..last(y, 10, 6) * DAY + 3600).contains(&utc) { 7200 } else { 3600 }
+        }
+        fn with(_: i32) -> Self {
+            Self
+        }
+    }
+    impl TimeZone for Cairo {
+        fn offset_at(&self, utc: i64) -> i32 {
+            let y = civil(utc.div_euclid(DAY)).0;
+            if (last(y, 4, 4) * DAY - 7200..last(y, 10, 3) * DAY + DAY - 10_800).contains(&utc) { 10_800 } else { 7200 }
+        }
+        fn with(_: i32) -> Self {
+            Self
+        }
+    }
+    fn at(s: &str) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
+    }
+    fn clock(s: &str) -> NaiveDateTime {
+        NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S").unwrap()
+    }
+
+    #[test]
+    fn every_day_of_two_centuries() {
+        // Counted one by one from Thursday 1 January 1970.
+        let mut day = 0;
+        for y in 1970..2170i32 {
+            let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+            for (m, len) in [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31].into_iter().enumerate() {
+                let m = m as u32 + 1;
+                for d in 1..=len {
+                    let date = NaiveDate::from_ymd_opt(y, m, d).unwrap();
+                    assert_eq!((date.0, date.year(), date.month(), date.day()), (day, y, m, d));
+                    assert_eq!(date.weekday().num_days_from_monday() as i64, (day + 3) % 7, "{date}");
+                    day += 1;
+                }
+                assert_eq!((NaiveDate::from_ymd_opt(y, m, 0), NaiveDate::from_ymd_opt(y, m, len + 1)), (None, None));
+            }
+        }
+        assert_eq!((NaiveDate::from_ymd_opt(2026, 0, 1), NaiveDate::from_ymd_opt(2026, 13, 1)), (None, None));
+        let d = NaiveDate::from_ymd_opt(2024, 2, 28).unwrap();
+        assert_eq!(
+            (d.succ_opt().unwrap().to_string(), (d + Duration::days(2)).to_string(), (d - Duration::days(59)).to_string()),
+            ("2024-02-29".into(), "2024-03-01".into(), "2023-12-31".into())
+        );
+        assert_eq!((d - NaiveDate::from_ymd_opt(2023, 2, 28).unwrap()).num_days(), 365);
+    }
+
+    #[test]
+    fn the_hour_that_is_skipped_and_the_one_that_comes_twice() {
+        let utc = |r: LocalResult<DateTime<Berlin>>| match r {
+            LocalResult::None => vec![],
+            LocalResult::Single(a) => vec![a.with_timezone(&Utc).to_rfc3339()],
+            LocalResult::Ambiguous(a, b) => vec![a.with_timezone(&Utc).to_rfc3339(), b.with_timezone(&Utc).to_rfc3339()],
+        };
+        for (shown, moments) in [
+            ("2026-01-15 12:00:00", vec!["2026-01-15T11:00:00+00:00"]),
+            ("2026-07-15 12:00:00", vec!["2026-07-15T10:00:00+00:00"]),
+            // Spring: 1:59:59 is followed by 3:00:00.
+            ("2026-03-29 01:59:59", vec!["2026-03-29T00:59:59+00:00"]),
+            ("2026-03-29 02:00:01", vec![]),
+            ("2026-03-29 02:59:59", vec![]),
+            ("2026-03-29 03:00:00", vec!["2026-03-29T01:00:00+00:00"]),
+            // Autumn: 2:59:59 is followed by 2:00:00.
+            ("2026-10-25 01:59:59", vec!["2026-10-24T23:59:59+00:00"]),
+            ("2026-10-25 02:00:00", vec!["2026-10-25T00:00:00+00:00", "2026-10-25T01:00:00+00:00"]),
+            ("2026-10-25 02:59:59", vec!["2026-10-25T00:59:59+00:00", "2026-10-25T01:59:59+00:00"]),
+            ("2026-10-25 03:00:00", vec!["2026-10-25T02:00:00+00:00"]),
+        ] {
+            assert_eq!(utc(Berlin.from_local_datetime(&clock(shown))), moments, "{shown}");
+        }
+        // Every moment around both changes, there and back.
+        for change in ["2026-03-29T01:00:00Z", "2026-10-25T01:00:00Z"] {
+            for i in -9000..9000 {
+                let t = (at(change) + Duration::seconds(i)).with_timezone(&Berlin);
+                match Berlin.from_local_datetime(&t.naive_local()) {
+                    LocalResult::Single(x) => assert_eq!(x, t),
+                    LocalResult::Ambiguous(a, b) => assert!(a < b && (a == t || b == t), "{t:?}"),
+                    LocalResult::None => panic!("{t:?} is a time on the clock"),
+                }
+            }
+        }
+        // A day later is 24 hours later, whatever the clock then shows.
+        let t = at("2026-03-28T11:00:00Z").with_timezone(&Berlin);
+        assert_eq!((t.to_rfc3339(), (t + Duration::days(1)).to_rfc3339()), ("2026-03-28T12:00:00+01:00".into(), "2026-03-29T13:00:00+02:00".into()));
+        // A day begins, also where midnight is skipped: at the moment the clocks change.
+        let midnight = NaiveDate::from_ymd_opt(2026, 4, 24).unwrap().and_hms_opt(0, 0, 0).unwrap().and_local_timezone(Cairo);
+        assert_eq!(midnight.earliest().unwrap().to_rfc3339(), "2026-04-24T01:00:00+03:00");
+        assert_eq!(midnight.earliest().unwrap(), at("2026-04-23T22:00:00Z"));
+        assert!(NaiveDate::from_ymd_opt(2026, 4, 24).unwrap().and_hms_opt(0, 30, 0).unwrap().and_local_timezone(Cairo).earliest().is_none());
+    }
+
+    #[test]
+    fn the_texts_in_saved_files() {
+        // As they are written, and read back.
+        for (text, utc, ns) in [
+            ("2026-12-23T14:05:09+01:00", "2026-12-23T13:05:09+00:00", 0),
+            ("2026-12-23T14:05:09.250+01:00", "2026-12-23T13:05:09.250+00:00", 250_000_000),
+            ("2026-12-23T14:05:09.123456-03:30", "2026-12-23T17:35:09.123456+00:00", 123_456_000),
+            ("2026-12-23T00:05:09.123456789+05:45", "2026-12-22T18:20:09.123456789+00:00", 123_456_789),
+            ("1969-12-31T23:59:59.500Z", "1969-12-31T23:59:59.500+00:00", 500_000_000),
+        ] {
+            let t: DateTime<FixedOffset> = serde_json::from_str(&format!("\"{text}\"")).unwrap();
+            assert_eq!((t.nanos, serde_json::to_string(&t).unwrap()), (ns, format!("\"{text}\"")));
+            assert_eq!(t.with_timezone(&Utc).to_rfc3339(), utc);
+            // (In a file as the computer's local time: the same moment, whatever its zone.)
+            let here: DateTime<Local> = serde_json::from_str(&format!("\"{text}\"")).unwrap();
+            assert_eq!(here, t);
+            assert_eq!(serde_json::from_str::<DateTime<Local>>(&serde_json::to_string(&here).unwrap()).unwrap(), t);
+        }
+        // Other ways to write one, from cameras and other programs.
+        for s in [
+            "2026-12-23 13:05:09Z",
+            "2026-12-23t13:05:09z",
+            "2026-12-23T14:05:09+0100",
+            "2026-12-23T13:05:09.000Z",
+            " 2026-12-23T13:05:09-00:00 ",
+            "2026-12-23T13:04:69Z",
+            "2026-12-23T13:05:08.9999999999Z",
+        ] {
+            let got = DateTime::parse_from_rfc3339(s).map(|t| t.with_timezone(&Utc).format("%H:%M:%S").to_string());
+            assert_eq!(
+                got.ok().as_deref(),
+                if s.contains(":69") {
+                    None
+                } else if s.contains(".999") {
+                    Some("13:05:08")
+                } else {
+                    Some("13:05:09")
+                },
+                "{s}"
+            );
+        }
+        for s in [
+            "",
+            "now",
+            "2026-12-23",
+            "2026-12-23T13:05:09",
+            "2026-13-01T00:00:00Z",
+            "2026-02-29T00:00:00Z",
+            "2026-12-23T24:00:00Z",
+            "2026-12-23T13:05:09+24:00",
+            "2026-12-23T13:05:09+1:00",
+            "2026-12-23T13:05:09Z.",
+            "2026-12-23T13:05:09.Z",
+            "é026-12-23T13:05:09Z",
+        ] {
+            assert!(DateTime::parse_from_rfc3339(s).is_err(), "{s}");
+        }
+        assert_eq!(serde_json::to_string(&NaiveDate::from_ymd_opt(2026, 1, 9)).unwrap(), "\"2026-01-09\"");
+        assert_eq!(serde_json::from_str::<NaiveDate>("\"2026-01-09\"").unwrap(), NaiveDate::from_ymd_opt(2026, 1, 9).unwrap());
+    }
+
+    #[test]
+    fn patterns() {
+        let t = at("2026-03-05T07:08:09.045Z");
+        for (pattern, text) in [
+            ("%Y-%m-%d_%H-%M-%S", "2026-03-05_07-08-09"),
+            ("%Y%m%d-%H%M%S-%3f", "20260305-070809-045"),
+            ("%H:%M on %a %-d %b", "07:08 on Thu 5 Mar"),
+            ("%Y-%m-%dT%H:%M:%S%.3f%:z", "2026-03-05T07:08:09.045+00:00"),
+        ] {
+            assert_eq!(t.format(pattern).to_string(), text);
+        }
+        assert!(NaiveDateTime::parse_from_str("2026-03-05_07-08-09-045", "%Y-%m-%d_%H-%M-%S-%3f") == Ok(t.naive_utc()));
+        assert_eq!(NaiveTime::parse_from_str("23:59", "%H:%M"), Ok(NaiveTime::from_hms_opt(23, 59, 0).unwrap()));
+        for (s, pattern) in [
+            ("24:00", "%H:%M"),
+            ("12:60", "%H:%M"),
+            ("12:3x", "%H:%M"),
+            ("12:30 ", "%H:%M"),
+            ("2026-02-30", "%Y-%m-%d"),
+            ("26-é", "%Y-%m-%d"),
+            ("2026-03-05_07-08-09-04", "%Y-%m-%d_%H-%M-%S-%3f"),
+        ] {
+            assert!(read(s, pattern).is_err(), "{s}");
+        }
+        // Every pattern in GAZE is one that can be written (or read).
+        let mut found = 0;
+        let mut folders = vec![std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/src"))];
+        while let Some(dir) = folders.pop() {
+            for p in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
+                if p.is_dir() {
+                    folders.push(p);
+                } else if p.extension().is_some_and(|e| e == "rs") && !p.ends_with("clock.rs") {
+                    let text = std::fs::read_to_string(&p).unwrap();
+                    for (call, reads) in [(".format(", false), ("parse_from_str(", true)] {
+                        for (i, _) in text.match_indices(call) {
+                            let args = &text[i + call.len()..];
+                            let Some(pattern) = args[..args.find(')').unwrap_or(0)].split('"').nth(1).filter(|s| s.contains('%')) else { continue };
+                            let mut out = String::new();
+                            assert!(fmt::write(&mut out, format_args!("{}", t.format(pattern))).is_ok(), "{pattern} in {}", p.display());
+                            assert!(!reads || read(&out, pattern).is_ok(), "{pattern} in {}", p.display());
+                            found += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(found > 80, "{found}");
+    }
+
+    #[test]
+    fn lengths_and_the_files_times() {
+        assert_eq!((Duration::seconds(-90).num_minutes(), Duration::milliseconds(-1).num_seconds(), Duration::hours(49).num_days()), (-1, 0, 2));
+        assert_eq!((Duration::milliseconds(1500).to_std(), Duration::seconds(-1).to_std()), (Ok(std::time::Duration::from_millis(1500)), Err(NotATime)));
+        assert_eq!(Duration::from_std(std::time::Duration::from_micros(2500)).map(|d| d.num_milliseconds()), Ok(2));
+        for s in ["2026-12-23T13:05:09.123456700Z", "1969-07-20T20:17:40.250Z", "1601-01-02T00:00:00Z"] {
+            assert_eq!(DateTime::<Utc>::from(SystemTime::from(at(s))), at(s));
+        }
+        // Dates nobody means, from an address typed by hand: no crash.
+        for s in ["0001-01-01T00:00:00Z", "9999-12-31T23:59:59Z"] {
+            let t = at(s).with_timezone(&Local);
+            let _ =
+                (SystemTime::from(t), t.to_rfc3339(), t.date_naive().and_hms_opt(0, 0, 0).unwrap().and_local_timezone(Local), t - Duration::days(4_000_000), t.timestamp_millis());
+        }
+        assert_eq!(DateTime::from_timestamp_millis(-1).unwrap().to_rfc3339(), "1969-12-31T23:59:59.999+00:00");
+        assert!(DateTime::from_timestamp(i64::MAX, 0).is_none());
+    }
+
+    /// The computer's own time zone, as Windows tells it: `GAZE_TEST_ZONE` holds moments in UTC and what the clock shows
+    /// then ("2026-07-01T12:00:00Z=2026-07-01T14:00:00+02:00", separated by spaces). The Quality workflow sets Windows to
+    /// one zone after the other.
+    #[test]
+    #[ignore]
+    fn the_computers_time_zone() {
+        let list = std::env::var("GAZE_TEST_ZONE").expect("GAZE_TEST_ZONE");
+        for (utc, shown) in list.split_whitespace().map(|p| p.split_once('=').unwrap()) {
+            let t = at(utc).with_timezone(&Local);
+            println!("{utc}: {}", t.to_rfc3339());
+            assert_eq!(t.to_rfc3339(), shown);
+            let back = Local.from_local_datetime(&t.naive_local());
+            assert!(matches!(back, LocalResult::Single(x) if x == t) || matches!(back, LocalResult::Ambiguous(a, b) if a < b && (a == t || b == t)), "{back:?}");
+        }
     }
 }

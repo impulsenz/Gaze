@@ -19,6 +19,9 @@
 
 mod win;
 
+#[allow(dead_code)]
+#[path = "../clock.rs"]
+mod clock;
 #[path = "../signing.rs"]
 mod signing;
 
@@ -167,7 +170,7 @@ fn toggle_enabled(data: &Path) {
 fn send_command(data: &Path, cmd: &str) {
     let d = dir_of(data).join("commands");
     let _ = std::fs::create_dir_all(&d);
-    let _ = std::fs::write(d.join(format!("{}-{cmd}", chrono::Local::now().format("%Y%m%d%H%M%S%3f"))), cmd);
+    let _ = std::fs::write(d.join(format!("{}-{cmd}", clock::Local::now().format("%Y%m%d%H%M%S%3f"))), cmd);
 }
 
 /// GAZE's web address on this computer, from the address that's checked.
@@ -211,7 +214,7 @@ pub struct Status {
 }
 
 fn now_ms() -> i64 {
-    chrono::Utc::now().timestamp_millis()
+    clock::Utc::now().timestamp_millis()
 }
 
 fn write_status(data: &Path, st: &Status) {
@@ -235,7 +238,7 @@ fn log(data: &Path, msg: &str) {
         let _ = std::fs::rename(&file, dir.join("watchdog.log.1"));
     }
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&file) {
-        let _ = writeln!(f, "{}  {msg}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"));
+        let _ = writeln!(f, "{}  {msg}", clock::Local::now().format("%Y-%m-%d %H:%M:%S"));
     }
 }
 

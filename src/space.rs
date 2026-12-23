@@ -22,12 +22,12 @@
 //! (settings, cameras, people, learned states and their examples). Downloads
 //! are deleted one by one with their own route (`/api/downloads/{id}`).
 
+use crate::clock::{DateTime, Local, NaiveDate, Utc};
 use crate::config::{CameraConfig, Config};
 use crate::manager::{CameraRuntime, Manager};
 use crate::storage::{self, Recording};
 use crate::sync::MutexExt;
 use anyhow::{Result, bail};
-use chrono::{DateTime, Local, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -567,7 +567,7 @@ fn day_items(dir: &Path, ext: &str, day: Option<NaiveDate>) -> Vec<(PathBuf, u64
 /// The parcel log's lines from before `cutoff` (older than its days in any case) that no case holds, with the spot
 /// pictures only they keep (`detect::parcel_pictures`): counted, and taken off unless `dry`.
 fn take_parcels(rt: &CameraRuntime, cutoff: DateTime<Local>, held: impl Fn(&crate::detect::ParcelEntry) -> bool, dry: bool, out: &mut Outcome) {
-    let upto = cutoff.max(Local::now() - chrono::Duration::days(crate::detect::PARCEL_HISTORY_DAYS));
+    let upto = cutoff.max(Local::now() - crate::clock::Duration::days(crate::detect::PARCEL_HISTORY_DAYS));
     let old: Vec<_> = crate::detect::parcel_history(&rt.dir).into_iter().filter(|p| p.at < upto && !held(p)).collect();
     if old.is_empty() {
         return;
@@ -600,7 +600,7 @@ pub fn delete(m: &Manager, ask: &Ask) -> Result<Outcome> {
     let (cfg, now, dry, before) = (m.config(), Local::now(), ask.dry_run, ask.before);
     let ended = |end: DateTime<Local>| before.is_none_or(|b| end <= b);
     // (A time after which nothing is kept: everything.)
-    let cutoff = before.unwrap_or(now + chrono::Duration::days(1));
+    let cutoff = before.unwrap_or(now + crate::clock::Duration::days(1));
     let deep_ok = kinds.contains("deep") && deep_root_ok(&cfg);
     let mut out = Outcome::default();
     let mut deep_gone = false;
@@ -636,7 +636,7 @@ pub fn delete(m: &Manager, ask: &Ask) -> Result<Outcome> {
                     continue;
                 }
                 // Still going on: the detector would save it again.
-                if now - e.end < chrono::Duration::seconds(90) {
+                if now - e.end < crate::clock::Duration::seconds(90) {
                     out.open += 1;
                     continue;
                 }
@@ -710,7 +710,7 @@ pub fn delete(m: &Manager, ask: &Ask) -> Result<Outcome> {
             // (Both logs drop what is older than their days anyway.)
             let size = |p: &Path| std::fs::metadata(p).map(|md| md.len()).unwrap_or(0);
             let states: Vec<_> = m.states.all().into_iter().filter(|st| st.camera == id).collect();
-            let upto = cutoff.max(now - chrono::Duration::days(crate::states::HISTORY_DAYS));
+            let upto = cutoff.max(now - crate::clock::Duration::days(crate::states::HISTORY_DAYS));
             for st in &states {
                 let dir = m.data_dir.join("states").join(&st.id);
                 for c in m.states.history(&st.id).iter().filter(|c| c.at < upto) {
@@ -786,7 +786,7 @@ mod tests {
         assert!(v[0].id.is_some());
         let _ = std::fs::remove_dir_all(&d);
     }
-    use chrono::TimeZone;
+    use crate::clock::TimeZone;
 
     #[test]
     fn every_picture_or_clip_the_list_mentions_is_found_also_in_lines_that_cant_be_read() {

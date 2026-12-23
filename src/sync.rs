@@ -136,7 +136,7 @@ pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
 /// Copy a file that can't be used to `<name>.unreadable-<time>` (left in
 /// place too: whoever saves next writes over it, and the copy stays).
 pub fn keep_aside(path: &Path) -> PathBuf {
-    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+    let stamp = crate::clock::Local::now().format("%Y%m%d-%H%M%S").to_string();
     // Never over an earlier copy (two in the same second get -2, -3 …).
     let aside = (1..1000)
         .map(|n| {

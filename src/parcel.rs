@@ -22,9 +22,9 @@
 //! only when the model is sure; otherwise it's light and becomes the new
 //! empty look. Pure logic, tested below; `detect.rs` feeds it.
 
+use crate::clock::{DateTime, Local};
 use crate::detect::ParcelWhy;
 use crate::imgutil::Frame;
-use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -164,7 +164,7 @@ impl Spot {
         let s = self.settle.as_ref()?;
         let hold = if self.present.is_some() { hold_taken } else { hold_left };
         let left = hold.saturating_sub(s.since.elapsed());
-        Some(Local::now() + chrono::Duration::from_std(left).unwrap_or_default())
+        Some(Local::now() + crate::clock::Duration::from_std(left).unwrap_or_default())
     }
 
     /// One analysed frame. `look` is made only when needed; `judge` asks the

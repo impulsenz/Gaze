@@ -19,11 +19,11 @@
 //! so a page is only ever announced once it is complete. Recording never
 //! depends on any of this.
 
+use crate::clock::Local;
 use crate::manager::{CameraRuntime, Manager};
 use crate::storage::Recording;
 use crate::sync::MutexExt;
 use anyhow::{Context, Result};
-use chrono::Local;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -415,7 +415,7 @@ async fn footage(c: &Arc<CameraRuntime>) -> Vec<(&'static str, Recording)> {
 /// The recordings that no light copy spans (give or take 5 seconds at each end).
 fn without_copy(copies: &[Recording], recs: Vec<Recording>) -> Vec<Recording> {
     let copies = crate::storage::Spans::of(copies.iter().map(|t| (t.start, t.end)));
-    let slack = chrono::Duration::seconds(5);
+    let slack = crate::clock::Duration::seconds(5);
     recs.into_iter().filter(|r| !copies.any(r.start + slack, r.end - slack)).collect()
 }
 
@@ -707,7 +707,7 @@ mod tests {
 
     #[test]
     fn a_recording_a_light_copy_spans_is_not_pictured_twice() {
-        let at = |s: i64| chrono::DateTime::from_timestamp(1_800_000_000 + s, 0).unwrap().with_timezone(&Local);
+        let at = |s: i64| crate::clock::DateTime::from_timestamp(1_800_000_000 + s, 0).unwrap().with_timezone(&Local);
         let rec = |a: i64, b: i64| Recording { name: format!("{a}-{b}.mp4"), size: 1, start: at(a), end: at(b) };
         let names = |v: Vec<Recording>| v.into_iter().map(|r| r.name).collect::<Vec<_>>();
         let copies = [rec(1000, 1300), rec(0, 900), rec(1300, 1310)];
@@ -727,7 +727,7 @@ mod tests {
             }
             let copies: Vec<Recording> = copies.into_iter().map(|(a, b)| rec(a, b)).collect();
             let recs: Vec<Recording> = recs.into_iter().map(|(a, b)| rec(a, b)).collect();
-            let five = chrono::Duration::seconds(5);
+            let five = crate::clock::Duration::seconds(5);
             let one_by_one: Vec<Recording> = recs.iter().filter(|r| !copies.iter().any(|t| t.start <= r.start + five && t.end >= r.end - five)).cloned().collect();
             assert_eq!(names(without_copy(&copies, recs)), names(one_by_one));
         }

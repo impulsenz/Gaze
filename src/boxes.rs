@@ -31,8 +31,8 @@
 //! look.
 
 use crate::ai::Detection;
+use crate::clock::{DateTime, NaiveDate, Utc};
 use crate::sync::MutexExt;
-use chrono::{DateTime, NaiveDate, Utc};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -357,7 +357,7 @@ pub async fn run(mgr: std::sync::Arc<crate::manager::Manager>) {
                         keep_from.insert(rt.cfg.id.clone(), t);
                     }
                 }
-                let gone = tidy(&m.data_dir, &keep_from, chrono::Local::now().timestamp_millis());
+                let gone = tidy(&m.data_dir, &keep_from, crate::clock::Local::now().timestamp_millis());
                 if gone > 0 {
                     tracing::debug!("AI boxes: {gone} day(s) older than the footage deleted");
                 }

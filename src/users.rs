@@ -12,10 +12,10 @@
 //! sign in). Repeated wrong passwords lock out the user name and the
 //! address they come from, for longer each time.
 
+use crate::clock::{DateTime, Duration, Utc};
 use crate::config::DashboardConfig;
 use crate::sync::{MutexExt, RwLockExt};
 use anyhow::{Result, anyhow, bail};
-use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

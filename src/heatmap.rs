@@ -30,11 +30,11 @@
 //! Recording, detection and alerts never read any of it; a failure here
 //! drops data, never delays them.
 
+use crate::clock::{DateTime, Local, NaiveDate, TimeZone};
 use crate::detect::MotionObject;
 use crate::events::Event;
 use crate::manager::Manager;
 use crate::sync::MutexExt;
-use chrono::{DateTime, Local, NaiveDate, TimeZone, Timelike};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -179,7 +179,7 @@ pub fn flush(data: &Path) {
 /// when that is kept for less (`from`: `storage::others_kept_from_all`).
 pub fn tidy(data: &Path, from: &HashMap<String, DateTime<Local>>) {
     let Ok(cams) = std::fs::read_dir(data.join("heat")) else { return };
-    let floor = Local::now().date_naive() - chrono::Duration::days(KEEP_DAYS);
+    let floor = Local::now().date_naive() - crate::clock::Duration::days(KEEP_DAYS);
     for c in cams.flatten() {
         let cutoff = from.get(c.file_name().to_string_lossy().as_ref()).map_or(floor, |f| f.date_naive().max(floor));
         let Ok(files) = std::fs::read_dir(c.path()) else { continue };
@@ -321,7 +321,7 @@ pub fn read(data: &Path, cam: &str, from: DateTime<Local>, to: DateTime<Local>, 
                     take(&mut raw, &label, h, &cells, ignore);
                 }
             }
-            day = day.succ_opt().unwrap_or(to.date_naive() + chrono::Duration::days(1));
+            day = day.succ_opt().unwrap_or(to.date_naive() + crate::clock::Duration::days(1));
         }
     }
     // Not written yet.
@@ -610,7 +610,7 @@ mod tests {
         // Some of it already on disk, some still waiting: both count, and the second write adds to the first.
         flush(&data);
         motion(cam, ms, &[mo(0.0, 0.0, 0.25, 0.25)]);
-        let raw = read(&data, cam, now - chrono::Duration::hours(2), now + chrono::Duration::hours(1), &[], None);
+        let raw = read(&data, cam, now - crate::clock::Duration::hours(2), now + crate::clock::Duration::hours(1), &[], None);
         let all = select(&raw, &Kind::Motion);
         assert_eq!(all.detections, 3, "two on disk, one waiting");
         assert_eq!(all.cells[0], 3);
@@ -633,8 +633,8 @@ mod tests {
         assert!(!labels.contains(&"chair".to_string()), "only person, vehicle, cat and dog are listed: {labels:?}");
         assert!(!labels.contains(&"motion".to_string()));
         // Another period or another camera has none of it.
-        assert_eq!(select(&read(&data, cam, now - chrono::Duration::days(10), now - chrono::Duration::days(5), &[], None), &Kind::Motion).detections, 0);
-        assert_eq!(select(&read(&data, "back", now - chrono::Duration::hours(2), now + chrono::Duration::hours(1), &[], None), &Kind::Motion).detections, 0);
+        assert_eq!(select(&read(&data, cam, now - crate::clock::Duration::days(10), now - crate::clock::Duration::days(5), &[], None), &Kind::Motion).detections, 0);
+        assert_eq!(select(&read(&data, "back", now - crate::clock::Duration::hours(2), now + crate::clock::Duration::hours(1), &[], None), &Kind::Motion).detections, 0);
         let _ = std::fs::remove_dir_all(&data);
     }
 
@@ -645,14 +645,17 @@ mod tests {
         let cam = "side";
         let now = Local::now();
         // No log at all: the alerts' boxes are used.
-        let evs = [event(now - chrono::Duration::hours(30), vec![("person", 0.4, 0.4, 0.2, 0.2), ("motion", 0.0, 0.0, 0.1, 0.1)])];
-        let raw = read(&data, cam, now - chrono::Duration::days(3), now, &evs, None);
+        let evs = [event(now - crate::clock::Duration::hours(30), vec![("person", 0.4, 0.4, 0.2, 0.2), ("motion", 0.0, 0.0, 0.1, 0.1)])];
+        let raw = read(&data, cam, now - crate::clock::Duration::days(3), now, &evs, None);
         assert_eq!((raw.alerts_used, select(&raw, &Kind::People).detections, select(&raw, &Kind::Motion).detections), (1, 1, 1));
         // The log starts now: an older alert still counts, one from inside the logged time does not (it was logged already).
         motion(cam, now.timestamp_millis(), &[mo(0.5, 0.5, 0.1, 0.1)]);
         flush(&data);
-        let evs = [event(now - chrono::Duration::hours(30), vec![("person", 0.4, 0.4, 0.2, 0.2)]), event(now + chrono::Duration::minutes(5), vec![("person", 0.4, 0.4, 0.2, 0.2)])];
-        let raw = read(&data, cam, now - chrono::Duration::days(3), now + chrono::Duration::hours(1), &evs, None);
+        let evs = [
+            event(now - crate::clock::Duration::hours(30), vec![("person", 0.4, 0.4, 0.2, 0.2)]),
+            event(now + crate::clock::Duration::minutes(5), vec![("person", 0.4, 0.4, 0.2, 0.2)]),
+        ];
+        let raw = read(&data, cam, now - crate::clock::Duration::days(3), now + crate::clock::Duration::hours(1), &evs, None);
         assert_eq!(select(&raw, &Kind::People).detections, 1, "only the old one");
         let _ = std::fs::remove_dir_all(&data);
     }
@@ -696,7 +699,7 @@ mod tests {
         assert!(ignore_cells("").is_none(), "no mask, nothing ignored");
         motion(cam, ms, &[mo(0.0, 0.0, 0.25, 0.25), mo(0.0, 0.0, 0.25, 0.25), mo(0.6, 0.7, 0.2, 0.2)]);
         flush(&data);
-        let (from, to) = (now - chrono::Duration::hours(2), now + chrono::Duration::hours(1));
+        let (from, to) = (now - crate::clock::Duration::hours(2), now + crate::clock::Duration::hours(1));
         // Left out: only the bottom box is there.
         let left_out = select(&read(&data, cam, from, to, &[], Some(&cells)), &Kind::Motion);
         assert_eq!(left_out.detections, 1);
@@ -732,13 +735,13 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         let today = Local::now().date_naive();
         for age in [0, 5, KEEP_DAYS + 3] {
-            std::fs::write(d.join(format!("{}.json", today - chrono::Duration::days(age))), "{}").unwrap();
+            std::fs::write(d.join(format!("{}.json", today - crate::clock::Duration::days(age))), "{}").unwrap();
         }
         tidy(&data, &HashMap::new());
         let left = std::fs::read_dir(&d).unwrap().count();
         assert_eq!(left, 2);
         // The camera's footage kept for 3 days: its heat map too (the day 3 days ago is still there).
-        tidy(&data, &HashMap::from([("cam".to_string(), Local::now() - chrono::Duration::days(3))]));
+        tidy(&data, &HashMap::from([("cam".to_string(), Local::now() - crate::clock::Duration::days(3))]));
         let left: Vec<String> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
         assert_eq!(left, [format!("{today}.json")]);
         let _ = std::fs::remove_dir_all(&data);

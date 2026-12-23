@@ -2,13 +2,13 @@
 //! process that writes fixed-length MP4 files, restarting it if it dies or
 //! stalls, and falling back from GPU to CPU if hardware encoding fails.
 
+use crate::clock::{DateTime, Local};
 use crate::config::{CameraConfig, mask_url, redact};
 use crate::ffmpeg;
 use crate::load::SpawnTied;
 use crate::manager::RuntimeEnv;
 use crate::sync::MutexExt;
 use bytes::Bytes;
-use chrono::{DateTime, Local};
 use serde::Serialize;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};

@@ -14,9 +14,9 @@
 //! Night → Away. So a mode picked by hand stays until the next arrival or
 //! departure. Recording never depends on any of this.
 
+use crate::clock::{DateTime, Local};
 use crate::manager::Manager;
 use crate::sync::MutexExt;
-use chrono::{DateTime, Local};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -127,7 +127,7 @@ pub async fn run(mgr: Arc<Manager>) {
             }
         }
         let seen = SEEN.locked().clone().unwrap_or_default();
-        let wait = chrono::Duration::minutes(p.away_minutes as i64);
+        let wait = crate::clock::Duration::minutes(p.away_minutes as i64);
         let home = p.devices.iter().any(|d| seen.get(d).is_some_and(|t| now - *t < wait));
         // Just started: "nobody" only once they've had the whole wait to answer.
         if !home && now - started < wait {

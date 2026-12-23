@@ -437,8 +437,7 @@ impl Onvif {
     }
 
     /// Time server, time zone, and optionally set the clock to `now` (UTC).
-    pub async fn set_time(&self, t: &Target, s: &TimeSettings, now: Option<chrono::DateTime<chrono::Utc>>) -> Result<()> {
-        use chrono::{Datelike, Timelike};
+    pub async fn set_time(&self, t: &Target, s: &TimeSettings, now: Option<crate::clock::DateTime<crate::clock::Utc>>) -> Result<()> {
         let servers: Vec<&str> = s.ntp.iter().map(|x| x.trim()).filter(|x| !x.is_empty()).collect();
         if !s.ntp_dhcp && !servers.is_empty() {
             let body: String = servers

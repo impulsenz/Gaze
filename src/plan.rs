@@ -11,10 +11,10 @@
 //!
 //! Nothing here touches recording, detection or alerts.
 
+use crate::clock::{DateTime, Local};
 use crate::geo::{Homography, Pt};
 use crate::sync::RwLockExt;
 use anyhow::{Result, bail};
-use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;

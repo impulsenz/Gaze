@@ -7,9 +7,9 @@
 //! Footage from before (or from a camera without motion detection) is read
 //! from the file by scrub.rs instead.
 
+use crate::clock::{DateTime, Local};
 use crate::imgutil::Frame;
 use anyhow::Result;
-use chrono::{DateTime, Local};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 

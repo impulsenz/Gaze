@@ -4,6 +4,7 @@
 
 use crate::ai::AiHandle;
 use crate::buffer::{self, EventBuffer};
+use crate::clock::{DateTime, Local};
 use crate::config::{AiConfig, CameraConfig, CloudConfig, Config, DashboardConfig, DisplayConfig, HardwareConfig, LiveConfig, StorageConfig};
 use crate::detect::Detector;
 use crate::events::EventStore;
@@ -14,7 +15,6 @@ use crate::storage::{self, CameraUsage};
 use crate::sync::{MutexExt, RwLockExt};
 use crate::sysmon::Monitor;
 use anyhow::{Context, Result, bail};
-use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -405,7 +405,7 @@ impl Manager {
         // it's only watched live (its footage is read from there).
         let mut cam = cam.clone();
         // Privacy areas only in the modes chosen for them (Home / Away / Night).
-        let mode = cfg.modes.effective(crate::notify::is_night(&cfg.notify, chrono::Local::now())).to_string();
+        let mode = cfg.modes.effective(crate::notify::is_night(&cfg.notify, crate::clock::Local::now())).to_string();
         if !cam.privacy_on_in(&mode) {
             cam.privacy.clear();
         }
@@ -724,7 +724,7 @@ impl Manager {
         loop {
             tick.tick().await;
             let cfg = self.config();
-            let mode = cfg.modes.effective(crate::notify::is_night(&cfg.notify, chrono::Local::now())).to_string();
+            let mode = cfg.modes.effective(crate::notify::is_night(&cfg.notify, crate::clock::Local::now())).to_string();
             for cam in cfg.cameras.iter().filter(|c| !c.privacy.is_empty()) {
                 let Some(rt) = self.camera(&cam.id) else { continue };
                 if cam.privacy_on_in(&mode) != !rt.cfg.privacy.is_empty() {
@@ -845,14 +845,14 @@ impl Manager {
                 anyhow::bail!("email security must be starttls, tls or none");
             }
             n.email.host = n.email.host.trim().to_string();
-            if chrono::NaiveTime::parse_from_str(n.digest.time.trim(), "%H:%M").is_err() {
+            if crate::clock::NaiveTime::parse_from_str(n.digest.time.trim(), "%H:%M").is_err() {
                 anyhow::bail!("daily report time: write it as HH:MM, e.g. 08:00");
             }
             n.digest.time = n.digest.time.trim().to_string();
             cfg.notify = n;
         }
         if let Some(mut s) = up.summary {
-            if chrono::NaiveTime::parse_from_str(s.time.trim(), "%H:%M").is_err() {
+            if crate::clock::NaiveTime::parse_from_str(s.time.trim(), "%H:%M").is_err() {
                 anyhow::bail!("daily summary time: write it as HH:MM, e.g. 06:30");
             }
             s.time = s.time.trim().to_string();
@@ -871,7 +871,7 @@ impl Manager {
             let mut seen = std::collections::HashSet::new();
             for (i, e) in list.iter_mut().enumerate() {
                 e.time = e.time.trim().to_string();
-                if chrono::NaiveTime::parse_from_str(&e.time, "%H:%M").is_err() {
+                if crate::clock::NaiveTime::parse_from_str(&e.time, "%H:%M").is_err() {
                     anyhow::bail!("long-term time-lapse time: write it as HH:MM, e.g. 12:00");
                 }
                 if !cfg.cameras.iter().any(|c| c.id == e.camera) {
@@ -879,7 +879,7 @@ impl Manager {
                 }
                 // A new entry gets its folder name here; an existing one keeps it.
                 if crate::longlapse::dir(&self.data_dir, &e.id).is_none() || !seen.insert(e.id.clone()) {
-                    e.id = format!("ll-{}-{}", chrono::Utc::now().timestamp(), i);
+                    e.id = format!("ll-{}-{}", crate::clock::Utc::now().timestamp(), i);
                     seen.insert(e.id.clone());
                 }
             }
@@ -1145,7 +1145,7 @@ impl Manager {
     /// same rule in their own loops; AI boxes and scrubbing pictures follow the
     /// footage there is.
     fn tidy_others(&self, cfg: &Config) {
-        let now = chrono::Local::now();
+        let now = crate::clock::Local::now();
         let from = storage::others_kept_from_all(cfg, now);
         let n = self.states.tidy_history(|cam| from.get(cam).copied());
         if n > 0 {
@@ -1153,7 +1153,7 @@ impl Manager {
         }
         for c in cfg.cameras.iter().filter(|c| c.remote.is_none()) {
             let days = storage::alert_days(cfg, c);
-            let cutoff = (days > 0).then(|| now - chrono::Duration::days(days as i64));
+            let cutoff = (days > 0).then(|| now - crate::clock::Duration::days(days as i64));
             let n = crate::detect::tidy_parcel_history(&cfg.camera_dir(c), cutoff, |e| {
                 crate::cases::locks_event(&c.id, &e.event).is_some() || crate::cases::locks_time(&c.id, e.at, e.at).is_some()
             });
@@ -1220,7 +1220,7 @@ impl Manager {
 async fn backfill_colors(mgr: Arc<Manager>) {
     tokio::time::sleep(Duration::from_secs(20)).await;
     let ffmpeg = mgr.config().server.ffmpeg_path.clone();
-    let cutoff = chrono::Local::now() - chrono::Duration::days(60);
+    let cutoff = crate::clock::Local::now() - crate::clock::Duration::days(60);
     let mut done = 0;
     for store in mgr.event_stores().into_values() {
         for mut e in store.all() {

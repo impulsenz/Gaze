@@ -6,11 +6,11 @@
 //!   `.buffer/`                        pre-event buffer (short-lived)
 //!   `.thumbs/`                        cached previews
 
+use crate::clock::{DateTime, Duration as CDuration, Local, NaiveDateTime, TimeZone};
 use crate::config::Config;
 use crate::events::EventStore;
 use crate::sync::MutexExt;
 use anyhow::{Result, bail};
-use chrono::{DateTime, Duration as CDuration, Local, NaiveDateTime, TimeZone};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -113,7 +113,7 @@ fn load_index(dir: &Path) -> Option<Vec<Recording>> {
         return None;
     }
     let rows: Vec<IndexRow> = serde_json::from_value(v["files"].clone()).ok()?;
-    let at = |ms: i64| chrono::DateTime::from_timestamp_millis(ms).map(|t| t.with_timezone(&Local));
+    let at = |ms: i64| crate::clock::DateTime::from_timestamp_millis(ms).map(|t| t.with_timezone(&Local));
     let mut out: Vec<Recording> = rows.into_iter().filter_map(|(name, size, s, e)| Some(Recording { name, size, start: at(s)?, end: at(e)? })).collect();
     out.sort_by(|a, b| b.start.cmp(&a.start).then(b.name.cmp(&a.name)));
     Some(out)
@@ -413,7 +413,7 @@ pub(crate) fn list_try(dir: &Path) -> Option<Vec<Recording>> {
     // reader needn't ask the disk again (see vstore). Not the newest, nor
     // anything changed lately: a file being recorded can be listed with an
     // old size on Windows.
-    let recent = Local::now() - chrono::Duration::minutes(3);
+    let recent = Local::now() - crate::clock::Duration::minutes(3);
     for r in out.iter().skip(1).filter(|r| r.end < recent) {
         crate::vstore::seed(&dir.join(&r.name), r.size, std::time::SystemTime::from(r.end));
     }
@@ -436,7 +436,7 @@ pub fn parse_stem(stem: &str) -> Option<DateTime<Local>> {
     let ts = stem.get(stem.len().checked_sub(19)?..)?;
     let naive = NaiveDateTime::parse_from_str(ts, "%Y-%m-%d_%H-%M-%S").ok()?;
     if utc {
-        return Some(chrono::Utc.from_utc_datetime(&naive).with_timezone(&Local));
+        return Some(crate::clock::Utc.from_utc_datetime(&naive).with_timezone(&Local));
     }
     Local.from_local_datetime(&naive).earliest()
 }
@@ -475,12 +475,12 @@ pub fn utc_names(ffmpeg: &str) -> bool {
 /// hours away from both UTC and this computer's, and see whether its name
 /// shows that zone's time.
 fn tz_followed(ffmpeg: &str) -> Result<bool> {
-    let here_h = Local::now().offset().local_minus_utc() / 3600;
+    let here_h = Local::now().offset() / 3600;
     let ahead: i64 = if (here_h - 7).abs() <= 1 { -5 } else { 7 };
     let dir = std::env::temp_dir().join(format!("gaze-tz-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir)?;
-    let before = chrono::Utc::now();
+    let before = crate::clock::Utc::now();
     let out = crate::load::std_cmd(ffmpeg)
         // POSIX and Windows alike: "GZT-7" is 7 hours ahead of UTC.
         .env("TZ", format!("GZT{}", -ahead))
@@ -489,7 +489,7 @@ fn tz_followed(ffmpeg: &str) -> Result<bool> {
         .arg(dir.join("t_%Y-%m-%d_%H-%M-%S.nut"))
         .stdin(std::process::Stdio::null())
         .output()?;
-    let after = chrono::Utc::now();
+    let after = crate::clock::Utc::now();
     let named: Vec<String> = std::fs::read_dir(&dir)?.flatten().filter_map(|e| e.file_name().to_str().map(String::from)).collect();
     let _ = std::fs::remove_dir_all(&dir);
     let Some(t) = named.iter().find_map(|n| NaiveDateTime::parse_from_str(n.strip_prefix("t_")?.strip_suffix(".nut")?, "%Y-%m-%d_%H-%M-%S").ok()) else {
@@ -1286,7 +1286,7 @@ mod tests {
         // UTC names (1.0.30): the same moment wherever GAZE runs, next to
         // older local names in the same folder.
         let u = parse_start("front-door_2026-11-08_14-05-00Z.mp4").unwrap();
-        assert_eq!(u.with_timezone(&chrono::Utc).format("%Y-%m-%d %H:%M:%S").to_string(), "2026-11-08 14:05:00");
+        assert_eq!(u.with_timezone(&crate::clock::Utc).format("%Y-%m-%d %H:%M:%S").to_string(), "2026-11-08 14:05:00");
         assert!(parse_start("buf_2026-11-08_14-05-0Z.mp4").is_none());
         assert!(parse_start("Z.mp4").is_none());
         assert!(parse_start("cam_2026-11-08_14-05-00Z.mkv").is_none());
@@ -1296,9 +1296,9 @@ mod tests {
     /// named in UTC, the two 1:30s are different files, in time order.
     #[test]
     fn utc_names_never_repeat_when_the_clocks_go_back() {
-        let first = chrono::Utc.with_ymd_and_hms(2026, 4, 4, 13, 30, 0).unwrap();
+        let first = crate::clock::Utc.with_ymd_and_hms(2026, 4, 4, 13, 30, 0).unwrap();
         let second = first + CDuration::hours(1);
-        let name = |t: DateTime<chrono::Utc>| format!("cam_{}Z.mp4", t.format("%Y-%m-%d_%H-%M-%S"));
+        let name = |t: DateTime<crate::clock::Utc>| format!("cam_{}Z.mp4", t.format("%Y-%m-%d_%H-%M-%S"));
         assert_ne!(name(first), name(second));
         assert_eq!(parse_start(&name(first)).unwrap(), first);
         assert_eq!(parse_start(&name(second)).unwrap(), second);
@@ -1528,7 +1528,7 @@ mod tests {
     fn record(dir: &Path, id: &str, first: DateTime<Local>, n: i64) {
         std::fs::create_dir_all(dir).unwrap();
         for i in 0..n {
-            let t = (first + CDuration::minutes(5 * i)).with_timezone(&chrono::Utc);
+            let t = (first + CDuration::minutes(5 * i)).with_timezone(&crate::clock::Utc);
             let f = dir.join(format!("{id}_{}Z.mp4", t.format("%Y-%m-%d_%H-%M-%S")));
             std::fs::write(&f, b"x").unwrap();
             // (Last written when it ended, as the real ones.)

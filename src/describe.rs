@@ -8,7 +8,6 @@
 
 use crate::events::Event;
 use crate::imgutil::Frame;
-use chrono::Timelike;
 
 /// What was found: words to search (lower case) and a sentence to read.
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -267,8 +266,8 @@ pub fn match_terms(query: &str, words: &[String]) -> (usize, usize, usize, Vec<S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clock::{Local, TimeZone};
     use crate::events::SeenBox;
-    use chrono::{Local, TimeZone};
     use std::sync::Arc;
 
     fn frame(bg: [u8; 3], patch: Option<([u8; 3], usize, usize, usize, usize)>) -> Frame {

@@ -136,7 +136,7 @@ pub struct Pending {
     pub code: String,
     pub url: String,
     pub message: String,
-    pub expires: Option<chrono::DateTime<chrono::Local>>,
+    pub expires: Option<crate::clock::DateTime<crate::clock::Local>>,
 }
 
 static PENDING: Mutex<Option<Pending>> = Mutex::new(None);
@@ -174,7 +174,7 @@ pub async fn connect(mgr: std::sync::Arc<Manager>, s: Service, cfg: &CloudConfig
         code,
         url,
         message: String::new(),
-        expires: Some(chrono::Local::now() + chrono::Duration::seconds(lasts as i64)),
+        expires: Some(crate::clock::Local::now() + crate::clock::Duration::seconds(lasts as i64)),
     };
     *PENDING.locked() = Some(p.clone());
     let round = ROUND.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;

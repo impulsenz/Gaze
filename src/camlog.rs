@@ -9,8 +9,8 @@
 //! each camera, so it survives a restart. Nothing reads it but that tab:
 //! failing to write it loses a line, never anything else.
 
+use crate::clock::{DateTime, Local};
 use crate::sync::MutexExt;
-use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;

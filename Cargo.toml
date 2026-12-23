@@ -25,7 +25,6 @@ anyhow = "1.0.104"
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.23.1"
 bytes = "1.12.1"
-chrono = { version = "0.4.45", features = ["serde"] }
 fs4 = "1.1.0"
 futures-util = "0.3.34"
 jpeg-encoder = "0.7.1"

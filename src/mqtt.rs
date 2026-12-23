@@ -187,9 +187,9 @@ async fn put(client: &AsyncClient, sent: &mut HashMap<String, String>, topic: St
 
 async fn publish_state(mgr: &Arc<Manager>, client: &AsyncClient, p: &str, sent: &mut HashMap<String, String>, seen: &mut HashSet<String>) {
     let cfg = mgr.config();
-    let night = crate::notify::is_night(&cfg.notify, chrono::Local::now());
+    let night = crate::notify::is_night(&cfg.notify, crate::clock::Local::now());
     put(client, sent, format!("{p}/mode"), cfg.modes.effective(night).to_string()).await;
-    let now = chrono::Local::now();
+    let now = crate::clock::Local::now();
     for rt in mgr.cameras() {
         let id = slug(&rt.cfg.id);
         let onoff = |b: bool| if b { "ON" } else { "OFF" }.to_string();
@@ -224,7 +224,7 @@ async fn publish_state(mgr: &Arc<Manager>, client: &AsyncClient, p: &str, sent: 
             }
         }
         // New alerts: their details and picture.
-        for e in rt.events.between(now - chrono::Duration::minutes(2), now) {
+        for e in rt.events.between(now - crate::clock::Duration::minutes(2), now) {
             if e.labels.is_empty() && !e.motion {
                 continue;
             }

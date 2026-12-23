@@ -1,8 +1,8 @@
 //! In-app log: every log message is kept in memory (for the Logs page) and
 //! appended to `nvr.log` in the data folder (rotated at 10 MB).
 
+use crate::clock::{DateTime, Local};
 use crate::sync::MutexExt;
-use chrono::{DateTime, Local};
 use serde::Serialize;
 use std::collections::VecDeque;
 use std::fmt::Write as _;
@@ -101,7 +101,7 @@ impl LogBuffer {
             .iter()
             .rev()
             .filter(|x| x.id > q.after.unwrap_or(0))
-            .take_while(|x| q.minutes.is_none_or(|m| x.time >= Local::now() - chrono::Duration::minutes(m as i64)))
+            .take_while(|x| q.minutes.is_none_or(|m| x.time >= Local::now() - crate::clock::Duration::minutes(m as i64)))
             .filter(|x| level_rank(x.level) >= min)
             .filter(|x| q.kind.as_deref().is_none_or(|k| k.is_empty() || k == x.kind))
             .filter(|x| q.camera.as_deref().is_none_or(|c| c.is_empty() || x.camera.as_deref() == Some(c)))

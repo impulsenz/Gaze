@@ -444,11 +444,10 @@ pub struct Stats {
 }
 
 pub fn stats(journeys: &[Journey], tracks: &[Track]) -> Stats {
-    use chrono::Timelike;
     let mut by_hour = [0u32; 24];
     for j in journeys {
-        if let Some(d) = chrono::DateTime::from_timestamp_millis(j.start) {
-            by_hour[d.with_timezone(&chrono::Local).hour() as usize] += 1;
+        if let Some(d) = crate::clock::DateTime::from_timestamp_millis(j.start) {
+            by_hour[d.with_timezone(&crate::clock::Local).hour() as usize] += 1;
         }
     }
     let speeds: Vec<f64> = journeys.iter().filter_map(|j| j.speed_mps).collect();
@@ -481,7 +480,7 @@ pub struct Store {
 }
 
 fn day_of(ms: i64) -> String {
-    chrono::DateTime::from_timestamp_millis(ms).map(|d| d.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string()).unwrap_or_else(|| "unknown".into())
+    crate::clock::DateTime::from_timestamp_millis(ms).map(|d| d.with_timezone(&crate::clock::Local).format("%Y-%m-%d").to_string()).unwrap_or_else(|| "unknown".into())
 }
 
 impl Store {
@@ -620,7 +619,7 @@ pub async fn run(mgr: std::sync::Arc<crate::manager::Manager>) {
     let mut last_prune = std::time::Instant::now() - Duration::from_secs(7200);
     loop {
         tokio::time::sleep(Duration::from_secs(2)).await;
-        let now = chrono::Local::now().timestamp_millis();
+        let now = crate::clock::Local::now().timestamp_millis();
         let done = collect(now);
         if !done.is_empty() {
             let m = mgr.clone();

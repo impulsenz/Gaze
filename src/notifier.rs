@@ -89,7 +89,7 @@ pub async fn package(mgr: &Manager, user: &str, url: &str) -> Result<(Vec<u8>, S
     } else {
         String::new()
     };
-    let name = format!("{TOKEN_NAME} ({})", chrono::Local::now().format("%-d %b %Y %H:%M"));
+    let name = format!("{TOKEN_NAME} ({})", crate::clock::Local::now().format("%-d %b %Y %H:%M"));
     let (token_id, token) = mgr.users.new_token(user, &name)?;
     let conn = pack::Conn { url: url.to_string(), token, token_id: token_id.clone(), user: user.to_string(), cert };
     Ok((pack::pack(&program, &conn), token_id))

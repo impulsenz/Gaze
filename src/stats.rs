@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, Datelike, Local, NaiveDate, Timelike};
+use crate::clock::{DateTime, Local, NaiveDate};
 use serde::Serialize;
 
 use crate::events::Event;
@@ -101,8 +101,8 @@ fn top(list: BTreeMap<String, (u32, DateTime<Local>)>, n: usize) -> Vec<Named> {
 pub fn count(cameras: &[(String, String, Vec<Event>)], states: &[(State, Vec<Change>)], days: i64, now: DateTime<Local>) -> Stats {
     let days = days.clamp(1, MAX_DAYS);
     let today = now.date_naive();
-    let first = today - chrono::Duration::days(days - 1);
-    let day_list: Vec<NaiveDate> = (0..days).map(|i| first + chrono::Duration::days(i)).collect();
+    let first = today - crate::clock::Duration::days(days - 1);
+    let day_list: Vec<NaiveDate> = (0..days).map(|i| first + crate::clock::Duration::days(i)).collect();
     let index = |d: NaiveDate| (d - first).num_days();
     let mut s = Stats {
         kinds: KINDS,
@@ -191,13 +191,13 @@ mod tests {
     #[test]
     fn alerts_are_counted_by_day_kind_camera_and_hour() {
         let now = Local::now();
-        let d = |days: i64| now - chrono::Duration::days(days);
+        let d = |days: i64| now - crate::clock::Duration::days(days);
         let a =
             vec![ev(d(0), Some("person"), Some("Sam"), None), ev(d(0), Some("car"), None, Some("ABC123")), ev(d(1), Some("dog"), None, None), ev(d(9), Some("person"), None, None)];
         let b = vec![ev(d(2), None, None, None), ev(d(0), Some("person"), Some("Sam"), None), ev(d(0), Some("package"), None, None)];
         let cams = vec![("a".to_string(), "Front".to_string(), a), ("b".to_string(), "Back".to_string(), b)];
         let st = State { id: "s".into(), camera: "a".into(), name: "Gate".into(), region: None, mask: String::new(), interval_secs: 10, notify: false, labels: vec![] };
-        let ch = |h: i64, from: Option<&str>, to: &str| Change { at: now - chrono::Duration::hours(h), from: from.map(String::from), to: to.into(), pic: String::new() };
+        let ch = |h: i64, from: Option<&str>, to: &str| Change { at: now - crate::clock::Duration::hours(h), from: from.map(String::from), to: to.into(), pic: String::new() };
         let states = vec![(st, vec![ch(400, Some("closed"), "open"), ch(30, None, "closed"), ch(3, Some("closed"), "open"), ch(1, Some("open"), "closed")])];
         let s = count(&cams, &states, 7, now);
         assert_eq!(s.days.len(), 7);

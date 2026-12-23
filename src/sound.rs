@@ -163,7 +163,7 @@ pub struct Status {
     /// The kinds listened for and how sure the last look was of each.
     pub kinds: Vec<(String, f32)>,
     pub last_heard: Option<String>,
-    pub last_at: Option<chrono::DateTime<chrono::Local>>,
+    pub last_at: Option<crate::clock::DateTime<crate::clock::Local>>,
 }
 
 pub static STATUS: LazyLock<Mutex<HashMap<String, Status>>> = LazyLock::new(Default::default);
@@ -251,7 +251,7 @@ async fn listen(mgr: &Arc<Manager>, cam: &CameraConfig) -> Result<()> {
                 info!(target: "event", "[{}] heard {} ({:.0}%)", cam.name, what.to_lowercase(), ks[i] * 100.0);
                 set(&cam.id, |s| {
                     s.last_heard = Some(what.to_string());
-                    s.last_at = Some(chrono::Local::now());
+                    s.last_at = Some(crate::clock::Local::now());
                 });
                 if let Some(d) = rt.detector() {
                     d.external("sound", &note, false);

@@ -5,9 +5,9 @@
 //! of the conversation play back. Only the sound is re-encoded; the video is
 //! copied as it is, and each file keeps its time (the timeline depends on it).
 
+use crate::clock::{DateTime, Local, NaiveDateTime, TimeZone};
 use crate::manager::{CameraRuntime, Manager};
 use anyhow::{Context, Result, bail};
-use chrono::{DateTime, Local, NaiveDateTime, TimeZone};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -68,7 +68,7 @@ fn sessions(camera_dir: &Path) -> Vec<Session> {
             let start = Local.from_local_datetime(&naive).earliest()?;
             let len = e.metadata().ok()?.len().saturating_sub(44);
             let secs = len as f64 / (RATE as f64 * 2.0);
-            Some(Session { path: e.path(), name, start, end: start + chrono::Duration::milliseconds((secs * 1000.0) as i64) })
+            Some(Session { path: e.path(), name, start, end: start + crate::clock::Duration::milliseconds((secs * 1000.0) as i64) })
         })
         .collect()
 }
@@ -90,7 +90,7 @@ fn targets(c: &CameraRuntime) -> Vec<Target> {
     }
     for e in c.events.all() {
         if let (Some(clip), Some(start)) = (&e.clip, e.clip_start) {
-            out.push(Target { path: c.events.dir().join(clip), start, end: e.end + chrono::Duration::seconds(60) });
+            out.push(Target { path: c.events.dir().join(clip), start, end: e.end + crate::clock::Duration::seconds(60) });
         }
     }
     out
@@ -240,7 +240,7 @@ mod tests {
     #[test]
     fn keeps_talk_with_its_start_time() {
         let dir = std::env::temp_dir().join(format!("gaze-talk-{}", std::process::id()));
-        let start = chrono::Local::now();
+        let start = crate::clock::Local::now();
         let p = super::save(&dir, start, &vec![1000i16; 16000]).unwrap();
         let s = super::sessions(&dir);
         assert_eq!(s.len(), 1);

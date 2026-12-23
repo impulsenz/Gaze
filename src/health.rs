@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 /// The time of day an `Instant` was, for a notification ("14:02"); `now` is the same moment as `Local::now()`.
 fn wall(now: Instant, at: Instant) -> String {
-    crate::notify::clock(chrono::Local::now() - chrono::Duration::from_std(now.saturating_duration_since(at)).unwrap_or_default())
+    crate::notify::clock(crate::clock::Local::now() - crate::clock::Duration::from_std(now.saturating_duration_since(at)).unwrap_or_default())
 }
 
 /// Offline this long before telling (cameras drop for a moment now and then).

@@ -16,12 +16,12 @@
 //! At most one notification per camera per `gap_minutes` (a shorter gap at
 //! night); the follow-up of an alert whose picture was sent always follows.
 
+use crate::clock::{DateTime, Local, NaiveTime};
 use crate::config::{Channel, NotifyConfig};
 use crate::events::Event;
 use crate::manager::{CameraRuntime, Manager};
 use crate::sync::MutexExt;
 use anyhow::{Context, Result, bail};
-use chrono::{DateTime, Local, NaiveTime};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -78,15 +78,15 @@ pub fn snooze(camera: &str, minutes: i64) {
     if minutes <= 0 {
         m.remove(camera);
     } else {
-        m.insert(camera.to_string(), Local::now() + chrono::Duration::minutes(minutes));
+        m.insert(camera.to_string(), Local::now() + crate::clock::Duration::minutes(minutes));
     }
 }
 
 /// Minutes from now until tomorrow morning (07:00).
 pub fn until_morning() -> i64 {
     let now = Local::now();
-    let t = (now + chrono::Duration::days(1)).date_naive().and_hms_opt(7, 0, 0).unwrap();
-    let t = t.and_local_timezone(Local).single().unwrap_or(now + chrono::Duration::hours(12));
+    let t = (now + crate::clock::Duration::days(1)).date_naive().and_hms_opt(7, 0, 0).unwrap();
+    let t = t.and_local_timezone(Local).single().unwrap_or(now + crate::clock::Duration::hours(12));
     ((t - now).num_minutes()).max(1)
 }
 
@@ -124,7 +124,7 @@ pub fn hmac(key: &[u8], msg: &str) -> String {
 
 /// A signed link that snoozes `camera` for `minutes` (valid for 2 days).
 pub fn snooze_link(data_dir: &std::path::Path, base: &str, camera: &str, minutes: i64) -> String {
-    let exp = (Local::now() + chrono::Duration::days(2)).timestamp();
+    let exp = (Local::now() + crate::clock::Duration::days(2)).timestamp();
     let sig = hmac(&key(data_dir), &format!("{camera}|{minutes}|{exp}"));
     format!("{base}/api/snooze?c={}&m={minutes}&e={exp}&s={sig}", crate::library::enc(camera))
 }
@@ -531,8 +531,8 @@ pub(crate) const CLIP_MAX_BYTES: u64 = 17 * 1024 * 1024;
 /// sub-stream. `Err` with a reason when there is none to send; `Ok(None)`
 /// when the recording isn't finished yet (try again later).
 async fn alert_clip(rt: &Arc<CameraRuntime>, ffmpeg: &str, tmp: &std::path::Path, e: &Event) -> Result<Option<Vec<u8>>> {
-    let from = e.start - chrono::Duration::seconds(2);
-    let to = (e.end + chrono::Duration::seconds(2)).min(from + chrono::Duration::seconds(60));
+    let from = e.start - crate::clock::Duration::seconds(2);
+    let to = (e.end + crate::clock::Duration::seconds(2)).min(from + crate::clock::Duration::seconds(60));
     let want = (to - from).num_milliseconds() as f64 / 1000.0;
     std::fs::create_dir_all(tmp)?;
     // Too large in HD: the sub-stream; still too large: made smaller.
@@ -761,7 +761,7 @@ impl Notifier {
             }
             if !cfg.modes.notifies(&mode, &rt.cfg.id) || snoozed_until(&rt.cfg.id).is_some() {
                 // Not wanted in this mode: these alerts are never sent later.
-                for mut e in rt.events.between(now - chrono::Duration::minutes(15), now) {
+                for mut e in rt.events.between(now - crate::clock::Duration::minutes(15), now) {
                     if e.notified != DONE {
                         e.notified = DONE;
                         rt.events.save(e);
@@ -769,7 +769,7 @@ impl Notifier {
                 }
                 continue;
             }
-            for mut e in rt.events.between(now - chrono::Duration::minutes(15), now) {
+            for mut e in rt.events.between(now - crate::clock::Duration::minutes(15), now) {
                 if e.notified == DONE {
                     continue;
                 }
@@ -972,7 +972,7 @@ mod tests {
     fn notifications_say_the_time_and_the_day_when_not_today() {
         let now = Local::now();
         assert_eq!(clock(now), now.format("%H:%M").to_string());
-        let before = now - chrono::Duration::days(2);
+        let before = now - crate::clock::Duration::days(2);
         let s = clock(before);
         assert!(s.ends_with(&before.format("%H:%M").to_string()) && s.contains(&before.format("%b").to_string()), "{s}");
     }
@@ -1109,8 +1109,7 @@ mod tests {
     #[test]
     fn night_hours_wrap_midnight() {
         let c = NotifyConfig::default();
-        let at = |h, m| Local::now().with_hour(h).unwrap().with_minute(m).unwrap();
-        use chrono::Timelike;
+        let at = |h, m| Local::now().date_naive().and_hms_opt(h, m, 0).unwrap().and_local_timezone(Local).earliest().unwrap();
         assert!(is_night(&c, at(23, 0)));
         assert!(is_night(&c, at(2, 30)));
         assert!(!is_night(&c, at(6, 0)));

@@ -293,7 +293,7 @@ mod imp {
     /// What the status file says: (a line for the icon's tip and menu, is it fine).
     fn status_line(data: &Path) -> String {
         let st: Option<serde_json::Value> = std::fs::read_to_string(super::super::dir_of(data).join("status.json")).ok().and_then(|t| serde_json::from_str(&t).ok());
-        let fresh = st.as_ref().and_then(|s| s["updated"].as_i64()).is_some_and(|t| chrono::Utc::now().timestamp_millis() - t < 20_000);
+        let fresh = st.as_ref().and_then(|s| s["updated"].as_i64()).is_some_and(|t| crate::clock::Utc::now().timestamp_millis() - t < 20_000);
         let Some(st) = st.filter(|_| fresh) else { return "The watchdog is not running".into() };
         match st["state"].as_str().unwrap_or("") {
             "watching" => "Watching GAZE — it's running and answering".into(),
@@ -310,7 +310,7 @@ mod imp {
     /// 0 green, 1 amber, 2 red, 3 grey: the same colours as the status pill.
     fn status_kind(data: &Path) -> usize {
         let st: Option<serde_json::Value> = std::fs::read_to_string(super::super::dir_of(data).join("status.json")).ok().and_then(|t| serde_json::from_str(&t).ok());
-        let fresh = st.as_ref().and_then(|s| s["updated"].as_i64()).is_some_and(|t| chrono::Utc::now().timestamp_millis() - t < 20_000);
+        let fresh = st.as_ref().and_then(|s| s["updated"].as_i64()).is_some_and(|t| crate::clock::Utc::now().timestamp_millis() - t < 20_000);
         let Some(st) = st.filter(|_| fresh) else { return 2 };
         match st["state"].as_str().unwrap_or("") {
             "watching" => 0,

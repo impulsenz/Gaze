@@ -18,9 +18,9 @@
 //! background (`web.rs` `case_copy`, a System → Tasks job) and
 //! [`finish_copy`] fills in its files, or the reason it failed.
 
+use crate::clock::{DateTime, Local};
 use crate::sync::MutexExt;
 use anyhow::{Context, Result, bail};
-use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
@@ -570,7 +570,7 @@ pub fn file_name(title: &str, ext: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Duration;
+    use crate::clock::Duration;
 
     // One locker for the whole program: these steps run as one test.
     #[test]

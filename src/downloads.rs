@@ -14,9 +14,9 @@
 //! Deleting one still being made cancels the task making it ([`Download::job`]);
 //! it then stays in the list as cancelled.
 
+use crate::clock::{DateTime, Local};
 use crate::sync::MutexExt;
 use anyhow::Result;
-use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -219,13 +219,13 @@ pub fn tidy(keep_days: u64, max_bytes: u64) -> usize {
     with(|s| {
         let now = Local::now();
         let before = s.list.len();
-        let keep = chrono::Duration::days(keep_days.max(1) as i64);
+        let keep = crate::clock::Duration::days(keep_days.max(1) as i64);
         let dir = s.dir.clone();
         s.list.retain(|d| {
             let age = now - d.made;
             let go = match d.state.as_str() {
                 "making" => false,
-                "failed" => age > chrono::Duration::days(1),
+                "failed" => age > crate::clock::Duration::days(1),
                 _ => age > keep,
             };
             if go {

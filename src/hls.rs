@@ -10,7 +10,7 @@
 //! the files. The player fetches only the pieces it needs, buffers ahead,
 //! and plays across files without a break. Nothing is converted or copied.
 
-use chrono::{DateTime, Local};
+use crate::clock::{DateTime, Local};
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::io::{Read, Seek, SeekFrom};
@@ -345,7 +345,7 @@ pub async fn keep_indexed(m: Arc<crate::manager::Manager>) {
     tokio::time::sleep(std::time::Duration::from_secs(45)).await;
     loop {
         let mut todo: Vec<(DateTime<Local>, PathBuf)> = Vec::new();
-        let since = Local::now() - chrono::Duration::hours(24);
+        let since = Local::now() - crate::clock::Duration::hours(24);
         for c in m.cameras() {
             let (dir, tl_dir) = (c.dir.clone(), crate::storage::timeline_dir(&c.dir));
             let (recs, copies) = (crate::library::recordings(&c), crate::library::timeline_recordings(&c));
@@ -434,11 +434,11 @@ pub fn playlist_as(files: &[PlaylistFile], part: f64, up: &str, live: bool) -> S
         // Overlapping files (rare): the earlier one is kept. Ends are
         // measured from the pieces (a file's modified time can be later).
         let len: f64 = ix.pieces.iter().map(|p| p.dur).sum();
-        let start = file.start + chrono::Duration::milliseconds((ix.start * 1000.0) as i64);
-        if end.is_some_and(|e| start < e - chrono::Duration::seconds(2)) {
+        let start = file.start + crate::clock::Duration::milliseconds((ix.start * 1000.0) as i64);
+        if end.is_some_and(|e| start < e - crate::clock::Duration::seconds(2)) {
             continue;
         }
-        end = Some(start + chrono::Duration::milliseconds((len * 1000.0) as i64));
+        end = Some(start + crate::clock::Duration::milliseconds((len * 1000.0) as i64));
         let url = format!("{up}{}", file.url);
         if !first {
             body.push_str("#EXT-X-DISCONTINUITY\n");
@@ -456,7 +456,7 @@ pub fn playlist_as(files: &[PlaylistFile], part: f64, up: &str, live: bool) -> S
                 dur += ix.pieces[i].dur;
                 i += 1;
             }
-            let when = file.start + chrono::Duration::milliseconds((t * 1000.0) as i64);
+            let when = file.start + crate::clock::Duration::milliseconds((t * 1000.0) as i64);
             let _ = writeln!(body, "#EXT-X-PROGRAM-DATE-TIME:{}", when.format("%Y-%m-%dT%H:%M:%S%.3f%:z"));
             let _ = writeln!(body, "#EXTINF:{dur:.3},\n#EXT-X-BYTERANGE:{len}@{off}\n{url}");
             longest = longest.max(dur);
@@ -515,7 +515,7 @@ mod tests {
         assert_eq!(ix.pieces.len(), 4);
         assert!(ix.pieces.iter().all(|x| (x.dur - 2.0).abs() < 1e-9));
         assert_eq!(ix.pieces[1].off, ix.pieces[0].off + ix.pieces[0].len);
-        let pl = super::playlist(&[super::PlaylistFile { path: p.clone(), url: "media/c/rec/a.mp4".into(), start: chrono::Local::now() }], 4.0, "../../../");
+        let pl = super::playlist(&[super::PlaylistFile { path: p.clone(), url: "media/c/rec/a.mp4".into(), start: crate::clock::Local::now() }], 4.0, "../../../");
         assert_eq!(pl.matches("#EXTINF:4.000").count(), 2);
         assert!(pl.contains(&format!("BYTERANGE=\"{}@0\"", ix.init_len)));
         let _ = std::fs::remove_dir_all(&dir);
