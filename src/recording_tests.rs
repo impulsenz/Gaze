@@ -144,6 +144,16 @@ async fn a_camera_that_keeps_dropping_out_is_picked_up_at_once() {
     assert_eq!(r.damaged, 0);
 }
 
+/// Worse: it never stays for ten seconds. The connection's waits grow then, to a quarter of a minute; recording's own, up
+/// to a minute, don't come on top.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_camera_that_stays_for_seconds_is_waited_for_once() {
+    let Some(r) = record("seconds", Camera::DropsOut(4.0), 74).await else { return };
+    assert!(r.connections.len() >= 5 && r.connections.iter().all(|c| c.1 < 20.0), "waited too long: {:?}", r.connections);
+    assert!(r.seconds > 8.0, "{} s", r.seconds);
+    assert_eq!(r.damaged, 0);
+}
+
 /// The camera (or its Wi-Fi) hangs: nothing comes any more, but the connection isn't closed.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_camera_that_falls_silent_is_connected_to_again() {

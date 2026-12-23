@@ -309,6 +309,7 @@ impl Recorder {
                 }
                 continue;
             };
+            let connection = self.spec.relay.status().connects;
             // Learn the stream's codec first (needed to tag H.265 correctly).
             if self.spec.relay.info().is_none() {
                 tokio::select! {
@@ -390,8 +391,11 @@ impl Recorder {
                     "no video received for 30s (stream stalled)".to_string()
                 }
             };
-            // It recorded: whatever ended it, it goes on as soon as the camera sends again.
-            if self.status().recorded_seconds >= crate::relay::WORKED.as_secs_f64() {
+            // It recorded, or it was the camera that dropped out (its connection does the waiting then, however short it
+            // was): it goes on as soon as the camera sends again.
+            let relay = self.spec.relay.status();
+            let dropped = relay.state != crate::relay::RelayState::Connected || relay.connects != connection;
+            if dropped || self.status().recorded_seconds >= crate::relay::WORKED.as_secs_f64() {
                 backoff = FIRST_BACKOFF;
             }
             warn!("{tag}: {reason}; retrying in {}s", backoff.as_secs());
@@ -406,7 +410,7 @@ impl Recorder {
             let reached_recording = self.status().since.is_some();
             if reached_recording {
                 quick_failures = 0;
-            } else if use_gpu {
+            } else if use_gpu && !dropped {
                 quick_failures += 1;
                 if quick_failures >= 2 {
                     self.use_gpu.store(false, Ordering::SeqCst);

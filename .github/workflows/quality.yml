@@ -8,8 +8,8 @@
 # - recordings are named in UTC with the ffmpeg GAZE downloads for its users
 #   (its first-start download, then the time-zone check: `storage` test
 #   `downloaded_ffmpeg_names_files_in_utc`), and local times are Windows' own (src/clock.rs);
-# - GAZE records a stand-in camera with that ffmpeg: a steady one, one that
-#   keeps dropping out and one that falls silent (src/recording_tests.rs);
+# - GAZE records a stand-in camera with that ffmpeg: a steady one, two that
+#   keep dropping out and one that falls silent (src/recording_tests.rs);
 # - the page smoke test: every page and settings section in both themes, no
 #   script errors (tools/e2e/smoke.js, with Playwright's Chromium);
 # - the timeline scroll test: moving back along the Recordings timeline loads
@@ -94,7 +94,7 @@ jobs:
         run: |
           set -o pipefail
           cargo test --locked recording_tests -- --nocapture 2>&1 | tee "$RUNNER_TEMP/recording.txt"
-          test "$(grep -c "recorded for" "$RUNNER_TEMP/recording.txt")" = 3
+          test "$(grep -c "recorded for" "$RUNNER_TEMP/recording.txt")" = 4
       # The engine GAZE downloads for its users (ONNX Runtime, from NuGet) against the built-in one.
       - name: The AI engine gives the same answers as the built-in one
         env:
