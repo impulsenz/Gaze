@@ -127,7 +127,7 @@ fn exe() -> std::path::PathBuf {
 }
 
 fn runtime() -> Result<tokio::runtime::Runtime> {
-    Ok(tokio::runtime::Builder::new_multi_thread().enable_all().build()?)
+    Ok(tokio::runtime::Builder::new_multi_thread().enable_all().on_thread_start(load::this_thread_first).build()?)
 }
 
 fn main() -> Result<()> {

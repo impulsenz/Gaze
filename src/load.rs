@@ -226,6 +226,33 @@ fn tie(process: std::os::windows::io::RawHandle) {
     }
 }
 
+/// Start a camera's connection or its recorder one step ahead of other programs, so that a game or a video being made
+/// on the same computer doesn't hold up recording. (They copy; they use very little of the processor.)
+pub fn first(cmd: &mut tokio::process::Command) -> &mut tokio::process::Command {
+    #[cfg(windows)]
+    {
+        const ABOVE_NORMAL_PRIORITY_CLASS: u32 = 0x0000_8000;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        if FIRST.load(Ordering::Relaxed) > 0 {
+            cmd.creation_flags(ABOVE_NORMAL_PRIORITY_CLASS | CREATE_NO_WINDOW);
+        }
+    }
+    cmd
+}
+/// (Only the measurement in recording_tests changes this.)
+#[cfg_attr(not(windows), allow(dead_code))]
+pub static FIRST: AtomicU32 = AtomicU32::new(1);
+
+/// The same for the threads that carry the pictures through GAZE itself.
+pub fn this_thread_first() {
+    #[cfg(windows)]
+    if FIRST.load(Ordering::Relaxed) > 1 {
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL};
+        // SAFETY: the pseudo handle of this thread is always valid.
+        unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL) };
+    }
+}
+
 /// Lower the priority of a background ffmpeg (previews, thumbnails), so it
 /// never slows down recording or live view.
 pub fn background(cmd: &mut tokio::process::Command) -> &mut tokio::process::Command {

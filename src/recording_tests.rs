@@ -153,3 +153,176 @@ async fn a_camera_that_falls_silent_is_connected_to_again() {
     assert!(r.seconds > 18.0, "both parts are recorded: {}", r.seconds);
     assert_eq!(r.damaged, 0);
 }
+
+/// A measurement, not a check (run by hand: Quality with "measure" on): how late the pictures of six cameras get through
+/// GAZE while other programs keep every core busy, with recording at the same priority as they have, and ahead of them.
+#[test]
+#[ignore]
+fn how_late_pictures_are_on_a_busy_computer() {
+    let Ok(ffmpeg) = std::env::var("GAZE_TEST_RECORDING") else { return };
+    const SECS: f64 = 24.0;
+    // A 1080p camera: 15 pictures a second, about 4 Mbit/s.
+    let made = std::process::Command::new(&ffmpeg)
+        .args(["-v", "error", "-f", "lavfi", "-i", &format!("testsrc2=size=1920x1080:rate=15:duration={}", SECS + 6.0)])
+        .args([
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-bf",
+            "0",
+            "-g",
+            "30",
+            "-b:v",
+            "4M",
+            "-maxrate",
+            "4M",
+            "-bufsize",
+            "4M",
+            "-pix_fmt",
+            "yuv420p",
+            "-f",
+            "mpegts",
+            "pipe:1",
+        ])
+        .output()
+        .unwrap();
+    let video = Arc::new(made.stdout);
+    let sent = pictures(&video);
+    assert!(sent.len() > 300, "no test video: {}", String::from_utf8_lossy(&made.stderr));
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    println!("{cores} cores; {} pictures, {:.1} Mbit/s", sent.len(), video.len() as f64 * 8.0 / (SECS + 6.0) / 1e6);
+    for (load, busy, ahead) in [("nothing else running", 0, false), ("3 busy programs per core", 3, false), ("1 per core, themselves above normal", 1, true)] {
+        for (how, first) in [("as before", 0), ("ffmpeg first", 1), ("ffmpeg and GAZE first", 2)] {
+            if busy == 0 && first == 1 {
+                continue;
+            }
+            crate::load::FIRST.store(first, std::sync::atomic::Ordering::Relaxed);
+            let others: Vec<_> = (0..busy * cores)
+                .map(|_| {
+                    let mut c = std::process::Command::new(&ffmpeg);
+                    c.args(["-v", "quiet", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30", "-c:v", "libx264", "-threads", "1", "-f", "null", "-"])
+                        .stdin(std::process::Stdio::null());
+                    #[cfg(windows)]
+                    std::os::windows::process::CommandExt::creation_flags(&mut c, if ahead { 0x8000 } else { 0x20 });
+                    let _ = ahead;
+                    c.spawn().unwrap()
+                })
+                .collect();
+            std::thread::sleep(Duration::from_secs(2));
+            let rt = tokio::runtime::Builder::new_multi_thread().enable_all().on_thread_start(crate::load::this_thread_first).build().unwrap();
+            let r = rt.block_on(async {
+                let all: Vec<_> = (0..6).map(|i| tokio::spawn(late(format!("c{i}"), ffmpeg.clone(), video.clone(), sent.clone(), SECS))).collect();
+                let mut r = Vec::new();
+                for t in all {
+                    r.push(t.await.unwrap());
+                }
+                r
+            });
+            drop(rt);
+            for mut o in others {
+                let _ = o.kill();
+                let _ = o.wait();
+            }
+            let mut ms: Vec<f64> = r.iter().flat_map(|x| x.0.iter().copied()).collect();
+            ms.sort_by(f64::total_cmp);
+            let at = |p: f64| ms[((ms.len() - 1) as f64 * p) as usize];
+            println!(
+                "{load}, {how}: a picture is {:.0} ms on its way (the slowest of 100: {:.0}, the slowest: {:.0}); {} of {} pictures arrived; recorded {:.1?} of {SECS} s; connected {:?} times",
+                at(0.5),
+                at(0.99),
+                at(1.0),
+                ms.len(),
+                r.iter().map(|x| x.3).sum::<usize>(),
+                r.iter().map(|x| x.1).collect::<Vec<_>>(),
+                r.iter().map(|x| x.2).collect::<Vec<_>>(),
+            );
+        }
+    }
+}
+
+/// When each picture starts in an MPEG-TS video: its time (90 kHz) and place.
+fn pictures(ts: &[u8]) -> Vec<(u64, usize)> {
+    ts.chunks_exact(188)
+        .enumerate()
+        .filter_map(|(i, p)| {
+            // A packet that starts a picture's data, after any extra header fields.
+            let at = if p[3] & 0x20 != 0 { 5 + p[4] as usize } else { 4 };
+            let d = p.get(at..at + 14).filter(|d| p[1] & 0x40 != 0 && d[..3] == [0, 0, 1] && d[3] & 0xf0 == 0xe0 && d[7] & 0x80 != 0)?;
+            let n = |i: usize| d[i] as u64;
+            Some(((n(9) >> 1 & 7) << 30 | n(10) << 22 | (n(11) >> 1) << 15 | n(12) << 7 | n(13) >> 1, i * 188))
+        })
+        .collect()
+}
+
+/// One camera recorded for `secs`: how late each picture got through GAZE (ms), the seconds recorded, the connections, and
+/// how many pictures the camera sent.
+async fn late(name: String, ffmpeg: String, video: Arc<Vec<u8>>, pics: Vec<(u64, usize)>, secs: f64) -> (Vec<f64>, f64, usize, usize) {
+    // The camera is another device: its thread goes before everything on this computer.
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/video", server.local_addr().unwrap());
+    let log: Arc<Mutex<Vec<(usize, Instant)>>> = Arc::default();
+    let connections = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (l, c, length) = (log.clone(), connections.clone(), secs + 6.0);
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        #[cfg(windows)]
+        unsafe {
+            use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL};
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+        }
+        let (mut s, _) = server.accept().unwrap();
+        c.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let _ = s.read(&mut [0u8; 4096]);
+        let _ = s.write_all(b"HTTP/1.0 200 OK\r\nContent-Type: video/mp2t\r\n\r\n");
+        let (start, mut at) = (Instant::now(), 0);
+        while at < video.len() {
+            std::thread::sleep(Duration::from_millis(10));
+            let to = (((start.elapsed().as_secs_f64() / length).min(1.0) * video.len() as f64) as usize) / 188 * 188;
+            if s.write_all(&video[at..to]).is_err() {
+                break;
+            }
+            at = to;
+            l.locked().push((at, Instant::now()));
+        }
+        // (A second connection is only counted.)
+        while server.accept().is_ok() {
+            c.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    });
+    let dir = std::env::temp_dir().join(format!("gaze-late-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let cancel = CancellationToken::new();
+    let relay = Relay::new(&name, (&name, false), "main stream", &url, "tcp", &ffmpeg, cancel.clone(), 0);
+    let env = Arc::new(RuntimeEnv { ffmpeg_path: ffmpeg, segment_seconds: 10, hardware: HardwareConfig::default(), storage_dir: dir.clone() });
+    let cam = CameraConfig { id: name.clone(), name: name.clone(), url, ..Default::default() };
+    let recorder = Recorder::new(cam, RecSpec { label: "recording", relay: relay.clone(), dir: dir.clone(), prefix: name, segment_seconds: 10 }, env, cancel.clone());
+    let task = tokio::spawn(recorder.clone().run());
+    let mut rx = relay.subscribe();
+    let mut came: Vec<(u64, Instant)> = Vec::new();
+    let end = tokio::time::Instant::now() + Duration::from_secs_f64(secs);
+    while let Ok(Some(d)) = tokio::time::timeout_at(end, rx.recv()).await {
+        let now = Instant::now();
+        came.extend(pictures(&d).into_iter().map(|(t, _)| (t, now)));
+    }
+    let recorded = recorder.recorded_total();
+    cancel.cancel();
+    let _ = tokio::time::timeout(Duration::from_secs(20), task).await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let log = log.locked().clone();
+    let Some(first) = came.first().map(|c| c.0) else { return (Vec::new(), recorded, connections.load(std::sync::atomic::Ordering::Relaxed), 0) };
+    // A picture is complete once the next one has begun.
+    let ms = came
+        .iter()
+        .filter_map(|(t, at)| {
+            let i = pics.iter().position(|p| p.0 - pics[0].0 == t - first)?;
+            let whole = pics.get(i + 1)?.1 + 188;
+            let sent = log.iter().find(|x| x.0 >= whole)?.1;
+            Some(at.saturating_duration_since(sent).as_secs_f64() * 1000.0)
+        })
+        // (The first ones wait until ffmpeg knows the stream.)
+        .skip(100)
+        .collect();
+    let n = log.last().map_or(0, |l| pics.iter().filter(|p| p.1 < l.0).count());
+    (ms, recorded, connections.load(std::sync::atomic::Ordering::Relaxed), n)
+}
