@@ -4,8 +4,13 @@
 use crate::sync::{MutexExt, RwLockExt};
 use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Label {
@@ -240,81 +245,239 @@ impl Event {
     }
 }
 
+/// How soon a list that couldn't be read or saved is tried again.
+const RETRY: Duration = if cfg!(test) { Duration::from_millis(100) } else { Duration::from_secs(30) };
+
+/// A camera's alerts: in memory, and saved in its folder by a thread of their own, in order (a slow or stalled network
+/// drive then never holds up detection or the web page). What couldn't be saved is saved later. A list that couldn't
+/// be read is never written over: it is read when the drive is back, and joined with what came in since.
 pub struct EventStore {
+    shared: Arc<Shared>,
+    writer: Mutex<Sender<WriteOp>>,
+}
+
+struct Shared {
     dir: PathBuf,
     events: RwLock<Vec<Event>>,
-    /// Writes to the disk happen on their own thread, in order: a slow or
-    /// stalled network drive (NAS) then never holds up detection or the
-    /// web page, which only touch the list in memory.
-    writer: std::sync::Mutex<std::sync::mpsc::Sender<WriteOp>>,
+    /// Alerts deleted since the list was last written whole: their lines in the file no longer count. (Locked after
+    /// `events`.)
+    gone: Mutex<HashSet<String>>,
+    /// The list on the disk was read.
+    read: AtomicBool,
 }
 
 enum WriteOp {
+    /// An alert was added or changed: its line.
     Line(String),
-    All(String),
-    Flush(std::sync::mpsc::Sender<()>),
+    /// Alerts were deleted: the list is written again without them.
+    All,
+    Flush(Sender<()>),
 }
 
-fn writer_thread(dir: PathBuf, rx: std::sync::mpsc::Receiver<WriteOp>) {
-    for w in rx {
-        match w {
-            WriteOp::Line(l) => append_to(&dir, &l),
-            WriteOp::All(t) => rewrite_to(&dir, &t),
-            WriteOp::Flush(done) => {
-                let _ = done.send(());
+/// The disk's side of a list of alerts.
+struct Writer {
+    shared: Arc<Shared>,
+    /// How long the file was when this store last read or wrote it.
+    len: u64,
+    /// The list in memory isn't what is on the disk: to be written whole.
+    due: bool,
+    /// When the disk last failed.
+    failed: Option<Instant>,
+}
+
+impl Writer {
+    fn run(mut self, ops: Receiver<WriteOp>) {
+        self.settle(RETRY);
+        loop {
+            let waiting = self.due || !self.shared.read.load(Ordering::Acquire);
+            match if waiting { ops.recv_timeout(RETRY) } else { ops.recv().map_err(|_| RecvTimeoutError::Disconnected) } {
+                Ok(WriteOp::Line(line)) => self.due = waiting || self.append(&line).is_err(),
+                Ok(WriteOp::All) => self.due = true,
+                Ok(WriteOp::Flush(done)) => {
+                    self.settle(RETRY / 10);
+                    let _ = done.send(());
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return self.settle(RETRY / 10),
+            }
+            self.settle(RETRY);
+        }
+    }
+
+    /// Read what wasn't read and save what wasn't saved yet; not if the disk failed less than `pause` ago.
+    fn settle(&mut self, pause: Duration) {
+        if (!self.due && self.shared.read.load(Ordering::Acquire)) || self.failed.is_some_and(|t| t.elapsed() < pause) {
+            return;
+        }
+        let saved = self.save();
+        let dir = self.shared.dir.display();
+        match saved {
+            Ok(()) if self.failed.is_some() => {
+                tracing::info!("the list of alerts in {dir} is read and saved again");
+                self.failed = None;
+            }
+            Ok(()) => {}
+            Err(e) => {
+                if self.failed.is_none() {
+                    tracing::warn!("the list of alerts in {dir} can't be read or saved now ({e}): new alerts are kept in memory, and it is tried again until it works");
+                }
+                self.failed = Some(Instant::now());
             }
         }
     }
+
+    fn append(&mut self, line: &str) -> std::io::Result<()> {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new().append(true).create(self.len == 0).open(self.shared.file())?;
+        if f.metadata()?.len() != self.len {
+            // (Cut off, or something else wrote to it: read first, see `save`.)
+            return Err(std::io::Error::other("the list was changed"));
+        }
+        f.write_all(format!("{line}\n").as_bytes())?;
+        f.sync_data()?;
+        self.len += line.len() as u64 + 1;
+        Ok(())
+    }
+
+    fn save(&mut self) -> std::io::Result<()> {
+        // (Only inside the camera's folder: that not being there means its drive is off, or it was moved.)
+        if !self.shared.dir.is_dir() {
+            std::fs::create_dir(&self.shared.dir)?;
+        }
+        let path = self.shared.file();
+        let now = std::fs::metadata(&path).map(|m| m.len()).or_else(|e| if e.kind() == ErrorKind::NotFound { Ok(0) } else { Err(e) })?;
+        if !self.shared.read.load(Ordering::Acquire) || now != self.len {
+            self.take_in()?;
+        }
+        if !self.due {
+            return Ok(());
+        }
+        let (text, gone) = self.shared.text();
+        if let Err(e) = write_list(&path, &text) {
+            self.shared.gone.locked().extend(gone);
+            return Err(e);
+        }
+        (self.len, self.due) = (text.len() as u64, false);
+        Ok(())
+    }
+
+    /// Read the file and take in the alerts this store doesn't have (one it has is newer; a deleted one stays deleted).
+    fn take_in(&mut self) -> std::io::Result<()> {
+        let list = read_list(&self.shared.dir)?;
+        let mut ev = self.shared.events.writer();
+        let new: Vec<Event> = {
+            let (have, gone): (HashSet<&str>, _) = (ev.iter().map(|e| e.id.as_str()).collect(), self.shared.gone.locked());
+            list.events.into_iter().filter(|e| !have.contains(e.id.as_str()) && !gone.contains(&e.id)).collect()
+        };
+        ev.extend(new);
+        ev.sort_by_key(|e| e.start);
+        self.len = list.len;
+        self.due |= list.untidy;
+        self.shared.read.store(true, Ordering::Release);
+        Ok(())
+    }
 }
 
-/// Write the whole list of alerts again (after removing some). Written to a
-/// new file that replaces the old one; if that can't be done (on Windows
-/// the old file may be held open for a moment by another program), written
-/// over the old file directly, so a deletion is never undone at the next
-/// start.
-fn rewrite_to(dir: &Path, text: &str) {
+impl Shared {
+    fn file(&self) -> PathBuf {
+        self.dir.join("events.jsonl")
+    }
+
+    /// The whole list as it is saved, and the deleted alerts that aren't in it any more.
+    fn text(&self) -> (String, HashSet<String>) {
+        let ev = self.events.reader();
+        let gone = std::mem::take(&mut *self.gone.locked());
+        (ev.iter().filter_map(|e| serde_json::to_string(e).ok()).map(|l| l + "\n").collect(), gone)
+    }
+}
+
+/// Write the whole list: as a new file that then takes the old one's place, so that whatever goes wrong (a full disk, a
+/// power cut) leaves one of the two whole.
+fn write_list(path: &Path, text: &str) -> std::io::Result<()> {
+    let new = crate::sync::write_beside(path, text.as_bytes())?;
+    if crate::sync::put_in_place(&new, path).is_err() {
+        // Another program holds the old file open: written over where it is. The new file stays until that is done (the
+        // next start takes it in).
+        std::fs::write(path, text)?;
+        std::fs::File::options().write(true).open(path)?.sync_all()?;
+        let _ = std::fs::remove_file(&new);
+    }
+    Ok(())
+}
+
+/// A list of alerts as read from the disk.
+struct List {
+    events: Vec<Event>,
+    /// The file's length.
+    len: u64,
+    /// It should be written again: damaged lines, alerts without pictures, a new file that didn't get to its place.
+    untidy: bool,
+}
+
+/// The alerts in a file, oldest line first (one alert can have several: the last counts), and how many lines are
+/// damaged: those are left out, not the whole list. (A last line that was cut off isn't damage: GAZE, or the computer,
+/// stopped while it was being written.)
+fn parse(bytes: &[u8]) -> (Vec<Event>, usize) {
+    let (mut events, mut damaged) = (Vec::new(), 0);
+    let mut lines = bytes.split(|b| *b == b'\n').peekable();
+    while let Some(line) = lines.next() {
+        match serde_json::from_slice(line) {
+            Ok(e) => events.push(e),
+            Err(_) if lines.peek().is_none() || line.iter().all(|b| b.is_ascii_whitespace()) => {}
+            Err(_) => damaged += 1,
+        }
+    }
+    (events, damaged)
+}
+
+/// Read a list. An error: it can't be read now (never taken for an empty list). No file yet, in a folder that is there:
+/// a new, empty one.
+fn read_list(dir: &Path) -> std::io::Result<List> {
     let path = dir.join("events.jsonl");
-    let tmp = dir.join("events.jsonl.tmp");
-    let swapped = std::fs::write(&tmp, text).is_ok() && std::fs::File::open(&tmp).and_then(|f| f.sync_all()).is_ok() && std::fs::rename(&tmp, &path).is_ok();
-    if !swapped {
-        let _ = std::fs::remove_file(&tmp);
-        for _ in 0..5 {
-            if std::fs::write(&path, text).is_ok() {
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(200));
-        }
-        tracing::warn!("couldn't save the list of alerts in {}", dir.display());
+    let read = |p: &Path| match std::fs::read(p) {
+        Err(e) if e.kind() == ErrorKind::NotFound && dir.is_dir() => Ok(Vec::new()),
+        r => r,
+    };
+    let bytes = read(&path)?;
+    let (mut lines, damaged) = parse(&bytes);
+    if damaged > 0 {
+        let aside = crate::sync::keep_aside(&path);
+        tracing::error!("{damaged} line(s) in {} are damaged and left out; the file as it was is kept as {}", path.display(), aside.display());
     }
-}
-
-fn append_to(dir: &Path, line: &str) {
-    let _ = std::fs::create_dir_all(dir);
-    let path = dir.join("events.jsonl");
-    // If the last write was cut off by a crash or power cut, start on a
-    // new line so this event is not glued to the broken one (broken lines
-    // are skipped when loading).
-    let torn = std::fs::File::open(&path)
-        .and_then(|mut f| {
-            use std::io::{Read, Seek, SeekFrom};
-            if f.seek(SeekFrom::End(0))? == 0 {
-                return Ok(false);
-            }
-            f.seek(SeekFrom::End(-1))?;
-            let mut b = [0u8; 1];
-            f.read_exact(&mut b)?;
-            Ok(b[0] != b'\n')
-        })
-        .unwrap_or(false);
-    match std::fs::OpenOptions::new().create(true).append(true).open(&path) {
-        Ok(mut f) => {
-            use std::io::Write as _;
-            let nl = if torn { "\n" } else { "" };
-            let _ = writeln!(f, "{nl}{line}");
-            let _ = f.sync_data();
-        }
-        Err(e) => tracing::warn!("couldn't save an alert in {}: {e}", dir.display()),
+    // A new list that didn't get to its place (see `write_list`): the older lines, then the file's own.
+    let left = read(&crate::sync::beside(&path)).unwrap_or_default();
+    let mut untidy = damaged > 0 || !left.is_empty() || bytes.last().is_some_and(|b| *b != b'\n');
+    if !left.is_empty() {
+        lines.splice(0..0, parse(&left).0);
     }
+    // Later lines replace earlier ones with the same id (updates).
+    let last: HashMap<String, usize> = lines.iter().enumerate().map(|(i, e)| (e.id.clone(), i)).collect();
+    let mut i = 0;
+    lines.retain(|e| {
+        i += 1;
+        last[&e.id] == i - 1
+    });
+    let mut events = lines;
+    events.sort_by_key(|e| e.start);
+    // Alerts from before car, truck, bus and motorcycle were one
+    // "vehicle": shown and found as vehicles (the best score kept).
+    for e in &mut events {
+        canon_labels(e);
+    }
+    // Alerts whose picture and clip are both gone (deleted, while the
+    // list of alerts couldn't be rewritten): left out, and the list
+    // tidied.
+    // (One listing of the folder, not a check per file: on a network
+    // drive each check is a trip to the NAS. If the folder can't be
+    // read whole right now, nothing is left out.)
+    let names = std::fs::read_dir(dir).and_then(|rd| rd.map(|e| e.map(|e| e.file_name())).collect::<std::io::Result<HashSet<_>>>());
+    if let Ok(files) = names {
+        let before = events.len();
+        let has = |f: &Option<String>| f.as_ref().is_some_and(|f| files.contains(std::ffi::OsStr::new(f)));
+        events.retain(|e| e.thumb.is_none() || has(&e.thumb) || has(&e.clip));
+        untidy |= events.len() != before;
+    }
+    Ok(List { events, len: bytes.len() as u64, untidy })
 }
 
 impl Drop for EventStore {
@@ -326,67 +489,34 @@ impl Drop for EventStore {
 impl EventStore {
     pub fn open(camera_dir: &Path) -> Self {
         let dir = camera_dir.join("events");
-        let mut events: Vec<Event> =
-            std::fs::read_to_string(dir.join("events.jsonl")).map(|t| t.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()).unwrap_or_default();
-        // Later lines replace earlier ones with the same id (updates).
-        let mut seen = std::collections::HashMap::new();
-        for (i, e) in events.iter().enumerate() {
-            seen.insert(e.id.clone(), i);
-        }
-        let mut idx: Vec<usize> = seen.into_values().collect();
-        idx.sort();
-        events = idx.into_iter().map(|i| events[i].clone()).collect();
-        events.sort_by_key(|e| e.start);
-        // Alerts from before car, truck, bus and motorcycle were one
-        // "vehicle": shown and found as vehicles (the best score kept).
-        for e in &mut events {
-            canon_labels(e);
-        }
-        // Alerts whose picture and clip are both gone (deleted, while the
-        // list of alerts couldn't be rewritten): left out, and the list
-        // tidied.
-        // (One listing of the folder, not a check per file: on a network
-        // drive each check is a trip to the NAS. If the folder can't be
-        // read right now, nothing is left out.)
-        let before = events.len();
-        if let Ok(rd) = std::fs::read_dir(&dir) {
-            let files: std::collections::HashSet<String> = rd.flatten().filter_map(|e| e.file_name().into_string().ok()).collect();
-            if !files.is_empty() {
-                events.retain(|e| {
-                    let has = |f: &Option<String>| f.as_ref().is_some_and(|f| files.contains(f));
-                    e.thumb.is_none() || has(&e.thumb) || has(&e.clip)
-                });
-            }
-        }
         // (Pictures and clips are saved straight into it.)
         let _ = std::fs::create_dir_all(&dir);
-        let (tx, rx) = std::sync::mpsc::channel();
-        {
-            let d = dir.clone();
-            let _ = std::thread::Builder::new().name("alerts-writer".into()).spawn(move || writer_thread(d, rx));
+        let shared = Arc::new(Shared { dir, events: Default::default(), gone: Default::default(), read: AtomicBool::new(false) });
+        let mut w = Writer { shared: shared.clone(), len: 0, due: false, failed: None };
+        if let Err(e) = w.take_in() {
+            tracing::warn!("the list of alerts in {} can't be read now ({e}): it is tried again until it can", shared.dir.display());
+            w.failed = Some(Instant::now());
         }
-        let store = Self { dir, events: RwLock::new(events), writer: std::sync::Mutex::new(tx) };
-        if store.events.reader().len() != before {
-            store.rewrite(&store.events.reader());
-        }
-        store
+        let (tx, rx) = channel();
+        let _ = std::thread::Builder::new().name("alerts-writer".into()).spawn(move || w.run(rx));
+        Self { shared, writer: Mutex::new(tx) }
     }
 
-    fn rewrite(&self, ev: &[Event]) {
-        let text: String = ev.iter().filter_map(|e| serde_json::to_string(e).ok()).map(|l| l + "\n").collect();
-        let _ = self.writer.locked().send(WriteOp::All(text));
+    /// Has the list on the disk been read? (Until then there can be more alerts than this store knows.)
+    pub fn complete(&self) -> bool {
+        self.shared.read.load(Ordering::Acquire)
     }
 
     /// Wait until everything saved so far is on the disk.
     pub fn flush(&self) {
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, rx) = channel();
         if self.writer.locked().send(WriteOp::Flush(tx)).is_ok() {
-            let _ = rx.recv_timeout(std::time::Duration::from_secs(30));
+            let _ = rx.recv_timeout(Duration::from_secs(30));
         }
     }
 
     pub fn dir(&self) -> &Path {
-        &self.dir
+        &self.shared.dir
     }
 
     fn append_line(&self, e: &Event) {
@@ -432,7 +562,7 @@ impl EventStore {
 
     /// Add a new event, or update it.
     fn insert_or_update(&self, e: Event) {
-        let mut ev = self.events.writer();
+        let mut ev = self.shared.events.writer();
         self.append_line(&e);
         if let Some(slot) = ev.iter_mut().find(|x| x.id == e.id) {
             *slot = e;
@@ -448,7 +578,7 @@ impl EventStore {
     /// mustn't bring it back. New events come from the detector
     /// (`save_detected`).
     pub fn save(&self, e: Event) {
-        let mut ev = self.events.writer();
+        let mut ev = self.shared.events.writer();
         if let Some(slot) = ev.iter_mut().find(|x| x.id == e.id) {
             self.append_line(&e);
             *slot = e;
@@ -458,7 +588,7 @@ impl EventStore {
     /// Store an alert's meaning (description search) without touching the
     /// rest of it (the alert may be changing meanwhile).
     pub fn set_meaning(&self, id: &str, m: Meaning) {
-        let mut ev = self.events.writer();
+        let mut ev = self.shared.events.writer();
         if let Some(slot) = ev.iter_mut().find(|x| x.id == id) {
             slot.meaning = Some(m);
             self.append_line(slot);
@@ -466,53 +596,53 @@ impl EventStore {
     }
 
     pub fn get(&self, id: &str) -> Option<Event> {
-        self.events.reader().iter().find(|e| e.id == id).cloned()
+        self.shared.events.reader().iter().find(|e| e.id == id).cloned()
     }
 
     pub fn between(&self, from: DateTime<Local>, to: DateTime<Local>) -> Vec<Event> {
-        self.events.reader().iter().filter(|e| e.end >= from && e.start <= to).cloned().collect()
+        self.shared.events.reader().iter().filter(|e| e.end >= from && e.start <= to).cloned().collect()
     }
 
     /// How many events in this time match `f` (nothing copied).
     pub fn count_between(&self, from: DateTime<Local>, to: DateTime<Local>, f: impl Fn(&Event) -> bool) -> usize {
-        self.events.reader().iter().filter(|e| e.end >= from && e.start <= to && f(e)).count()
+        self.shared.events.reader().iter().filter(|e| e.end >= from && e.start <= to && f(e)).count()
     }
 
     pub fn all(&self) -> Vec<Event> {
-        self.events.reader().clone()
+        self.shared.events.reader().clone()
     }
 
     /// When the oldest alert began (nothing copied).
     pub fn oldest_start(&self) -> Option<DateTime<Local>> {
-        self.events.reader().iter().map(|e| e.start).min()
+        self.shared.events.reader().iter().map(|e| e.start).min()
     }
 
     /// Delete events (and their files, `Event::files`) that match `remove`, then compact the file.
     pub fn remove_where(&self, remove: impl Fn(&Event) -> bool) -> usize {
-        let mut gone: Vec<String> = Vec::new();
+        let mut files: Vec<String> = Vec::new();
         let removed = {
-            let mut ev = self.events.writer();
+            let mut ev = self.shared.events.writer();
+            let mut gone = self.shared.gone.locked();
             let before = ev.len();
             ev.retain(|e| {
-                if remove(e) {
-                    gone.extend(e.files());
-                    false
-                } else {
-                    true
+                let go = remove(e);
+                if go {
+                    files.extend(e.files());
+                    gone.insert(e.id.clone());
                 }
+                !go
             });
-            let removed = before - ev.len();
-            if removed > 0 {
-                self.rewrite(&ev);
-            }
-            removed
+            before - ev.len()
         };
+        if removed > 0 {
+            let _ = self.writer.locked().send(WriteOp::All);
+        }
         // (The files go after: the list isn't held while the disk works.)
-        if !gone.is_empty() {
+        if !files.is_empty() {
             crate::vstore::close_all();
         }
-        for f in gone {
-            let _ = std::fs::remove_file(self.dir.join(f));
+        for f in files {
+            let _ = std::fs::remove_file(self.shared.dir.join(f));
         }
         removed
     }
@@ -645,6 +775,124 @@ mod tests {
         s2.flush();
         assert_eq!(EventStore::open(&dir).all().len(), 0);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn alert(id: &str, minute: u32) -> Event {
+        let t = format!("2026-12-06T10:{minute:02}:00Z");
+        serde_json::from_value(serde_json::json!({"id": id, "camera": "c", "start": t, "end": t})).unwrap()
+    }
+
+    fn ids(s: &EventStore) -> Vec<String> {
+        s.all().into_iter().map(|e| e.id).collect()
+    }
+
+    /// Until `f` holds (up to 5 s: the list is tried again every 100 ms in tests).
+    fn soon(what: &str, f: impl Fn() -> bool) {
+        for _ in 0..250 {
+            if f() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("{what}");
+    }
+
+    fn folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("gaze-alerts-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// One damaged line used to empty the whole list, and the next deletion then saved it empty.
+    #[test]
+    fn a_damaged_line_costs_that_line_not_the_list() {
+        let dir = folder("damaged");
+        let list = dir.join("events").join("events.jsonl");
+        std::fs::create_dir_all(list.parent().unwrap()).unwrap();
+        let line = |id: &str, m| serde_json::to_vec(&alert(id, m)).unwrap();
+        // The second line isn't text any more, a stretch of zeros follows, and the last was cut off by a power cut.
+        let cut = &line("e4", 4)[..30];
+        let bytes = [&line("e1", 1)[..], b"\n{\"id\": \"e2\xff\xfe\n", &[0u8; 64][..], b"\n", &line("e3", 3), b"\n", cut].concat();
+        std::fs::write(&list, &bytes).unwrap();
+        let s = EventStore::open(&dir);
+        assert_eq!(ids(&s), ["e1", "e3"]);
+        s.save_detected(alert("e5", 5));
+        s.remove_where(|e| e.id == "e1");
+        drop(s);
+        assert_eq!(ids(&EventStore::open(&dir)), ["e3", "e5"]);
+        // The file as it was is kept beside it, once.
+        let aside: Vec<_> = std::fs::read_dir(list.parent().unwrap()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains("unreadable")).collect();
+        assert_eq!(aside.len(), 1);
+        assert_eq!(std::fs::read(aside[0].path()).unwrap(), bytes);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The drive is off when GAZE starts, or goes off while it runs: nothing is written over, nothing is lost.
+    #[test]
+    fn a_drive_that_is_off_costs_no_alerts() {
+        let root = folder("off");
+        let (dir, away) = (root.join("cam"), root.join("away"));
+        let s = EventStore::open(&dir);
+        for (id, m) in [("old1", 1), ("old2", 2)] {
+            s.save_detected(alert(id, m));
+        }
+        drop(s);
+        // Off at the start (the list can't be read, and its folder can't be made): not taken for an empty list.
+        std::fs::rename(&dir, &away).unwrap();
+        std::fs::write(&dir, b"").unwrap();
+        let s = EventStore::open(&dir);
+        assert!(!s.complete() && ids(&s).is_empty());
+        s.save_detected(alert("new1", 3));
+        s.save_detected(alert("gone", 4));
+        s.delete("gone");
+        s.flush();
+        std::fs::remove_file(&dir).unwrap();
+        std::fs::rename(&away, &dir).unwrap();
+        soon("the list is read when the drive is back", || s.complete());
+        assert_eq!(ids(&s), ["old1", "old2", "new1"]);
+        // Off again while running: what comes in is saved later, and what is deleted meanwhile stays deleted.
+        s.flush();
+        std::fs::rename(&dir, &away).unwrap();
+        s.save_detected(alert("new2", 5));
+        s.delete("old1");
+        s.flush();
+        assert!(!dir.exists(), "no new folder where the drive should be");
+        std::fs::rename(&away, &dir).unwrap();
+        let saved = || read_list(&dir.join("events")).unwrap().events.into_iter().map(|e| e.id).collect::<Vec<_>>();
+        soon("saved when the drive is back", || saved() == ["old2", "new1", "new2"]);
+        drop(s);
+        assert_eq!(ids(&EventStore::open(&dir)), ["old2", "new1", "new2"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Lines something else put in the file are taken in, not written over; a new list that didn't get to its place
+    /// (GAZE stopped just then) is used.
+    #[test]
+    fn what_is_in_the_file_is_never_written_over_unread() {
+        let dir = folder("others");
+        let s = EventStore::open(&dir);
+        s.save_detected(alert("a", 1));
+        s.save_detected(alert("b", 2));
+        s.flush();
+        let list = dir.join("events").join("events.jsonl");
+        let more = [std::fs::read(&list).unwrap(), serde_json::to_vec(&alert("theirs", 3)).unwrap()].concat();
+        std::fs::write(&list, more).unwrap();
+        s.delete("a");
+        s.flush();
+        assert_eq!(ids(&s), ["b", "theirs"]);
+        drop(s);
+        assert_eq!(ids(&EventStore::open(&dir)), ["b", "theirs"]);
+        // Stopped while the old file was being written over: half of it, and the new one still beside it.
+        let whole = std::fs::read(&list).unwrap();
+        std::fs::write(crate::sync::beside(&list), &whole).unwrap();
+        std::fs::write(&list, &whole[..whole.len() / 3]).unwrap();
+        let s = EventStore::open(&dir);
+        assert_eq!(ids(&s), ["b", "theirs"]);
+        s.flush();
+        assert!(!crate::sync::beside(&list).exists());
+        assert_eq!(std::fs::read(&list).unwrap(), whole);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Measurement for docs/TECH-DEBT.md (M-3): `cargo test --release bench_between -- --ignored --nocapture`.

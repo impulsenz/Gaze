@@ -47,18 +47,46 @@ impl<T> RwLockExt<T> for RwLock<T> {
 /// Replace `path` with `bytes`: written to `<path>.tmp`, flushed to the disk,
 /// then renamed over it.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
+    put_in_place(&write_beside(path, bytes)?, path)
+}
+
+/// `<path>.tmp`: what is about to replace `path`.
+pub fn beside(path: &Path) -> PathBuf {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
-    let tmp = PathBuf::from(tmp);
+    PathBuf::from(tmp)
+}
+
+/// Write `<path>.tmp`, whole and flushed to the disk (nothing is left of it when that fails: a full disk).
+pub fn write_beside(path: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    use std::io::Write;
+    let tmp = beside(path);
     // A temporary file left by a crash: start afresh.
     let _ = std::fs::remove_file(&tmp);
-    {
+    let write = || {
         let mut f = std::fs::File::create(&tmp)?;
         f.write_all(bytes)?;
-        f.sync_all()?;
+        f.sync_all()
+    };
+    match write() {
+        Ok(()) => Ok(tmp),
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            Err(e)
+        }
     }
-    std::fs::rename(&tmp, path)
+}
+
+/// Rename `tmp` over `path`. Tried for half a second: on Windows another program (a virus scanner) can hold the old
+/// file for a moment.
+pub fn put_in_place(tmp: &Path, path: &Path) -> std::io::Result<()> {
+    for _ in 0..5 {
+        if std::fs::rename(tmp, path).is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    std::fs::rename(tmp, path)
 }
 
 /// Read a saved JSON file. None when there is none yet; also None when it
