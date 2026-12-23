@@ -335,11 +335,11 @@ pub struct Manager {
 }
 
 impl Manager {
-    /// The AI models load again (on the GPU or the processor, as set now).
-    pub fn reload_models(&self) {
-        let cfg = self.config();
-        self.ai.replace(cfg.ai.clone(), &self.data_dir);
-        self.recog.unload();
+    /// The object detector loads again if it now belongs elsewhere (on the graphics card, or on the processor).
+    pub fn move_models(&self) {
+        if self.ai.get().misplaced() {
+            self.ai.replace(self.config().ai.clone(), &self.data_dir);
+        }
     }
 
     pub fn new(cfg_path: PathBuf, data_dir: PathBuf, config: Config) -> Arc<Self> {
@@ -1020,15 +1020,12 @@ impl Manager {
     async fn apply(&self, old: Config, cfg: Config, move_recordings: bool) -> Result<bool> {
         self.commit(cfg.clone())?;
         let moved = if move_recordings { self.move_camera_dirs(&old, &cfg, None).await } else { Ok(()) };
+        crate::infer::set_use_gpu(cfg.ai.device != "cpu");
         if cfg.ai != old.ai {
             self.ai.replace(cfg.ai.clone(), &self.data_dir);
         }
         if cfg.ai.device != old.ai.device {
-            crate::infer::set_use_gpu(cfg.ai.device != "cpu");
-            self.reload_models();
-            if cfg.ai.device != "cpu" {
-                crate::infer::GPU_WANTED.notify_one();
-            }
+            crate::infer::LOOK_AGAIN.notify_one();
         }
         let env_changed = RuntimeEnv::from(&cfg) != RuntimeEnv::from(&old);
         // All at once: one after another, a save waited up to 15 s per

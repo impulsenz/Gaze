@@ -266,6 +266,11 @@ impl Ai {
         self.cfg.provider != "none"
     }
 
+    /// Would the models run better elsewhere now (`infer::Net::misplaced`)?
+    pub fn misplaced(&self) -> bool {
+        [&self.model, &self.verifier].iter().any(|m| m.locked().as_ref().is_some_and(|m| m.net.misplaced()))
+    }
+
     /// The classes the loaded model knows (your model's own, or COCO's).
     pub fn labels(&self) -> Vec<String> {
         self.model.locked().as_ref().map(|m| m.labels()).unwrap_or_default()
@@ -297,6 +302,7 @@ impl Ai {
         // Your own model: loaded from where it is (nothing to download).
         if self.cfg.builtin_model == "custom" {
             tokio::spawn(async move {
+                crate::infer::settled().await;
                 let (path, size, labels) = (PathBuf::from(self.cfg.custom_model.trim()), self.cfg.custom_size as usize, self.cfg.custom_labels.clone());
                 match tokio::task::spawn_blocking(move || Yolox::load_custom(&path, size, labels)).await {
                     Ok(Ok(m)) => {
@@ -317,6 +323,7 @@ impl Ai {
         }
         if let Some(dir) = self.hub_dir() {
             tokio::spawn(async move {
+                crate::infer::settled().await;
                 let src = self.cfg.builtin_model.clone();
                 if !dir.join("model.onnx").exists() {
                     self.status.locked().downloading = true;
@@ -351,6 +358,7 @@ impl Ai {
             return;
         }
         tokio::spawn(async move {
+            crate::infer::settled().await;
             let path = self.model_path();
             if !path.exists()
                 && let Err(e) = self.download_model(&self.cfg.builtin_model, &path).await

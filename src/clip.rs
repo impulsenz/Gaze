@@ -325,6 +325,7 @@ pub async fn model(models_dir: &Path, id: &str) -> Result<Arc<Clip>> {
         return Ok(c.clone());
     }
     missing(models_dir, id).await?;
+    crate::infer::settled().await;
     let (dir, f) = files_of(models_dir, id);
     let size = picture_size(&dir);
     let c = Arc::new(tokio::task::spawn_blocking(move || Clip::load_files(&dir, &[&f[0], &f[1], &f[2]], size)).await??);

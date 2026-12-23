@@ -88,11 +88,6 @@ impl Recog {
         Arc::new(Self { dir: data_dir.join("models"), loaded: Mutex::default(), gate: tokio::sync::Mutex::new(()), error: Mutex::new(None), downloading: Mutex::new(None) })
     }
 
-    /// Load the models again next time (e.g. on the GPU now).
-    pub fn unload(&self) {
-        *self.loaded.locked() = Loaded::default();
-    }
-
     pub fn unload_if_idle(&self) {
         let mut l = self.loaded.locked();
         if l.used.is_some_and(|u| u.elapsed() > IDLE_UNLOAD) {
@@ -139,6 +134,7 @@ impl Recog {
             *self.downloading.locked() = None;
             r.map_err(|e| anyhow!("downloading {}: {e:#}", which.0))?;
         }
+        crate::infer::settled().await;
         let p = path.clone();
         let what = format!("faces & plates ({})", which.0);
         let plan = tokio::task::spawn_blocking(move || -> Result<Plan> {

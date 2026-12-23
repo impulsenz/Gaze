@@ -13439,20 +13439,20 @@ function renderAi(body) {
     <p class="muted" style="margin-top:0">When a camera sees motion, a picture is checked for people, vehicles and animals. Turn it on per camera, on the <i>AI</i> tab of its window.</p>
     <div class="radio-cards">${PROVIDERS.map(([k, t, dsc]) => `<label><input type="radio" name="ai-p" value="${k}" ${a.provider === k ? 'checked' : ''}><b>${t}</b><small>${dsc}</small></label>`).join('')}</div>
     <div class="form" style="margin-top:14px">
-      <label for="ai-device">Run AI on${tip('The graphics card (GPU) is much faster and leaves the processor free for video. It works with any recent NVIDIA, AMD or Intel graphics (DirectX 12, through DirectML). The add-on downloads by itself the first time; until then, or if the graphics card can’t be used, the processor takes over.')}</label><div><select id="ai-device">
+      <label for="ai-device">Run AI on${tip('The graphics card (GPU) is much faster and leaves the processor free for video. It works with any recent NVIDIA, AMD or Intel graphics (DirectX 12, through DirectML). What it needs downloads by itself the first time (about 200 MB; for the processor only 12 MB). Until then, or if the graphics card can’t be used, the processor takes over.')}</label><div><select id="ai-device">
         <option value="gpu" ${a.device !== 'cpu' ? 'selected' : ''}>Graphics card (GPU) — recommended</option>
         <option value="cpu" ${a.device === 'cpu' ? 'selected' : ''}>Processor (CPU)</option></select>
         <div class="hint">For object recognition and faces &amp; plates.</div>
         <div class="hint" id="ai-device-st"></div></div>
       <label class="p-builtin" for="ai-model">AI model${tip('Bigger models recognise more, from further away, but take longer for each picture. Small or Medium suits most computers; Nano for an older PC with many cameras.')}</label><div class="p-builtin"><select id="ai-model">
-        <option value="yolox_nano" ${a.builtin_model === 'yolox_nano' ? 'selected' : ''}>Nano — fastest (≈30 ms), good for small PCs</option>
-        <option value="yolox_tiny" ${a.builtin_model === 'yolox_tiny' ? 'selected' : ''}>Tiny — balanced (≈90 ms), recommended</option>
-        <option value="yolox_s" ${a.builtin_model === 'yolox_s' ? 'selected' : ''}>Small — more accurate (≈350 ms)</option>
-        <option value="yolox_m" ${a.builtin_model === 'yolox_m' ? 'selected' : ''}>Medium — for bigger PCs (≈0.9 s, 100 MB)</option>
-        <option value="yolox_l" ${a.builtin_model === 'yolox_l' ? 'selected' : ''}>Large — most accurate, powerful PCs only (≈2 s, 220 MB)</option>
+        <option value="yolox_nano" ${a.builtin_model === 'yolox_nano' ? 'selected' : ''}>Nano — fastest (≈15 ms), good for small PCs</option>
+        <option value="yolox_tiny" ${a.builtin_model === 'yolox_tiny' ? 'selected' : ''}>Tiny — balanced (≈50 ms), recommended</option>
+        <option value="yolox_s" ${a.builtin_model === 'yolox_s' ? 'selected' : ''}>Small — more accurate (≈0.2 s)</option>
+        <option value="yolox_m" ${a.builtin_model === 'yolox_m' ? 'selected' : ''}>Medium — for bigger PCs (≈0.5 s, 100 MB)</option>
+        <option value="yolox_l" ${a.builtin_model === 'yolox_l' ? 'selected' : ''}>Large — most accurate, powerful PCs only (≈1.2 s, 220 MB)</option>
         <option value="custom" ${a.builtin_model === 'custom' ? 'selected' : ''}>Your own model (.onnx file)…</option></select>
         <div class="hint model-note"></div>
-        <div class="hint">Times are per picture on a 4-core PC; the AI only runs while there is motion. Models from Hugging Face download when you save.</div>
+        <div class="hint">Times are per picture on the processor of a 4-core PC; the AI only runs while there is motion. Models from Hugging Face download when you save.</div>
         <div id="ai-custom" class="ai-custom" ${a.builtin_model === 'custom' ? '' : 'hidden'}>
           <label for="ai-cpath">Model file${tip('An object detection model in ONNX format: YOLOv8 or YOLO11 exported by Ultralytics (yolo export format=onnx), or YOLOX. Train one on your own pictures to recognise what matters to you \u2014 a fox, your own dog, a delivery van, the gate open or closed.')}</label><input type="text" id="ai-cpath" value="${esc(a.custom_model || '')}" placeholder="e.g. C:\\GAZE\\models\\my-yard.onnx">
           <label for="ai-csize">Picture size${tip('The size the model was trained and exported at (imgsz). Usually 640.')}</label><select id="ai-csize">${[320, 416, 480, 512, 608, 640, 736, 800, 960, 1024, 1280].map(n => `<option ${n === (a.custom_size || 640) ? 'selected' : ''}>${n}</option>`).join('')}</select>
@@ -13460,7 +13460,7 @@ function renderAi(body) {
         </div></div>
       <label class="p-builtin" for="ai-verify">Double-check alerts${tip('When the AI thinks it sees something that would raise an alert, a bigger model looks at the same picture and has the final say: fewer false alerts and fewer mix-ups (a cat called a person). It only runs on those few pictures, so it suits normal PCs too.')}</label><div class="p-builtin"><select id="ai-verify">
         <option value="">Off</option>
-        ${[['yolox_s', 'Small model (≈350 ms)'], ['yolox_m', 'Medium model (≈0.9 s) — recommended'], ['yolox_l', 'Large model (≈2 s)']].map(([k, t]) => `<option value="${k}" ${a.verify_model === k ? 'selected' : ''}>${t}</option>`).join('')}</select>
+        ${[['yolox_s', 'Small model (≈0.2 s)'], ['yolox_m', 'Medium model (≈0.5 s) — recommended'], ['yolox_l', 'Large model (≈1.2 s)']].map(([k, t]) => `<option value="${k}" ${a.verify_model === k ? 'selected' : ''}>${t}</option>`).join('')}</select>
         <div class="hint">A bigger model confirms each find before it alerts: fewer false alerts.</div></div>
       <span class="p-builtin"></span><div class="p-builtin"><label class="check"><input type="checkbox" id="ai-search" ${a.search ? 'checked' : ''}> Search alerts by description${tip('Type what you’re looking for on the Alerts page — “a red car”, “someone carrying a box”, “a dog at night”, “a man in a white shirt” — and GAZE finds the alerts whose picture looks like it, without anyone having labelled them. Uses CLIP (by OpenAI, open source), which downloads once (420 MB) and then looks at each alert picture on this computer (about a second each; older alerts are done in the background when the computer is quiet).')}</label>
         <div class="hint" id="ai-search-st">Find alerts by what's in them: “a red car”, “someone with a ladder”.</div></div>

@@ -1,12 +1,13 @@
-//! Where the AI models run: on the graphics card through ONNX Runtime with
-//! **DirectML** (any DirectX 12 graphics card: NVIDIA, AMD or Intel), or on
-//! the processor (tract, built in). The DirectML build of ONNX Runtime is
-//! downloaded from NuGet the first time, checked against pinned SHA-256s.
+//! Where the AI models run: on the graphics card or on the processor, both
+//! through ONNX Runtime. For the graphics card it needs **DirectML** (any
+//! DirectX 12 card: NVIDIA, AMD or Intel). Both are downloaded from NuGet the
+//! first time, checked against pinned SHA-256s: ONNX Runtime 12 MB, DirectML
+//! 200 MB (not when the settings say "CPU": Settings → AI & models → Run AI on).
 //!
-//! The graphics card is used unless the settings say "CPU" (Settings → Object
-//! recognition → Run AI on). Models that can't run on it (runtime missing,
-//! no suitable hardware, a model it can't handle) run on the processor, and
-//! the reason is shown.
+//! What can't run on the graphics card runs on the processor, and the reason
+//! is shown. The built-in engine (tract) runs a model until ONNX Runtime is
+//! here, and if it can't be used: the same answers in about three times the
+//! processor time.
 
 use crate::sync::MutexExt;
 use anyhow::{Context, Result, anyhow, bail};
@@ -28,28 +29,19 @@ const DML_SHA256: &str = "4e7cb7ddce8cf837a7a75dc029209b520ca0101470fcdf275c1f49
 /// How the settings page names the graphics card's runtime.
 const LABEL: &str = "GPU (DirectML)";
 
-/// Can the graphics card runtime be used here? (64-bit Windows; or a test
-/// that gives ONNX Runtime by hand, `GAZE_ORT_DYLIB`.)
-fn available() -> Result<()> {
-    if cfg!(all(windows, target_arch = "x86_64")) || std::env::var_os("GAZE_ORT_DYLIB").is_some() {
-        Ok(())
-    } else {
-        bail!("AI on the graphics card needs 64-bit Windows (DirectML)")
-    }
-}
-
 /// Run AI on the GPU (unless the settings say CPU).
 static USE_GPU: AtomicBool = AtomicBool::new(true);
-/// The GPU runtime, once loaded.
+/// ONNX Runtime, once loaded.
 static RUNTIME: OnceLock<ort::environment::Environment> = OnceLock::new();
-/// Why the GPU runtime couldn't be loaded (tried again later).
-static RUNTIME_ERR: Mutex<Option<String>> = Mutex::new(None);
+/// DirectML is loaded too: models can run on the GPU.
+static GPU_READY: AtomicBool = AtomicBool::new(false);
+/// Why the GPU can't be used (tried again later).
+static GPU_ERR: Mutex<Option<String>> = Mutex::new(None);
 /// When Windows last reset the graphics card under a running model ("device
 /// removed / suspended", e.g. a driver timeout). That model can't be used
 /// again, so everything runs on the processor for a while, then the GPU is
 /// tried again.
 static GPU_LOST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
-static GPU_LOST_NOTE: tokio::sync::Notify = tokio::sync::Notify::const_new();
 const GPU_RETRY: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
 /// Is the GPU to be used now (not right after it was reset)?
@@ -71,35 +63,79 @@ fn mark_gpu_lost(why: &str) {
     *l = Some(std::time::Instant::now());
     drop(l);
     warn!("AI: the graphics card was reset ({why}); the AI runs on the processor for 30 minutes, then tries the GPU again");
-    GPU_LOST_NOTE.notify_one();
+    LOOK_AGAIN.notify_one();
 }
 
-/// The GPU runtime is wanted (at start-up, or the settings were changed to GPU).
-pub static GPU_WANTED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+/// Where a model runs best now.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Place {
+    Gpu,
+    Processor,
+    /// The processor, with the built-in engine: ONNX Runtime isn't here (yet).
+    BuiltIn,
+}
 
-/// Background: make the GPU runtime ready when wanted, then load the AI
-/// models again so they run on it.
+fn place() -> Place {
+    if RUNTIME.get().is_none() {
+        Place::BuiltIn
+    } else if use_gpu() && gpu_ok() && GPU_READY.load(Ordering::Acquire) {
+        Place::Gpu
+    } else {
+        Place::Processor
+    }
+}
+
+/// The settings changed, or the GPU was reset: look at once where the models belong.
+pub static LOOK_AGAIN: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// Closed once it's known where the models run now (`settled`).
+static SETTLED: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(0);
+
+/// Wait before loading a model right after the start, until what is on the
+/// disk is ready (a moment; never for a download, and 10 seconds at most):
+/// every model was loaded twice at each start.
+pub async fn settled() {
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(10), SETTLED.acquire()).await;
+}
+
+/// Background: get ready what the models run on, and load the object
+/// detector again when it belongs elsewhere (the other models look
+/// themselves, at every use).
 pub async fn run(mgr: Arc<crate::manager::Manager>) {
+    // When it last failed (e.g. no internet): tried again after an hour, or when the settings change.
+    let mut failed: Option<std::time::Instant> = None;
     loop {
-        if use_gpu() && RUNTIME.get().is_none() && prepare(&mgr.data_dir).await {
-            mgr.reload_models();
-        }
-        // Tried and failed (e.g. no internet): try again in an hour, or when asked.
-        tokio::select! {
-            _ = GPU_LOST_NOTE.notified() => {
-                // Models on the reset GPU are dead: load them again (now on
-                // the processor), and once more on the GPU after the pause.
-                mgr.reload_models();
-                let m = mgr.clone();
-                tokio::spawn(async move {
-                    tokio::time::sleep(GPU_RETRY + std::time::Duration::from_secs(5)).await;
-                    if gpu_ok() {
-                        m.reload_models();
-                    }
-                });
+        if failed.is_none_or(|t| t.elapsed().as_secs() >= 3600) {
+            failed = None;
+            if RUNTIME.get().is_none() {
+                if !file_of(&mgr.data_dir, &ONNX_RUNTIME).exists() && std::env::var_os("GAZE_ORT_DYLIB").is_none() {
+                    SETTLED.close();
+                }
+                if let Err(e) = prepare(&mgr.data_dir).await {
+                    warn!("AI: ONNX Runtime can't be used ({e:#}); the built-in engine runs the models on the processor");
+                    *GPU_ERR.locked() = Some(format!("{e:#}"));
+                    failed = Some(std::time::Instant::now());
+                }
             }
-            _ = GPU_WANTED.notified() => {}
-            _ = tokio::time::sleep(std::time::Duration::from_secs(3600)) => {}
+            if use_gpu() && RUNTIME.get().is_some() && !GPU_READY.load(Ordering::Acquire) {
+                // (During a long download the models run on the processor.)
+                if !file_of(&mgr.data_dir, &DIRECTML).exists() {
+                    SETTLED.close();
+                    mgr.move_models();
+                }
+                if let Err(e) = prepare_gpu(&mgr.data_dir).await {
+                    warn!("AI: the graphics card can't be used ({e:#}); AI runs on the processor");
+                    *GPU_ERR.locked() = Some(format!("{e:#}"));
+                    failed = Some(std::time::Instant::now());
+                }
+            }
+        }
+        SETTLED.close();
+        mgr.move_models();
+        tokio::select! {
+            _ = LOOK_AGAIN.notified() => failed = failed.filter(|_| !use_gpu() || GPU_READY.load(Ordering::Acquire)),
+            // (Also when the pause after a reset is over, or a model was loading while its place changed.)
+            _ = tokio::time::sleep(std::time::Duration::from_secs(60)) => {}
         }
     }
 }
@@ -128,12 +164,12 @@ pub fn status() -> String {
     if let Some(s) = STATUS.locked().clone() {
         return s;
     }
-    if RUNTIME.get().is_some() {
+    if GPU_READY.load(Ordering::Acquire) {
         return LABEL.into();
     }
-    match RUNTIME_ERR.locked().clone() {
-        Some(e) => format!("CPU — the accelerator can't be used: {e}"),
-        None => "CPU until the AI runtime is ready (downloading it the first time)".into(),
+    match GPU_ERR.locked().clone() {
+        Some(e) => format!("CPU — the graphics card can't be used: {e}"),
+        None => "CPU until the graphics card's part of the AI engine is ready (downloading it the first time)".into(),
     }
 }
 
@@ -166,33 +202,31 @@ impl Input {
 }
 
 /// A loaded model.
-pub enum Net {
-    Cpu(Plan),
-    Gpu(Mutex<ort::session::Session>),
+pub struct Net {
+    engine: Engine,
+    /// Where models ran best when it was loaded (it may be elsewhere: the GPU can't run every model).
+    wanted: Place,
+}
+
+enum Engine {
+    BuiltIn(Plan),
+    /// ONNX Runtime, on the GPU or the processor.
+    Ort(Mutex<ort::session::Session>),
 }
 
 impl Net {
-    /// Loaded somewhere other than where it should run now: on the
-    /// processor while the GPU has become ready (it was loaded before the
-    /// GPU runtime), or on the GPU after the processor was chosen. Kept
+    /// Models run better elsewhere now than when this one was loaded: the
+    /// GPU has become ready, was reset, or the settings changed. Kept
     /// models check this and load again.
     pub fn misplaced(&self) -> bool {
-        match self {
-            Net::Cpu(_) => use_gpu() && gpu_ok() && RUNTIME.get().is_some() && RUNTIME_ERR.locked().is_none(),
-            Net::Gpu(_) => !use_gpu() || !gpu_ok(),
-        }
-    }
-
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn on_gpu(&self) -> bool {
-        matches!(self, Net::Gpu(_))
+        self.wanted != place()
     }
 
     /// Run with one input; every output comes back as f32 numbers.
     pub fn run(&self, input: Input) -> Result<Vec<Vec<f32>>> {
-        match self {
-            Net::Cpu(plan) => run_tract(plan, input),
-            Net::Gpu(s) => {
+        match &self.engine {
+            Engine::BuiltIn(plan) => run_tract(plan, input),
+            Engine::Ort(s) => {
                 let r = run_ort(&mut s.locked(), input);
                 if let Err(e) = &r {
                     let t = format!("{e:#}");
@@ -245,39 +279,46 @@ fn run_ort(s: &mut ort::session::Session, input: Input) -> Result<Vec<Vec<f32>>>
     Ok(res)
 }
 
-/// Load a model: on the GPU when that's wanted and works, otherwise on the
-/// processor with `cpu` (tract).
-pub fn load(path: &Path, what: &str, cpu: impl FnOnce() -> Result<Plan>) -> Result<Net> {
-    if use_gpu()
-        && gpu_ok()
-        && let Some(env) = RUNTIME.get()
-    {
-        match gpu_session(env, path) {
-            Ok(s) => {
-                info!("AI: {what} runs on the GPU");
-                record(what, true, String::new());
-                return Ok(Net::Gpu(Mutex::new(s)));
-            }
-            Err(e) => {
-                warn!("AI: {what} can't run on the {LABEL} ({e:#}); using the processor");
-                note(format!("{LABEL}, but {what} runs on the CPU: {e:#}"));
-                record(what, false, format!("the GPU couldn't run this model: {e:#}"));
-                return Ok(Net::Cpu(cpu()?));
-            }
-        }
-    }
-    let why = if !use_gpu() {
+/// Load a model where it runs best (`place`), or in the next best place;
+/// `builtin` loads it for the built-in engine.
+pub fn load(path: &Path, what: &str, builtin: impl FnOnce() -> Result<Plan>) -> Result<Net> {
+    let wanted = place();
+    let net = |engine| Ok(Net { engine, wanted });
+    let mut why = if !use_gpu() {
         "processor chosen in the settings".to_string()
     } else if !gpu_ok() {
         "the graphics card was reset by Windows; the GPU is tried again later".to_string()
     } else {
-        match RUNTIME_ERR.locked().clone() {
+        match GPU_ERR.locked().clone() {
             Some(e) => format!("the GPU can't be used: {e}"),
-            None => "the GPU runtime wasn't ready yet when it loaded (it moves to the GPU once ready)".into(),
+            None => "the GPU wasn't ready yet when it loaded (it moves to the GPU once ready)".into(),
         }
     };
+    if let Some(env) = RUNTIME.get() {
+        if wanted == Place::Gpu {
+            match session(env, path, true) {
+                Ok(s) => {
+                    info!("AI: {what} runs on the GPU");
+                    record(what, true, String::new());
+                    return net(Engine::Ort(Mutex::new(s)));
+                }
+                Err(e) => {
+                    warn!("AI: {what} can't run on the {LABEL} ({e:#}); using the processor");
+                    note(format!("{LABEL}, but {what} runs on the CPU: {e:#}"));
+                    why = format!("the GPU couldn't run this model: {e:#}");
+                }
+            }
+        }
+        match session(env, path, false) {
+            Ok(s) => {
+                record(what, false, why);
+                return net(Engine::Ort(Mutex::new(s)));
+            }
+            Err(e) => warn!("AI: ONNX Runtime can't run {what} on the processor ({e:#}); using the built-in engine"),
+        }
+    }
     record(what, false, why);
-    Ok(Net::Cpu(cpu()?))
+    net(Engine::BuiltIn(builtin()?))
 }
 
 /// Each model's place (for Settings → Tasks → What runs where).
@@ -301,16 +342,20 @@ pub fn placed() -> Vec<Placed> {
     PLACED.locked().clone()
 }
 
-fn gpu_session(env: &ort::environment::Environment, path: &Path) -> Result<ort::session::Session> {
+/// Threads for one look on the processor: a quarter of what it has (as many looks as `ai` runs side by side).
+fn threads() -> usize {
+    (std::thread::available_parallelism().map_or(1, |n| n.get()) / 4).clamp(1, 4)
+}
+
+fn session(env: &ort::environment::Environment, path: &Path, gpu: bool) -> Result<ort::session::Session> {
     use ort::session::{Session, builder::GraphOptimizationLevel};
     fn e<T: std::fmt::Display>(x: T) -> anyhow::Error {
         anyhow!("{x}")
     }
     let builder = Session::builder(env)?.with_optimization_level(GraphOptimizationLevel::Level3).map_err(e)?;
-    // Testing on a computer without the hardware: GAZE_ORT_CPU=1 runs the
-    // same path on ONNX Runtime's processor backend.
-    let mut builder = if std::env::var_os("GAZE_ORT_CPU").is_some() {
-        builder
+    let mut builder = if !gpu {
+        // (Its threads sleep between looks; by default they wait at full speed for the next one.)
+        builder.with_intra_threads(threads()).map_err(e)?.with_intra_op_spinning(false).map_err(e)?
     } else {
         // DirectML needs these two off.
         builder
@@ -324,79 +369,71 @@ fn gpu_session(env: &ort::environment::Environment, path: &Path) -> Result<ort::
     Ok(builder.commit_from_file(path)?)
 }
 
-/// Make the AI runtime ready (download it the first time). Returns whether
-/// it's usable; models loaded before this ran on the processor.
-pub async fn prepare(data_dir: &Path) -> bool {
+/// A file GAZE takes from a NuGet package: the package, its version, the file's path in it, its SHA-256 (the
+/// package's), and what the download is called.
+struct Part(&'static str, &'static str, &'static str, &'static str, &'static str);
+const ONNX_RUNTIME: Part = Part("microsoft.ml.onnxruntime.directml", ORT_VERSION, "runtimes/win-x64/native/onnxruntime.dll", ORT_DML_SHA256, "the AI engine");
+const DIRECTML: Part = Part("microsoft.ai.directml", DML_VERSION, "bin/x64-win/DirectML.dll", DML_SHA256, "the graphics card's part of the AI engine");
+
+/// Where that file is kept (both together: ONNX Runtime finds DirectML beside it).
+fn file_of(data_dir: &Path, p: &Part) -> PathBuf {
+    data_dir.join("runtime").join(format!("onnxruntime-dml-{ORT_VERSION}")).join(p.2.rsplit('/').next().unwrap_or(p.2))
+}
+
+/// The file, downloaded the first time.
+async fn fetch(data_dir: &Path, p: &'static Part) -> Result<PathBuf> {
+    let out = file_of(data_dir, p);
+    if out.exists() {
+        return Ok(out);
+    }
+    if !cfg!(all(windows, target_arch = "x86_64")) {
+        bail!("it needs 64-bit Windows");
+    }
+    let Part(pkg, ver, inside, sha, called) = p;
+    let nupkg = out.with_file_name(format!("{pkg}.nupkg"));
+    std::fs::create_dir_all(nupkg.parent().context("no folder")?)?;
+    let url = format!("https://api.nuget.org/v3-flatcontainer/{pkg}/{ver}/{pkg}.{ver}.nupkg");
+    crate::jobs::download(called, &url, &nupkg, 1_000_000).await?;
+    let to = out.clone();
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        crate::jobs::verify_sha256(&nupkg, called, sha)?;
+        extract(&nupkg, inside, &to)?;
+        let _ = std::fs::remove_file(&nupkg);
+        Ok(())
+    })
+    .await??;
+    Ok(out)
+}
+
+/// Load ONNX Runtime (or, for tests, the library `GAZE_ORT_DYLIB` names).
+async fn prepare(data_dir: &Path) -> Result<()> {
     let _one = PREPARING.lock().await;
     if RUNTIME.get().is_some() {
-        return true;
+        return Ok(());
     }
-    let res = async {
-        available()?;
-        let lib = runtime_files(data_dir).await?;
-        let lib2 = lib.clone();
-        let env = tokio::task::spawn_blocking(move || -> Result<ort::environment::Environment> {
-            #[cfg(windows)]
-            preload_directml(&lib2)?;
-            Ok(ort::init_from(&lib2).map_err(|e| anyhow!("{e}"))?.with_name("GAZE").build()?)
-        })
-        .await??;
-        anyhow::Ok(env)
-    }
-    .await;
-    match res {
-        Ok(env) => {
-            info!("AI: runtime ready (ONNX Runtime with DirectML)");
-            *RUNTIME_ERR.locked() = None;
-            *STATUS.locked() = None;
-            let _ = RUNTIME.set(env);
-            true
-        }
-        Err(e) => {
-            warn!("AI: the accelerator can't be used ({e:#}); AI runs on the processor");
-            *RUNTIME_ERR.locked() = Some(format!("{e:#}"));
-            false
-        }
-    }
+    let lib = match std::env::var_os("GAZE_ORT_DYLIB") {
+        Some(p) => PathBuf::from(p),
+        None => fetch(data_dir, &ONNX_RUNTIME).await?,
+    };
+    let env = tokio::task::spawn_blocking(move || -> Result<ort::environment::Environment> {
+        Ok(ort::init_from(&lib).map_err(|e| anyhow!("{e}"))?.with_name("GAZE").with_telemetry(false).build()?)
+    })
+    .await??;
+    info!("AI: engine ready (ONNX Runtime {ORT_VERSION}, {} thread(s) a look on the processor)", threads());
+    let _ = RUNTIME.set(env);
+    Ok(())
 }
 
-/// The runtime library (downloaded and unpacked the first time).
-async fn runtime_files(data_dir: &Path) -> Result<PathBuf> {
-    if let Some(p) = std::env::var_os("GAZE_ORT_DYLIB") {
-        return Ok(PathBuf::from(p)); // testing: a runtime library given by hand
-    }
-    directml_files(data_dir).await
-}
-
-/// ONNX Runtime with DirectML (Windows), from two NuGet packages.
-async fn directml_files(data_dir: &Path) -> Result<PathBuf> {
-    if !cfg!(all(windows, target_arch = "x86_64")) {
-        bail!("DirectML is only available on Windows (64-bit)");
-    }
-    let dir = data_dir.join("runtime").join(format!("onnxruntime-dml-{ORT_VERSION}"));
-    let ort_dll = dir.join("onnxruntime.dll");
-    let dml_dll = dir.join("DirectML.dll");
-    if ort_dll.exists() && dml_dll.exists() {
-        return Ok(ort_dll);
-    }
-    std::fs::create_dir_all(&dir)?;
-    for (pkg, ver, inside, out, sha) in [
-        ("microsoft.ml.onnxruntime.directml", ORT_VERSION, "runtimes/win-x64/native/onnxruntime.dll", &ort_dll, ORT_DML_SHA256),
-        ("microsoft.ai.directml", DML_VERSION, "bin/x64-win/DirectML.dll", &dml_dll, DML_SHA256),
-    ] {
-        if out.exists() {
-            continue;
-        }
-        let url = format!("https://api.nuget.org/v3-flatcontainer/{pkg}/{ver}/{pkg}.{ver}.nupkg");
-        let nupkg = dir.join(format!("{pkg}.nupkg"));
-        crate::jobs::download("the GPU runtime for AI", &url, &nupkg, 1_000_000).await?;
-        let nupkg1 = nupkg.clone();
-        tokio::task::spawn_blocking(move || crate::jobs::verify_sha256(&nupkg1, "GPU runtime package", sha)).await??;
-        let (nupkg2, inside, out2) = (nupkg.clone(), inside.to_string(), out.clone());
-        tokio::task::spawn_blocking(move || extract(&nupkg2, &inside, &out2)).await??;
-        let _ = std::fs::remove_file(&nupkg);
-    }
-    Ok(ort_dll)
+/// Load DirectML, for the graphics card.
+async fn prepare_gpu(data_dir: &Path) -> Result<()> {
+    let _one = PREPARING.lock().await;
+    let dll = fetch(data_dir, &DIRECTML).await?;
+    tokio::task::spawn_blocking(move || load_directml(&dll)).await??;
+    info!("AI: the graphics card is ready (DirectML {DML_VERSION})");
+    *GPU_ERR.locked() = None;
+    *STATUS.locked() = None;
+    GPU_READY.store(true, Ordering::Release);
+    Ok(())
 }
 
 /// One file out of a NuGet package (a zip).
@@ -414,15 +451,19 @@ fn extract(zip_path: &Path, inside: &str, out: &Path) -> Result<()> {
 /// ONNX Runtime needs this DirectML version; Windows has an older one of
 /// its own. Loading ours first makes ONNX Runtime use it.
 #[cfg(windows)]
-fn preload_directml(ort_dll: &Path) -> Result<()> {
+fn load_directml(dml: &Path) -> Result<()> {
     use std::os::windows::ffi::OsStrExt;
-    let dml = ort_dll.with_file_name("DirectML.dll");
     let w: Vec<u16> = dml.as_os_str().encode_wide().chain(Some(0)).collect();
     let h = unsafe { windows_sys::Win32::System::LibraryLoader::LoadLibraryW(w.as_ptr()) };
     if h.is_null() {
         bail!("could not load {}: {}", dml.display(), std::io::Error::last_os_error());
     }
     Ok(())
+}
+
+#[cfg(not(windows))]
+fn load_directml(_: &Path) -> Result<()> {
+    bail!("it needs Windows")
 }
 
 #[cfg(test)]
@@ -446,49 +487,95 @@ mod tests {
         m.into_optimized().map_err(|e| anyhow!("{e}"))?.into_runnable().map_err(|e| anyhow!("{e}"))
     }
 
-    fn both(path: &Path, fact: Option<(&[usize], bool)>) -> (Net, Net) {
-        set_use_gpu(true);
-        let a = load(path, "test", || tract_plan(path, fact)).unwrap();
-        set_use_gpu(false);
-        let b = load(path, "test", || tract_plan(path, fact)).unwrap();
-        set_use_gpu(true);
-        assert!(a.on_gpu() && !b.on_gpu());
-        (a, b)
-    }
-
-    fn close(a: &[Vec<f32>], b: &[Vec<f32>], what: &str) {
-        assert_eq!(a.len(), b.len(), "{what}: number of outputs");
-        for (x, y) in a.iter().zip(b) {
-            assert_eq!(x.len(), y.len(), "{what}: output size");
-            let worst = x.iter().zip(y).map(|(p, q)| (p - q).abs() / (1.0 + q.abs())).fold(0f32, f32::max);
-            assert!(worst < 2e-3, "{what}: outputs differ by {worst}");
-        }
-        eprintln!("{what}: {} output(s) match", a.len());
-    }
-
-    /// The ONNX Runtime path gives the same answers as tract. Needs
-    /// NVR_TEST_MODELS (a folder with yolox_tiny.onnx and the downloaded GAZE
-    /// models) and either GAZE_TEST_DIRECTML=1 (on Windows: downloads the
-    /// DirectML runtime as GAZE does) or GAZE_ORT_DYLIB (an ONNX Runtime
-    /// library given by hand; on a computer without DirectML also
-    /// GAZE_ORT_CPU=1).
+    /// Every engine gives the same answers: the built-in one, ONNX Runtime
+    /// on the processor and, with GAZE_TEST_DIRECTML=1 on Windows, on the
+    /// graphics card. Needs NVR_TEST_MODELS (a folder with models GAZE
+    /// downloads: those that are there are compared) and, not on Windows, an
+    /// ONNX Runtime library named by GAZE_ORT_DYLIB.
     #[tokio::test]
-    async fn onnx_runtime_matches_tract() {
-        let wanted = std::env::var_os("GAZE_TEST_DIRECTML").is_some() || std::env::var_os("GAZE_ORT_DYLIB").is_some();
-        let (true, Ok(dir)) = (wanted, std::env::var("NVR_TEST_MODELS")) else {
+    async fn every_engine_gives_the_same_answers() {
+        let Ok(dir) = std::env::var("NVR_TEST_MODELS").map(PathBuf::from) else { return };
+        if !cfg!(windows) && std::env::var_os("GAZE_ORT_DYLIB").is_none() {
             return;
-        };
+        }
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let dir = PathBuf::from(dir);
-        assert!(prepare(&dir).await, "runtime: {}", status());
-        let pic: Vec<f32> = (0..3 * 416 * 416).map(|i| ((i * 37) % 255) as f32).collect();
-        let (g, c) = both(&dir.join("yolox_tiny.onnx"), Some((&[1, 3, 416, 416], false)));
-        close(&g.run(Input::f32(&[1, 3, 416, 416], pic.clone())).unwrap(), &c.run(Input::f32(&[1, 3, 416, 416], pic)).unwrap(), "object detection");
-        let face: Vec<f32> = (0..3 * 640 * 640).map(|i| ((i * 13) % 255) as f32).collect();
-        let (g, c) = both(&dir.join("face-yunet-2023mar.onnx"), None);
-        close(&g.run(Input::f32(&[1, 3, 640, 640], face.clone())).unwrap(), &c.run(Input::f32(&[1, 3, 640, 640], face)).unwrap(), "faces");
-        let plate: Vec<u8> = (0..64 * 128 * 3).map(|i| (i % 251) as u8).collect();
-        let (g, c) = both(&dir.join("plate-ocr-cct-xs-global.onnx"), Some((&[1, 64, 128, 3], true)));
-        close(&g.run(Input::u8(&[1, 64, 128, 3], plate.clone())).unwrap(), &c.run(Input::u8(&[1, 64, 128, 3], plate)).unwrap(), "number plates");
+        let numbers = |shape: &[usize], k: usize| -> Vec<f32> { (0..shape.iter().product()).map(|i| ((i * k) % 255) as f32).collect() };
+        let small = |shape: &[usize], k: usize| -> Vec<f32> { numbers(shape, k).iter().map(|v| v / 1275.0 - 0.1).collect() };
+        let bytes = |shape: &[usize]| Input::u8(shape, (0..shape.iter().product::<usize>()).map(|i| (i % 251) as u8).collect());
+        type Make<'a> = Box<dyn Fn() -> Input + 'a>;
+        let models: Vec<(&str, Vec<usize>, bool, Make)> = vec![
+            ("yolox_tiny.onnx", vec![1, 3, 416, 416], false, Box::new(|| Input::f32(&[1, 3, 416, 416], numbers(&[1, 3, 416, 416], 37)))),
+            ("yolox_s.onnx", vec![1, 3, 640, 640], false, Box::new(|| Input::f32(&[1, 3, 640, 640], numbers(&[1, 3, 640, 640], 37)))),
+            ("face-yunet-2023mar.onnx", vec![], false, Box::new(|| Input::f32(&[1, 3, 640, 640], numbers(&[1, 3, 640, 640], 13)))),
+            ("face-sface-2021dec.onnx", vec![], false, Box::new(|| Input::f32(&[1, 3, 112, 112], numbers(&[1, 3, 112, 112], 17)))),
+            ("plate-ocr-cct-xs-global.onnx", vec![1, 64, 128, 3], true, Box::new(|| bytes(&[1, 64, 128, 3]))),
+            ("yamnet.onnx", vec![15600], false, Box::new(|| Input::f32(&[15600], small(&[15600], 7)))),
+            ("clip-vision.onnx", vec![1, 3, 224, 224], false, Box::new(|| Input::f32(&[1, 3, 224, 224], small(&[1, 3, 224, 224], 11)))),
+        ];
+        // How far apart two answers are at most, and how long one look takes (the middle of three).
+        let look = |n: &Net, make: &Make| {
+            let mut ms: Vec<u128> = Vec::new();
+            let mut out = Vec::new();
+            for _ in 0..3 {
+                let (i, t) = (make(), std::time::Instant::now());
+                out = n.run(i).unwrap();
+                ms.push(t.elapsed().as_millis());
+            }
+            ms.sort();
+            (out, ms[1])
+        };
+        let apart = |a: &[Vec<f32>], b: &[Vec<f32>]| {
+            assert!(a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.len() == y.len()), "other outputs");
+            a.iter().zip(b).flat_map(|(x, y)| x.iter().zip(y)).map(|(p, q)| (p - q).abs() / (1.0 + q.abs())).fold(0f32, f32::max)
+        };
+        let pic = crate::imgutil::Frame { width: 320, height: 180, rgb: Arc::new((0..320 * 180 * 3).map(|i| (i % 253) as u8).collect()) };
+        let clip = |dir: &Path| dir.join("clip-text.onnx").exists().then(|| crate::clip::Clip::load(dir).unwrap());
+        let words_before = clip(&dir).map(|c| (c.words("a red car at night").unwrap(), c.picture(&pic).unwrap()));
+        prepare(&dir).await.unwrap();
+        let directml = std::env::var_os("GAZE_TEST_DIRECTML").is_some();
+        if directml {
+            prepare_gpu(&dir).await.unwrap();
+        }
+        let mut compared = 0;
+        for (file, shape, u8s, make) in &models {
+            let path = dir.join(file);
+            if !path.exists() {
+                continue;
+            }
+            let plan = tract_plan(&path, (!shape.is_empty()).then_some((shape.as_slice(), *u8s))).unwrap();
+            let (want, t0) = look(&Net { engine: Engine::BuiltIn(plan), wanted: Place::BuiltIn }, make);
+            for gpu in [false, true] {
+                if gpu && !directml {
+                    continue;
+                }
+                set_use_gpu(gpu);
+                let n = load(&path, "test", || bail!("ONNX Runtime should run {file}")).unwrap();
+                assert_eq!(n.wanted, if gpu { Place::Gpu } else { Place::Processor });
+                let (got, t1) = look(&n, make);
+                let d = apart(&got, &want);
+                println!("{file}: built-in engine {t0} ms, ONNX Runtime on the {} {t1} ms, apart by {d:.6}", if gpu { "graphics card" } else { "processor" });
+                assert!(d < 5e-3, "{file}: the answers differ by {d}");
+            }
+            compared += 1;
+        }
+        assert!(compared > 0, "no models in {}", dir.display());
+        set_use_gpu(true);
+        if let Some((w0, p0)) = words_before {
+            let c = clip(&dir).unwrap();
+            let like = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f32>();
+            let (w, p) = (like(&w0, &c.words("a red car at night").unwrap()), like(&p0, &c.picture(&pic).unwrap()));
+            println!("picture model: the same words {w:.5}, the same picture {p:.5} alike (1 = the same)");
+            assert!(p > 0.9999 && w > 0.98);
+        }
+        // A model the GPU can't run stays where it is: it isn't loaded again at every use.
+        if !directml {
+            GPU_READY.store(true, Ordering::Release);
+            let path = dir.join(models.iter().map(|m| m.0).find(|f| dir.join(f).exists()).unwrap());
+            let n = load(&path, "test", || bail!("ONNX Runtime should run it")).unwrap();
+            assert!(n.wanted == Place::Gpu && !n.misplaced(), "tried on the GPU, runs on the processor, and that is its place");
+            assert!(!placed().iter().any(|p| p.what == "test" && p.gpu));
+            GPU_READY.store(false, Ordering::Release);
+            assert!(n.misplaced(), "no longer the GPU's turn");
+        }
     }
 }

@@ -79,6 +79,16 @@ jobs:
           set -o pipefail
           cargo test --locked recording_tests -- --nocapture 2>&1 | tee "$RUNNER_TEMP/recording.txt"
           test "$(grep -c "recorded for" "$RUNNER_TEMP/recording.txt")" = 3
+      # The engine GAZE downloads for its users (ONNX Runtime, from NuGet) against the built-in one.
+      - name: The AI engine gives the same answers as the built-in one
+        env:
+          NVR_TEST_MODELS: ${{ runner.temp }}/models
+        run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/models"
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/models/yolox_tiny.onnx" https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_tiny.onnx
+          cargo test --locked every_engine_gives_the_same_answers -- --nocapture 2>&1 | tee "$RUNNER_TEMP/engines.txt"
+          grep -q "ONNX Runtime on the processor" "$RUNNER_TEMP/engines.txt"
       - name: Clippy (correctness and suspicious code)
         run: cargo clippy --locked --all-targets -- -D clippy::correctness -D clippy::suspicious
       - name: Page script syntax

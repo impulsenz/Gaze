@@ -117,6 +117,7 @@ async fn model(models_dir: &Path) -> Result<Arc<Yamnet>> {
     if !path.exists() {
         download(&path).await?;
     }
+    crate::infer::settled().await;
     let p = path.clone();
     let y = Arc::new(tokio::task::spawn_blocking(move || Yamnet::load(&p)).await??);
     info!("sound detection: model loaded");
