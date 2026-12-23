@@ -1,7 +1,9 @@
 # Benchmark: simulated cameras
 
 Measures GAZE (and every process it starts) while it records simulated
-cameras, with or without browsers watching the Live page. Linux.
+cameras, with or without browsers watching the Live page. A development
+tool: it runs on the development machine (it reads `/proc`), not on the
+Windows PC GAZE records on.
 
 Needs: a built GAZE (`cargo build --release`), ffmpeg, Python 3, Node with
 Playwright (for viewers), and [MediaMTX](https://github.com/bluenviron/mediamtx)

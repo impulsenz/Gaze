@@ -11,7 +11,7 @@ camera addresses or recordings to an outside service without the owner's say.
 |---|---|---|---|---|
 | `cargo clippy` | 0.1.97 | Rust toolchain | Lints (29 style warnings, no correctness lints) | local |
 | `cargo audit` | 0.23.0 | RustSec (`cargo install cargo-audit --locked`) | Known vulnerabilities / unmaintained crates in `Cargo.lock` | downloads the advisory database from github.com/RustSec; sends nothing |
-| `rustup target add x86_64-pc-windows-gnu` + `gcc-mingw-w64-x86-64` | — | rustup / Ubuntu | **Compile-check the Windows-only code from Linux** (`CARGO_TARGET_DIR=/tmp/wintarget cargo check --target x86_64-pc-windows-gnu`) — catches service/tray/FFI errors before a release | local |
+| `rustup target add x86_64-pc-windows-gnu` + `gcc-mingw-w64-x86-64` | — | rustup / the system's packages | **Compile-check the Windows-only code on the development machine** (`CARGO_TARGET_DIR=/tmp/wintarget cargo check --target x86_64-pc-windows-gnu`) — catches service/tray/FFI errors before a release | local |
 | Playwright (Chromium) | preinstalled | — | Screenshots of both themes, page checks with stubbed APIs | local |
 | `curl`, `ps` | — | system | Running-server baseline (page weight, memory) | local |
 | `tools/audit/config_usage.py` | — | this repository | Dead-setting scan | local |

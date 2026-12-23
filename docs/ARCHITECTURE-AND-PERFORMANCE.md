@@ -9,8 +9,8 @@
 This is the record of the 1.0 audit: how GAZE moves video from the cameras to
 the disk and to the browser, what was measured, what was changed, and what
 was deliberately left alone. The figures come from the benchmark in
-`tools/bench` (simulated cameras on one 4-core Linux machine). Anything that
-couldn't be measured there is marked as such.
+`tools/bench` (simulated cameras on one 4-core development machine, not a
+Windows PC). Anything that couldn't be measured there is marked as such.
 
 ## 1. The architecture as found
 

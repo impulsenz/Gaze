@@ -77,7 +77,7 @@ pub async fn fetch(data_dir: &Path) -> Result<PathBuf> {
 #[cfg_attr(not(windows), allow(dead_code))]
 pub async fn fetch_into(dir: &Path) -> Result<PathBuf> {
     if !cfg!(windows) {
-        bail!("install ffmpeg with your system's package manager");
+        bail!("GAZE downloads ffmpeg on Windows only");
     }
     let dir = dir.to_path_buf();
     std::fs::create_dir_all(&dir)?;
