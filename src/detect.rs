@@ -35,6 +35,21 @@ const ANALYSIS_DELAY: Duration = Duration::from_millis(700);
 /// keep up with people walking. A damage report later than this is missed for those frames; the colour-cast
 /// check (`tint`) still catches most broken frames at once. Recording is not affected either way.
 const ANALYSIS_DELAY_WATCHED: Duration = Duration::from_millis(300);
+/// How long the detector waits for an alert's picture to be written before it goes on without it.
+const PICTURE_WAIT: Duration = Duration::from_secs(5);
+
+/// Write a picture into `dir`, on a thread where waiting for the drive holds up nothing else (the detector's own runs
+/// the page too). Under a temporary name first, so a browser never reads half of one. False when it couldn't be
+/// written, or not in time (`PICTURE_WAIT`: a drive that hangs doesn't stop detection).
+async fn write_picture(dir: std::path::PathBuf, name: String, pic: Frame) -> bool {
+    let job = tokio::task::spawn_blocking(move || -> Result<()> {
+        std::fs::create_dir_all(&dir)?;
+        let tmp = dir.join(format!("{name}.tmp"));
+        std::fs::write(&tmp, pic.jpeg(85)?)?;
+        Ok(std::fs::rename(&tmp, dir.join(&name))?)
+    });
+    matches!(tokio::time::timeout(PICTURE_WAIT, job).await, Ok(Ok(Ok(()))))
+}
 
 /// Spots broken frames. Damaged H.264/H.265 frames keep most of their
 /// brightness but get wrong colours (green, pink, smeared colour blocks):
@@ -795,7 +810,7 @@ impl Detector {
                 }
                 Some((frame, shot_ms, res, boxes_only)) = ai_rx.recv() => {
                     ai_busy = false;
-                    self.handle_ai(frame, shot_ms, res, boxes_only, active, &hd_tx);
+                    self.handle_ai(frame, shot_ms, res, boxes_only, active, &hd_tx).await;
                     continue;
                 }
                 Some(r) = hd_rx.recv() => {
@@ -918,7 +933,7 @@ impl Detector {
                 let now = Local::now();
                 if moving && let Some(o) = m.as_ref().and_then(|m| m.objects.first()) {
                     // Thumbnail around the biggest moving object.
-                    self.on_motion(active, now, &frame, (o.x, o.y, o.w, o.h), o.size as f32);
+                    self.on_motion(active, now, &frame, (o.x, o.y, o.w, o.h), o.size as f32).await;
                 }
                 // The parcel watch: anything moving on the package spot counts as a visit
                 // (all motion, whatever its size or travel: a courier's arm counts).
@@ -931,7 +946,7 @@ impl Detector {
                     // (Only the camera's own motion detection counts as
                     // motion; a sound or a doorbell press doesn't.)
                     if label == "motion" && (active.is_none() || active.as_ref().is_some_and(|a| a.thumb_score < 0.0)) {
-                        self.on_motion(active, now, &frame, (0.0, 0.0, 1.0, 1.0), 0.0);
+                        self.on_motion(active, now, &frame, (0.0, 0.0, 1.0, 1.0), 0.0).await;
                     }
                     let a = active.get_or_insert_with(|| self.new_event(now));
                     a.last_activity = now;
@@ -953,7 +968,7 @@ impl Detector {
                     if a.thumb_score < 0.0 || (label == "sound" && a.thumb_score < 0.01) {
                         let text = caption_for(&a.event).unwrap_or_else(|| if note.is_empty() { label.clone() } else { note.clone() });
                         let pic = captioned(&frame.fit(1280), &text);
-                        self.save_thumb(a, &pic, (0.0, 0.0, 1.0, 1.0), 0.0, vec![]);
+                        self.save_thumb(a, &pic, (0.0, 0.0, 1.0, 1.0), 0.0, vec![]).await;
                         a.thumb_score = 0.01;
                     }
                     if !a.qualified {
@@ -1054,7 +1069,7 @@ impl Detector {
         }
     }
 
-    fn on_motion(&self, active: &mut Option<Active>, now: DateTime<Local>, frame: &Frame, bbox: (f32, f32, f32, f32), fraction: f32) {
+    async fn on_motion(&self, active: &mut Option<Active>, now: DateTime<Local>, frame: &Frame, bbox: (f32, f32, f32, f32), fraction: f32) {
         let a = active.get_or_insert_with(|| self.new_event(now));
         a.event.motion = true;
         // With "objects" as the trigger, motion only keeps a pending event open.
@@ -1065,7 +1080,7 @@ impl Detector {
             a.motion_best = fraction;
             let (x, y, w, h) = bbox;
             let boxes = vec![SeenBox { label: "motion".into(), score: 0.0, x, y, w, h }];
-            self.save_thumb(a, frame, bbox, 0.0, boxes);
+            self.save_thumb(a, frame, bbox, 0.0, boxes).await;
         }
         // "Check motion with AI first": the AI looks at the frames of the
         // motion (at least twice, or up to 4 s in case it's busy) before it
@@ -1086,7 +1101,7 @@ impl Detector {
     /// One AI look's results, for the picture of moment `shot_ms` (ms).
     /// `boxes_only`: a look taken with nothing moving, only for the live
     /// boxes (see `live_boxes`): it changes no alert.
-    fn handle_ai(&self, frame: Frame, shot_ms: i64, res: Result<Vec<Detection>, AiError>, boxes_only: bool, active: &mut Option<Active>, hd_tx: &mpsc::Sender<HdResult>) {
+    async fn handle_ai(&self, frame: Frame, shot_ms: i64, res: Result<Vec<Detection>, AiError>, boxes_only: bool, active: &mut Option<Active>, hd_tx: &mpsc::Sender<HdResult>) {
         let d = &self.cam.detect;
         let dets = match res {
             Ok(d) if boxes_only => {
@@ -1267,7 +1282,7 @@ impl Detector {
         // AI pictures always win over motion pictures; then the most confident one.
         if best.score > a.thumb_score + 0.05 && (a.thumb_score <= 0.0 || a.thumb_at.elapsed() > Duration::from_secs(1)) {
             let boxes = hits.iter().map(|h| SeenBox { label: h.label.clone(), score: h.score, x: h.x, y: h.y, w: h.w, h: h.h }).collect();
-            self.save_thumb(a, &frame, (best.x, best.y, best.w, best.h), best.score, boxes);
+            self.save_thumb(a, &frame, (best.x, best.y, best.w, best.h), best.score, boxes).await;
             changed = true;
         }
         if !new_labels.is_empty() {
@@ -1441,19 +1456,11 @@ impl Detector {
         }
     }
 
-    fn save_thumb(&self, a: &mut Active, frame: &Frame, (x, y, w, h): (f32, f32, f32, f32), score: f32, boxes: Vec<SeenBox>) {
+    async fn save_thumb(&self, a: &mut Active, frame: &Frame, (x, y, w, h): (f32, f32, f32, f32), score: f32, boxes: Vec<SeenBox>) {
         // The whole picture; for a recognized object the page zooms into
         // `focus` (the card keeps its size).
-        let crop = frame.fit(640);
         let name = format!("{}.jpg", a.event.id);
-        let dir = self.store.dir();
-        let _ = std::fs::create_dir_all(dir);
-        // Write then rename, so a browser never reads a half-written picture.
-        let tmp = dir.join(format!("{name}.tmp"));
-        if let Ok(j) = crop.jpeg(85)
-            && std::fs::write(&tmp, j).is_ok()
-            && std::fs::rename(&tmp, dir.join(&name)).is_ok()
-        {
+        if write_picture(self.store.dir().to_path_buf(), name.clone(), frame.fit(640)).await {
             a.event.thumb = Some(name);
             a.event.focus = (score > 0.0).then_some([x, y, w, h]);
             // The picture is from a moment ago (analysis delay, AI time).
@@ -1547,10 +1554,11 @@ impl Detector {
             hold_secs(d.package_left_seconds),
             hold_secs(d.package_taken_seconds),
             &empties,
-            &mut |b, a| self.parcel_chances(b, a),
+            // (The picture model takes a moment: other work on this thread moves to another one.)
+            &mut |b, a| tokio::task::block_in_place(|| self.parcel_chances(b, a)),
         );
         if let Some(v) = verdict {
-            self.parcel_verdict(v, active);
+            tokio::task::block_in_place(|| self.parcel_verdict(v, active));
         }
     }
 

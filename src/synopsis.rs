@@ -1325,7 +1325,7 @@ pub fn parse_id(id: &str, now: DateTime<Local>) -> Option<(DateTime<Local>, Date
     let parts: Vec<&str> = id.split('_').collect();
     if let [date, hm, h] = parts[..] {
         let hours: u32 = h.strip_suffix('h')?.parse().ok()?;
-        if !(1..=72).contains(&hours) || hm.len() != 4 || date.len() != 10 {
+        if !(1..=72).contains(&hours) || hm.len() != 4 || !hm.is_ascii() || date.len() != 10 {
             return None;
         }
         let d = NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()?;
@@ -2122,6 +2122,8 @@ mod tests {
             "2026-11-19_2530_24h",
             "2026-11-20",
             "2026-11-19_0630_24h.mp4",
+            // (Four bytes, but not four digits.)
+            "2026-11-19_1é2_24h",
             "x_y_z",
         ] {
             assert!(parse_id(bad, now).is_none(), "{bad:?} should not be a summary id");

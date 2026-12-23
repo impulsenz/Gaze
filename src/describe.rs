@@ -192,7 +192,7 @@ pub fn describe(e: &Event, frame: &Frame, camera: &str) -> Described {
         _ => "in daylight",
     };
     let what = if parts.is_empty() { "Movement".to_string() } else { parts.join(", ") };
-    let mut text = format!("{} {when}", capital(&what));
+    let mut text = format!("{} {when}", crate::notify::cap(&what));
     if !camera.is_empty() {
         text.push_str(&format!(" · {camera}"));
     }
@@ -202,11 +202,6 @@ pub fn describe(e: &Event, frame: &Frame, camera: &str) -> Described {
 /// "a" or "an" before a word.
 fn article(w: &str) -> &'static str {
     if w.starts_with(['a', 'e', 'i', 'o', 'u']) { "an" } else { "a" }
-}
-
-fn capital(s: &str) -> String {
-    let mut c = s.chars();
-    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
 }
 
 /// Words people use for what the descriptions say: each maps to the words

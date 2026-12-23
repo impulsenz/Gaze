@@ -409,40 +409,44 @@ async fn status(State(m): App, user: Option<axum::Extension<CurrentUser>>, Query
     Json(status_value(&m, &user, &dq.device).await).into_response()
 }
 
-/// Free and total space of the recordings drive, asked of the disk at most every 10 seconds (on a
-/// network drive each question is a trip to the NAS; the stats bar used to cause one a second).
-async fn disk_cached(dir: PathBuf) -> Option<(u64, u64)> {
-    type Cached = Option<(Instant, PathBuf, Option<(u64, u64)>)>;
-    static DISK: std::sync::Mutex<Cached> = std::sync::Mutex::new(None);
-    if let Some((at, d, v)) = DISK.locked().as_ref()
-        && *d == dir
-        && at.elapsed() < Duration::from_secs(10)
-    {
-        return *v;
-    }
-    let d2 = dir.clone();
-    let v = tokio::task::spawn_blocking(move || crate::sysmon::disk_space(&d2)).await.ok().flatten();
-    *DISK.locked() = Some((Instant::now(), dir, v));
-    v
-}
+/// Free and total space of a drive, and when that was read.
+type DiskRead = (Instant, Option<(u64, u64)>);
 
-/// Free space of a drive that can be slow or switched off (a NAS): the last known figure at once, read again in the
-/// background now and then (one read per folder at a time), so a NAS that doesn't answer never holds up the page.
-fn disk_known(dir: &std::path::Path) -> Option<(u64, u64)> {
-    type Known = std::collections::HashMap<PathBuf, (Instant, Option<(u64, u64)>)>;
-    static KNOWN: std::sync::Mutex<Option<Known>> = std::sync::Mutex::new(None);
+/// The last known free and total space of the drive a folder is on, read again in the background when that is 30
+/// seconds old (one read per folder at a time: on a network drive each is a trip to the NAS). Never waits for the
+/// drive. With the reading, if this call started one.
+fn disk_ask(dir: &std::path::Path) -> (Option<DiskRead>, Option<tokio::task::JoinHandle<Option<(u64, u64)>>>) {
+    static KNOWN: std::sync::Mutex<Option<HashMap<PathBuf, DiskRead>>> = std::sync::Mutex::new(None);
     static READING: std::sync::Mutex<Option<std::collections::HashSet<PathBuf>>> = std::sync::Mutex::new(None);
     let had = KNOWN.locked().get_or_insert_with(Default::default).get(dir).copied();
-    if had.is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(30)) && READING.locked().get_or_insert_with(Default::default).insert(dir.to_path_buf()) {
+    let due = had.is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(30));
+    let reading = (due && READING.locked().get_or_insert_with(Default::default).insert(dir.to_path_buf())).then(|| {
         let d = dir.to_path_buf();
         tokio::task::spawn_blocking(move || {
             // (The folder itself: a missing one is not reachable, not the free space of whatever disk holds its parent.)
             let v = if d.is_dir() { crate::sysmon::disk_space(&d) } else { None };
             KNOWN.locked().get_or_insert_with(Default::default).insert(d.clone(), (Instant::now(), v));
             READING.locked().get_or_insert_with(Default::default).remove(&d);
-        });
+            v
+        })
+    });
+    (had, reading)
+}
+
+/// Free space of a drive that can be slow or switched off (a NAS): the last known figure at once, so a drive that
+/// doesn't answer never holds up the page.
+fn disk_known(dir: &std::path::Path) -> Option<(u64, u64)> {
+    disk_ask(dir).0.and_then(|(_, v)| v)
+}
+
+/// The same for the recordings drive, whose very first reading is waited for (half a second at most): a page opened
+/// right after GAZE started has it at once, unless the drive is slow.
+async fn recordings_disk(dir: &std::path::Path) -> Option<(u64, u64)> {
+    match disk_ask(dir) {
+        (Some((_, v)), _) => v,
+        (None, Some(reading)) => tokio::time::timeout(Duration::from_millis(500), reading).await.ok()?.ok()?,
+        (None, None) => None,
     }
-    had.and_then(|(_, v)| v)
 }
 
 /// The hardware bar's other storage: deep storage, and a backup that goes to a folder or a NAS share (not a cloud
@@ -471,7 +475,7 @@ fn other_disks(cfg: &Config) -> Vec<serde_json::Value> {
 async fn status_value(m: &Arc<Manager>, user: &Option<axum::Extension<CurrentUser>>, device: &str) -> serde_json::Value {
     let cfg = m.config();
     let vis = visible(user);
-    let disk = disk_cached(cfg.storage.dir.clone()).await;
+    let disk = recordings_disk(&cfg.storage.dir).await;
     let cameras: Vec<_> = m
         .cameras()
         .iter()
@@ -627,13 +631,15 @@ fn json_patch(old: &serde_json::Value, new: &serde_json::Value) -> Option<serde_
 async fn system(State(m): App) -> Response {
     let cfg = m.config();
     let caps = ffmpeg::capabilities(&cfg.server.ffmpeg_path).await;
+    // (Worked out from the name, without asking the drive: a NAS that is off would hold up the page.)
+    let full = |p: &std::path::Path| std::path::absolute(p).unwrap_or(p.to_path_buf());
     Json(json!({
         "version": env!("CARGO_PKG_VERSION"),
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
-        "config_path": m.cfg_path.canonicalize().unwrap_or(m.cfg_path.clone()),
-        "data_dir": m.data_dir.canonicalize().unwrap_or(m.data_dir.clone()),
-        "storage_dir": cfg.storage.dir.canonicalize().unwrap_or(cfg.storage.dir.clone()),
+        "config_path": full(&m.cfg_path),
+        "data_dir": full(&m.data_dir),
+        "storage_dir": full(&cfg.storage.dir),
         "log_file": logs::buffer().file_path(),
         "listen": m.bound_listen,
         "https_port": cfg.server.https_port,
@@ -691,7 +697,7 @@ async fn monitor(State(m): App, Query(q): Query<MonitorQuery>) -> Response {
 async fn monitor_now(State(m): App) -> Response {
     // With the recordings drive's free space, for the hardware bar.
     let mut v = serde_json::to_value(m.monitor.current()).unwrap_or_default();
-    if let Some((free, total)) = disk_cached(m.config().storage.dir.clone()).await {
+    if let Some((free, total)) = recordings_disk(&m.config().storage.dir).await {
         v["disk_free"] = json!(free);
         v["disk_total"] = json!(total);
     }
@@ -3428,7 +3434,8 @@ async fn playback_report(State(m): App, Json(r): Json<PlaybackReport>) -> Respon
             let (cam, dir) = (rt.cfg.name.clone(), path.parent().map(|p| p.to_path_buf()).unwrap_or_default());
             let fname = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             tokio::spawn(async move {
-                let list = storage::list(&dir);
+                let d = dir.clone();
+                let list = tokio::task::spawn_blocking(move || storage::list(&d)).await.unwrap_or_default();
                 // (Newest first: the one before is the next in the list.)
                 let prev = list.iter().position(|r| r.name == fname).and_then(|i| list.get(i + 1)).map(|r| dir.join(&r.name));
                 let this = crate::ffmpeg::describe(&ffmpeg, &path).await;
@@ -4914,22 +4921,27 @@ async fn cases_file(user: Option<axum::Extension<CurrentUser>>, Path((id, name))
 
 async fn delete_recording(State(m): App, Path((id, name)): Path<(String, String)>) -> Response {
     let c = camera!(m, id);
-    if storage::resolve(&c.dir, &name).is_err() {
-        return err(StatusCode::NOT_FOUND, "recording not found");
-    }
-    // Locked in an Evidence Locker case: not deleted (it says which case).
-    if let Some(r) = storage::list(&c.dir).into_iter().find(|r| r.name == name)
-        && let Some(case) = crate::cases::locks_time(&c.cfg.id, r.start, r.end)
-    {
-        return err(StatusCode::CONFLICT, crate::cases::locked_message(&case));
-    }
-    // (A recording that moved to deep storage is deleted from there.)
-    let from = if c.dir.join(&name).is_file() { c.dir.clone() } else { storage::archive_of(&c.dir).unwrap_or_else(|| c.dir.clone()) };
-    match storage::delete_recording(&from, &name) {
-        Ok(()) => {
-            tracing::info!("[{}] deleted recording {name}", c.cfg.name);
-            StatusCode::NO_CONTENT.into_response()
+    // (Listing and deleting take a while on a slow drive: not on a thread that serves the page.)
+    let done = tokio::task::spawn_blocking(move || {
+        if storage::resolve(&c.dir, &name).is_err() {
+            return Err((StatusCode::NOT_FOUND, "recording not found".to_string()));
         }
+        // Locked in an Evidence Locker case: not deleted (it says which case).
+        if let Some(r) = storage::list(&c.dir).into_iter().find(|r| r.name == name)
+            && let Some(case) = crate::cases::locks_time(&c.cfg.id, r.start, r.end)
+        {
+            return Err((StatusCode::CONFLICT, crate::cases::locked_message(&case)));
+        }
+        // (A recording that moved to deep storage is deleted from there.)
+        let from = if c.dir.join(&name).is_file() { c.dir.clone() } else { storage::archive_of(&c.dir).unwrap_or_else(|| c.dir.clone()) };
+        storage::delete_recording(&from, &name).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
+        tracing::info!("[{}] deleted recording {name}", c.cfg.name);
+        Ok(())
+    })
+    .await;
+    match done {
+        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Err((code, why))) => err(code, why),
         Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
 }

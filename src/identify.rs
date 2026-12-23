@@ -71,11 +71,6 @@ fn iou(a: &[f32; 4], b: &[f32; 4]) -> f32 {
     i / (a[2] * a[3] + b[2] * b[3] - i)
 }
 
-fn cap(s: &str) -> String {
-    let mut c = s.chars();
-    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
-}
-
 /// Full-quality pictures spread between two times of an alert (other than
 /// its best moment), each with its time and the objects the local AI finds
 /// in it. Without a local AI the boxes are empty.
@@ -309,7 +304,7 @@ async fn identify(mgr: &Manager, rt: &CameraRuntime, store: &EventStore, mut e: 
                 let owner = mgr.known.match_plate(&p.text);
                 notes.push(match &owner {
                     Some(o) => format!("Plate {} — {o}", p.text),
-                    None => format!("{} plate {}", cap(&b.label), p.text),
+                    None => format!("{} plate {}", crate::notify::cap(&b.label), p.text),
                 });
                 e.plates.push(p.text);
             }

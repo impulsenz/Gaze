@@ -143,7 +143,7 @@ impl ZoneWatch {
             t.speeds.resize(zones.len(), Vec::new());
             let dt = now.duration_since(t.seen).as_secs_f32();
             let prev = t.pos;
-            let name = cap(&d.label);
+            let name = crate::notify::cap(&d.label);
             let mut in_required = false;
             for (zi, z) in zones.iter().enumerate() {
                 if !z.objects.is_empty() && !z.objects.contains(&d.label) {
@@ -221,11 +221,6 @@ impl ZoneWatch {
         }
         r
     }
-}
-
-fn cap(s: &str) -> String {
-    let mut c = s.chars();
-    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
 }
 
 /// Item left / taken: a small grey picture of an area, compared before and

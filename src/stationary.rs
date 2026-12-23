@@ -128,7 +128,7 @@ impl Stationary {
                     if now.duration_since(it.since) >= after {
                         it.parked = true;
                         changed = true;
-                        notes.push(format!("{} stopped here — ignored until it moves", cap(&it.label)));
+                        notes.push(format!("{} stopped here — ignored until it moves", crate::notify::cap(&it.label)));
                         continue;
                     }
                     keep.push(d);
@@ -173,11 +173,6 @@ impl Stationary {
         }
         (keep, notes)
     }
-}
-
-fn cap(s: &str) -> String {
-    let mut c = s.chars();
-    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
 }
 
 #[cfg(test)]

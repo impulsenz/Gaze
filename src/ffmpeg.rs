@@ -2,6 +2,7 @@
 
 use crate::config::{HardwareConfig, redact};
 use crate::load::SpawnTied;
+use crate::sync::MutexExt;
 use anyhow::{Context, Result, bail};
 use base64::Engine;
 use serde::Serialize;
@@ -260,7 +261,28 @@ pub struct Capabilities {
     pub encoders: Vec<String>,
 }
 
+/// What this ffmpeg can do. Asking starts it three times (a good tenth of a second), so the answer is remembered until
+/// ffmpeg itself changes: another path, or a new file there. One that is found by name only (no path to look at) is
+/// asked again after an hour, and one that didn't answer every time.
 pub async fn capabilities(ffmpeg: &str) -> Capabilities {
+    type File = Option<(std::time::SystemTime, u64)>;
+    static KNOWN: std::sync::Mutex<Option<(String, File, Instant, Capabilities)>> = std::sync::Mutex::new(None);
+    let file: File = std::fs::metadata(ffmpeg).ok().and_then(|m| Some((m.modified().ok()?, m.len())));
+    if let Some((path, f, at, caps)) = KNOWN.locked().as_ref()
+        && path == ffmpeg
+        && *f == file
+        && (file.is_some() || at.elapsed() < Duration::from_secs(3600))
+    {
+        return caps.clone();
+    }
+    let caps = ask_capabilities(ffmpeg).await;
+    if !caps.ffmpeg_version.is_empty() {
+        *KNOWN.locked() = Some((ffmpeg.to_string(), file, Instant::now(), caps.clone()));
+    }
+    caps
+}
+
+async fn ask_capabilities(ffmpeg: &str) -> Capabilities {
     let mut caps = Capabilities::default();
     if let Ok(o) = run(crate::load::cmd(ffmpeg).arg("-version"), 10).await {
         caps.ffmpeg_version = String::from_utf8_lossy(&o.stdout).lines().next().unwrap_or("").to_string();

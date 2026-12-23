@@ -319,7 +319,7 @@ async fn discovery(mgr: &Arc<Manager>, client: &AsyncClient, p: &str, before: &H
             let k = slug(o);
             out.push(msg(
                 format!("homeassistant/binary_sensor/{}/config", uid(&k)),
-                json!({"name": format!("{}{}", o[..1].to_uppercase(), &o[1..]), "unique_id": uid(&k), "state_topic": format!("{p}/{id}/{k}"), "device_class": "occupancy",
+                json!({"name": crate::notify::cap(o), "unique_id": uid(&k), "state_topic": format!("{p}/{id}/{k}"), "device_class": "occupancy",
                        "icon": "mdi:cctv", "availability": avail, "device": dev}),
             ));
         }

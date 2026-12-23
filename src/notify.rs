@@ -567,7 +567,8 @@ async fn alert_clip(rt: &Arc<CameraRuntime>, ffmpeg: &str, tmp: &std::path::Path
     bytes.map(Some)
 }
 
-fn cap(s: &str) -> String {
+/// The first letter as a capital ("person" → "Person"), in any language.
+pub fn cap(s: &str) -> String {
     let mut c = s.chars();
     c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
 }
@@ -946,6 +947,11 @@ mod tests {
         let before = now - chrono::Duration::days(2);
         let s = clock(before);
         assert!(s.ends_with(&before.format("%H:%M").to_string()) && s.contains(&before.format("%b").to_string()), "{s}");
+    }
+
+    #[test]
+    fn names_start_with_a_capital_in_any_language() {
+        assert_eq!([cap("person"), cap("écharpe"), cap("Öffnung"), cap("ß"), cap("")], ["Person", "Écharpe", "Öffnung", "SS", ""]);
     }
 
     #[test]

@@ -20,6 +20,7 @@
 //! depends on any of this.
 
 use crate::manager::{CameraRuntime, Manager};
+use crate::storage::Recording;
 use crate::sync::MutexExt;
 use anyhow::{Context, Result};
 use chrono::Local;
@@ -391,22 +392,42 @@ async fn fill_from_file(m: &Manager, c: &CameraRuntime, file: &Path, start_ms: i
     Ok(added)
 }
 
-/// Footage worth picturing: the light timeline copies, and the recordings of any time without one.
-fn candidates(c: &CameraRuntime) -> Vec<(&'static str, crate::storage::Recording)> {
+/// Footage worth picturing, newest first: the light timeline copies, and the recordings of any time without one.
+/// It reads folders: `footage` runs it where waiting for a drive holds up nothing else.
+fn candidates(c: &CameraRuntime) -> Vec<(&'static str, Recording)> {
     // The light copies and the recordings, on the local disk and in deep storage alike: the older footage is
     // pictured too (`storage::resolve` finds a file wherever it is).
     let tl_dir = crate::storage::timeline_dir(&c.dir);
     let mut copies = crate::library::timeline_recordings(c);
     copies.extend(crate::storage::list_archived(&tl_dir));
-    let mut v: Vec<(&'static str, crate::storage::Recording)> = copies.iter().cloned().map(|r| ("tl", r)).collect();
-    for r in crate::library::recordings_all(c) {
-        let spanned = copies.iter().any(|t| t.start <= r.start + chrono::Duration::seconds(5) && t.end >= r.end - chrono::Duration::seconds(5));
-        if !spanned {
-            v.push(("rec", r));
-        }
-    }
+    let alone = without_copy(&copies, crate::library::recordings_all(c));
+    let mut v: Vec<(&'static str, Recording)> = copies.into_iter().map(|r| ("tl", r)).collect();
+    v.extend(alone.into_iter().map(|r| ("rec", r)));
     v.sort_by_key(|(_, r)| std::cmp::Reverse(r.start));
     v
+}
+
+async fn footage(c: &Arc<CameraRuntime>) -> Vec<(&'static str, Recording)> {
+    let c = c.clone();
+    tokio::task::spawn_blocking(move || candidates(&c)).await.unwrap_or_default()
+}
+
+/// The recordings that no light copy spans (give or take 5 seconds at each end). Looked up, not compared one with
+/// the other: 90 days of footage is some 26,000 files of each.
+fn without_copy(copies: &[Recording], recs: Vec<Recording>) -> Vec<Recording> {
+    // By start, each with the latest end among the copies that began no later: a recording is spanned exactly when
+    // that end reaches it.
+    let mut spans: Vec<_> = copies.iter().map(|t| (t.start, t.end)).collect();
+    spans.sort_unstable();
+    for i in 1..spans.len() {
+        spans[i].1 = spans[i].1.max(spans[i - 1].1);
+    }
+    let slack = chrono::Duration::seconds(5);
+    let spanned = |r: &Recording| {
+        let began = spans.partition_point(|s| s.0 <= r.start + slack);
+        began > 0 && spans[began - 1].1 >= r.end - slack
+    };
+    recs.into_iter().filter(|r| !spanned(r)).collect()
 }
 
 fn file_of(c: &CameraRuntime, kind: &str, name: &str) -> Result<PathBuf> {
@@ -444,7 +465,7 @@ pub async fn run(m: Arc<Manager>) {
             let asp = match aspects.get(&c.cfg.id) {
                 Some((t, a)) if t.elapsed() < Duration::from_secs(1800) => *a,
                 _ => {
-                    let a = match candidates(c).first() {
+                    let a = match footage(c).await.first() {
                         Some((k, r)) => match file_of(c, k, &r.name) {
                             Ok(p) => crate::ffmpeg::display_aspect(&m.config().server.ffmpeg_path, &p).await.unwrap_or(16.0 / 9.0),
                             Err(_) => 16.0 / 9.0,
@@ -469,13 +490,12 @@ pub async fn run(m: Arc<Manager>) {
             last_back = Instant::now();
             let mut todo = Vec::new();
             for c in &cams {
-                let cd = c.dir.clone();
-                let id = c.cfg.id.clone();
-                let list = candidates(c);
+                let cam = c.clone();
                 let now = Local::now();
                 let found = tokio::task::spawn_blocking(move || {
-                    list.into_iter()
-                        .filter(|(_, r)| (now - r.end).num_seconds() >= 30 && !covered(&id, &cd, r.start.timestamp_millis(), r.end.timestamp_millis()))
+                    candidates(&cam)
+                        .into_iter()
+                        .filter(|(_, r)| (now - r.end).num_seconds() >= 30 && !covered(&cam.cfg.id, &cam.dir, r.start.timestamp_millis(), r.end.timestamp_millis()))
                         .collect::<Vec<_>>()
                 })
                 .await
@@ -545,13 +565,17 @@ pub async fn run(m: Arc<Manager>) {
         if last_prune.elapsed() >= Duration::from_secs(3600) {
             last_prune = Instant::now();
             for c in &cams {
-                let oldest = candidates(c).last().map(|(_, r)| r.start.timestamp_millis());
-                // Footage in deep storage keeps its pictures too.
-                let oldest = crate::storage::list_archived(&c.dir).iter().map(|r| r.start.timestamp_millis()).chain(oldest).min();
-                if let Some(o) = oldest {
-                    let cd = c.dir.clone();
-                    let _ = tokio::task::spawn_blocking(move || prune(&cd, hour_of(o) - HOUR_MS)).await;
-                }
+                let c = c.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    // Footage in deep storage keeps its pictures too, also while that drive is off.
+                    if crate::storage::archive_of(&c.dir).is_some_and(|d| !d.is_dir()) {
+                        return;
+                    }
+                    if let Some((_, oldest)) = candidates(&c).last() {
+                        prune(&c.dir, hour_of(oldest.start.timestamp_millis()) - HOUR_MS);
+                    }
+                })
+                .await;
             }
         }
         tokio::select! { _ = tokio::time::sleep(Duration::from_secs(15)) => {}, _ = NOW.notified() => {} }
@@ -690,6 +714,34 @@ mod tests {
         // (A picture with a gradient: not flat, so it survives like a real one.)
         let rgb: Vec<u8> = (0..w * h * 3).map(|i| v.wrapping_add((i % 50) as u8)).collect();
         crate::imgutil::encode_jpeg(&rgb, w, h, 80).unwrap()
+    }
+
+    #[test]
+    fn a_recording_a_light_copy_spans_is_not_pictured_twice() {
+        let at = |s: i64| chrono::DateTime::from_timestamp(1_800_000_000 + s, 0).unwrap().with_timezone(&Local);
+        let rec = |a: i64, b: i64| Recording { name: format!("{a}-{b}.mp4"), size: 1, start: at(a), end: at(b) };
+        let names = |v: Vec<Recording>| v.into_iter().map(|r| r.name).collect::<Vec<_>>();
+        let copies = [rec(1000, 1300), rec(0, 900), rec(1300, 1310)];
+        let recs = vec![rec(1005, 1295), rec(995, 1305), rec(994, 1300), rec(1000, 1306), rec(100, 200), rec(895, 1000), rec(5000, 5100)];
+        assert_eq!(names(without_copy(&copies, recs)), ["994-1300.mp4", "1000-1306.mp4", "895-1000.mp4", "5000-5100.mp4"]);
+        // The same answer as comparing every recording with every copy, for footage with holes and overlaps.
+        let mut n = 7u64;
+        let mut some = |max: i64| {
+            n = n.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (n >> 33) as i64 % max
+        };
+        for _ in 0..50 {
+            let mut list = |len: usize| (0..len).map(|_| some(20_000)).map(|a| (a, a)).collect::<Vec<_>>();
+            let (mut copies, mut recs) = (list(60), list(90));
+            for x in copies.iter_mut().chain(recs.iter_mut()) {
+                x.1 += some(600);
+            }
+            let copies: Vec<Recording> = copies.into_iter().map(|(a, b)| rec(a, b)).collect();
+            let recs: Vec<Recording> = recs.into_iter().map(|(a, b)| rec(a, b)).collect();
+            let five = chrono::Duration::seconds(5);
+            let one_by_one: Vec<Recording> = recs.iter().filter(|r| !copies.iter().any(|t| t.start <= r.start + five && t.end >= r.end - five)).cloned().collect();
+            assert_eq!(names(without_copy(&copies, recs)), names(one_by_one));
+        }
     }
 
     #[test]
