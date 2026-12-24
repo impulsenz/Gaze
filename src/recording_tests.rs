@@ -164,6 +164,32 @@ async fn a_camera_that_falls_silent_is_connected_to_again() {
     assert_eq!(r.damaged, 0);
 }
 
+/// How long a program has the processor before the next one gets it (ms): two threads on one core, each waiting for its
+/// turn to come round again.
+#[cfg(windows)]
+fn turn() -> f64 {
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadAffinityMask};
+    let one = || {
+        unsafe { SetThreadAffinityMask(GetCurrentThread(), 1) };
+        let (began, mut last, mut waits) = (Instant::now(), Instant::now(), Vec::new());
+        while began.elapsed() < Duration::from_secs(4) {
+            let now = Instant::now();
+            let waited = (now - last).as_secs_f64() * 1000.0;
+            if waited > 5.0 {
+                waits.push(waited);
+            }
+            last = now;
+        }
+        waits
+    };
+    let mut waits = std::thread::scope(|s| {
+        let (a, b) = (s.spawn(one), s.spawn(one));
+        [a.join().unwrap(), b.join().unwrap()].concat()
+    });
+    waits.sort_by(f64::total_cmp);
+    waits.get(waits.len() / 2).copied().unwrap_or(0.0)
+}
+
 /// A measurement, not a check (run by hand: Quality with "measure" on). While three videos are being made, how long does
 /// a camera that comes (back) take until its pictures arrive: with recording's ffmpeg programs at the same priority as
 /// those that make the videos, and a step ahead? By turns, so that nothing else explains the difference.
@@ -176,6 +202,8 @@ fn how_soon_a_camera_is_back_on_a_busy_computer() {
         use windows_sys::Win32::System::Threading::{GetCurrentProcess, NORMAL_PRIORITY_CLASS, SetPriorityClass};
         SetPriorityClass(GetCurrentProcess(), NORMAL_PRIORITY_CLASS);
     }
+    #[cfg(windows)]
+    println!("a program's turn on the processor lasts {:.0} ms here", turn());
     const SECS: f64 = 30.0;
     const LATE: [f64; 5] = [12.0, 14.5, 17.0, 19.5, 22.0];
     // A 1080p camera: 15 pictures a second, about 4 Mbit/s.

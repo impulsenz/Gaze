@@ -52,7 +52,7 @@ permissions:
 
 jobs:
   windows:
-    if: inputs.release || github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'Version ')
+    if: ${{ !inputs.measure && (inputs.release || github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'Version ')) }}
     runs-on: windows-latest
     defaults:
       run:
@@ -135,7 +135,7 @@ jobs:
 
   # The program as people get it (a release build), from outside.
   program:
-    if: inputs.release || github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'Version ')
+    if: ${{ !inputs.measure && (inputs.release || github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'Version ')) }}
     runs-on: windows-latest
     defaults:
       run:
@@ -154,24 +154,6 @@ jobs:
         run: node tools/e2e/program.js
 
   # (For a while: two measurements, only when asked for.)
-  clocks:
-    if: inputs.measure
-    runs-on: windows-latest
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - name: The new date code against chrono, in all of Windows' time zones
-        run: |
-          cd tools/clockcheck
-          cargo test --release --no-run 2>&1 | tail -2
-          tzutil //l | tr -d '\r' | awk 'NR % 3 == 2' > zones.txt; echo "$(wc -l < zones.txt) time zones"
-          while read -r zone; do
-            tzutil //s "$zone"; echo "== $(tzutil //g)"
-            cargo test -q --release clock_vs_chrono -- --nocapture < /dev/null 2>&1 | grep -E "RESULT|^  |panicked|test result" || true
-          done < zones.txt
   busy:
     if: inputs.measure
     runs-on: windows-latest
@@ -191,4 +173,7 @@ jobs:
           real="$(find /c/ProgramData/chocolatey/lib/ffmpeg/tools -name ffmpeg.exe | head -1)"; ls -la "$real"
           echo "GAZE_TEST_RECORDING=$(cygpath -w "$real")" >> "$GITHUB_ENV"
       - name: How soon a camera is back on a busy computer
-        run: cargo test --locked --bin nvr how_soon_a_camera -- --ignored --nocapture
+        run: |
+          # (Windows 10 and 11 hand out the processor in shorter turns than the Windows Server this runs on.)
+          reg add 'HKLM\SYSTEM\CurrentControlSet\Control\PriorityControl' //v Win32PrioritySeparation //t REG_DWORD //d 38 //f
+          cargo test --locked --bin nvr how_soon_a_camera -- --ignored --nocapture
