@@ -175,53 +175,112 @@ impl SpawnTied for std::process::Command {
     }
 }
 
-/// Put a program GAZE started into GAZE's job. One job for the whole of GAZE, made the first time, whose handle is
-/// never closed (nor inherited by the programs): when GAZE ends, Windows closes it and ends everything in the job.
-/// If it can't be done the program still runs, as before (recording never depends on this).
+/// Put a program GAZE started into GAZE's job, and into one of its own. If it can't be done the program still runs, as
+/// before (recording never depends on this).
 #[cfg(windows)]
 fn tie(process: std::os::windows::io::RawHandle) {
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    // One job for the whole of GAZE, made the first time, whose handle is never closed (nor inherited by the programs):
+    // when GAZE ends, Windows closes it and ends everything in it.
+    static GAZE: std::sync::OnceLock<Option<job::Job>> = std::sync::OnceLock::new();
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    let gaze = GAZE.get_or_init(|| {
+        job::Job::new().inspect_err(|e| tracing::warn!("programs GAZE starts can't be tied to it (job object: {e}): they may keep running if GAZE is ended by force")).ok()
+    });
+    let Some(gaze) = gaze else { return };
+    let process = process as windows_sys::Win32::Foundation::HANDLE;
+    if let Err(why) = gaze.add(process) {
+        // (A program that has already ended can't join, and nothing is left running.)
+        // SAFETY: the handle is owned by the program's Child, which the caller holds (opened by CreateProcess with full
+        // access, so it can be waited on too).
+        let ended = unsafe { windows_sys::Win32::System::Threading::WaitForSingleObject(process, 0) } == windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+        if !ended && !WARNED.swap(true, Ordering::Relaxed) {
+            tracing::warn!("a program GAZE started couldn't be tied to it ({why}): it may keep running if GAZE is ended by force");
+        }
+        return;
+    }
+    job::end_with(process);
+}
+
+/// Windows' jobs: groups of programs that Windows ends together. What a program in one starts is in it too.
+#[cfg(windows)]
+mod job {
+    use windows_sys::Win32::Foundation::{CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE};
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
         SetInformationJobObject,
     };
-    struct Job(HANDLE);
+    use windows_sys::Win32::System::Threading::{CloseThreadpoolWait, CreateThreadpoolWait, GetCurrentProcess, PTP_CALLBACK_INSTANCE, PTP_WAIT, SetThreadpoolWait};
+
+    /// A handle this module closes. For a job: that ends every program in it.
+    struct Handle(HANDLE);
     // (A handle to a kernel object: usable from any thread.)
-    unsafe impl Send for Job {}
-    unsafe impl Sync for Job {}
-    static JOB: std::sync::OnceLock<Option<Job>> = std::sync::OnceLock::new();
-    static WARNED: AtomicBool = AtomicBool::new(false);
-    let job = JOB.get_or_init(|| {
-        // SAFETY: plain Win32 calls; the limits structure lives across the call and its size is passed with it.
+    unsafe impl Send for Handle {}
+    unsafe impl Sync for Handle {}
+    impl Drop for Handle {
+        fn drop(&mut self) {
+            // SAFETY: it was opened by this module and is closed once.
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    pub struct Job(Handle);
+
+    impl Job {
+        pub fn new() -> std::io::Result<Job> {
+            // SAFETY: plain Win32 calls; the limits structure lives across the call and its size is passed with it.
+            unsafe {
+                let h = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                if h.is_null() {
+                    return Err(std::io::Error::last_os_error());
+                }
+                let job = Job(Handle(h));
+                let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+                info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                let size = std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
+                if SetInformationJobObject(h, JobObjectExtendedLimitInformation, (&raw const info).cast(), size) == 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(job)
+            }
+        }
+
+        /// (`process`: a program that is held by its Child.)
+        pub fn add(&self, process: HANDLE) -> std::io::Result<()> {
+            // SAFETY: both handles are valid.
+            if unsafe { AssignProcessToJobObject(self.0.0, process) } == 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
+        }
+    }
+
+    /// When this program ends, however it does, what it had started itself ends too. The ffmpeg of Chocolatey and Scoop is
+    /// a small program that starts the real one: ending that alone left the real one connected to the camera, and go2rtc's
+    /// own ffmpegs stayed when it was started again.
+    pub fn end_with(process: HANDLE) {
+        /// A job of its own (inside GAZE's), closed when the program has ended; and this wait's own handle to the program.
+        type Waiting = (Job, Handle);
+        unsafe extern "system" fn ended(_: PTP_CALLBACK_INSTANCE, waiting: *mut core::ffi::c_void, wait: PTP_WAIT, _: u32) {
+            // SAFETY: made below, for this one call.
+            unsafe {
+                drop(Box::from_raw(waiting.cast::<Waiting>()));
+                CloseThreadpoolWait(wait);
+            }
+        }
+        let Ok(job) = Job::new() else { return };
+        // SAFETY: plain Win32 calls on valid handles. `waiting` belongs to the wait from `SetThreadpoolWait` on, and isn't
+        // touched here after that. A job that is dropped before is still empty, so that ends nothing.
         unsafe {
-            let h = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-            if h.is_null() {
-                tracing::warn!("programs GAZE starts can't be tied to it (job object: {}): they may keep running if GAZE is ended by force", std::io::Error::last_os_error());
-                return None;
+            let (gaze, mut own) = (GetCurrentProcess(), std::ptr::null_mut());
+            if DuplicateHandle(gaze, process, gaze, &mut own, 0, 0, DUPLICATE_SAME_ACCESS) == 0 {
+                return;
             }
-            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            let size = std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
-            if SetInformationJobObject(h, JobObjectExtendedLimitInformation, (&raw const info).cast(), size) == 0 {
-                tracing::warn!("programs GAZE starts can't be tied to it (job limits: {}): they may keep running if GAZE is ended by force", std::io::Error::last_os_error());
-                CloseHandle(h);
-                return None;
+            let waiting: *mut Waiting = Box::into_raw(Box::new((job, Handle(own))));
+            let wait = CreateThreadpoolWait(Some(ended), waiting.cast(), std::ptr::null());
+            if wait == 0 {
+                drop(Box::from_raw(waiting));
+                return;
             }
-            Some(Job(h))
-        }
-    });
-    let Some(Job(job)) = job else { return };
-    // SAFETY: both are valid handles: the job's is never closed, the program's is owned by its Child, which the caller
-    // holds (opened by CreateProcess with full access, so it can be waited on too).
-    unsafe {
-        if AssignProcessToJobObject(*job, process as HANDLE) != 0 {
-            return;
-        }
-        let why = std::io::Error::last_os_error();
-        // (A program that has already ended can't join, and nothing is left running.)
-        let ended = windows_sys::Win32::System::Threading::WaitForSingleObject(process as HANDLE, 0) == windows_sys::Win32::Foundation::WAIT_OBJECT_0;
-        if !ended && !WARNED.swap(true, Ordering::Relaxed) {
-            tracing::warn!("a program GAZE started couldn't be tied to it ({why}): it may keep running if GAZE is ended by force");
+            // (Can't it join: the job stays empty.)
+            let _ = (*waiting).0.add(process);
+            SetThreadpoolWait(wait, own, std::ptr::null());
         }
     }
 }
@@ -321,6 +380,42 @@ mod tied_tests {
         let mut c = super::std_cmd("ping");
         c.args(["-n", "120", "127.0.0.1"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null());
         c
+    }
+
+    /// The ping that this program has started.
+    fn ping_of(starter: u32) -> Option<u32> {
+        let mut sys = sysinfo::System::new().unwrap();
+        sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+        let is = |p: &sysinfo::Process| p.parent().is_some_and(|p| p.as_u32() == starter) && p.name().to_string_lossy().to_lowercase().starts_with("ping");
+        sys.processes().iter().find(|(_, p)| is(p)).map(|(pid, _)| pid.as_u32())
+    }
+
+    /// An ffmpeg that is only a starter of the real one (Chocolatey's, Scoop's): the real one ends with it, whether GAZE ends
+    /// the starter or lets go of it. And one that nobody ended is left alone.
+    #[tokio::test]
+    async fn what_a_tied_program_started_ends_with_it() {
+        let starter = || {
+            let mut c = super::cmd("cmd");
+            c.args(["/d", "/c", "ping -n 120 127.0.0.1 >nul"]).stdin(std::process::Stdio::null()).kill_on_drop(true);
+            c.spawn_tied().unwrap()
+        };
+        let real = async |c: &tokio::process::Child| {
+            let began = std::time::Instant::now();
+            loop {
+                if let Some(pid) = ping_of(c.id().unwrap()) {
+                    return pid;
+                }
+                assert!(began.elapsed() < Duration::from_secs(20), "the starter started nothing");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        };
+        let (mut a, b, c) = (starter(), starter(), starter());
+        let (ra, rb, rc) = (real(&a).await, real(&b).await, real(&c).await);
+        a.kill().await.unwrap();
+        assert!(ended(ra, Duration::from_secs(5)), "what the program had started kept running after it was ended");
+        drop(b);
+        assert!(ended(rb, Duration::from_secs(5)), "what the program had started kept running after GAZE let go of it");
+        assert!(!ended(rc, Duration::from_millis(500)) && !ended(c.id().unwrap(), Duration::ZERO), "a program was ended that nobody asked to end");
     }
 
     #[test]
