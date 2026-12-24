@@ -722,7 +722,11 @@ impl Detector {
         let auto = crate::load::balance() && self.env.hardware.hwaccel != "none" && !self.env.hardware.gpu_substreams && !gpu_failed;
         let mut strain_since: Option<Instant> = None;
         let d = &self.cam.detect;
-        let (w, h) = self.frame_size().await;
+        let (w, h) = tokio::select! {
+            size = self.frame_size() => size,
+            // (A camera that doesn't answer: closing GAZE, or saving the camera's settings, doesn't wait for it.)
+            _ = cancel.cancelled() => return Ok(()),
+        };
         let url = self.cam.live_url().to_string();
         let mut cmd = crate::load::cmd(&self.env.ffmpeg_path);
         // Warnings too: damaged-frame reports are often only warnings.
@@ -749,6 +753,7 @@ impl Detector {
         if let Some(stderr) = child.stderr.take() {
             let name = self.cam.name.clone();
             let damaged = damaged_at.clone();
+            let ending = cancel.clone();
             tokio::spawn(async move {
                 let mut lines = BufReader::new(stderr).lines();
                 let mut filter = ffmpeg::StderrFilter::default();
@@ -763,7 +768,8 @@ impl Detector {
                         continue;
                     }
                     let before = filter.decode_warnings;
-                    if let Some(msg) = filter.filter(&line) {
+                    // (Being stopped, it complains that nobody reads its pictures any more.)
+                    if let Some(msg) = filter.filter(&line).filter(|_| !ending.is_cancelled()) {
                         warn!("[{name}] detection ffmpeg: {}", redact(&msg, &url));
                     }
                     if filter.decode_warnings > before {
