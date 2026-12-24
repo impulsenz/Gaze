@@ -40,10 +40,6 @@ on:
         description: Also measure recording on a computer kept busy by other programs (4 minutes)
         type: boolean
         default: false
-      closing:
-        description: Also look at what GAZE waits for when it is closed
-        type: boolean
-        default: false
   workflow_call:
     inputs:
       release:
@@ -187,33 +183,10 @@ jobs:
       - name: ffmpeg
         run: |
           choco install ffmpeg -y --no-progress > /dev/null
-          echo "GAZE_TEST_RECORDING=$(cygpath -w "$(command -v ffmpeg)")" >> "$GITHUB_ENV"
+          # (The real one: Chocolatey's own ffmpeg.exe is a starter, and its priority isn't passed on.)
+          real="$(find /c/ProgramData/chocolatey/lib/ffmpeg/tools -name ffmpeg.exe | head -1)"; ls -la "$real"
+          echo "GAZE_TEST_RECORDING=$(cygpath -w "$real")" >> "$GITHUB_ENV"
       - name: How late pictures are on a busy computer
         run: |
           reg add 'HKLM\SYSTEM\CurrentControlSet\Control\PriorityControl' //v Win32PrioritySeparation //t REG_DWORD //d 38 //f
           cargo test --locked --bin nvr how_late_pictures -- --ignored --nocapture
-
-  # (For a while: what does GAZE wait for when it is stopped just after its start?)
-  closing:
-    if: inputs.closing
-    runs-on: windows-latest
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: The debugger
-        run: |
-          ls "/c/Program Files (x86)/Windows Kits/10/Debuggers/x64/cdb.exe" || choco install windbg -y --no-progress || true
-          ls -d "/c/Program Files (x86)/Windows Kits/10/Debuggers/"* || true
-          choco install ffmpeg -y --no-progress > /dev/null
-      - name: Build
-        run: cargo build --locked --bin nvr
-      - name: Stopped just after its start
-        env:
-          _NT_SYMBOL_PATH: srv*C:\sym*https://msdl.microsoft.com/download/symbols
-        run: |
-          real="$(find /c/ProgramData/chocolatey/lib/ffmpeg/tools -name ffmpeg.exe | head -1)"; ls -la "$(command -v ffmpeg)" "$real"
-          node tools/clockcheck/closing.js "$(cygpath -w "$PWD/target/debug/nvr.exe")" "C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe" "$(cygpath -w "$(command -v ffmpeg)")" "$(cygpath -w "$real")"
