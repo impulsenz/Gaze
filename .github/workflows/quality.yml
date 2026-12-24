@@ -167,11 +167,10 @@ jobs:
         run: |
           cd tools/clockcheck
           cargo test --release --no-run 2>&1 | tail -2
-          exe="$(ls target/release/deps/clockcheck-*.exe | head -1)"
           tzutil //l | tr -d '\r' | awk 'NR % 3 == 2' > zones.txt; echo "$(wc -l < zones.txt) time zones"
           while read -r zone; do
             tzutil //s "$zone"; echo "== $(tzutil //g)"
-            "$exe" clock_vs_chrono --nocapture 2>&1 | grep -E "RESULT|^  |panicked|test result" || true
+            cargo test -q --release clock_vs_chrono -- --nocapture < /dev/null 2>&1 | grep -E "RESULT|^  |panicked|test result" || true
           done < zones.txt
   busy:
     if: inputs.measure
