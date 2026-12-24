@@ -214,9 +214,9 @@ fn how_soon_a_camera_is_back_on_a_busy_computer() {
     let sent = pictures(&video);
     assert!(sent.len() > 300, "no test video: {}", String::from_utf8_lossy(&made.stderr));
     let mut took = [Vec::new(), Vec::new()];
-    for round in 0..8 {
-        // (The very first round may be slow whatever the way: this time it is recording a step ahead.)
-        let first = (round + 1) % 2;
+    for _ in 0..8 {
+        // (Not about priority any more: which step is slow when a camera takes 9 s instead of 4?)
+        let first = 0;
         crate::load::FIRST.store(first as u32, std::sync::atomic::Ordering::Relaxed);
         let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
         let one = |name: String, secs: f64| rt.spawn(late(name, ffmpeg.clone(), video.clone(), sent.clone(), secs));
@@ -259,9 +259,15 @@ fn how_soon_a_camera_is_back_on_a_busy_computer() {
             six.iter().map(|x| x.came).min().unwrap(),
             six.iter().map(|x| x.came).max().unwrap(),
         );
+        println!(
+            "    of the five: asked for {} s after the start, first video out of ffmpeg after {} s; connections {:?}",
+            secs(back.iter().map(|x| x.asked).collect()),
+            secs(back.iter().map(|x| x.first).collect()),
+            back.iter().map(|x| x.connections).collect::<Vec<_>>(),
+        );
         took[first].extend(back.iter().map(|x| if x.first.is_nan() { f64::INFINITY } else { x.first }));
     }
-    for (how, mut t) in ["as before", "ffmpeg first"].into_iter().zip(took) {
+    for (how, mut t) in ["as before", "ffmpeg first"].into_iter().zip(took).filter(|x| !x.1.is_empty()) {
         t.sort_by(f64::total_cmp);
         println!("RESULT {how}: {} times, half of them within {:.1} s, the quickest {:.1}, the slowest {:.1}", t.len(), t[t.len() / 2], t[0], t[t.len() - 1]);
     }
@@ -277,6 +283,8 @@ struct Late {
     sent: usize,
     recorded: f64,
     connections: usize,
+    /// When ffmpeg asked the camera for its video (seconds).
+    asked: f64,
 }
 
 /// When each picture starts in an MPEG-TS video: its time (90 kHz) and place.
@@ -301,6 +309,8 @@ async fn late(name: String, ffmpeg: String, video: Arc<Vec<u8>>, pics: Vec<(u64,
     let log: Arc<Mutex<Vec<(usize, Instant)>>> = Arc::default();
     let connections = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let (l, c, length) = (log.clone(), connections.clone(), secs + 6.0);
+    let asked: Arc<Mutex<Option<Instant>>> = Arc::default();
+    let when = asked.clone();
     std::thread::spawn(move || {
         use std::io::{Read, Write};
         #[cfg(windows)]
@@ -311,6 +321,7 @@ async fn late(name: String, ffmpeg: String, video: Arc<Vec<u8>>, pics: Vec<(u64,
         let (mut s, _) = server.accept().unwrap();
         c.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let _ = s.read(&mut [0u8; 4096]);
+        *when.locked() = Some(Instant::now());
         let _ = s.write_all(b"HTTP/1.0 200 OK\r\nContent-Type: video/mp2t\r\n\r\n");
         let (start, mut at) = (Instant::now(), 0);
         while at < video.len() {
@@ -365,5 +376,6 @@ async fn late(name: String, ffmpeg: String, video: Arc<Vec<u8>>, pics: Vec<(u64,
         sent: log.last().map_or(0, |l| pics.iter().filter(|p| p.1 < l.0).count()),
         recorded,
         connections: connections.load(std::sync::atomic::Ordering::Relaxed),
+        asked: asked.locked().map_or(f64::NAN, |a| (a - began).as_secs_f64()),
     }
 }

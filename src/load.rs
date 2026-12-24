@@ -156,10 +156,18 @@ pub trait SpawnTied {
 impl SpawnTied for tokio::process::Command {
     type Child = tokio::process::Child;
     fn spawn_tied(&mut self) -> std::io::Result<tokio::process::Child> {
+        #[cfg(test)]
+        let began = std::time::Instant::now();
         let child = self.spawn()?;
+        #[cfg(test)]
+        let started = began.elapsed();
         #[cfg(windows)]
         if let Some(h) = child.raw_handle() {
             tie(h);
+        }
+        #[cfg(test)]
+        if began.elapsed().as_millis() > 150 {
+            println!("    slow: Windows took {} ms to start a program, tying it {} ms", started.as_millis(), (began.elapsed() - started).as_millis());
         }
         Ok(child)
     }
