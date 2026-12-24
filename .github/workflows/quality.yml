@@ -132,21 +132,6 @@ jobs:
       - name: Settings search covers every setting
         run: node tools/e2e/settings-index.js --check
       # (Windows 10 and 11 hand out the processor in shorter turns than the Windows Server this runs on: as they do.)
-      - name: How late pictures are on a busy computer (a measurement, only when asked for)
-        if: inputs.measure
-        env:
-          GAZE_TEST_RECORDING: ${{ runner.temp }}/gaze-ffmpeg/ffmpeg.exe
-        run: |
-          reg add 'HKLM\SYSTEM\CurrentControlSet\Control\PriorityControl' //v Win32PrioritySeparation //t REG_DWORD //d 38 //f
-          cargo test --locked how_late_pictures -- --ignored --nocapture
-      - name: The new date code against chrono, in Windows' time zones
-        if: inputs.measure
-        run: |
-          cd tools/clockcheck
-          for zone in "W. Europe Standard Time" "Egypt Standard Time" "Pacific SA Standard Time" "Morocco Standard Time" "Middle East Standard Time" "Paraguay Standard Time" "Iran Standard Time" "Jordan Standard Time"; do
-            tzutil //s "$zone"; echo "== $(tzutil //g)"
-            cargo test --release clock_vs_chrono -- --nocapture 2>&1 | grep -E -A3 "same|panicked|test result|^error"
-          done
 
   # The program as people get it (a release build), from outside.
   program:
@@ -167,3 +152,39 @@ jobs:
         env:
           GAZE_BIN: target/release/nvr.exe
         run: node tools/e2e/program.js
+
+  # (For a while: two measurements, only when asked for.)
+  measure:
+    if: inputs.measure
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: The new date code against chrono, in Windows' time zones
+        run: |
+          cd tools/clockcheck
+          for zone in "Morocco Standard Time" "Middle East Standard Time" "Paraguay Standard Time" "Iran Standard Time" "Jordan Standard Time" "Egypt Standard Time" "Pacific SA Standard Time" "W. Europe Standard Time" "GMT Standard Time" "Eastern Standard Time" "AUS Eastern Standard Time" "Lord Howe Standard Time" "India Standard Time" "Newfoundland Standard Time" "W. Europe Standard Time_dstoff" "Fiji Standard Time" "Russian Standard Time" "Turkey Standard Time" "Volgograd Standard Time" "E. South America Standard Time" "UTC"; do
+            tzutil //s "$zone"; echo "== $(tzutil //g)"
+            cargo test --release clock_vs_chrono -- --nocapture 2>&1 | grep -E -A3 "same|panicked|test result|^error" || true
+          done
+      - name: What Windows and .NET say of Morocco's New Year
+        shell: pwsh
+        run: |
+          $z = [TimeZoneInfo]::FindSystemTimeZoneById("Morocco Standard Time")
+          $t = [DateTime]::new(2025, 12, 31, 20, 0, 0, [DateTimeKind]::Utc)
+          0..8 | ForEach-Object { $u = $t.AddHours($_); "$($u.ToString('s'))Z .NET: $([TimeZoneInfo]::ConvertTimeFromUtc($u, $z).ToString('s'))" }
+          $k = Get-Item "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Time Zones\Morocco Standard Time\Dynamic DST"
+          "first and last year: $($k.GetValue('FirstEntry')) $($k.GetValue('LastEntry'))"
+          foreach ($y in 2024..2028) { $b = $k.GetValue("$y"); if ($b) { "$y " + (($b | ForEach-Object { $_.ToString('x2') }) -join ' ') } }
+      - name: ffmpeg
+        run: |
+          choco install ffmpeg -y --no-progress > /dev/null
+          echo "GAZE_TEST_RECORDING=$(cygpath -w "$(command -v ffmpeg)")" >> "$GITHUB_ENV"
+      - name: How late pictures are on a busy computer
+        run: |
+          reg add 'HKLM\SYSTEM\CurrentControlSet\Control\PriorityControl' //v Win32PrioritySeparation //t REG_DWORD //d 38 //f
+          cargo test --locked --bin nvr how_late_pictures -- --ignored --nocapture

@@ -172,6 +172,12 @@ async fn a_camera_that_falls_silent_is_connected_to_again() {
 #[ignore]
 fn how_late_pictures_are_on_a_busy_computer() {
     let Ok(ffmpeg) = std::env::var("GAZE_TEST_RECORDING") else { return };
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetPriorityClass, NORMAL_PRIORITY_CLASS, SetPriorityClass};
+        println!("priority class of this program: {:#x} (normal: {NORMAL_PRIORITY_CLASS:#x})", GetPriorityClass(GetCurrentProcess()));
+        SetPriorityClass(GetCurrentProcess(), NORMAL_PRIORITY_CLASS);
+    }
     const SECS: f64 = 36.0;
     // A 1080p camera: 15 pictures a second, about 4 Mbit/s.
     let mut c = std::process::Command::new(&ffmpeg);

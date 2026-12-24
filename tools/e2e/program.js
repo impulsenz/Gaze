@@ -5,9 +5,10 @@
 // - It is started a second time: that one ends, the first records on.
 // - It asks Windows to stay awake (powercfg /requests).
 // - It is ended by force: the ffmpeg programs it started end with it.
-// - As a Windows service: it records. An update that can't start changes nothing. One that starts (GAZE itself, under a
-//   higher version number) takes its place; ended by force three times just after that (Windows starts it again each
-//   time), the version before is back, and records.
+// - It is closed while it waits for a camera: that doesn't take long.
+// - As a Windows service: it records. An update that can't start changes nothing. One that starts takes its place; ended by
+//   force three times just after that (Windows starts it again each time), the version before is back, and records.
+//   ("The version before" is GAZE under a lower number, its bytes changed; the update is GAZE as it was built.)
 //
 //   cargo build && GAZE_TEST_FFMPEG=<ffmpeg.exe> node tools/e2e/program.js      (as administrator; 4 minutes)
 //
@@ -123,7 +124,13 @@ function service() {
   const pid = Number((out.match(/PID\s*:\s*(\d+)/) || [])[1]);
   return /STATE\s*:\s*4/.test(out) && pid > 0 ? pid : 0;
 }
-const version = () => run(EXE, ['--check']).out;
+const version = (program = EXE) => run(program, ['--check']).out;
+/** A program under another version number (of the same length). */
+function numbered(program, from, to) {
+  const b = Buffer.from(program);
+  for (let i = b.indexOf(from); i >= 0; i = b.indexOf(from, i + 1)) b.write(to, i);
+  return b;
+}
 
 // ---- the test ----
 
@@ -159,6 +166,21 @@ async function asAProgram() {
   await gaze.done;
   await until('its ffmpeg programs ending with it', 15, () => ffmpegs().length === 0);
   say('ended by force: its ffmpeg programs ended with it');
+
+  if (!WIN) { // (On Windows: --restart-service, below.)
+    gaze = start();
+    await answers(PAGE, 60);
+    await closes('closed', async () => { gaze.kill('SIGINT'); await gaze.done; });
+  }
+}
+
+/** It was started a moment ago and waits for its camera, which takes seconds to answer: `close` doesn't. */
+async function closes(what, close) {
+  const t = Date.now();
+  await close();
+  const took = (Date.now() - t) / 1000;
+  must(took < 6, `${what} while it waited for its camera: that took ${took.toFixed(1)} s`);
+  say(`${what} while it waited for its camera: ${took.toFixed(1)} s`);
 }
 
 function awake() {
@@ -177,32 +199,28 @@ async function asAService() {
   const key = 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\GAZE';
   const env = ['GAZE_UPDATE_WEB', 'GAZE_UPDATE_API'].map((n) => `'${n}=http://127.0.0.1:${GITHUB}'`).join(', ');
   powershell(`Set-ItemProperty '${key}' Environment ([string[]](@((Get-ItemProperty '${key}').Environment) + ${env})) -Type MultiString`);
-  r = run(EXE, ['--restart-service'], 120);
+  await closes('started again as a service', async () => { r = run(EXE, ['--restart-service'], 120); });
   must(r.code === 0, `--restart-service: ${r.code} ${r.out}`);
   await answers(PAGE, 60);
   await records('as a Windows service');
   awake();
 
   const here = version();
-  offer.version = `9${here.slice(1)}`;
   await ask(PAGE, '/api/auth/setup', { username: 'admin', password: 'program-test-password-1' });
-  const update = async () => {
-    must((await ask(PAGE, '/api/update/check', {})).available, 'the update is not offered');
+  const update = async (number, program) => {
+    Object.assign(offer, { version: number, program });
+    must((await ask(PAGE, '/api/update/check', {})).available, `the update to ${number} is not offered`);
     await ask(PAGE, '/api/update/install', {});
   };
   // One that can't start.
-  offer.program = Buffer.alloc(2_000_000, 'not a program ');
   const pid = service();
-  await update();
+  await update(`9${here.slice(1)}`, Buffer.alloc(2_000_000, 'not a program '));
   const said = await until('refusing an update that can\'t start', 60, async () => (await ask(PAGE, '/api/update')).error);
   must(/nothing was changed/.test(said) && version() === here && service() === pid, `an update that can't start: ${said}`);
   await records(`an update that can't start changes nothing ("${said}")`);
 
-  // One that starts: this GAZE, with another number.
-  const next = Buffer.from(fs.readFileSync(EXE));
-  for (let i = next.indexOf(here); i >= 0; i = next.indexOf(here, i + 1)) next.write(offer.version, i);
-  offer.program = next;
-  await update();
+  // One that starts.
+  await update(version(BIN), fs.readFileSync(BIN));
   await until('the new version', 90, () => version() === offer.version && service() && service() !== pid);
   await answers(PAGE, 60);
   await records(`updated from ${here} to ${offer.version}`);
@@ -232,7 +250,9 @@ async function asAService() {
     must(made.stdout && made.stdout.length > 1e6, `no test video: ${made.error || made.stderr}`);
     camera(made.stdout);
     github();
-    fs.copyFileSync(BIN, EXE);
+    const built = version(BIN);
+    must(/^[1-8]\.\d+\.\d+$/.test(built), `${BIN} --check: ${built}`);
+    WIN ? fs.writeFileSync(EXE, numbered(fs.readFileSync(BIN), built, `0${built.slice(1)}`)) : fs.copyFileSync(BIN, EXE);
     fs.mkdirSync(data);
     const ffmpeg = FFMPEG.includes('/') || FFMPEG.includes('\\') ? path.resolve(FFMPEG) : FFMPEG;
     fs.writeFileSync(config, [

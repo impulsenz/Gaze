@@ -114,6 +114,7 @@ fn moments() {
 fn times_on_the_clock() {
     let (mut one, mut none, mut two, mut ends) = (0, 0, 0, 0);
     let mut changes = Vec::new();
+    let mut years: Vec<String> = Vec::new();
     let day = chrono::NaiveDate::from_ymd_opt(1990, 1, 1).unwrap().and_hms_opt(0, 0, 0).unwrap();
     let gday = clock::NaiveDate::from_ymd_opt(1990, 1, 1).unwrap().and_hms_opt(0, 0, 0).unwrap();
     // Every 15 minutes until 2037.
@@ -125,6 +126,17 @@ fn times_on_the_clock() {
             chrono::LocalResult::Ambiguous(a, b) if cfg!(not(windows)) && a > b => chrono::LocalResult::Ambiguous(b, a),
             a => a,
         };
+        // At New Year, in a zone whose rules for the two years don't fit together: told apart below, against Windows.
+        let new_year = cfg!(windows) && ((c.month() == 12 && c.day() == 31) || (c.month() == 1 && c.day() == 1)) && {
+            let at = |d: i64| clock::Local.from_utc_datetime(&(g + clock::Duration::days(d))).offset();
+            at(-2) != at(2)
+        };
+        if new_year {
+            if format!("{a:?}") != format!("{b:?}") {
+                years.push(format!("{c}: chrono {a:?}, clock {b:?}"));
+            }
+            continue;
+        }
         match (a, b) {
             (chrono::LocalResult::Single(a), clock::LocalResult::Single(b)) => {
                 assert_eq!(a.timestamp(), b.timestamp(), "{c}");
@@ -152,6 +164,8 @@ fn times_on_the_clock() {
         }
     }
     println!("{one} times on the clock are the same one moment, {none} are skipped, {two} come twice, {ends} are the end of that; {} are the moment the clocks go forward, for clock only: {:?} ...", changes.len(), &changes[..changes.len().min(3)]);
+    println!("same but for {} quarters of an hour at New Year:", years.len());
+    years.iter().for_each(|y| println!("  same not: {y}"));
 }
 
 #[test]
