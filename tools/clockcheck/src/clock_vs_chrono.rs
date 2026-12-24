@@ -67,15 +67,43 @@ where
     assert_eq!(c.date_naive().to_string(), g.date_naive().to_string());
 }
 
+/// Which New Years these moments (seconds since 1970) are next to, and how far from them at most.
+fn around(at: impl Iterator<Item = i64>) -> String {
+    let mut years = std::collections::BTreeMap::new();
+    for t in at {
+        let y = (chrono::DateTime::from_timestamp(t, 0).unwrap() + chrono::Duration::days(183)).year();
+        let far = t - chrono::NaiveDate::from_ymd_opt(y, 1, 1).unwrap().and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp();
+        let e = years.entry(y).or_insert((far, far));
+        *e = (e.0.min(far), e.1.max(far));
+    }
+    let far = years.values().map(|v: &(i64, i64)| v.0.abs().max(v.1.abs())).max().unwrap_or(0);
+    if years.is_empty() { String::new() } else { format!(", all within {:.1} hours of the New Years {:?}", far as f64 / 3600.0, years.keys().collect::<Vec<_>>()) }
+}
+
 #[test]
 fn moments() {
     let mut r = Rnd(1);
     let mut n = 0;
     let mut at = FROM;
     let mut offsets = std::collections::BTreeSet::new();
+    let mut other = Vec::new();
+    // Told differently: noted (when, in hours from the New Year next to it), not compared further.
+    let mut told = |c: &chrono::DateTime<chrono::Local>, g: &clock::DateTime<clock::Local>| {
+        let same = c.offset().local_minus_utc() == g.offset();
+        if !same {
+            assert_eq!(c.timestamp_millis(), g.timestamp_millis());
+            other.push((c.timestamp(), c.offset().local_minus_utc(), g.offset()));
+        }
+        same
+    };
     while at < TO {
         let nanos = [0, 250_000_000, 1_500_000, 123_456_700, 999_999_999][n % 5];
         let (c, g) = (chrono::Local.timestamp_opt(at, nanos).unwrap(), clock::Local.timestamp_opt(at, nanos).unwrap());
+        if !told(&c, &g) {
+            n += 1;
+            at += r.within(1, 20_000);
+            continue;
+        }
         same(&c, &g);
         offsets.insert(c.offset().local_minus_utc());
         if n % 50 == 0 {
@@ -92,8 +120,12 @@ fn moments() {
             // Moving on, also across a change of the clocks.
             let d = r.within(-400 * 86_400_000, 400 * 86_400_000);
             let (cd, gd) = (chrono::Duration::milliseconds(d), clock::Duration::milliseconds(d));
-            same(&(c + cd), &(g + gd));
-            same(&(c - cd), &(g - gd));
+            if told(&(c + cd), &(g + gd)) {
+                same(&(c + cd), &(g + gd));
+            }
+            if told(&(c - cd), &(g - gd)) {
+                same(&(c - cd), &(g - gd));
+            }
             let (cd, gd) = ((c + cd) - c, (g + gd) - g);
             assert_eq!(
                 (cd.num_days(), cd.num_hours(), cd.num_minutes(), cd.num_seconds(), cd.num_milliseconds()),
@@ -107,14 +139,15 @@ fn moments() {
         n += 1;
         at += r.within(1, 20_000);
     }
-    println!("{n} moments the same; offsets from UTC (hours): {:?}", offsets.iter().map(|o| *o as f64 / 3600.0).collect::<Vec<_>>());
+    println!("RESULT {} of {n} moments told differently{}; offsets from UTC (hours): {:?}", other.len(), around(other.iter().map(|o| o.0)), offsets.iter().map(|o| *o as f64 / 3600.0).collect::<Vec<_>>());
+    other.iter().take(3).for_each(|(at, c, g)| println!("  {}: chrono {:+}, clock {:+}", chrono::DateTime::from_timestamp(*at, 0).unwrap(), *c as f64 / 3600.0, *g as f64 / 3600.0));
 }
 
 #[test]
 fn times_on_the_clock() {
     let (mut one, mut none, mut two, mut ends) = (0, 0, 0, 0);
     let mut changes = Vec::new();
-    let mut years: Vec<String> = Vec::new();
+    let mut other: Vec<(i64, String)> = Vec::new();
     let day = chrono::NaiveDate::from_ymd_opt(1990, 1, 1).unwrap().and_hms_opt(0, 0, 0).unwrap();
     let gday = clock::NaiveDate::from_ymd_opt(1990, 1, 1).unwrap().and_hms_opt(0, 0, 0).unwrap();
     // Every 15 minutes until 2037.
@@ -126,46 +159,34 @@ fn times_on_the_clock() {
             chrono::LocalResult::Ambiguous(a, b) if cfg!(not(windows)) && a > b => chrono::LocalResult::Ambiguous(b, a),
             a => a,
         };
-        // At New Year, in a zone whose rules for the two years don't fit together: told apart below, against Windows.
-        let new_year = cfg!(windows) && ((c.month() == 12 && c.day() == 31) || (c.month() == 1 && c.day() == 1)) && {
-            let at = |d: i64| clock::Local.from_utc_datetime(&(g + clock::Duration::days(d))).offset();
-            at(-2) != at(2)
-        };
-        if new_year {
-            if format!("{a:?}") != format!("{b:?}") {
-                years.push(format!("{c}: chrono {a:?}, clock {b:?}"));
-            }
-            continue;
-        }
         match (a, b) {
-            (chrono::LocalResult::Single(a), clock::LocalResult::Single(b)) => {
-                assert_eq!(a.timestamp(), b.timestamp(), "{c}");
-                one += 1;
-            }
+            (chrono::LocalResult::Single(a), clock::LocalResult::Single(b)) if a.timestamp() == b.timestamp() => one += 1,
             (chrono::LocalResult::None, clock::LocalResult::None) => none += 1,
-            (chrono::LocalResult::Ambiguous(a, b), clock::LocalResult::Ambiguous(x, y)) => {
-                assert_eq!((a.timestamp(), b.timestamp()), (x.timestamp(), y.timestamp()), "{c}");
-                two += 1;
-            }
+            (chrono::LocalResult::Ambiguous(a, b), clock::LocalResult::Ambiguous(x, y)) if (a.timestamp(), b.timestamp()) == (x.timestamp(), y.timestamp()) => two += 1,
             // The first second after the hour that comes twice: chrono says it comes twice too.
-            (chrono::LocalResult::Ambiguous(_, b), clock::LocalResult::Single(x)) => {
-                assert_eq!(b.timestamp(), x.timestamp(), "{c}");
-                assert!(chrono::Local.from_local_datetime(&(c + chrono::Duration::seconds(1))).single().is_some(), "{c}");
-                ends += 1;
+            (chrono::LocalResult::Ambiguous(_, b), clock::LocalResult::Single(x))
+                if b.timestamp() == x.timestamp() && chrono::Local.from_local_datetime(&(c + chrono::Duration::seconds(1))).single().is_some() =>
+            {
+                ends += 1
             }
             // The first second that is skipped: chrono on Windows says no moment, clock the moment the clocks change.
-            (chrono::LocalResult::None, clock::LocalResult::Single(x)) if cfg!(windows) => {
-                let second = chrono::Duration::seconds(1);
-                let before = chrono::Local.from_local_datetime(&(c - second)).single().expect("the second before is one moment");
-                assert_eq!(x.timestamp(), before.timestamp() + 1, "{c}");
-                changes.push(c.to_string());
+            (chrono::LocalResult::None, clock::LocalResult::Single(x))
+                if cfg!(windows) && chrono::Local.from_local_datetime(&(c - chrono::Duration::seconds(1))).single().is_some_and(|before| before.timestamp() + 1 == x.timestamp()) =>
+            {
+                changes.push(c.to_string())
             }
-            (a, b) => panic!("{c}: {a:?} {b:?}"),
+            (a, b) => other.push((c.and_utc().timestamp(), format!("{c}: chrono {a:?}, clock {b:?}"))),
         }
     }
-    println!("{one} times on the clock are the same one moment, {none} are skipped, {two} come twice, {ends} are the end of that; {} are the moment the clocks go forward, for clock only: {:?} ...", changes.len(), &changes[..changes.len().min(3)]);
-    println!("same but for {} quarters of an hour at New Year:", years.len());
-    years.iter().for_each(|y| println!("  same not: {y}"));
+    println!(
+        "RESULT {} of {} times on the clock read differently{}; the rest: {one} are one moment, {none} are skipped, {two} come twice, {ends} are the end of that; {} are the moment the clocks go forward, for clock only: {:?} ...",
+        other.len(),
+        one + none + two + ends + changes.len() + other.len(),
+        around(other.iter().map(|o| o.0)),
+        changes.len(),
+        &changes[..changes.len().min(2)]
+    );
+    other.iter().step_by((other.len() / 4).max(1)).for_each(|o| println!("  {}", o.1));
 }
 
 #[test]

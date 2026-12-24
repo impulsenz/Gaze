@@ -164,21 +164,20 @@ async fn a_camera_that_falls_silent_is_connected_to_again() {
     assert_eq!(r.damaged, 0);
 }
 
-/// A measurement, not a check (run by hand: Quality with "measure" on). Six cameras are recorded; after ten seconds other
-/// programs start and keep the processor busy, and then a seventh camera is connected to. How late do the pictures get
-/// through GAZE from then on, is anything lost, and how long does the seventh one take: with recording at the same priority
-/// as those programs, with its ffmpeg programs a step ahead of them, and with GAZE's own threads ahead too.
+/// A measurement, not a check (run by hand: Quality with "measure" on). While three videos are being made, how long does
+/// a camera that comes (back) take until its pictures arrive: with recording's ffmpeg programs at the same priority as
+/// those that make the videos, and a step ahead? By turns, so that nothing else explains the difference.
 #[test]
 #[ignore]
-fn how_late_pictures_are_on_a_busy_computer() {
+fn how_soon_a_camera_is_back_on_a_busy_computer() {
     let Ok(ffmpeg) = std::env::var("GAZE_TEST_RECORDING") else { return };
     #[cfg(windows)]
     unsafe {
-        use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetPriorityClass, NORMAL_PRIORITY_CLASS, SetPriorityClass};
-        println!("priority class of this program: {:#x} (normal: {NORMAL_PRIORITY_CLASS:#x})", GetPriorityClass(GetCurrentProcess()));
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, NORMAL_PRIORITY_CLASS, SetPriorityClass};
         SetPriorityClass(GetCurrentProcess(), NORMAL_PRIORITY_CLASS);
     }
-    const SECS: f64 = 36.0;
+    const SECS: f64 = 30.0;
+    const LATE: [f64; 5] = [12.0, 14.5, 17.0, 19.5, 22.0];
     // A 1080p camera: 15 pictures a second, about 4 Mbit/s.
     let mut c = std::process::Command::new(&ffmpeg);
     c.args(["-v", "error", "-f", "lavfi", "-i", &format!("testsrc2=size=1920x1080:rate=15:duration={}", SECS + 6.0), "-c:v", "libx264", "-preset", "ultrafast"]);
@@ -186,84 +185,60 @@ fn how_late_pictures_are_on_a_busy_computer() {
     let video = Arc::new(made.stdout);
     let sent = pictures(&video);
     assert!(sent.len() > 300, "no test video: {}", String::from_utf8_lossy(&made.stderr));
-    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-    println!("{cores} cores; {} pictures, {:.1} Mbit/s", sent.len(), video.len() as f64 * 8.0 / (SECS + 6.0) / 1e6);
-    // (How many programs, how many threads each: 0 = as many as it likes.)
-    for (load, busy, threads, ahead) in [
-        ("nothing else running", 0, "1", false),
-        ("a video being made", 1, "0", false),
-        ("three videos being made", 3, "0", false),
-        ("a program above normal on every core", cores, "1", true),
-    ] {
-        for (how, first) in [("as before", 0), ("ffmpeg first", 1), ("ffmpeg and GAZE first", 2)] {
-            if busy == 0 && first > 0 {
-                continue;
-            }
-            crate::load::FIRST.store(first, std::sync::atomic::Ordering::Relaxed);
-            let rt = tokio::runtime::Builder::new_multi_thread().enable_all().on_thread_start(crate::load::this_thread_first).build().unwrap();
-            let one = |name: String, secs: f64| rt.spawn(late(name, ffmpeg.clone(), video.clone(), sent.clone(), secs));
-            let all: Vec<_> = (0..6).map(|i| one(format!("c{i}"), SECS)).collect();
-            let began = Instant::now();
-            std::thread::sleep(Duration::from_secs(6));
-            // (Is what is measured what it says: which priority do the recorders have, and is nothing of the last round left?)
-            #[cfg(windows)]
-            {
-                let ask = "(Get-Process ffmpeg | Group-Object PriorityClass | ForEach-Object { \"$($_.Count) $($_.Name)\" }) -join ', '";
-                let o = crate::load::std_cmd("powershell").args(["-NoProfile", "-Command", ask]).output().unwrap();
-                println!("  ffmpeg programs: {}", String::from_utf8_lossy(&o.stdout).trim());
-            }
-            std::thread::sleep(Duration::from_secs(10).saturating_sub(began.elapsed()));
-            let others: Vec<_> = (0..busy)
-                .map(|_| {
-                    let mut c = std::process::Command::new(&ffmpeg);
-                    c.args("-v quiet -f lavfi -i testsrc2=size=1920x1080:rate=30 -c:v libx264 -preset medium -f null".split(' '));
-                    c.args(["-threads", threads, "-"]).stdin(std::process::Stdio::null());
-                    #[cfg(windows)]
-                    std::os::windows::process::CommandExt::creation_flags(&mut c, if ahead { 0x8000 } else { 0x20 });
-                    let _ = ahead;
-                    c.spawn().unwrap()
-                })
-                .collect();
-            // (Its first seconds are its start.)
-            std::thread::sleep(Duration::from_secs(4));
-            let from = Instant::now();
-            let seventh = one("late".to_string(), SECS - 16.0);
-            let r: Vec<Late> = rt.block_on(async {
-                let mut r = Vec::new();
-                for t in all {
-                    r.push(t.await.unwrap());
-                }
-                r
-            });
-            let seventh = rt.block_on(seventh).unwrap();
-            drop(rt);
-            for mut o in others {
-                let _ = o.kill();
-                let _ = o.wait();
-            }
-            let mut ms: Vec<f64> = r.iter().flat_map(|x| x.late.iter().filter(|p| p.0 >= from).map(|p| p.1)).collect();
-            ms.sort_by(f64::total_cmp);
-            let at = |p: f64| ms.get((ms.len().saturating_sub(1) as f64 * p) as usize).copied().unwrap_or(f64::NAN);
-            let all = |f: &dyn Fn(&Late) -> f64| r.iter().map(|x| (f(x) * 10.0).round() / 10.0).collect::<Vec<_>>();
-            println!(
-                "{load}, {how}: {} pictures {:.0} ms on their way (the slowest of 100: {:.0}, of 1000: {:.0}, of all: {:.0}); {:?} of {:?} came; recorded {:?} of {SECS} s; connected {:?} times; the seventh: first picture after {:.1} s, recorded {:.1} of {} s",
-                ms.len(),
-                at(0.5),
-                at(0.99),
-                at(0.999),
-                at(1.0),
-                all(&|x| x.came as f64),
-                all(&|x| x.sent as f64),
-                all(&|x| x.recorded),
-                all(&|x| x.connections as f64),
-                seventh.first,
-                seventh.recorded,
-                SECS - 16.0,
-            );
+    let mut took = [Vec::new(), Vec::new()];
+    for round in 0..8 {
+        let first = round % 2;
+        crate::load::FIRST.store(first as u32, std::sync::atomic::Ordering::Relaxed);
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        let one = |name: String, secs: f64| rt.spawn(late(name, ffmpeg.clone(), video.clone(), sent.clone(), secs));
+        let began = Instant::now();
+        let six: Vec<_> = (0..6).map(|i| one(format!("c{i}"), SECS)).collect();
+        std::thread::sleep(Duration::from_secs(8));
+        let others: Vec<_> = (0..3)
+            .map(|_| {
+                let mut c = std::process::Command::new(&ffmpeg);
+                c.args("-v quiet -f lavfi -i testsrc2=size=1920x1080:rate=30 -c:v libx264 -preset medium -f null -".split(' ')).stdin(std::process::Stdio::null());
+                #[cfg(windows)]
+                std::os::windows::process::CommandExt::creation_flags(&mut c, 0x20);
+                c.spawn().unwrap()
+            })
+            .collect();
+        let mut back = Vec::new();
+        for (i, at) in LATE.iter().enumerate() {
+            std::thread::sleep(Duration::from_secs_f64(*at).saturating_sub(began.elapsed()));
+            back.push(one(format!("late{i}"), SECS - at));
         }
+        #[cfg(windows)]
+        {
+            let ask = "(Get-Process ffmpeg | Group-Object PriorityClass | ForEach-Object { \"$($_.Count) $($_.Name)\" }) -join ', '";
+            let o = crate::load::std_cmd("powershell").args(["-NoProfile", "-Command", ask]).output().unwrap();
+            println!("  ffmpeg programs: {}", String::from_utf8_lossy(&o.stdout).trim());
+        }
+        let got = |v: Vec<tokio::task::JoinHandle<Late>>| v.into_iter().map(|t| rt.block_on(t).unwrap()).collect::<Vec<_>>();
+        let (six, back) = (got(six), got(back));
+        drop(rt);
+        for mut o in others {
+            let _ = o.kill();
+            let _ = o.wait();
+        }
+        let secs = |v: Vec<f64>| v.iter().map(|x| format!("{x:.1}")).collect::<Vec<_>>().join(" ");
+        println!(
+            "{}: the first picture after {} s; the six recorded {} of {SECS} s, {} and {} pictures of them came",
+            ["as before", "ffmpeg first"][first],
+            secs(back.iter().map(|x| x.first).collect()),
+            secs(six.iter().map(|x| x.recorded).collect()),
+            six.iter().map(|x| x.came).min().unwrap(),
+            six.iter().map(|x| x.came).max().unwrap(),
+        );
+        took[first].extend(back.iter().map(|x| if x.first.is_nan() { f64::INFINITY } else { x.first }));
+    }
+    for (how, mut t) in ["as before", "ffmpeg first"].into_iter().zip(took) {
+        t.sort_by(f64::total_cmp);
+        println!("RESULT {how}: {} times, half of them within {:.1} s, the quickest {:.1}, the slowest {:.1}", t.len(), t[t.len() / 2], t[0], t[t.len() - 1]);
     }
 }
 
+#[allow(dead_code)]
 struct Late {
     /// When each picture was sent, and how late it got through GAZE (ms).
     late: Vec<(Instant, f64)>,
