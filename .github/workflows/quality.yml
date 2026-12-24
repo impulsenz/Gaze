@@ -35,11 +35,6 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
-    inputs:
-      measure:
-        description: Also measure recording on a computer kept busy by other programs (4 minutes)
-        type: boolean
-        default: false
   workflow_call:
     inputs:
       release:
@@ -52,7 +47,7 @@ permissions:
 
 jobs:
   windows:
-    if: ${{ !inputs.measure && (inputs.release || github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'Version ')) }}
+    if: inputs.release || github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'Version ')
     runs-on: windows-latest
     defaults:
       run:
@@ -131,11 +126,10 @@ jobs:
         run: node tools/e2e/update-wipe.js
       - name: Settings search covers every setting
         run: node tools/e2e/settings-index.js --check
-      # (Windows 10 and 11 hand out the processor in shorter turns than the Windows Server this runs on: as they do.)
 
   # The program as people get it (a release build), from outside.
   program:
-    if: ${{ !inputs.measure && (inputs.release || github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'Version ')) }}
+    if: inputs.release || github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'Version ')
     runs-on: windows-latest
     defaults:
       run:
@@ -152,28 +146,3 @@ jobs:
         env:
           GAZE_BIN: target/release/nvr.exe
         run: node tools/e2e/program.js
-
-  # (For a while: two measurements, only when asked for.)
-  busy:
-    if: inputs.measure
-    runs-on: windows-latest
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: false
-      - name: ffmpeg
-        run: |
-          choco install ffmpeg -y --no-progress > /dev/null
-          # (The real one: Chocolatey's own ffmpeg.exe is a starter, and its priority isn't passed on.)
-          real="$(find /c/ProgramData/chocolatey/lib/ffmpeg/tools -name ffmpeg.exe | head -1)"; ls -la "$real"
-          echo "GAZE_TEST_RECORDING=$(cygpath -w "$real")" >> "$GITHUB_ENV"
-      - name: How soon a camera is back on a busy computer
-        run: |
-          # (Windows 10 and 11 hand out the processor in shorter turns than the Windows Server this runs on.)
-          reg add 'HKLM\SYSTEM\CurrentControlSet\Control\PriorityControl' //v Win32PrioritySeparation //t REG_DWORD //d 38 //f
-          cargo test --locked --bin nvr how_soon_a_camera -- --ignored --nocapture

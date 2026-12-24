@@ -156,18 +156,10 @@ pub trait SpawnTied {
 impl SpawnTied for tokio::process::Command {
     type Child = tokio::process::Child;
     fn spawn_tied(&mut self) -> std::io::Result<tokio::process::Child> {
-        #[cfg(test)]
-        let began = std::time::Instant::now();
         let child = self.spawn()?;
-        #[cfg(test)]
-        let started = began.elapsed();
         #[cfg(windows)]
         if let Some(h) = child.raw_handle() {
             tie(h);
-        }
-        #[cfg(test)]
-        if began.elapsed().as_millis() > 150 {
-            println!("    slow: Windows took {} ms to start a program, tying it {} ms", started.as_millis(), (began.elapsed() - started).as_millis());
         }
         Ok(child)
     }
@@ -293,35 +285,11 @@ mod job {
     }
 }
 
-/// Start a camera's connection or its recorder one step ahead of other programs, so that a game or a video being made
-/// on the same computer doesn't hold up recording. (They copy; they use very little of the processor.)
-pub fn first(cmd: &mut tokio::process::Command) -> &mut tokio::process::Command {
-    #[cfg(windows)]
-    {
-        const ABOVE_NORMAL_PRIORITY_CLASS: u32 = 0x0000_8000;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        if FIRST.load(Ordering::Relaxed) > 0 {
-            cmd.creation_flags(ABOVE_NORMAL_PRIORITY_CLASS | CREATE_NO_WINDOW);
-        }
-    }
-    cmd
-}
-/// (Only the measurement in recording_tests changes this.)
-#[cfg_attr(not(windows), allow(dead_code))]
-pub static FIRST: AtomicU32 = AtomicU32::new(1);
-
-/// The same for the threads that carry the pictures through GAZE itself.
-pub fn this_thread_first() {
-    #[cfg(windows)]
-    if FIRST.load(Ordering::Relaxed) > 1 {
-        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL};
-        // SAFETY: the pseudo handle of this thread is always valid.
-        unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL) };
-    }
-}
-
 /// Lower the priority of a background ffmpeg (previews, thumbnails), so it
-/// never slows down recording or live view.
+/// never slows down recording or live view. (Recording's own stay at normal
+/// priority. A step above it was measured on Windows with three videos being
+/// made on four cores: no more was recorded, and a camera's first picture
+/// came after 3.2 s instead of 3.6.)
 pub fn background(cmd: &mut tokio::process::Command) -> &mut tokio::process::Command {
     #[cfg(windows)]
     {

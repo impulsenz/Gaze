@@ -330,8 +330,7 @@ impl Relay {
         // (Through go2rtc or straight to the camera: see source().)
         let src = self.source();
         let mut cmd = crate::load::cmd(&self.ffmpeg);
-        crate::load::first(&mut cmd)
-            .args(["-hide_banner", "-nostdin", "-nostats", "-loglevel", "level+info", "-fflags", "+genpts"])
+        cmd.args(["-hide_banner", "-nostdin", "-nostats", "-loglevel", "level+info", "-fflags", "+genpts"])
             .args(ffmpeg::input_args(&src, &self.transport))
             .args(["-map", "0:v:0", "-map", "0:a:0?", "-c:v", "copy", "-c:a", "aac", "-b:a", "64k", "-ar", "16000"])
             .args(["-f", "mpegts", "-mpegts_flags", "+resend_headers", "-muxdelay", "0", "-muxpreload", "0", "pipe:1"])

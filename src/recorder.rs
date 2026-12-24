@@ -181,7 +181,6 @@ impl Recorder {
         let pattern = spec.dir.join(format!("{}_%Y-%m-%d_%H-%M-%S{}.mp4", spec.prefix, if utc { "Z" } else { "" }));
 
         let mut cmd = crate::load::cmd(&env.ffmpeg_path);
-        crate::load::first(&mut cmd);
         if utc {
             // ffmpeg names files (and cuts them on the clock) by local time:
             // here that is UTC. Nothing else it does here reads the clock.
