@@ -112,10 +112,10 @@ pub fn init(data_dir: &Path) {
     *LOCKER.locked() = Some(l);
 }
 
-/// (Other modules' tests.) A case that holds footage of `camera` between these times.
+/// (Other modules' tests.) A case that holds footage of `camera` between these times, and the alert with the case's name.
 #[cfg(test)]
 pub(crate) fn hold_for_test(name: &str, camera: &str, from: DateTime<Local>, to: DateTime<Local>) {
-    let item = serde_json::json!({"id": name, "kind": "clip", "title": name, "camera": camera, "from": from, "to": to, "added": from, "protected": true});
+    let item = serde_json::json!({"id": name, "kind": "clip", "title": name, "camera": camera, "event": name, "from": from, "to": to, "added": from, "protected": true});
     let case = Case { id: name.into(), name: name.into(), notes: String::new(), created: from, items: vec![serde_json::from_value(item).unwrap()] };
     LOCKER.locked().get_or_insert_with(|| Locker { dir: std::env::temp_dir(), cases: Vec::new() }).cases.push(case);
 }

@@ -294,8 +294,12 @@ pub fn sweep(cfg: &Config, r: &RemovedCamera, data_dir: &Path) {
     if used(cfg).contains(&real(dir)) {
         return;
     }
-    let made = [storage::timeline_dir(dir), crate::talkmix::talk_dir(dir), crate::scrub::dir(dir), dir.join("events"), dir.join(".buffer"), dir.join(EMPTY_SPOT_DIR)];
-    for d in made.iter().chain([&dir.join(".thumbs")]).filter(|d| d.is_dir()) {
+    // (Alerts a case holds stay, also when the list that names them is lost: their files begin with the alert's id.)
+    let held = |f: &str| f.match_indices(['-', '.']).any(|(i, _)| crate::cases::locks_event(&r.id, &f[..i]).is_some());
+    let alerts = dir.join("events");
+    let keep = std::fs::read_dir(&alerts).is_ok_and(|rd| rd.flatten().any(|e| held(&e.file_name().to_string_lossy())));
+    let made = [storage::timeline_dir(dir), crate::talkmix::talk_dir(dir), crate::scrub::dir(dir), dir.join(".buffer"), dir.join(EMPTY_SPOT_DIR), dir.join(".thumbs"), alerts];
+    for d in made.iter().take(made.len() - keep as usize).filter(|d| d.is_dir()) {
         if let Err(e) = std::fs::remove_dir_all(d) {
             warn!("could not delete {}: {e}", d.display());
         }

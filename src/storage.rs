@@ -1643,7 +1643,7 @@ mod tests {
         cfg.storage.archive.dir = root.join("nas");
         std::fs::create_dir_all(&cfg.storage.archive.dir).unwrap();
         let start = Local::now() - CDuration::days(3);
-        for id in ["del-all", "del-held"] {
+        for id in ["del-all", "del-held", "del-lost"] {
             let cam = CameraConfig { id: id.into(), name: id.into(), ..Default::default() };
             let dir = cfg.camera_dir(&cam);
             record(&dir, id, start, 5);
@@ -1653,6 +1653,15 @@ mod tests {
             std::fs::write(dir.join(format!("{id}_2026-01-01_10-00-00Z.part.mp4")), b"x").unwrap();
             crate::removed::note(&mut cfg, &cam, dir, true);
         }
+        // An alert's pictures, but the list of alerts isn't there any more; and one that a case holds.
+        let alert = |id: &str, name: &str| {
+            let dir = cfg.storage.dir.join(id).join("events");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(format!("{name}-face0-0.jpg")), b"x").unwrap();
+        };
+        alert("del-all", "ev-20260101-100000-000");
+        alert("del-lost", "ev-20260101-110000-000");
+        crate::cases::hold_for_test("ev-20260101-110000-000", "del-lost", start - CDuration::days(90), start - CDuration::days(90));
         std::fs::write(cfg.storage.dir.join("del-held").join("notes.txt"), b"mine").unwrap();
         crate::cases::hold_for_test("deep case", "del-held", start - CDuration::days(3), start - CDuration::days(3) + CDuration::minutes(1));
 
@@ -1661,12 +1670,14 @@ mod tests {
         assert_eq!((out[0].files, out[0].locked, out[0].busy, out[0].unreachable), (16, 0, 0, false));
         assert_eq!((out[1].files, out[1].locked, out[1].case.as_deref()), (15, 1, Some("deep case")));
         let gone = crate::removed::finished(&cfg);
-        assert_eq!(gone.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["del-all"]);
+        assert_eq!(gone.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["del-all", "del-lost"]);
         for r in &cfg.removed {
             crate::removed::sweep(&cfg, r, &root.join("data"));
         }
         assert!(!cfg.storage.dir.join("del-all").exists() && !cfg.storage.archive.dir.join("del-all").exists(), "empty folders go");
         assert!(cfg.storage.dir.join("del-held").join("notes.txt").exists(), "someone's own file stays");
+        let lost = cfg.storage.dir.join("del-lost");
+        assert!(!lost.join("timeline").exists() && lost.join("events").join("ev-20260101-110000-000-face0-0.jpg").exists(), "the held alert stays");
         assert_eq!(std::fs::read_dir(cfg.storage.archive.dir.join("del-held")).unwrap().count(), 1, "the held recording");
         // A drive that is off: said so, and tried again later.
         std::fs::rename(root.join("nas"), root.join("off")).unwrap();
