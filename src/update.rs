@@ -41,6 +41,12 @@ pub fn repo(cfg: &crate::config::UpdateConfig) -> String {
 }
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// The same, read while GAZE runs, for the notes about an update (`Last`). The compiler builds a constant into each
+/// comparison, and the program test (`tools/e2e/program.js`) makes an older GAZE by changing the number in a finished one.
+fn own_version() -> &'static str {
+    std::hint::black_box(VERSION)
+}
+
 /// A release file's checksum (`<file>.sha256`, lowercase hex), checked
 /// against the release signature when this GAZE was built with a release
 /// key (signing.rs). For GAZE, the watchdog and the notifier alike.
@@ -356,7 +362,7 @@ impl Last {
 
     /// The program it replaced is still there on purpose: the new one has to prove itself first, and for a day.
     fn keeps(&self, program: &Path) -> bool {
-        self.to == VERSION && !self.back && same_name(&self.old, program) && (!self.good || Local::now() - self.at < crate::clock::Duration::days(1))
+        self.to == own_version() && !self.back && same_name(&self.old, program) && (!self.good || Local::now() - self.at < crate::clock::Duration::days(1))
     }
 
     fn save(&self, data: &Path) {
@@ -378,8 +384,8 @@ impl Last {
 /// Asked at every start: a version that has ended badly three times in its first minutes is replaced by the one before
 /// it, which is then to be started.
 pub fn went_back(data: &Path) -> bool {
-    let Some(mut last) = Last::read(data).filter(|l| l.to == VERSION && !l.good && !l.back) else { return false };
-    if last.starts(VERSION) {
+    let Some(mut last) = Last::read(data).filter(|l| l.to == own_version() && !l.good && !l.back) else { return false };
+    if last.starts(own_version()) {
         let put_back = std::env::current_exe().map_err(Into::into).and_then(|exe| {
             let old = exe.with_file_name(&last.old);
             if old.is_file() { swap_in(&old, &exe) } else { Err(anyhow::anyhow!("it isn't there any more")) }
@@ -406,7 +412,7 @@ impl Running {
     /// It is closed as it should be, or has run for a while: an update that got this far is fine.
     pub fn ended_well(&self) {
         if let Some(mut last) = Last::read(&self.0)
-            && last.to == VERSION
+            && last.to == own_version()
             && !last.good
             && !last.back
         {
@@ -678,7 +684,7 @@ async fn install_from(mgr: &crate::manager::Manager, version: String, url: Strin
         let (n2, e2) = (new.clone(), exe.clone());
         let old = tokio::task::spawn_blocking(move || swap_in(&n2, &e2)).await??;
         let old = old.file_name().unwrap_or_default().into();
-        Last { from: VERSION.into(), to: version.clone(), old, at: Local::now(), starts: 0, good: false, back: false }.save(&mgr.data_dir);
+        Last { from: own_version().into(), to: version.clone(), old, at: Local::now(), starts: 0, good: false, back: false }.save(&mgr.data_dir);
         anyhow::Ok(())
     }
     .await;

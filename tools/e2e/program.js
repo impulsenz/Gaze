@@ -225,15 +225,17 @@ async function asAService() {
   await answers(PAGE, 60);
   await records(`updated from ${here} to ${offer.version}`);
   must(fs.existsSync(path.join(dir, 'GAZE.old.exe')), 'the version before is not kept');
+  const noted = () => JSON.parse(fs.readFileSync(path.join(data, 'update.json')));
   for (let n = 1; n <= 3; n++) {
     const p = await until('the service', 90, service);
     await answers(PAGE, 60);
+    must(noted().starts === n && !noted().good && !noted().back, `start ${n} of the new version, noted as ${JSON.stringify(noted())}`);
     kill(p);
     await until('Windows starting it again', 120, () => service() && service() !== p);
     say(`ended by force ${n} time(s): Windows started it again`);
   }
   await until('the version before', 90, () => version() === here && service());
-  await until('its page', 60, async () => (await ask(PAGE, '/api/auth/state')) && JSON.parse(fs.readFileSync(path.join(data, 'update.json'))).back);
+  await until('its page', 60, async () => (await ask(PAGE, '/api/auth/state')) && noted().back);
   await records(`${offer.version} ended badly three times: ${here} is back`);
 
   r = run(EXE, ['--uninstall-service'], 120);

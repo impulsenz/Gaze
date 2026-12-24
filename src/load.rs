@@ -278,7 +278,7 @@ mod job {
                 drop(Box::from_raw(waiting));
                 return;
             }
-            // (Can't it join: the job stays empty.)
+            // (If it can't join, the job stays empty and ends nothing.)
             let _ = (*waiting).0.add(process);
             SetThreadpoolWait(wait, own, std::ptr::null());
         }
