@@ -131,6 +131,17 @@ fn runtime() -> Result<tokio::runtime::Runtime> {
     Ok(tokio::runtime::Builder::new_multi_thread().enable_all().on_thread_start(load::this_thread_first).build()?)
 }
 
+/// Run GAZE until it is closed.
+fn run_until_closed(path: &std::path::Path, with_tray: bool) -> Result<()> {
+    let rt = runtime()?;
+    let res = rt.block_on(run(path, with_tray));
+    // The recordings are finished and the lists saved (`run`). What is still busy in the background and can't be
+    // interrupted (a model being loaded, a listing or copy on a slow network drive) gets a moment, then ends with the
+    // program: copies are written under a temporary name and renamed, so that loses nothing.
+    rt.shutdown_timeout(std::time::Duration::from_secs(2));
+    res
+}
+
 fn main() -> Result<()> {
     #[cfg(windows)]
     use winservice::Mode;
@@ -181,7 +192,7 @@ fn main() -> Result<()> {
             let p = path.clone();
             let ok = winservice::run_service(
                 move || {
-                    if let Err(e) = runtime().and_then(|rt| rt.block_on(run(&p, false))) {
+                    if let Err(e) = run_until_closed(&p, false) {
                         error!("{e:#}");
                         // Ending without saying "stopped" is a crash to Windows, and it starts the service again (after
                         // 5 seconds, then every minute) until what is in the way is gone.
@@ -237,7 +248,7 @@ fn main() -> Result<()> {
         *AFTER.locked() = Some(tray::Action::Restart);
         QUIT.notify_one();
     });
-    let res = runtime()?.block_on(run(&path, true));
+    let res = run_until_closed(&path, true);
     if let Err(e) = &res {
         error!("{e:#}");
         // Started a second time by Windows or the watchdog (--dir): nothing to tell. By you: here is the one that runs.
@@ -630,10 +641,8 @@ async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
         _ = shutdown_signal() => info!("shutting down"),
     }
     running.ended_well();
-    // Closing must not hang: whatever is still busy in the background (a long listing or copy on a slow network drive
-    // that nothing can interrupt) would keep the program open for minutes while the runtime waits for it. Copies are
-    // written under a temporary name and renamed, recordings are finished first (`shutdown`, 8 seconds at most), so ending
-    // after a few seconds loses nothing.
+    // Closing must not hang: finishing the recordings takes 8 seconds at most (`shutdown`), but a drive that has stopped
+    // answering could keep the rest waiting for minutes.
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_secs(10));
         warn!("closing took too long: ended with work still running (nothing is lost: copies are made under a temporary name)");

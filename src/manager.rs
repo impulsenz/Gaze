@@ -1055,6 +1055,8 @@ impl Manager {
     pub async fn shutdown(&self) {
         let cams = self.cameras();
         futures_util::future::join_all(cams.iter().map(|c| c.stop())).await;
+        // (An alert that was going on has just been given its end.)
+        cams.iter().for_each(|c| c.events.flush());
     }
 
     pub fn usage(&self) -> UsageReport {
