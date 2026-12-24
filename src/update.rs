@@ -312,6 +312,11 @@ fn urlencoding_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// The same file, of two in GAZE's folder? (By name: Windows can write the path of one folder in several ways.)
+fn same_name(a: &Path, b: &Path) -> bool {
+    a.file_name().zip(b.file_name()).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+}
+
 fn sibling(exe: &Path, suffix: &str) -> PathBuf {
     let name = exe.file_stem().and_then(|s| s.to_str()).unwrap_or("nvr");
     let ext = exe.extension().and_then(|s| s.to_str()).map(|e| format!(".{e}")).unwrap_or_default();
@@ -323,7 +328,7 @@ fn sibling(exe: &Path, suffix: &str) -> PathBuf {
 struct Last {
     from: String,
     to: String,
-    /// The program it replaced, kept for a day.
+    /// The program it replaced, kept for a day beside this one: its file name.
     old: PathBuf,
     at: DateTime<Local>,
     /// Starts of the new one that haven't ended, or ended badly.
@@ -351,7 +356,7 @@ impl Last {
 
     /// The program it replaced is still there on purpose: the new one has to prove itself first, and for a day.
     fn keeps(&self, program: &Path) -> bool {
-        self.to == VERSION && !self.back && self.old == program && (!self.good || Local::now() - self.at < crate::clock::Duration::days(1))
+        self.to == VERSION && !self.back && same_name(&self.old, program) && (!self.good || Local::now() - self.at < crate::clock::Duration::days(1))
     }
 
     fn save(&self, data: &Path) {
@@ -375,8 +380,10 @@ impl Last {
 pub fn went_back(data: &Path) -> bool {
     let Some(mut last) = Last::read(data).filter(|l| l.to == VERSION && !l.good && !l.back) else { return false };
     if last.starts(VERSION) {
-        let put_back =
-            if last.old.is_file() { std::env::current_exe().map_err(Into::into).and_then(|exe| swap_in(&last.old, &exe)) } else { Err(anyhow::anyhow!("it isn't there any more")) };
+        let put_back = std::env::current_exe().map_err(Into::into).and_then(|exe| {
+            let old = exe.with_file_name(&last.old);
+            if old.is_file() { swap_in(&old, &exe) } else { Err(anyhow::anyhow!("it isn't there any more")) }
+        });
         match put_back {
             Ok(_) => {
                 warn!("GAZE {} ended badly {CHANCES} times just after it was installed: GAZE {} is put back", last.to, last.from);
@@ -505,8 +512,9 @@ pub fn swap_in(new: &Path, exe: &Path) -> Result<PathBuf> {
         if attempt > 0 {
             std::thread::sleep(Duration::from_millis(500));
         }
-        let old =
-            (1..10).map(|n| sibling(exe, &if n == 1 { ".old".to_string() } else { format!(".old{n}") })).find(|p| p != new && (!p.exists() || std::fs::remove_file(p).is_ok()));
+        let old = (1..10)
+            .map(|n| sibling(exe, &if n == 1 { ".old".to_string() } else { format!(".old{n}") }))
+            .find(|p| !same_name(p, new) && (!p.exists() || std::fs::remove_file(p).is_ok()));
         let Some(old) = old else { bail!("old copies of GAZE next to it are still in use: restart the computer, then try again") };
         match std::fs::rename(exe, &old) {
             Ok(()) => {
@@ -669,6 +677,7 @@ async fn install_from(mgr: &crate::manager::Manager, version: String, url: Strin
         }
         let (n2, e2) = (new.clone(), exe.clone());
         let old = tokio::task::spawn_blocking(move || swap_in(&n2, &e2)).await??;
+        let old = old.file_name().unwrap_or_default().into();
         Last { from: VERSION.into(), to: version.clone(), old, at: Local::now(), starts: 0, good: false, back: false }.save(&mgr.data_dir);
         anyhow::Ok(())
     }
@@ -778,8 +787,9 @@ mod tests {
     fn the_program_before_stays_until_the_new_one_has_worked_for_a_day() {
         let long_ago = Local::now() - crate::clock::Duration::days(9);
         let l = |at, good, back| Last { from: "1.0.1".into(), to: VERSION.into(), old: "GAZE.old.exe".into(), at, starts: 1, good, back };
-        let old = Path::new("GAZE.old.exe");
+        let old = Path::new("C:/Program Files/GAZE/GAZE.old.exe");
         assert!(l(Local::now(), true, false).keeps(old) && l(long_ago, false, false).keeps(old));
+        assert!(l(Local::now(), true, false).keeps(Path::new("c:/PROGRA~1/gaze/gaze.old.exe")), "the same folder, written otherwise");
         assert!(!l(long_ago, true, false).keeps(old), "it has worked for days");
         assert!(!l(Local::now(), false, true).keeps(old), "it was put back: what is there now is the one that failed");
         assert!(!l(Local::now(), true, false).keeps(Path::new("GAZE.old2.exe")), "from an update before");
@@ -796,8 +806,9 @@ mod tests {
         std::fs::write(&new, "two").unwrap();
         let old = swap_in(&new, &exe).unwrap();
         assert_eq!((std::fs::read(&exe).unwrap(), std::fs::read(&old).unwrap()), (b"two".to_vec(), b"one".to_vec()));
-        // Back: the one that failed is left for `clean_old`.
-        let failed = swap_in(&old, &exe).unwrap();
+        // Back: the one that failed is left for `clean_old`. (The same folder written otherwise is the same folder.)
+        std::fs::create_dir_all(d.join("nvr-data")).unwrap();
+        let failed = swap_in(&d.join("nvr-data/..").join(old.file_name().unwrap()), &exe).unwrap();
         assert_eq!((std::fs::read(&exe).unwrap(), std::fs::read(&failed).unwrap()), (b"one".to_vec(), b"two".to_vec()));
         assert_eq!(left_over_programs(&exe), [failed]);
         let _ = std::fs::remove_dir_all(&d);
