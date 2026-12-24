@@ -215,7 +215,8 @@ fn how_soon_a_camera_is_back_on_a_busy_computer() {
     assert!(sent.len() > 300, "no test video: {}", String::from_utf8_lossy(&made.stderr));
     let mut took = [Vec::new(), Vec::new()];
     for round in 0..8 {
-        let first = round % 2;
+        // (The very first round may be slow whatever the way: this time it is recording a step ahead.)
+        let first = (round + 1) % 2;
         crate::load::FIRST.store(first as u32, std::sync::atomic::Ordering::Relaxed);
         let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
         let one = |name: String, secs: f64| rt.spawn(late(name, ffmpeg.clone(), video.clone(), sent.clone(), secs));
