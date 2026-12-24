@@ -203,7 +203,16 @@ fn how_late_pictures_are_on_a_busy_computer() {
             let rt = tokio::runtime::Builder::new_multi_thread().enable_all().on_thread_start(crate::load::this_thread_first).build().unwrap();
             let one = |name: String, secs: f64| rt.spawn(late(name, ffmpeg.clone(), video.clone(), sent.clone(), secs));
             let all: Vec<_> = (0..6).map(|i| one(format!("c{i}"), SECS)).collect();
-            std::thread::sleep(Duration::from_secs(10));
+            let began = Instant::now();
+            std::thread::sleep(Duration::from_secs(6));
+            // (Is what is measured what it says: which priority do the recorders have, and is nothing of the last round left?)
+            #[cfg(windows)]
+            {
+                let ask = "(Get-Process ffmpeg | Group-Object PriorityClass | ForEach-Object { \"$($_.Count) $($_.Name)\" }) -join ', '";
+                let o = crate::load::std_cmd("powershell").args(["-NoProfile", "-Command", ask]).output().unwrap();
+                println!("  ffmpeg programs: {}", String::from_utf8_lossy(&o.stdout).trim());
+            }
+            std::thread::sleep(Duration::from_secs(10).saturating_sub(began.elapsed()));
             let others: Vec<_> = (0..busy)
                 .map(|_| {
                     let mut c = std::process::Command::new(&ffmpeg);
