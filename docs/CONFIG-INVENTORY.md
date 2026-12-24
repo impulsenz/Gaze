@@ -1,7 +1,7 @@
 # Configuration inventory
 
 **Where a setting lives.** Settings are one TOML file (`nvr.toml`) parsed into
-`src/config.rs` (`Config` and 31 other structs, **263 settings**). There are
+`src/config.rs` (`Config` and 42 other structs, **347 values**, counted by `tools/audit/config_usage.py`). There are
 no environment-variable settings for the program itself; a few variables
 exist for tests and the build (`GAZE_UPDATE_REPO`, `GAZE_UPDATE_WEB`,
 `GAZE_UPDATE_API`, `RUST_LOG`). The watchdog has its own file
@@ -56,7 +56,8 @@ another. Defaults were not re-evaluated one by one (not done).
 |---|---|---|
 | Server (listen: the plain port, which since 1.0.53 only answers this computer and sends other devices to https, `web::https_only`; `https_port`: how GAZE is opened, always on since 1.0.53, an older file's 0 (off) or the plain port becomes 8443 (8444 when the plain port is 8443) in `Config::migrate`; https certificate, ffmpeg path, update repo; signing in: `remember_days`, `idle_minutes` (0 = never), `admin_idle_minutes` (5; absent in old files = 5)) | `ServerConfig`, `UpdateConfig` | `main.rs`, `tls.rs`, `update.rs`, `users.rs` (`idle_minutes_for`) |
 | Long-term time-lapse (`longlapse`: camera, time, on) | `LongLapse` | `longlapse.rs` |
-| Storage (folders, retention, limits, time-lapse; how long downloads are kept: `downloads_keep_days` 7, `downloads_max_gb` 20). The footage's keep time (`retention_days`, a camera's own, or deep storage's) also bounds the record of learned-state changes, heat maps, push-to-talk sound and floor-plan walks (`storage::others_kept_from`); `alert_retention_days` bounds the parcel log | `StorageConfig` | `storage.rs`, `picturelog.rs`, `downloads.rs` (`Manager::housekeeping` → `downloads::tidy`, `Manager::tidy_others`) |
+| Storage (folders, retention, limits, time-lapse; how long downloads are kept: `downloads_keep_days` 7, `downloads_max_gb` 20; `keep_awake`: ask Windows not to sleep while a camera is set to record and the computer is plugged in, on, absent in files from before 1.0.55 = on). The footage's keep time (`retention_days`, a camera's own, or deep storage's) also bounds the record of learned-state changes, heat maps, push-to-talk sound and floor-plan walks (`storage::others_kept_from`); `alert_retention_days` bounds the parcel log | `StorageConfig` | `storage.rs`, `picturelog.rs`, `downloads.rs` (`Manager::housekeeping` → `downloads::tidy`, `Manager::tidy_others`), `awake.rs` |
+| Cameras taken out of the settings whose footage is still kept (`removed`: id, name, folder, keep times; no setting: GAZE writes it when a camera is deleted and drops it when nothing of it is left; absent in files from before 1.0.55 = none) | `RemovedCamera` | `removed.rs`, `storage.rs`, `archive.rs`, `space.rs` |
 | Deep storage | `StorageConfig.archive` (`ArchiveConfig`), `CameraConfig.archive_*` | `archive.rs`, `Config::archive_for` |
 | Backup | `CloudConfig` (`service`: "google" / "onedrive" for Connect, empty = the folder / FTP / rclone `remote`; `token`: the account's sign-in, sealed, kept with its service; `account`: who signed in; `google_app_id` / `google_app_secret` / `onedrive_app_id`: app IDs when not built in — all 1.0.26, empty in older files = as before) | `cloud.rs`, `cloudlink.rs` |
 | Cameras (stream, recording, detection, PTZ, privacy, audio) | `CameraConfig` and children (`stream_saved`: each live-streaming service's own address, kept while another is in use; 1.0.25, empty in older files; sealed like `stream_url` by its field name) | `manager.rs` → `recorder.rs`, `relay.rs`, `detect.rs` … |

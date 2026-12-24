@@ -39,7 +39,7 @@ stop that. Background: `docs/AUDIT-2026-11.md`, `docs/ARCHITECTURE.md`,
 ## Build, test, check
 
 ```bash
-cargo test                      # GAZE (about 350 tests) and the watchdog (12)
+cargo test                      # GAZE (about 390 tests), the watchdog (17), the notifier (2)
 cargo fmt                       # formatting (rustfmt.toml); CI runs `cargo fmt --check`
 cargo clippy --all-targets      # currently no warnings: keep it that way
 cargo audit                     # dependency advisories (0 vulnerabilities)
@@ -68,7 +68,8 @@ stub `/api/*` and serve `static/`). Test the **day and night** themes.
 
 The default branch is `main` (check with `git remote show origin`). The release workflow
 builds when a push to it raises `version` in `Cargo.toml` and the head commit
-is titled `Version x.y.z`. Each release: bump `Cargo.toml` **and** the `nvr`
+is titled `Version x.y.z`, and publishes only once the Quality checks, run
+beside the build, have passed on Windows. Each release: bump `Cargo.toml` **and** the `nvr`
 entry in `Cargo.lock`, add a `CHANGELOG.md` section, run the tests, commit
 `Version x.y.z`, push to the default branch (and to your session's working
 branch if the session requires it). Releases also publish `GAZE-Watchdog.exe` and `GAZE-Windows-Notifier.exe`.

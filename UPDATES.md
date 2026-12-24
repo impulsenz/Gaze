@@ -31,7 +31,8 @@ is one, a bar slides down under the header for admins, showing the change
 of version (e.g. `0.5.4 → 0.5.5`) and when it was released:
 - **Update now** installs it straight away. The bar shows the download's
   progress; GAZE then restarts and the page reloads by itself. If it doesn't
-  work, the bar says why and offers **Try again**.
+  work, the bar says why and offers **Try again**. A new version that doesn't
+  keep running on your computer is replaced by the one before it, by itself.
 - **Later** hides the bar until the next version.
 
 The release notes are in Settings → About.
@@ -74,10 +75,16 @@ The workflow that does it is `.github/workflows/release.yml`.
    listed in **Actions** as "Version 0.6.0". Pushing a
    version tag by hand (`git tag v0.6.0`, `git push origin v0.6.0`) works
    too.
-4. On GitHub, open **Actions** → *Release* to follow the build. It takes
-   about 10–15 minutes. When it's done, **Releases** has *GAZE v0.6.0* with
-   two files: `GAZE.exe` and `GAZE.exe.sha256`.
-5. Installed copies see the new version within a minute.
+4. On GitHub, open **Actions** → *Release* to follow it. The programs are
+   built and all the *Quality* checks run on Windows at the same time, which
+   takes 15 to 30 minutes. **If a check fails, nothing is published**: fix it,
+   and push again with the next version number (or, if only GitHub was at
+   fault, start the *Release* workflow by hand on the default branch). When
+   it's done, **Releases** has *GAZE v0.6.0* with `GAZE.exe`,
+   `GAZE-Watchdog.exe` and `GAZE-Windows-Notifier.exe`, each with its checksum
+   (`.sha256`).
+5. Installed copies find the new version at their daily check, or at once with
+   **⟳ Updates**.
 
 Other pushes don't start a release (a change to `Cargo.toml` in a commit
 with another title builds nothing).
@@ -88,7 +95,9 @@ it to the run as a download, without making a release.
 
 To take a bad release back, delete it (or mark it as a pre-release) on
 GitHub. Copies that already installed it stay on it until a newer version
-is published.
+is published (one that doesn't keep running goes back by itself, see
+[How it works](#4-how-it-works)); Settings → About → *Other versions…*
+installs an older one.
 
 ---
 
@@ -146,14 +155,24 @@ down, GAZE waits until the time GitHub gives before checking again.
 2. It checks the download against the published SHA-256 checksum, and stops
    without changing anything if they differ. A build made with a release
    key also checks the checksum's signature (see [Signed releases](#signed-releases)).
-3. It renames the running program to `nvr.old.exe`, which Windows allows
+3. It runs the new program once, to see that it starts on this computer and
+   can read your settings. If not, nothing is changed and the page says why.
+4. It renames the running program to `GAZE.old.exe`, which Windows allows
    while it runs, and puts the new one in its place.
-4. It restarts as a new process. If GAZE runs as a Windows service, it
+5. It restarts as a new process. If GAZE runs as a Windows service, it
    restarts the service.
-5. The old program is deleted at the next start.
+6. The old program is kept until the new one has worked for a day. If the new
+   one ends badly three times in its first ten minutes, the old one is put
+   back at the next start, and that version isn't installed by itself again
+   (Settings → About says so; you can still install it yourself).
+
+Steps 3 and 6 are new in 1.0.55: they protect the updates made *from* that
+version on. For step 6 something has to start GAZE again after it ended: the
+Windows service or the watchdog does, or you.
 
 **What's not touched:** settings (`nvr.toml`), the data folder
-(`nvr-data`), recordings and accounts. Only the program file is replaced.
+(`nvr-data`, apart from `update.json`, its note about the last update),
+recordings and accounts. Only the program file is replaced.
 
 **Who can update:** only admin accounts can see or use the update controls.
 Updates only come from the configured GitHub repository's releases, over
@@ -221,9 +240,11 @@ that it can write to, such as `C:\GAZE`, or run it as a Windows service.
 
 **The update installed but GAZE didn't come back**
 Start it again. If it runs as a Windows service, start the *GAZE NVR*
-service in Windows *Services*, or use the tray icon → *Restart GAZE*.
-`nvr.old.exe` next to it is the previous version: rename it back to
-`nvr.exe` to undo the update.
+service in Windows *Services*, or use the tray icon → *Restart GAZE*. After
+three starts that end badly, the fourth puts the previous version back by
+itself. To do it by hand: `GAZE.old.exe`, next to `GAZE.exe` for a day after
+an update, is the previous version. Rename `GAZE.exe` to something else and
+`GAZE.old.exe` to `GAZE.exe`.
 
 
 ## The watchdog

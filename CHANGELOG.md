@@ -1,6 +1,40 @@
 # What's new in GAZE
 
 ## Unreleased
+- **Cameras that drop out or freeze are picked up again at once.** After each drop GAZE used to wait longer before it tried again (up to a minute), so a camera with weak Wi-Fi lost about half its footage.
+  - It now tries again after 2 seconds whenever the camera had just been working. The wait only grows while the camera can't be reached.
+  - A camera that falls silent without hanging up is noticed after 20 seconds, whatever its kind of address. Before, HTTP, RTMP and SRT cameras stayed off until GAZE was restarted.
+- **Recording goes on when something else goes wrong.**
+  - *Another program uses port 8080:* GAZE used to close, and nothing was recorded. Now it records, its page is on the https address as always, and it takes the usual port again once that is free. Only one GAZE runs per data folder, so two never record the same cameras over each other.
+  - *The computer would go to sleep:* while a camera is set to record and the computer is plugged in, GAZE asks Windows to stay awake (Settings → Recording & storage → **Keep this computer awake**, on). The screen still turns off, and you can still put the computer to sleep yourself.
+  - *A fault in GAZE itself* is written to the log, and the part it hit (a camera's recording, its detection, the backup …) starts again by itself.
+- **Warnings about cameras and drives reach you.** Camera offline, recording stopped, recordings drive nearly full and drive failing went to the phone and by email only. They are now always in the log, and also Windows notifications if you have those on. New is a warning for a camera that keeps dropping out: when more than a fifth of the last hour is missing.
+- **An update that doesn't work is undone.** The new version is started once, to see that it runs on this computer and can read your settings, before it takes the old one's place. The old one is kept for a day and put back by itself if the new one ends badly three times in its first minutes. New versions are published only after all tests have passed on Windows. (All this counts from this version on.)
+- **The list of alerts can't get lost.** When the recordings drive or NAS wasn't ready as GAZE started, or the list had one damaged character, GAZE went on with an empty list, and the next deletion saved it that way. Now only a damaged line is left out (the file as it was is kept beside it), a list that can't be read is read when the drive is back, and what couldn't be saved is saved then.
+- **Deleting a camera, and cleaning up.**
+  - Footage that an Evidence Locker case holds stays, also when its camera is deleted, and GAZE says which case holds it.
+  - *Delete them* also deletes the camera's recordings in deep storage. *Keep them* keeps them as long as the camera's keep time says, then they go, with their alerts and pictures. **Insights → Storage** lists what is left of deleted cameras and can delete it.
+  - With two drives of the same size, GAZE took them for one and could miss that the second was full. It now tells drives apart by the drive itself. It also asks for the free space once per drive instead of once for every file, which helps most with a NAS.
+  - Folders in the recordings folder that GAZE didn't make are left alone. A copy such as "Front Door keep", or a folder of your own videos, used to be cleaned up like a deleted camera.
+- **AI on the processor is two to three times as fast.** Without a suitable graphics card the AI ran in a slower engine. It now uses the one the graphics card uses (ONNX Runtime), with the same answers: a look with the small model took 196 ms and now 61, with the larger one 757 and now 223 (one processor core). GAZE downloads that engine once (12 MB); the graphics card's part (200 MB) only if you choose the graphics card. Nothing changes for AI on the graphics card.
+- **Less waiting and less data.**
+  - The **Alerts page** fetches only what changed, and draws only the cards you scroll to. With 1,380 alerts it downloaded 4.1 MB every 8 seconds; now 176 KB once and then almost nothing, and a phone no longer freezes for 2 seconds at each new alert.
+  - **Recordings on a phone** fetches pictures near the time you are looking at only: 2 MB in the first 50 seconds instead of 10.
+  - The picture models for description search and learned states (418 MB) were deleted and downloaded again at every start. They now stay, so both work right after a restart, also without internet.
+  - The page no longer waits for a recordings drive that is slow, asleep or off, and alert pictures are written in the background, so such a drive doesn't hold up detection either.
+  - Making the pictures for scrubbing no longer compares every recording with every other one each minute (with 30 days of footage about 2 seconds of processor time per camera, now next to none), and the System page no longer starts ffmpeg three times at each visit.
+- **Smaller fixes.**
+  - Closing GAZE, and saving or deleting a camera, took 8 seconds when a camera was offline. It is now done at once.
+  - With an ffmpeg installed by Chocolatey or Scoop (a small program that starts the real one), the real one could stay connected to a camera after GAZE had ended it, and closing GAZE right after its start took 10 seconds. What a program started now ends with it. (GAZE's own download was never affected.)
+  - An object name that starts with an accent (é…) stopped the Home Assistant link. Only possible with your own AI model.
+  - Without a usable graphics card, the picture, face and sound models were loaded again at every use, and sound detection started again every 5 seconds.
+  - Insights → Storage went on showing a camera for up to 3 minutes after it was deleted.
+  - The README says how to leave the recordings folder out of the virus scanner (for slow computers), and what sleep does to recording.
+- **Dates and times** are worked out by GAZE's own code instead of a library that is no longer looked after. The two were compared in all 142 of Windows' time zones and gave the same answers, but for two things that are now better:
+  - Where the clocks go forward at midnight (Egypt, Chile, Lebanon, Paraguay), a day now begins at the moment they change. The library found no beginning for it on Windows.
+  - In a country that changes its clock rules from one year to the next (such as Alberta and British Columbia in 2026), the library could be an hour out for some hours around New Year. GAZE now shows the time Windows shows.
+- **Windows only.** The last messages and documents that spoke of other systems are gone.
+- **Tests that really record.** The automatic checks now record a stand-in camera on Windows, one that is steady, one that keeps dropping out and one that falls silent, and measure how much of it was recorded. They also run the finished program the way it is used: with its port taken, started twice, ended by force, as a Windows service, through a damaged and a good update, and back to the version before when the new one keeps ending badly. And they compare the AI engines' answers and check local times in Windows' own time zones.
 - **Checked on Windows: recordings are named in UTC.** GAZE names recordings in UTC so that the hour repeated when the clocks go back can't record over the first one, but only when its ffmpeg follows the time zone it is given, and that had never been checked on Windows. The automatic checks now download ffmpeg the way GAZE does on a new install and check it, every time: the current build does, so recordings on Windows are named in UTC. (GAZE still checks its own ffmpeg each time it starts, and says which names it uses in Settings → Logs.)
 
 ## 1.0.54 — December 2026

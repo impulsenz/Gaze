@@ -15,7 +15,7 @@ map. **Update it when the structure changes** (see `CLAUDE.md`).
 | go2rtc | external, optional | Camera connection layer instead of direct connections (for the addresses it can read: cameras from another GAZE, `gaze://`, are always read directly, `go2rtc::source`) |
 | Browser | `static/` (served from the binary) | Plain JavaScript page, no framework, no build step |
 
-The programs GAZE runs and keeps running (ffmpeg's recorders, relays, live and motion decoders, live streaming; go2rtc; Piper; the readings) are started with `load::SpawnTied::spawn_tied`: `kill_on_drop` ends them when GAZE closes normally, and on Windows they also join one job object of GAZE's (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, `load::tie`), so Windows ends them, and any program they started (go2rtc's own ffmpeg), when GAZE ends any other way (a crash, Task Manager, the watchdog's restart). Before, an old recorder kept writing the same clock-aligned files beside the new one after a restart. What must outlive GAZE is started with plain `spawn`: the watchdog, the restart helper (`--restart-service`), GAZE starting itself again (`launch.rs`, `main.rs`), the uninstaller, Explorer and the browser. Programs GAZE waits for (`output()`: probes, finishing a file under a temporary name) aren't tied: they end on their own. A program that can't join runs on as before, with one warning in the log; the test `load::tied_tests` ends a stand-in GAZE by force on Windows and checks its programs end too.
+The programs GAZE runs and keeps running (ffmpeg's recorders, relays, live and motion decoders, live streaming; go2rtc; Piper; the readings) are started with `load::SpawnTied::spawn_tied`: `kill_on_drop` ends them when GAZE closes normally, and on Windows they also join one job object of GAZE's (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, `load::tie`), so Windows ends them, and any program they started (go2rtc's own ffmpeg), when GAZE ends any other way (a crash, Task Manager, the watchdog's restart). Inside that job each program has one of its own, closed when the program itself has ended (`load::job::end_with`), so what it had started ends with it too: the `ffmpeg.exe` of Chocolatey and Scoop only starts the real one, which otherwise stayed connected to the camera. Before, an old recorder kept writing the same clock-aligned files beside the new one after a restart. What must outlive GAZE is started with plain `spawn`: the watchdog, the restart helper (`--restart-service`), GAZE starting itself again (`launch.rs`, `main.rs`), the uninstaller, Explorer and the browser. Programs GAZE waits for (`output()`: probes, finishing a file under a temporary name) aren't tied: they end on their own. A program that can't join runs on as before, with one warning in the log; the test `load::tied_tests` ends a stand-in GAZE by force on Windows and checks its programs end too.
 
 ## Camera → disk and browser
 
@@ -37,6 +37,16 @@ Every consumer that **decodes** the relay into pictures (detection, live grid, s
 
 Recording never reads `ai`, `detect` or `infer` (checked). AI failure degrades
 alerts only.
+
+**When a camera drops out** (`Relay::run`, `Recorder::camera_sends`): a connection that had worked for 10 s (`WORKED`) is made again after 2 s. While the camera can't be reached, each try waits twice as long as the one before, up to 15 s in the first 10 minutes and a minute after that (5 minutes after a refused login). A connected camera that sends nothing for 20 s counts as gone, whatever its kind of address (`SILENT`; 45 s for a connection's first video). The recorder subscribes before the camera is there and hands its ffmpeg the connection's very first bytes, so nothing of a new connection is lost; a file that was cut short is repaired during the wait (`mp4fix::repair_recent`). `recording_tests.rs` really records a stand-in camera that is steady, drops out or falls silent and checks how much there is of it (`GAZE_TEST_RECORDING` names the ffmpeg; the Quality checks run it on Windows).
+
+**What else must not stop recording:**
+
+* *Another GAZE.* One runs per data folder: it holds `nvr-data/gaze.lock` until it has ended (`launch::only_one`). A second one started by hand opens the page of the first and ends.
+* *The web port.* If another program has the plain port, the page answers this computer on a free port, the https port is as always, and the plain one is taken as soon as it is free (`launch::page_port`; `address.json` in the data folder says where the page is, for the tray icon and the shortcut). The https port is tried again too (`tls.rs`).
+* *Sleep.* While a camera is set to record and the computer is plugged in, Windows is asked not to sleep (`awake.rs`, a power request; `storage.keep_awake`, on).
+* *A fault in GAZE.* A panic is written to the log with its place (`logs::catch_crashes`), and what it hit starts again after 2 s, later each time while it keeps happening (`sync::keep_running`): each camera's connection, recorder, buffer and detection (`manager::kept`), and every background job (`main.rs`, `job`).
+* *Closing* (Quit, a restart, an update, the service being stopped). The recordings are finished first (`Manager::shutdown`, 8 s at most) and the lists saved; what is still busy and can't be interrupted then gets 2 s (`run_until_closed`). After 10 s GAZE ends whatever happens.
 
 ## AI placement (`infer.rs`)
 
@@ -98,7 +108,7 @@ Alert words (`describe.rs`): `detect.rs` `save_thumb` writes `Event.seen` (kinds
 
 ## Storage page (`space.rs`)
 
-**Storage** (Insights → Storage, `#storage`, administrators only: `/api/storage` is in `admin_path`): `GET /api/storage[?fresh=true]` (`space::cached`: counted again at most every 3 minutes, in a blocking task) returns for each camera on this computer the bytes, files and oldest time of its HD and sub-stream recordings (`library::recording_stream`; the timeline's light copy counts as sub-stream), its alerts (each alert's `Event::files`, on the day it is from), its deep storage (`storage::list` + `trim_ends` in its folder; `deep_unreachable` when the archive root can't be read), previews (`.thumbs`, the scrub folder), what is kept beside the footage (push-to-talk sound, the parcel log, its heat maps and AI boxes in `nvr-data`, its learned states' change records), left-over pictures and clips (media in its alerts folder that no alert, no `events.jsonl` line and no parcel log line names, older than an hour) and the rest; its bytes per day and kind; its keep times (`storage::footage_days`, `alert_days`); then GAZE's own data by part (downloads, long-term time-lapses, summaries, Evidence Locker, models, programs, indexes, learned states, the rest: folders holding footage are left out, being counted per camera) and the disks (`sysmon::disk_space`; folders on one drive or network share are one disk, `disk_id`) with what GAZE keeps on each. `POST /api/storage/delete` (`space::delete`: `{cameras, kinds, before, dry_run}`, kinds `main sub alerts deep beside leftover`) counts first (the page shows that dry run before anything goes), then deletes, one at a time (`ONE`), never: what an Evidence Locker case holds (`cases::locks_time`, `locks_event`), a file changed in the last 20 s, an alert in its last 90 s, a deep-storage file whose name is still on this computer (being moved), or anything but the files it listed. The parcel log is gone through once per camera (`take_parcels`, with the spot pictures only its lines keep: `detect::parcel_pictures`). A real delete is logged (warn) with what went and what was kept. Recording never reads any of it. The page (`showStorage`, `renderStoragePage`, `storageDelete` in `app.js`) draws tiles, a stacked column per day (per week past 4 months, per month past 2 years; a table view; a dashed line where the keep time begins), ranked lists, a bar per camera and per disk in the `--sp-*` colours (both themes, checked for colour-blind readers; System → Space by kind uses them too), and System → Downloads' list (`loadDownloads(box, keepEl)`), and asks again every 3 minutes while open; its cameras menu is Alerts' own (`camsMenu`, kept as `storage-cams`).
+**Storage** (Insights → Storage, `#storage`, administrators only: `/api/storage` is in `admin_path`): `GET /api/storage[?fresh=true]` (`space::cached`: counted again at most every 3 minutes, or once the cameras are others, in a blocking task) returns for each camera on this computer the bytes, files and oldest time of its HD and sub-stream recordings (`library::recording_stream`; the timeline's light copy counts as sub-stream), its alerts (each alert's `Event::files`, on the day it is from), its deep storage (`storage::list` + `trim_ends` in its folder; `deep_unreachable` when the archive root can't be read), previews (`.thumbs`, the scrub folder), what is kept beside the footage (push-to-talk sound, the parcel log, its heat maps and AI boxes in `nvr-data`, its learned states' change records), left-over pictures and clips (media in its alerts folder that no alert, no `events.jsonl` line and no parcel log line names, older than an hour) and the rest; its bytes per day and kind; its keep times (`storage::footage_days`, `alert_days`); then GAZE's own data by part (downloads, long-term time-lapses, summaries, Evidence Locker, models, programs, indexes, learned states, the rest: folders holding footage are left out, being counted per camera) and the disks (`sysmon::disk_space`; folders on one drive or network share are one disk, `disk_id`) with what GAZE keeps on each; and what is left of cameras taken out of the settings (`removed::left`, see *Storage tiers*; its 🗑 sends `{removed: <folder>}`). `POST /api/storage/delete` (`space::delete`: `{cameras, kinds, before, dry_run}`, kinds `main sub alerts deep beside leftover`) counts first (the page shows that dry run before anything goes), then deletes, one at a time (`ONE`), never: what an Evidence Locker case holds (`cases::locks_time`, `locks_event`), a file changed in the last 20 s, an alert in its last 90 s, a deep-storage file whose name is still on this computer (being moved), or anything but the files it listed. The parcel log is gone through once per camera (`take_parcels`, with the spot pictures only its lines keep: `detect::parcel_pictures`). A real delete is logged (warn) with what went and what was kept. Recording never reads any of it. The page (`showStorage`, `renderStoragePage`, `storageDelete` in `app.js`) draws tiles, a stacked column per day (per week past 4 months, per month past 2 years; a table view; a dashed line where the keep time begins), ranked lists, a bar per camera and per disk in the `--sp-*` colours (both themes, checked for colour-blind readers; System → Space by kind uses them too), and System → Downloads' list (`loadDownloads(box, keepEl)`), and asks again every 3 minutes while open; its cameras menu is Alerts' own (`camsMenu`, kept as `storage-cams`).
 
 On a **phone**, a tap on an alert card plays the alert on the card (`phonePlay`: the hover preview, `startHoverPreview(th, it, true)`, at normal speed with the alert window's remembered sound and controls on the picture); `phoneStep` moves to the card before or after (⏮ ⏭ or a swipe). The list isn't redrawn while it plays (`HOVER_PV.on` / `later`).
 
@@ -223,6 +233,22 @@ deep storage <archive dir>/<camera folder>/*.mp4     archive::retention (days, G
   where the local footage starts at the latest), so a file copied by an older
   version (dated at the copy) doesn't seem to reach into a time a case holds.
 
+* **Cameras taken out of the settings** (`removed.rs`): the settings keep a
+  short entry of such a camera (`Config.removed`: id, name, folder, keep
+  times) for as long as footage of it is left. With it the clean-up and the
+  mover go on as before: its recordings and alerts go when their days are over
+  (the newest file too), or move to deep storage and go from there, and what a
+  case holds stays (a case knows footage by the camera's id, which the folder's
+  name doesn't tell). *Delete them* (`removed::delete_footage`) deletes it at
+  once, deep storage included, and says what stayed: held by a case, being
+  played, or on a drive that can't be reached; the last two go at a later
+  clean-up. Folders of cameras removed before 1.0.55 are told by the names of
+  their recordings (`removed::unlisted`). **Any other folder beside the
+  cameras' isn't GAZE's: nothing in it is touched.**
+* Which folders are on one drive is asked of the system (`sysmon::disk_id`:
+  the volume, or the network share), never guessed from the drive's size, and
+  the clean-up asks for free space once per drive (`storage::cleanup`), not
+  once per file.
 * `storage::resolve(dir, name)` falls back to the camera's deep-storage folder
   (registry kept by `archive::sync_registry` and `library::timeline`), so
   playback, thumbnails, HLS, exports find moved files; `library::recordings_all`
@@ -231,7 +257,7 @@ deep storage <archive dir>/<camera folder>/*.mp4     archive::retention (days, G
   disk after it was listed (nothing to move: skipped, not a failure that stops
   the mover); every step of `cloud::copy_local` names its file in its error.
 * The hardware bar shows deep storage's and a folder backup's free space
-  (`web::other_disks`): read in the background (`disk_known`), never waited for,
+  (`web::other_disks`), like the recordings drive's in the status: read in the background (`disk_known`), never waited for,
   "not reachable" while the folder isn't there.
 * GPU readings (`sysmon.rs`): the reader (nvidia-smi, or Windows' GPU
   counters) is found at start and again every minute while it gives no
@@ -291,8 +317,10 @@ deep storage <archive dir>/<camera folder>/*.mp4     archive::retention (days, G
 | What | Where |
 |---|---|
 | Settings | `nvr.toml` (`config.rs`; migrations in `Config::migrate`); every good start and save also writes `nvr.toml.good`. Unreadable: safe mode (nothing saved over it), the cameras recording with `nvr.toml.good` (`Config::set_safe_mode_on_good_copy`), or with no cameras when there is no good copy |
-| Alerts | JSON lines per camera in `events/`, all held in memory (`events.rs`) |
+| Alerts | JSON lines per camera in `events/`, all held in memory (`events.rs`) and saved by a thread of their own. A list that can't be read is never taken for an empty one or written over: it is read when the drive is back and joined with what came in since; a damaged line costs that line (the file as it was is kept beside it); the whole list is written as a new file that then takes the old one's place |
 | Recordings | files; listing cached 5 s (`storage::list`) |
+| Cameras taken out, with footage left | `removed` in `nvr.toml` (`removed.rs`) |
+| This GAZE | `nvr-data/gaze.lock` (held while it runs), `address.json` (where its page answers; `launch.rs`), `update.json` (the last update: what it replaced and how its starts went; `update.rs`) |
 | Time-lapse previews | `.thumbs/` beside each camera folder |
 | Users, sessions, tokens | `users.rs` (Argon2), files in `nvr-data/` with a last good copy `users.json.good`; per account `faces` (may confirm faces, any role; on by default, `faces_path` in `web.rs`) and `expires` (access ends: `Users::set_expiry`; after it `check`, `session_user` and `token_user` refuse the account; at least one admin's never ends, `lasting_admins`). The password is asked again (`web::password_again`) for a password change, two-step on or off, a new API token and the Windows Notifier download; a password change ends every other session and removes the API tokens only when asked (`Users::remove_all_tokens`). An unreadable `users.json` with no good copy is kept aside and never taken for "no accounts" (`Users::damaged`): nobody can sign in, and a new admin account can be made only from GAZE's own computer with the one-time code written to `nvr-data/new-admin-code.txt` (`users::reset_code_file`, new at each start, deleted once used) |
 | Cases | `nvr-data/cases/cases.json` + files |
@@ -304,6 +332,31 @@ deep storage <archive dir>/<camera folder>/*.mp4     archive::retention (days, G
 | AI boxes for recorded video | `nvr-data/boxes/<camera>/<UTC day>/<UTC hour>.jsonl` (`boxes.rs`, see above) |
 | Durable writes | `sync::write_atomic` (a new file, flushed to disk, then renamed over the old one) for every data file a power cut must not cut short; `sync::read_json` keeps a file it can't read aside (`<name>.unreadable-<time>`, `keep_aside`) instead of starting over it |
 | Global runtime state | 72 `static` Mutex/LazyLock/OnceLock (jobs, snooze, cloud/archive status, registries …); locked through `sync.rs` (`.locked()`, `.reader()`, `.writer()`), which ignores poisoning |
+
+## Dates and times (`clock.rs`)
+
+GAZE and the watchdog tell the time with their own small module (since 1.0.55;
+chrono before, which has no maintainer any more; the names are chrono's). How
+far local time is from UTC at a moment is asked of Windows
+(`SystemTimeToTzSpecificLocalTimeEx`; the answer is kept for 10 seconds per
+UTC day), so GAZE always agrees with the clock in the taskbar: Windows'
+time-zone updates count, and so does "Adjust for daylight saving time
+automatically" being off. A time on the clock can mean one moment, two (the
+clocks go back) or none (they go forward). The first second that is skipped
+means the moment they change: where that is midnight (Egypt, Chile …), the day
+still has a beginning (`TimeZone::from_local_datetime`). Texts in files are as
+chrono wrote them (test `the_texts_in_saved_files`); the patterns are the few
+GAZE uses, checked against every `.format("…")` in `src/` (test `patterns`).
+The Quality checks set the Windows computer to four time zones and compare
+(`the_computers_time_zone`, `GAZE_TEST_ZONE`).
+
+It was compared with chrono in all 142 time zones Windows has (December 2026:
+410,000 moments from 1970 to 2100 and every quarter of an hour from 1990 to
+2036 in each). Two things differ. A day whose midnight is skipped has a
+beginning (above). And in the hours around a New Year between two years with
+different rules GAZE gives Windows' answer, where chrono was an hour out.
+(Windows was wrong itself in Volgograd at New Year 2020 and in Samoa at New
+Year 2012, going by the IANA time-zone data.)
 
 ## Web layer (`src/web.rs`, 6,500 lines)
 
@@ -331,10 +384,19 @@ the address and below), each checked to show a restricted account only its
 own cameras; the test `every_read_route_is_admin_only_or_listed` scans the
 router and fails for a readable route that is in neither list.
 
+The Alerts page asks for its list every few seconds with the `mark` of the one
+it has (`GET /api/recordings?mark=`) and gets only what is new, changed or gone
+since (`library::changes`; the whole list the first time, and when GAZE no
+longer knows the mark or the account sees other cameras). It draws 60 cards,
+more as you scroll, and makes a card again only when something on it changed
+(`renderRecordings`, `cardSig` in `static/app.js`).
+
 Static assets: `app.js`, `app.css`, `hls.min.js`, index page — gzipped once,
 ETag, 304 (`pack`, `static_text`).
 
-## Background workers (`tokio::spawn` in `main.rs`)
+## Background workers (`job` in `main.rs`)
+
+Each is started with `job`: a fault in it is logged and it starts again (`sync::keep_running`).
 
 notifications (ntfy push and email, `notify.rs` + `mail.rs`: every channel switched on gets each message; Windows notifications, `desktop.rs` (Windows only): confirmed alerts of the chosen kinds go to `nvr-data/desktop/alerts.json` with a 96-px picture, and the tray icon — in-process or the service's companion — polls it every 3 s and shows a balloon/toast whose click opens `#alerts?open=…`; after an alert, email can carry its video, cut from the recordings with `library::export_plan` + `ffmpeg::export_progress` into `nvr-data/tmp`; with `notify.email.collect_minutes` set, an email that may wait (not a warning, a test or the daily report: `mail::collects`) goes into `nvr-data/mail-queue/` instead (`mail::collect`; a later message with the same alert key takes its place, and a warning about that alert sent at once removes it, `mail::forget`), and `mail::run_collected` sends everything in one email once the first has waited that long — a numbered list, the pictures with the same numbers, the videos while it stays under 17 MB; a send refused for good goes again as text only, one refused for now is tried again 5 minutes later), housekeeping (retention), system monitor, cloud backup, **archive mover**,
 watchdog sync, prebuilt time-lapse, finalize, discovery, identify, talk mixing,
@@ -418,6 +480,16 @@ Installing (`launch.rs`): a downloaded `GAZE.exe` copies itself to `%LOCALAPPDAT
 Releases on GitHub (`release.yml`, Windows only): `GAZE.exe`, `GAZE-Watchdog.exe`, `GAZE-Windows-Notifier.exe` (+ `.sha256` each) and `GAZE-Watchdog.version`. With a release key (the `GAZE_UPDATE_SIGNING_KEY` secret and `GAZE_UPDATE_PUBKEY` variable, UPDATES.md) each `.sha256` also gets a `.sha256.sig` (Ed25519), and builds made with the key install only what it signed (`signing.rs`, shared with the watchdog; `update::checksum` for GAZE and the notifier). Without one, nothing is signed and the checksum alone is checked. The watchdog has its own version (`VERSION` in `src/watchdog/main.rs`, raised only when the watchdog is changed on purpose) and updates only when that file differs from its own.
 Settings → About → Updates shows only ⟳ Check for updates until it is pressed (or the daily check found a new version). **Other versions…** asks GitHub's API for the release list (`update::releases`, `/api/update/releases`, only when pressed: the API allows 60 requests an hour) and installs the chosen tag, older or newer, through `install_version` → the same `install_from` download, checksum and signature path as an update (`can_install` checks the tag first). Going back to an older version keeps the settings file; that version ignores settings it doesn't know and forgets them only if settings are saved in it (the page says so).
 
-GAZE updates itself (`update.rs`, swap-and-restart); the watchdog updates
+GAZE updates itself (`update.rs`). The downloaded program is run once first
+(`try_out`: `GAZE.exe --check nvr.toml` must start, read the settings and say
+its version within a minute), then changes places with the running one
+(`swap_in`), and GAZE restarts. `nvr-data/update.json` notes which program it
+replaced: that one stays until the new one has worked for a day, and
+`went_back` (asked at every start) puts it back when the new one has ended
+badly three times before it ran for ten minutes; it isn't installed by itself
+again then. Both from 1.0.55 on: an older GAZE updating to it tries nothing, an
+older version installed with *Other versions…* can't be asked. A release is
+published only once the Quality checks have passed on Windows (`release.yml`
+runs `quality.yml` beside the build). The watchdog updates
 itself (`watchdog/main.rs`) or on request from GAZE's page. Every open page
 reloads when the server's boot id changes.

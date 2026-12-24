@@ -35,13 +35,41 @@ automatically. It does **not** check how pages look or what buttons do, and
 the cameras can't be reached (see the expected-failure list in the script). In
 CI (Quality).
 
+## Program test (`tools/e2e/program.js`)
+
+Runs GAZE itself against a stand-in camera and checks that it goes on
+recording when something goes wrong around it: another program has its port,
+it is started twice, it is ended by force; and that closing it doesn't wait
+for a camera. On Windows, as an administrator, also: it asks Windows to stay
+awake, it records as a service, an update that can't start changes nothing,
+one that starts takes its place, and one that ends badly three times is
+replaced by the version before. In CI (Quality) with the program built as for
+a release.
+
+```bash
+node tools/e2e/program.js          # about a minute; needs ffmpeg and cargo build
+```
+
+`GAZE_BIN` is the program to try, `GAZE_TEST_FFMPEG` the ffmpeg to use. It
+leaves a computer that has a GAZE service already alone.
+
+## Tests that need something (skipped unless asked for)
+
+| Variable | Test | Needs |
+|---|---|---|
+| `GAZE_TEST_RECORDING=<ffmpeg>` | `recording_tests`: records a stand-in camera for about a minute | ffmpeg |
+| `GAZE_TEST_DOWNLOAD_FFMPEG=<folder>` | `downloaded_ffmpeg_names_files_in_utc` | Windows, a 200 MB download |
+| `NVR_TEST_MODELS=<folder>` | the tests with real AI models, `every_engine_gives_the_same_answers` (with `GAZE_ORT_DYLIB` where GAZE can't download ONNX Runtime, `GAZE_TEST_DIRECTML` for the graphics card) | the model files |
+| `GAZE_TEST_ZONE="<utc>=<local> …"` | `the_computers_time_zone` (`-- --ignored`) | the computer set to that time zone |
+| `GAZE_TEST_GITHUB=impulsenz/Gaze` | `finds_latest_release_without_the_api` | the internet |
+
 ## In CI (`.github/workflows/`)
 
 | Workflow | Does |
 |---|---|
-| `release.yml` | Builds `GAZE.exe`, `GAZE-Watchdog.exe` (+ `GAZE-Watchdog.version`) and `GAZE-Windows-Notifier.exe` on Windows and publishes the release (pushes to `main` and `v*` tags) |
+| `release.yml` | Builds `GAZE.exe`, `GAZE-Watchdog.exe` (+ `GAZE-Watchdog.version`) and `GAZE-Windows-Notifier.exe` on Windows and publishes the release (pushes to `main` and `v*` tags) once `quality.yml`, run at the same time, has passed |
 | `security.yml` | `cargo audit` when `main`'s dependencies change, and weekly |
-| `quality.yml` | Pushes to `main`, pull requests, by hand, **on Windows**: formatting, tests, clippy correctness lints, the page tests in `tools/e2e/` (smoke, timeline scroll, evidence export, floor plan, update wipe) and the Settings search list |
+| `quality.yml` | Pushes to `main`, pull requests, by hand, and before a release is published, **on Windows**: formatting, tests, recordings named in UTC with the ffmpeg GAZE downloads, local times in four of Windows' time zones, a stand-in camera recorded (steady, dropping out, falling silent: `src/recording_tests.rs`), the AI engines' answers compared, clippy correctness lints, the page tests in `tools/e2e/` (smoke, timeline scroll, evidence export, floor plan, update wipe), the Settings search list and, in a job of its own, the program test |
 
 ## Considered, not installed
 
