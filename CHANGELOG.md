@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## Unreleased
+## 1.0.55 — December 2026
 - **Cameras that drop out or freeze are picked up again at once.** After each drop GAZE used to wait longer before it tried again (up to a minute), so a camera with weak Wi-Fi lost about half its footage.
   - It now tries again after 2 seconds whenever the camera had just been working. The wait only grows while the camera can't be reached.
   - A camera that falls silent without hanging up is noticed after 20 seconds, whatever its kind of address. Before, HTTP, RTMP and SRT cameras stayed off until GAZE was restarted.
