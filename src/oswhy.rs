@@ -1,0 +1,210 @@
+//! Why Windows refused something, in words that help from afar: a file that can't be written, a folder that can't be
+//! reached, a program that can't be started.
+//!
+//! The error itself is short, and in the language of that computer ("Der angegebene Netzwerkname ist nicht mehr
+//! verfügbar. (os error 64)"). So the log and the page's answers say what its number means (`explained`: one place for
+//! every message there is). What is behind it (another program has the file, the drive was unplugged) is different on
+//! every computer: where a file or folder is at hand, that is looked up there and then (`file`).
+
+use std::borrow::Cow;
+use std::fmt::Display;
+use std::io::{Error, ErrorKind};
+use std::path::Path;
+
+/// A text with what the numbers of Windows' errors in it mean: "(os error 64: the connection … was lost)".
+pub fn explained(text: &str) -> Cow<'_, str> {
+    if cfg!(windows) { with_meanings(text) } else { text.into() }
+}
+
+fn with_meanings(text: &str) -> Cow<'_, str> {
+    const BEFORE: &str = "(os error ";
+    let (mut out, mut rest) = (String::new(), text);
+    while let Some(i) = rest.find(BEFORE) {
+        let (head, tail) = rest.split_at(i + BEFORE.len());
+        out.push_str(head);
+        let n = tail.bytes().take_while(u8::is_ascii_digit).count();
+        out.push_str(&tail[..n]);
+        rest = &tail[n..];
+        if rest.starts_with(')')
+            && let Some(m) = tail[..n].parse().ok().and_then(meaning)
+        {
+            out.push_str(": ");
+            out.push_str(m);
+        }
+    }
+    if out.is_empty() { text.into() } else { (out + rest).into() }
+}
+
+/// An error in a step with a file or folder, with what this computer tells about that.
+pub fn file(e: &Error, path: &Path) -> String {
+    let text = e.to_string();
+    let known = explained(&text);
+    match about(e, path) {
+        Some(more) => format!("{known} ({more})"),
+        None => known.into_owned(),
+    }
+}
+
+/// For `map_err`: "couldn't write C:\…: …".
+pub fn failed(what: impl Display, path: &Path) -> impl FnOnce(Error) -> anyhow::Error {
+    move |e| anyhow::anyhow!("{what} {}: {}", path.display(), file(&e, path))
+}
+
+fn about(e: &Error, path: &Path) -> Option<String> {
+    match e.kind() {
+        // Which part of the way there is missing: the file, a folder, or the whole drive?
+        ErrorKind::NotFound | ErrorKind::NotADirectory => {
+            let gone = path.ancestors().take_while(|p| !p.as_os_str().is_empty() && !p.exists()).last()?;
+            Some(if gone.parent().is_none() {
+                format!("{} isn't there at all: is the drive connected, and does it still have this letter?", gone.display())
+            } else if gone == path {
+                "the folder it should be in is there".into()
+            } else {
+                format!("the folder {} isn't there", gone.display())
+            })
+        }
+        ErrorKind::StorageFull | ErrorKind::QuotaExceeded => {
+            let (free, total) = crate::sysmon::disk_space(path)?;
+            Some(format!("{:.1} GB of {:.0} GB are free there", free as f64 / 1e9, total as f64 / 1e9))
+        }
+        ErrorKind::InvalidFilename => Some(format!("it has {} letters", path.as_os_str().len())),
+        // Access denied (also when another file is to take the place of one that a program has open), or in use.
+        _ if matches!(e.raw_os_error(), Some(5 | 32 | 33 | 1224)) => {
+            let users = users(path);
+            if !users.is_empty() {
+                return Some(format!("in use by {}", users.join(", ")));
+            }
+            let read_only = std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().readonly());
+            read_only.then(|| "the file is marked as read-only".into())
+        }
+        _ => None,
+    }
+}
+
+/// The programs that have this file open: "OneDrive (process 4711)".
+#[cfg(not(windows))]
+fn users(_: &Path) -> Vec<String> {
+    Vec::new()
+}
+
+#[cfg(windows)]
+fn users(path: &Path) -> Vec<String> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr::null;
+    use windows_sys::Win32::System::RestartManager::{CCH_RM_SESSION_KEY, RM_PROCESS_INFO, RmEndSession, RmGetList, RmRegisterResources, RmStartSession};
+    let Ok(path) = std::path::absolute(path) else { return Vec::new() };
+    let name: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut found = vec![RM_PROCESS_INFO::default(); 32];
+    let (mut needed, mut n, mut reasons) = (0, found.len() as u32, 0);
+    let mut session = 0;
+    let mut key = [0u16; CCH_RM_SESSION_KEY as usize + 1];
+    // SAFETY: plain Win32 calls on buffers that live as long as they do, of the length that is given with them. (The
+    // Restart Manager is what an installer asks before it replaces a file. It is only asked here, never told to act.)
+    let told = unsafe {
+        if RmStartSession(&mut session, 0, key.as_mut_ptr()) != 0 {
+            return Vec::new();
+        }
+        let told = RmRegisterResources(session, 1, &name.as_ptr(), 0, null(), 0, null()) == 0 && RmGetList(session, &mut needed, &mut n, found.as_mut_ptr(), &mut reasons) == 0;
+        RmEndSession(session);
+        told
+    };
+    let one = |p: &RM_PROCESS_INFO| {
+        let end = p.strAppName.iter().position(|c| *c == 0).unwrap_or(p.strAppName.len());
+        let (name, pid) = (String::from_utf16_lossy(&p.strAppName[..end]), p.Process.dwProcessId);
+        if pid == std::process::id() { "GAZE itself".into() } else { format!("{name} (process {pid})") }
+    };
+    if told { found.iter().take(n as usize).map(one).collect() } else { Vec::new() }
+}
+
+/// What the number of an error means, where the words Windows has for it don't help ("The specified network name is no
+/// longer available"). From 10000 on: of its network.
+pub fn meaning(code: i32) -> Option<&'static str> {
+    Some(match code {
+        8 | 14 | 1450 | 1455 => "Windows has no memory left: too many programs, or its paging file is too small or on a full drive",
+        19 => "the drive is write-protected",
+        21 => "the drive isn't ready: it is still starting, or empty",
+        23 | 27 | 31 | 483 | 1117 => "the drive reports a fault: it, its cable or its case may be failing",
+        32 | 33 => "another program is using it",
+        39 | 112 => "the drive is full",
+        53 | 1231 | 1232 => "that computer or NAS can't be reached: it is off, or the network is down",
+        55 | 433 | 1006 | 1167 => "the drive was unplugged, or switched itself off",
+        58 | 59 | 64 | 240 | 1236 => "the connection to that computer or NAS was lost",
+        65 | 86 | 1326 | 1327 | 1328 | 1331 | 1385 | 1907 | 1909 => "that computer or NAS doesn't accept the user name and password Windows signs in with",
+        67 => "that computer or NAS has no shared folder of this name",
+        71 => "that computer lets no more others in at once",
+        121 => "the drive or the network gave no answer in time",
+        123 => "Windows doesn't allow a character in this name",
+        126 | 127 | 14001 => "a DLL it needs is missing, or of another version",
+        193 | 216 => "it isn't a program for this Windows, or it is damaged",
+        206 => "Windows doesn't allow a path as long as this",
+        225 | 226 => "an antivirus stopped it: it takes this file for dangerous",
+        362 | 363 | 389 | 395 | 404 => "it lies in a folder that is copied to the internet (OneDrive or another), and that program doesn't give it out",
+        740 | 1314 => "it needs administrator rights",
+        1005 | 1392 | 1393 => "what is stored on the drive is damaged: check the drive (chkdsk)",
+        1219 => "Windows is signed in to that computer or NAS under another name already",
+        1222 => "this computer has no network",
+        1260 => "a policy of this computer forbids it",
+        1272 => "Windows doesn't let anybody into a shared folder without a name and password: give the folder an account on that computer or NAS",
+        4551 => "Smart App Control or a policy of this computer doesn't let it run",
+        10013 => "not allowed: a firewall or an antivirus, or Windows keeps this port for something else (Hyper-V, Docker)",
+        10048 => "another program uses this port",
+        10049 => "this computer doesn't have that address, or it isn't possible",
+        10050 | 10051 | 10065 => "there is no way to that address: this computer has no network, or it is another one",
+        10053 | 10054 => "the other end, or something in between, ended the connection",
+        10055 => "Windows has no room or no ports left for more connections",
+        10060 => "no answer in time: it is off, its address changed, or a firewall is in between",
+        10061 => "the device answered, but nothing listens on that port",
+        11001 | 11004 => "there is nothing by that name: a typing mistake, or the DNS server doesn't know it",
+        11002 | 11003 => "the DNS server (often the router) didn't answer",
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn says_what_is_missing() {
+        let dir = std::env::temp_dir().join(format!("gaze-oswhy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let why = |p: &Path| file(&std::fs::read(p).unwrap_err(), p);
+        assert!(why(&dir.join("a.txt")).ends_with("(the folder it should be in is there)"));
+        let far = dir.join("b").join("c").join("a.txt");
+        assert!(why(&far).ends_with(&format!("(the folder {} isn't there)", dir.join("b").display())), "{}", why(&far));
+        let said = failed("couldn't read", &far)(std::fs::read(&far).unwrap_err()).to_string();
+        assert!(said.starts_with(&format!("couldn't read {}: ", far.display())), "{said}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn knows_what_the_numbers_mean() {
+        assert!(meaning(1272).unwrap().contains("account"));
+        assert_eq!(meaning(112), Some("the drive is full"));
+        assert_eq!(meaning(5), None, "the words of Windows say it");
+        let said = with_meanings("a.txt: Le lecteur est protégé. (os error 19); again (os error 5), (os error 19)");
+        let what = "the drive is write-protected";
+        assert_eq!(said, format!("a.txt: Le lecteur est protégé. (os error 19: {what}); again (os error 5), (os error 19: {what})"));
+        assert_eq!(with_meanings(&said), said, "once is enough");
+        assert_eq!((with_meanings("all is well"), with_meanings("(os error 99999999999)")), ("all is well".into(), "(os error 99999999999)".into()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn says_who_has_the_file() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let path = std::env::temp_dir().join(format!("gaze-in-use-{}.txt", std::process::id()));
+        // (Nobody else may open it meanwhile.)
+        let held = std::fs::File::options().write(true).create(true).truncate(true).share_mode(0).open(&path).unwrap();
+        let said = file(&std::fs::read(&path).unwrap_err(), &path);
+        assert!(said.ends_with("(os error 32: another program is using it) (in use by GAZE itself)"), "{said}");
+        // (Nor put another file in its place.)
+        let said = file(&crate::sync::write_atomic(&path, b"x").unwrap_err(), &path);
+        assert!(said.ends_with("(in use by GAZE itself)"), "{said}");
+        drop(held);
+        std::fs::remove_file(&path).unwrap();
+        let gone = Path::new("Q:\\not\\there.txt");
+        let said = file(&std::fs::read(gone).unwrap_err(), gone);
+        assert!(said.contains("Q:\\ isn't there at all"), "{said}");
+    }
+}

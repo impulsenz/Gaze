@@ -21,7 +21,10 @@ pub async fn run(mgr: Arc<Manager>) {
     let (short, all) = (short(), facts(&mgr).await);
     info!(detail = all, "GAZE {} runs on {short}", env!("CARGO_PKG_VERSION"));
     let set = settings(&mgr.config());
-    info!(detail = set.join("\n"), "{} settings are not the usual ones", set.len());
+    match set.len() {
+        0 => info!("all settings are the usual ones"),
+        n => info!(detail = set.join("\n"), "{n} setting{} not the usual one{}", if n == 1 { " is" } else { "s are" }, if n == 1 { "" } else { "s" }),
+    }
 }
 
 fn gb(bytes: u64) -> String {
@@ -462,6 +465,22 @@ mod tests {
         for secret in ["hunter22", "my-secret-topic", "someone@", "abcdef123456", "Alice"] {
             assert!(!all.contains(secret), "{secret} in {all}");
         }
+    }
+
+    #[test]
+    fn looking_at_the_settings_changes_nothing() {
+        // A camera that records into the folder named after its id ("front"; "Front" is the same folder on Windows):
+        // comparing it with an unnamed camera once gave that folder the unnamed one's name.
+        let dir = std::env::temp_dir().join(format!("gaze-usual-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("front")).unwrap();
+        let mut cfg = Config { cameras: vec![CameraConfig { id: "front".into(), name: "Front".into(), folder: "front".into(), ..Default::default() }], ..Default::default() };
+        cfg.storage.dir = dir.clone();
+        assert!(settings(&cfg).iter().any(|s| s == "cameras[Front].name = Front"));
+        let mut copy = Config { cameras: vec![CameraConfig { id: "front".into(), ..Default::default() }], ..cfg.clone() };
+        copy.migrate();
+        let there: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(there, ["front"]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -264,7 +264,7 @@ pub async fn run(mgr: Arc<Manager>) {
         let a = cfg.storage.archive.clone();
         crate::cloud::connect_share_to(&a.dir.to_string_lossy(), &a.user, &a.password).await;
         if let Err(e) = std::fs::create_dir_all(&a.dir) {
-            let msg = format!("can't use {}: {e}", a.dir.display());
+            let msg = format!("can't use {}: {}", a.dir.display(), crate::oswhy::file(&e, &a.dir));
             STATUS.locked().last_error = Some(msg.clone());
             fails += 1;
             next_try = tokio::time::Instant::now() + Duration::from_secs((60u64 << (fails - 1).min(5)).min(1800));
@@ -317,7 +317,7 @@ pub async fn run(mgr: Arc<Manager>) {
                         }
                     }
                     Err(e) => {
-                        let msg = format!("{e:#}");
+                        let msg = crate::oswhy::explained(&format!("{e:#}")).into_owned();
                         warn!("[{name}] deep storage: {msg}");
                         job.fail(&msg);
                         STATUS.locked().last_error = Some(msg);

@@ -19,6 +19,10 @@ Does the page not open at all? The log is `nvr-data\nvr.log` in GAZE's folder, w
 | `… main stream: a closer look: …` | After three failures GAZE looked for the reason itself. This is what it found, its details say everything it tried. |
 | `… main stream: …; retrying in 4s` | One connection ended. The details have the whole command, all that ffmpeg said, and how long the video had been coming. |
 | `… recording: ffmpeg ended with code …` | The recording program failed although the camera was there: its code and its last words say why (a full drive, a graphics card that can't do it). |
+| `… (os error 32: another program is using it) (in use by OneDrive (process 4711))` | Windows refused something: its number, what it means, and what GAZE found out about it. |
+| `… can't be saved: …`, later `… can be saved again` | GAZE couldn't write one of its own files. It says so once, and once more when it is over. |
+| `camera at …: found its stream`, `no stream at 12 addresses …` | The camera window's **Find the streams**. The details have every address that was tried and what the camera answered. |
+| `…, but footage is missing in it: …` | An evidence ZIP was made without something that belongs in it, and why. The ZIP says so too. |
 | `GAZE crashed the last time (…): … at nvwgf2umx.dll+0x1a2b` | The whole program ended, in this part. A name such as `nvwgf2umx.dll`, `atidxx64.dll` or `igd…` is a graphics driver: update it, or choose the processor (CPU) for video under Settings → GPU acceleration. For `nvr.exe+0x…` see below. |
 | `GAZE wasn't closed the last time (…)` | There was no crash that left a trace: a power cut, or something ended it. A line from Windows' own log may say more. |
 | `a fault in GAZE at src/…` | A fault in GAZE's own code. The job it hit started again by itself. The details say how it got there. |
@@ -44,6 +48,8 @@ It prints the function and `src\….rs:line`. (In the list of calls every addres
 * **Say what failed, for whom, and why:** `warn!("[{camera}] recording: {reason}")`, not "error in recorder". Never `let _ =` for something the owner would miss.
 * **Which level?** `error!`: something stopped working. `warn!`: it goes wrong, but GAZE goes on. `info!`: what the owner may want to know. `debug!`: only of interest once something is wrong; it is kept in the file and in the report, the page leaves it out until asked.
 * **Everything else goes into the details:** `warn!(detail = text, "…")`.
-* **Other programs** are started with `ran::start` or `ran::run`, which note the command, the output and the meaning of the code.
+* **Other programs** are started with `ran::start` or `ran::output`, which note the command, the output and the meaning of the code.
+* **Files:** `oswhy::file(&e, path)` in a line, `.map_err(oswhy::failed("saving the list", path))?` for an error that is passed on. To save: `sync::write_atomic`, `write` or `append`, which log by themselves.
+* **Looking must not change anything.** What gathers facts for the log runs on every computer at every start.
 * **What is asked again and again** (a drive that is away, a device that doesn't answer) goes through `logs::changed`: one line when it begins, one when it is over.
 * **A new password or key in the settings** has to be known to `hide.rs` (`secrets::found`), so that it is taken out of every line.

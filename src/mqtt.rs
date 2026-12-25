@@ -102,6 +102,7 @@ async fn session(mgr: &Arc<Manager>, cfg: &crate::config::MqttConfig) {
         }
     });
     let mut connected = false;
+    let mut why = String::new();
     // Last published values, to send only changes.
     let mut sent: HashMap<String, String> = HashMap::new();
     let mut seen_events: HashSet<String> = HashSet::new();
@@ -148,9 +149,13 @@ async fn session(mgr: &Arc<Manager>, cfg: &crate::config::MqttConfig) {
                     }
                 }
                 Some(Err(e)) => {
-                    if connected || first { warn!("MQTT: {e}"); }
+                    let e = crate::oswhy::explained(&e).into_owned();
+                    if connected || first || e != why {
+                        warn!("MQTT: {}:{}: {e}", started.host, started.port);
+                    }
                     connected = false;
                     first = false;
+                    why = e.clone();
                     set_status(false, Some(e));
                 }
                 None => break,

@@ -253,7 +253,7 @@ pub async fn run(mgr: Arc<Manager>) {
         }
         let (d, picture) = build(&mgr, at).await;
         // Marked first: a failing channel must not be retried every minute.
-        let _ = std::fs::write(&marker, &today);
+        let _ = crate::sync::write(&marker, &today);
         if d.alerts == 0 && !dg.when_quiet && !d.body.contains("Needs attention") {
             continue;
         }

@@ -391,6 +391,9 @@ struct ViewItem<'a> {
     to_text: String,
     added_text: String,
     files: Vec<ViewFile>,
+    /// What should be here and isn't ("video", "footage").
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    missing: Vec<&'static str>,
 }
 
 #[derive(serde::Serialize)]
@@ -443,7 +446,11 @@ pub struct Prepared {
 /// page) is encrypted with AES-256: nothing in it can be read without the
 /// password, and a program that supports AES ZIPs (7-Zip, WinRAR, Keka) is
 /// needed to open it. Once extracted, the files are of course plain.
-pub fn export_zip(cases: &[Case], out: &Path, allow: &dyn Fn(&str) -> bool, password: Option<&str>, prep: &Prepared) -> Result<()> {
+///
+/// Footage that can't be added is never passed over in silence: the item's notes, the manifest and the review page say
+/// that it is missing. Returned: the same with the reasons, for the log and whoever made the export (they name folders
+/// on this computer, which are nobody else's business).
+pub fn export_zip(cases: &[Case], out: &Path, allow: &dyn Fn(&str) -> bool, password: Option<&str>, prep: &Prepared) -> Result<Vec<String>> {
     use sha2::Digest;
     use std::io::{Read, Write};
     use zip::write::SimpleFileOptions;
@@ -459,6 +466,7 @@ pub fn export_zip(cases: &[Case], out: &Path, allow: &dyn Fn(&str) -> bool, pass
     let many = cases.len() > 1;
     let mut used = std::collections::HashSet::new();
     let mut view: Vec<ViewCase> = Vec::new();
+    let mut without = Vec::new();
     let when = |t: DateTime<Local>| t.format("%Y-%m-%d %H:%M:%S").to_string();
     for c in cases {
         let mut root = safe_part(&c.name);
@@ -474,10 +482,30 @@ pub fn export_zip(cases: &[Case], out: &Path, allow: &dyn Fn(&str) -> bool, pass
         for (n, i) in items.iter().enumerate() {
             let rel_folder = format!("{FOOTAGE}/{:02} {}", n + 1, safe_part(&i.title));
             let folder = format!("{prefix}{rel_folder}");
+            // Its files are opened first: its notes say when one is missing.
+            let mut found = Vec::new();
+            let mut missing = Vec::new();
+            for (file, kind) in i.video.iter().map(|f| (f, "video")).chain(i.picture.iter().map(|f| (f, "picture"))) {
+                let src = l_dir.join(&c.id).join(file);
+                // (A name that leads out of the case's folder is never opened.)
+                match if plain_file_name(file) { std::fs::File::open(&src) } else { Err(std::io::ErrorKind::InvalidInput.into()) } {
+                    Ok(f) => found.push((file, kind, f)),
+                    Err(e) => {
+                        missing.push(kind);
+                        without.push(format!("“{}”: its {kind} can't be read: {}", i.title, crate::oswhy::file(&e, &src)));
+                    }
+                }
+            }
+            if found.is_empty() && missing.is_empty() {
+                missing.push("footage");
+                let why = if i.error.is_empty() { "nothing was kept with it" } else { i.error.as_str() };
+                without.push(format!("“{}”: its footage isn't in the case: {why}", i.title));
+            }
+            let gone = missing.iter().map(|k| format!("MISSING: the {k} of this item could not be added to this export.\r\n")).collect::<String>();
             z.start_file(format!("{folder}/notes.txt"), text)?;
             write!(
                 z,
-                "{}\r\n\r\nCamera: {}\r\nFrom: {}\r\nTo: {}\r\nType: {:?}\r\nAdded: {}{}\r\nProtected: {}\r\n\r\nNotes\r\n-----\r\n{}\r\n",
+                "{}\r\n\r\nCamera: {}\r\nFrom: {}\r\nTo: {}\r\nType: {:?}\r\nAdded: {}{}\r\nProtected: {}\r\n{gone}\r\nNotes\r\n-----\r\n{}\r\n",
                 i.title,
                 if i.camera_name.is_empty() { &i.camera } else { &i.camera_name },
                 i.from.format("%d %b %Y %H:%M:%S"),
@@ -488,16 +516,14 @@ pub fn export_zip(cases: &[Case], out: &Path, allow: &dyn Fn(&str) -> bool, pass
                 if i.protected { "yes" } else { "no" },
                 i.notes
             )?;
+            for k in &missing {
+                manifest.push_str(&format!("MISSING  {rel_folder}  (its {k} could not be added)\r\n"));
+            }
             let mut files = Vec::new();
-            for (file, kind) in i.video.iter().map(|f| (f, "video")).chain(i.picture.iter().map(|f| (f, "picture"))) {
+            for (file, kind, mut f) in found {
                 if prep.stop.as_ref().is_some_and(|s| s()) {
                     return Err(crate::jobs::Cancelled.into());
                 }
-                if file.contains('/') || file.contains('\\') || file.contains("..") {
-                    continue;
-                }
-                let src = l_dir.join(&c.id).join(file);
-                let Ok(mut f) = std::fs::File::open(&src) else { continue };
                 z.start_file(format!("{folder}/{file}"), stored)?;
                 let mut h = sha2::Sha256::new();
                 let mut size = 0u64;
@@ -543,7 +569,7 @@ pub fn export_zip(cases: &[Case], out: &Path, allow: &dyn Fn(&str) -> bool, pass
                 });
             }
             // (The page's camera name is what the exporter sees, never an empty one.)
-            vitems.push(ViewItem { item: i, from_text: when(i.from), to_text: when(i.to), added_text: when(i.added), files });
+            vitems.push(ViewItem { item: i, from_text: when(i.from), to_text: when(i.to), added_text: when(i.added), files, missing });
         }
         z.start_file(format!("{prefix}{DETAILS}/manifest.txt"), text)?;
         z.write_all(manifest.as_bytes())?;
@@ -552,7 +578,7 @@ pub fn export_zip(cases: &[Case], out: &Path, allow: &dyn Fn(&str) -> bool, pass
     z.start_file(START_PAGE, text)?;
     z.write_all(viewer_html(&view)?.as_bytes())?;
     z.finish()?.flush()?;
-    Ok(())
+    Ok(without)
 }
 
 /// The review page at the top of an evidence ZIP, and the folders beside it (see [`export_zip`]).
@@ -659,6 +685,33 @@ mod tests {
             export_zip(&list(), &out, &|_| false, None, &Prepared::default()).unwrap();
             let z = zip::ZipArchive::new(std::fs::File::open(&out).unwrap()).unwrap();
             assert!(z.file_names().all(|n| !n.unwrap().contains("v.mp4")));
+            // Footage that isn't there is never passed over: the export says so, and what is told to its maker says why.
+            let read = |name: &str| {
+                let mut z = zip::ZipArchive::new(std::fs::File::open(&out).unwrap()).unwrap();
+                let mut t = String::new();
+                std::io::Read::read_to_string(&mut z.by_name(name).unwrap(), &mut t).unwrap();
+                t
+            };
+            let mut gone = list();
+            gone[0].items[0].picture = Some("p.jpg".into());
+            let mut failed = gone[0].items[0].clone();
+            (failed.title, failed.video, failed.picture, failed.error) = ("Clip".into(), None, None, "the disk is full".into());
+            gone[0].items.push(failed);
+            let told = export_zip(&gone, &out, &|_| true, None, &Prepared::default()).unwrap();
+            assert_eq!(told.len(), 2, "{told:?}");
+            assert!(
+                told[0].starts_with("“Person at the back door”: its picture can't be read: ") && told[1] == "“Clip”: its footage isn't in the case: the disk is full",
+                "{told:?}"
+            );
+            let manifest = read("Case details/manifest.txt");
+            assert!(
+                manifest.contains("/v.mp4") && manifest.contains("(its picture could not be added)") && manifest.contains("Footage/02 Clip  (its footage could not be added)"),
+                "{manifest}"
+            );
+            assert!(read("Footage/02 Clip/notes.txt").contains("MISSING: the footage of this item"));
+            let page = read(START_PAGE);
+            assert!(page.contains(r#""missing":["picture"]"#) && page.contains(r#""missing":["footage"]"#));
+            assert!(export_zip(&list(), &out, &|_| true, None, &Prepared::default()).unwrap().is_empty());
         }
         // Backup: every case and each item's existing files; a case that is here
         // already is never replaced, a new one gets a folder, a bad id is refused.

@@ -480,7 +480,7 @@ pub async fn sharpen(ffmpeg: &str, rt: &CameraRuntime, e: &mut Event) -> bool {
     let Ok(jpg) = frame.fit(1280).jpeg(85) else {
         return false;
     };
-    if std::fs::write(&tmp, jpg).is_err() || std::fs::rename(&tmp, dir.join(&name)).is_err() {
+    if crate::sync::write(&tmp, jpg).is_err() || std::fs::rename(&tmp, dir.join(&name)).is_err() {
         return false;
     }
     if let Some(old) = e.thumb.replace(name) {

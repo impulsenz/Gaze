@@ -105,10 +105,7 @@ fn load_done(camera_dir: &Path) -> HashSet<String> {
 }
 
 fn mark_done(camera_dir: &Path, key: &str) {
-    use std::io::Write;
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(done_file(camera_dir)) {
-        let _ = writeln!(f, "{key}");
-    }
+    let _ = crate::sync::append(&done_file(camera_dir), format!("{key}\n").as_bytes());
 }
 
 /// Whether a file has a sound track.

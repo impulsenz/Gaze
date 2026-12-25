@@ -12,7 +12,8 @@
 //! (`went_back`) and that version isn't installed by itself again.
 
 use crate::clock::{DateTime, Local};
-use crate::sync::MutexExt;
+use crate::oswhy::{self, failed};
+use crate::sync::{MutexExt, put_in_place};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -505,15 +506,24 @@ pub fn swap_in(new: &Path, exe: &Path) -> Result<PathBuf> {
         match std::fs::rename(exe, &old) {
             Ok(()) => {
                 if let Err(e) = std::fs::rename(new, exe) {
-                    let _ = std::fs::rename(&old, exe);
-                    return Err(anyhow::Error::from(e).context("could not put the new program in place"));
+                    let e = failed("could not put the new program in place,", exe)(e);
+                    // (Without a program there GAZE couldn't start again.)
+                    if let Err(back) = put_in_place(&old, exe) {
+                        tracing::error!(
+                            "GAZE's program couldn't be put back: rename {} to {} by hand, or GAZE won't start again ({})",
+                            old.display(),
+                            exe.display(),
+                            oswhy::file(&back, exe)
+                        );
+                    }
+                    return Err(e);
                 }
                 return Ok(old);
             }
             Err(e) => last = Some(e),
         }
     }
-    Err(anyhow::Error::from(last.unwrap()).context("could not move the running program aside"))
+    Err(failed("could not move the running program aside,", exe)(last.unwrap()))
 }
 
 /// One release on GitHub, for "Other versions" (Settings → About).

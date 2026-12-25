@@ -20,7 +20,7 @@ use serde_json::Value;
 use std::collections::{BTreeSet, HashSet};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
-use tracing::info;
+use tracing::{debug, info};
 
 /// Every brand and type of camera GAZE knows (read by the camera window too).
 pub static BRANDS: &str = include_str!("../static/camera-brands.json");
@@ -109,13 +109,20 @@ async fn control_port(onvif: &Onvif, t: &Target) -> Option<u16> {
     if t.port > 0 && answers(t.port).await {
         return Some(t.port);
     }
-    let mut ports: Vec<u16> = crate::discover::announced_port(&t.host).await.into_iter().collect();
-    ports.extend(open_ports(&t.host, &CONTROL_PORTS).await);
-    for port in ports {
+    let announced = crate::discover::announced_port(&t.host).await;
+    let open = open_ports(&t.host, &CONTROL_PORTS).await;
+    for port in announced.into_iter().chain(open.iter().copied()) {
         if port != t.port && answers(port).await {
             return Some(port);
         }
     }
+    let tell = |p: Option<u16>| p.map_or("no port".into(), |p| format!("port {p}"));
+    debug!(
+        "camera check at {}: no ONVIF service: {} is set, the camera announces {}, open among the usual ones: {open:?}",
+        t.host,
+        tell(Some(t.port).filter(|p| *p > 0)),
+        tell(announced)
+    );
     None
 }
 
@@ -270,6 +277,19 @@ pub struct Found {
 
 /// Try stream addresses until the camera has one. Takes at most about 20 seconds: the page asks again with the rest.
 pub async fn find(req: &FindReq) -> Found {
+    let mut cam = Asked::default();
+    let f = find_with(req, &mut cam).await;
+    let detail = cam.said.join("\n");
+    if !f.main.is_empty() {
+        info!(detail, "camera at {}: found its stream {} ({})", cam.host, address::mask_url(&f.main), f.codec);
+    } else if !cam.host.is_empty() {
+        let why = f.error.as_ref().map_or(String::new(), |e| format!(": {e}"));
+        info!(detail, "camera at {}: no stream at {} address(es) on the port(s) {:?}{why}", cam.host, cam.done.len(), f.ports);
+    }
+    f
+}
+
+async fn find_with(req: &FindReq, cam: &mut Asked) -> Found {
     let start = Instant::now();
     let mut f = Found { ports: req.ports.clone(), ..Default::default() };
     // (Addresses of other kinds, rtmp:// and http://, are left to Test connection.)
@@ -277,13 +297,14 @@ pub async fn find(req: &FindReq) -> Found {
         f.tried = req.tries.len();
         return f;
     };
-    let mut cam = Asked { host: first.host.clone(), ..Default::default() };
+    cam.host = first.host.clone();
     if f.ports.is_empty() {
         let mut ports: Vec<u16> = req.tries.iter().filter_map(|t| rtsp::Target::parse(t.first()?)).map(|t| t.port).chain(VIDEO_PORTS).collect();
         let mut seen = HashSet::new();
         ports.retain(|p| seen.insert(*p));
         let open = open_ports(&first.host, &ports).await;
         f.ports = video_ports(&first.host, &open).await;
+        cam.said.push(format!("open among the ports {ports:?}: {open:?}; with video: {:?}", f.ports));
         if f.ports.is_empty() {
             let how = "that RTSP (or ONVIF) is switched on in the camera's app or web page";
             f.error = Some(match open.is_empty() {
@@ -328,7 +349,6 @@ pub async fn find(req: &FindReq) -> Found {
                         break;
                     }
                 }
-                info!("camera at {}: found its stream {} ({})", cam.host, address::mask_url(&f.main), f.codec);
                 return f;
             }
             Ok(None) => {}
@@ -389,6 +409,8 @@ struct Asked {
     silent: u8,
     /// It had an MJPEG stream somewhere.
     jpeg: bool,
+    /// What came of each address, for the log.
+    said: Vec<String>,
 }
 
 impl Asked {
@@ -416,6 +438,17 @@ impl Asked {
 
     /// The kind of video at this address, if there is any. An error: no use asking on.
     async fn ask(&mut self, t: &rtsp::Target) -> Result<Option<String>, String> {
+        let n = self.said.len();
+        let answer = self.ask_it(t).await;
+        // (Said already: what the camera answered.)
+        if self.said.len() == n {
+            self.said.push(format!("{}: {answer:?}", address::mask_url(&t.url)));
+        }
+        answer
+    }
+
+    async fn ask_it(&mut self, t: &rtsp::Target) -> Result<Option<String>, String> {
+        let said = |what: String| format!("{}: {what}", address::mask_url(&t.url));
         let mut kept = self.open.take().filter(|(port, _)| *port == t.port).map(|(_, conn)| conn);
         loop {
             let again = kept.is_some();
@@ -431,10 +464,12 @@ impl Asked {
                     self.silent = 0;
                     self.open = Some((t.port, conn));
                     let codecs = if a.status == 200 { video(&a.body) } else { Vec::new() };
+                    self.said.push(said(format!("{} {codecs:?}", a.status)));
                     self.jpeg |= codecs.iter().any(|c| c == "JPEG");
                     return Ok(codecs.into_iter().find(|c| ["H264", "H265", "MP4V-ES"].contains(&c.as_str())));
                 }
                 Ok(Err(e)) => {
+                    self.said.push(said(format!("{e:#}")));
                     if let Some(r) = e.downcast_ref::<Refused>() {
                         self.refused += 1;
                         // (Some refuse the login where they mean "no such stream".)
@@ -451,6 +486,7 @@ impl Asked {
     }
 
     fn quiet(&mut self, why: &str) -> Result<Option<String>, String> {
+        self.said.push(format!("(no answer: {why})"));
         self.silent += 1;
         if self.silent >= 4 { Err(format!("the camera stopped answering ({why})")) } else { Ok(None) }
     }

@@ -1729,7 +1729,7 @@ pub async fn run(mgr: Arc<Manager>) {
         let last = std::fs::read_to_string(&marker).ok();
         let Some(at) = due(now, &sc.time, last.as_deref()) else { continue };
         // Marked first: a failing camera must not be retried every minute.
-        let _ = std::fs::write(&marker, now.format("%Y-%m-%d").to_string());
+        let _ = crate::sync::write(&marker, now.format("%Y-%m-%d").to_string());
         let id = window_id(at, sc.hours.clamp(1, 72));
         let handle = tokio::runtime::Handle::current();
         for rt in mgr.cameras() {

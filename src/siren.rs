@@ -128,14 +128,15 @@ pub async fn sound(m: Arc<Manager>, cam: CameraConfig, who: String) -> Result<u3
     let seconds = t.siren_seconds.clamp(5, 300);
     // The warnings are made while the first wail plays.
     let voices = tokio::spawn({
-        let t = t.clone();
+        let (t, name) = (t.clone(), cam.name.clone());
         async move {
             let mut v = Vec::new();
             if t.siren_voice {
                 let plain = crate::config::TtsConfig { chime: false, volume: 100, ..t.clone() };
                 for msg in &t.siren_messages {
-                    if let Ok(s) = crate::tts::speak(&ffmpeg, msg, &plain).await {
-                        v.push(s);
+                    match crate::tts::speak(&ffmpeg, msg, &plain).await {
+                        Ok(s) => v.push(s),
+                        Err(e) => tracing::warn!("[{name}] the siren can't say “{msg}”: {e:#}"),
                     }
                 }
             }
@@ -143,6 +144,7 @@ pub async fn sound(m: Arc<Manager>, cam: CameraConfig, who: String) -> Result<u3
         }
     });
     let id2 = cam.id.clone();
+    let name = cam.name.clone();
     let tone = t.siren_tone.clone();
     tokio::spawn(async move {
         let end = std::time::Instant::now() + Duration::from_secs(seconds as u64);
@@ -151,12 +153,14 @@ pub async fn sound(m: Arc<Manager>, cam: CameraConfig, who: String) -> Result<u3
         let mut voices = Some(voices);
         let mut said: Vec<Vec<i16>> = Vec::new();
         let mut turn = 0usize;
+        let mut broke = None;
         'outer: while std::time::Instant::now() < end && is_running(&id2) {
             for chunk in self::tone(&tone, 4.8).chunks(800) {
                 if !is_running(&id2) || std::time::Instant::now() >= end {
                     break 'outer;
                 }
-                if talk.send(chunk).await.is_err() {
+                if let Err(e) = talk.send(chunk).await {
+                    broke = Some(e);
                     break 'outer;
                 }
                 kept.extend_from_slice(chunk);
@@ -172,7 +176,8 @@ pub async fn sound(m: Arc<Manager>, cam: CameraConfig, who: String) -> Result<u3
                     if !is_running(&id2) {
                         break 'outer;
                     }
-                    if talk.send(chunk).await.is_err() {
+                    if let Err(e) = talk.send(chunk).await {
+                        broke = Some(e);
                         break 'outer;
                     }
                     kept.extend_from_slice(chunk);
@@ -181,9 +186,14 @@ pub async fn sound(m: Arc<Manager>, cam: CameraConfig, who: String) -> Result<u3
         }
         talk.stop().await;
         stop(&id2);
-        tracing::info!("[{id2}] siren stopped");
-        if let Some(c) = m.camera(&id2) {
-            let _ = crate::talkmix::save(&c.dir, from, &kept);
+        match broke {
+            Some(e) => tracing::warn!("[{name}] the siren broke off after {:.0} s of {seconds}: {e:#}", kept.len() as f64 / 8000.0),
+            None => tracing::info!("[{name}] siren stopped"),
+        }
+        if let Some(c) = m.camera(&id2)
+            && let Err(e) = crate::talkmix::save(&c.dir, from, &kept)
+        {
+            tracing::warn!("[{name}] couldn't keep the sound of the siren: {e:#}");
         }
     });
     Ok(seconds)

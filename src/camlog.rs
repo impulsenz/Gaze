@@ -13,7 +13,6 @@ use crate::clock::{DateTime, Local};
 use crate::sync::MutexExt;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
-use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
@@ -59,10 +58,8 @@ pub fn add(cam: &str, kind: &str, topic: Option<&str>, message: &str) {
         if let Some(d) = p.parent() {
             let _ = std::fs::create_dir_all(d);
         }
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p)
-            && let Ok(line) = serde_json::to_string(&e)
-        {
-            let _ = writeln!(f, "{line}");
+        if let Ok(line) = serde_json::to_string(&e) {
+            let _ = crate::sync::append(&p, (line + "\n").as_bytes());
         }
     }
     list.push_back(e);

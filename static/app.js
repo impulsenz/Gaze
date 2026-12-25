@@ -6944,7 +6944,8 @@ function watchDownload(id) {
     dlWatching.delete(id);
     if (d.state === 'failed') { toast(d.error === 'Cancelled' ? `Cancelled: ${d.title}` : `Not made: ${d.title}: ${d.error}`, d.error !== 'Cancelled'); return; }
     location.href = `api/downloads/${enc(id)}`;
-    toast(`Ready: ${d.title} — downloading (also in System → Downloads)`);
+    if (d.missing) toast(`Ready, but footage is missing in it: ${d.missing}`, true);
+    else toast(`Ready: ${d.title} — downloading (also in System → Downloads)`);
   };
   setTimeout(poll, 1500);
 }
@@ -6964,6 +6965,7 @@ async function loadDownloads(box = $('sys-downloads'), keepEl = $('dl-keep')) {
       : `${fmtBytes(d.size)} · kept ${left > 86400000 ? 'for ' + Math.ceil(left / 86400000) + ' more days' : 'until ' + fmtTime(new Date(new Date(d.made).getTime() + r.keep_days * 86400000))}`;
     return `<div class="dl-row ${d.state}" data-id="${esc(d.id)}"><span class="ji">${d.kind === 'evidence' ? '🗂️' : d.kind === 'timelapse' ? '⏳' : '🎬'}</span>
       <div class="dl-main"><b>${esc(d.title)}</b><div class="muted small">${esc(fmtDate(new Date(d.made)))}${d.by && me && me.role === 'admin' && d.by !== me.username ? ` · by ${esc(d.by)}` : ''} · ${sub}</div>
+        ${d.missing ? `<div class="errc small">Footage is missing in it: ${esc(d.missing)}</div>` : ''}
         ${d.state === 'making' ? `<div class="bar"><div style="width:${pct.toFixed(1)}%"></div></div>` : ''}</div>
       ${d.state === 'ready' ? `<a class="btn small primary" href="api/downloads/${enc(d.id)}" title="${esc(d.name)}">⇩ Download</a>` : ''}
       ${d.state !== 'making' ? `<button type="button" class="small dl-del" title="Delete it now">🗑</button>` : ''}</div>`;

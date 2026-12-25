@@ -353,6 +353,8 @@ const pad=n=>String(n).padStart(2,'0');
 // ---- the items, flattened ----
 const ITEMS=[];D.cases.forEach((c,ci)=>c.items.forEach(i=>ITEMS.push(Object.assign({},i,{camera_name:i.camera_name||i.camera,ci,case:c.name,_d:i.from_text.slice(0,10),_t:i.from_text.slice(11,16)}))));
 const vids=i=>i.files.filter(f=>f.type==='video'),firstPic=i=>i.files.find(f=>f.type==='picture');
+// What should be here and couldn't be added when the ZIP was made.
+const gone=i=>i.missing?`The ${esc(i.missing.join(' and the '))} of this item could not be added to this export.`:'';
 const lenOf=i=>Math.max(0,(new Date(i.to)-new Date(i.from))/1000);
 const kindOf=i=>vids(i).length?(i.kind==='alert'?'Alert':'Video'):'Picture';
 const kcls=i=>vids(i).length?(i.kind==='alert'?'k-alert':'k-video'):'k-picture';
@@ -511,7 +513,7 @@ function show(keepTime){const i=cur,vs=vids(i),v=vs[vi],p=firstPic(i);
  $('vids').hidden=vs.length<2;$('vids').innerHTML=vs.map((f,n)=>`<button data-v="${n}" class="${n===vi?'on':''}" title="${esc(f.path.split('/').pop())}">Video ${n+1}</button>`).join('');
  const t=keepTime&&V()?V().currentTime:wantT,wasPlaying=keepTime&&V()&&!V().paused;wantT=null;
  $('screen').innerHTML=v?`<video playsinline preload="auto" src="${esc(src(playable(v)))}"${p?` poster="${esc(src(p.path))}"`:''}></video>`
-  :p?`<img alt="" src="${esc(src(p.path))}">`:'<div class="empty" style="color:var(--media-muted)">This item has no files.</div>';
+  :p?`<img alt="" src="${esc(src(p.path))}">`:'<div class="empty" style="color:var(--media-muted)">'+(gone(i)||'This item has no files.')+'</div>';
  $('ctrl').hidden=!v;$('pctrl').hidden=v||!p;$('clipgrp').hidden=!v;$('stamp').parentElement.hidden=!v;$('snap').textContent=v?'📷 Take picture':'💾 Save picture';$('snap').title=v?'Save this exact frame as a picture (P)':'Save the picture (P)';
  $('notebox').hidden=true;resetZoom();
  const el=V();
@@ -525,6 +527,7 @@ function show(keepTime){const i=cur,vs=vids(i),v=vs[vi],p=firstPic(i);
  about();mineList();paintRates();tick();strip();wake()}
 function about(){const i=cur,d=lenOf(i);
  $('about').innerHTML=`<h3 class="sec">About this item</h3><h2>${esc(i.title)}</h2><table class="kv"><tr><td>Camera</td><td>${esc(i.camera_name)}</td></tr><tr><td>Date</td><td>${esc(dayOf(i.from_text))}</td></tr><tr><td>Time</td><td>${esc(i.from_text.slice(11,19))}${vids(i).length&&d>0?' to '+esc(i.to_text.slice(11,19))+' <span class="muted">('+dur(d)+')</span>':''}</td></tr><tr><td>Type</td><td>${esc(kindOf(i))}${i.protected?' · 🔒 protected':''}</td></tr><tr><td>Added</td><td>${esc(i.added_text.slice(0,16))}${i.added_by?' by '+esc(i.added_by):''}</td></tr>${D.cases.length>1?`<tr><td>Case</td><td>${esc(i.case)}</td></tr>`:''}${folderOf(i)?`<tr><td>Folder</td><td>${esc(folderOf(i))}</td></tr>`:''}</table>
+ ${i.missing?`<div class="notes" style="margin-top:12px"><b>Missing:</b> ${gone(i)}</div>`:''}
  ${i.notes.trim()?`<h3 class="sec" style="margin-top:16px">Notes from the case</h3><div class="notes">${esc(i.notes.trim())}</div>`:''}`;
  $('files').innerHTML=i.files.map(f=>`<p class="file"><b>${f.type==='video'?'Video':'Picture'}</b>: <a href="${esc(relUrl(f.path))}" download>${esc(f.path.split('/').pop())}</a>${f.codec?` <span class="tag">${esc(f.codec.toUpperCase())}</span>`:''}${f.size?` <span class="muted">${(f.size/1048576).toFixed(1)} MB</span>`:''}<br><span class="muted">SHA-256</span> <code>${esc(f.sha256)}</code>${f.web?`<br><span class="muted">This page plays a browser-friendly copy:</span> <a href="${esc(relUrl(f.web))}" download>${esc(f.web.split('/').pop())}</a>`:''}</p>`).join('')}
 // A video the browser can't play: why, and what to do (instead of an empty black box).

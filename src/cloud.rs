@@ -13,6 +13,7 @@
 
 use crate::config::CloudConfig;
 use crate::manager::Manager;
+use crate::oswhy::failed;
 use crate::sync::MutexExt;
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
@@ -73,16 +74,15 @@ pub fn copy_local(src: &Path, dest: &Path) -> Result<()> {
 fn copy_local_with(src: &Path, dest: &Path, progress: Option<&Sending>) -> Result<()> {
     // (Each step says which file and what it was doing: a bare "file not found" told nobody which.)
     if let Some(p) = dest.parent() {
-        std::fs::create_dir_all(p).with_context(|| format!("can't make the folder {}", p.display()))?;
+        std::fs::create_dir_all(p).map_err(failed("can't make the folder", p))?;
     }
     let tmp = dest.with_extension(format!("{}.partial", dest.extension().and_then(|e| e.to_str()).unwrap_or("")));
     let res = (|| -> Result<()> {
-        let reading = || format!("reading {}", src.display());
-        let want = sha256_file(src).with_context(reading)?;
-        let size = std::fs::metadata(src).with_context(reading)?.len();
+        let want = sha256_file(src).map_err(failed("reading", src))?;
+        let size = std::fs::metadata(src).map_err(failed("reading", src))?.len();
         {
-            let mut from = std::io::BufReader::with_capacity(1 << 20, std::fs::File::open(src).with_context(reading)?);
-            let mut to = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(&tmp).with_context(|| format!("writing {}", tmp.display()))?);
+            let mut from = std::io::BufReader::with_capacity(1 << 20, std::fs::File::open(src).map_err(failed("reading", src))?);
+            let mut to = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(&tmp).map_err(failed("writing", &tmp))?);
             use std::io::{Read, Write};
             let copying = || format!("copying {} to {}", src.display(), tmp.display());
             let (mut buf, mut got) = (vec![0u8; 1 << 20], 0u64);
@@ -97,19 +97,19 @@ fn copy_local_with(src: &Path, dest: &Path, progress: Option<&Sending>) -> Resul
                     sending_to(p, got, size);
                 }
             }
-            to.flush().with_context(|| format!("writing {}", tmp.display()))?;
+            to.flush().map_err(failed("writing", &tmp))?;
             // The copy has the original's time: it says when the recording ended (a copy made later would say when it
             // was moved, and the timeline would think the recording lasted until then).
             if let Ok(t) = std::fs::metadata(src).and_then(|m| m.modified()) {
                 let _ = to.get_ref().set_modified(t);
             }
-            to.get_ref().sync_all().with_context(|| format!("writing {}", tmp.display()))?;
+            to.get_ref().sync_all().map_err(failed("writing", &tmp))?;
         }
         let checking = || format!("checking the copy {}", tmp.display());
         let got_size = std::fs::metadata(&tmp).with_context(checking)?.len();
         anyhow::ensure!(got_size == size, "the copy of {} is {got_size} bytes, the original {size}", src.display());
         anyhow::ensure!(sha256_file(&tmp).with_context(checking)? == want, "the copy of {} doesn't match the original (checksum)", src.display());
-        std::fs::rename(&tmp, dest).with_context(|| format!("renaming {} to {}", tmp.display(), dest.display()))?;
+        std::fs::rename(&tmp, dest).map_err(failed("putting the copy in its place,", dest))?;
         Ok(())
     })();
     if res.is_err() {
@@ -163,9 +163,9 @@ pub async fn test(mgr: &Manager, cfg: &CloudConfig) -> Result<String> {
     if is_local(&cfg.remote) {
         connect_share(cfg).await;
         let dir = PathBuf::from(cfg.remote.trim());
-        std::fs::create_dir_all(&dir).map_err(|e| anyhow::anyhow!("can't use {}: {e}", dir.display()))?;
+        std::fs::create_dir_all(&dir).map_err(failed("can't use", &dir))?;
         let probe = dir.join(".gaze-test");
-        std::fs::write(&probe, b"ok").map_err(|e| anyhow::anyhow!("can't write in {}: {e}", dir.display()))?;
+        std::fs::write(&probe, b"ok").map_err(failed("can't write in", &dir))?;
         let _ = std::fs::remove_file(probe);
         return Ok(format!("{} is ready — your sync app uploads what GAZE copies there", dir.display()));
     }
@@ -591,10 +591,7 @@ fn uploaded_list(dir: &Path) -> HashSet<String> {
 }
 
 fn mark_uploaded(dir: &Path, rel: &str) {
-    use std::io::Write;
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join(".cloud-uploaded")) {
-        let _ = writeln!(f, "{rel}");
-    }
+    let _ = crate::sync::append(&dir.join(".cloud-uploaded"), format!("{rel}\n").as_bytes());
 }
 
 /// Files ready to upload: (path, relative name).
@@ -699,7 +696,7 @@ pub async fn run(mgr: Arc<Manager>) {
                         st.last_error = None;
                     }
                     Err(e) => {
-                        let msg = format!("{e:#}");
+                        let msg = crate::oswhy::explained(&format!("{e:#}")).into_owned();
                         if msg != last_error {
                             warn!("[{}] cloud upload failed: {msg}", cam.name);
                             last_error = msg.clone();

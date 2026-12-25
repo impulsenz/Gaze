@@ -2035,6 +2035,9 @@ impl Config {
         Ok((cfg, migrated))
     }
 
+    /// Bring settings of an older version up to date. Only the settings: files and folders are never touched here, as this
+    /// is also done to a file that is only looked at (a backup, a new version trying the settings, the log's comparison
+    /// with the usual settings, which once renamed a camera's folder this way). See `name_folders`.
     pub fn migrate(&mut self) -> bool {
         let mut changed = false;
         // 0.5.9: object detection is off or built in (the AI servers and
@@ -2133,25 +2136,6 @@ impl Config {
                 changed = true;
             }
         }
-        // A camera's recordings are in a folder named as the camera is called.
-        // Older cameras without a folder of their own record into one named
-        // after their id: that folder is renamed (instant, on the same drive).
-        for i in 0..self.cameras.len() {
-            let c = self.cameras[i].clone();
-            if !c.folder.trim().is_empty() {
-                continue;
-            }
-            let want = self.folder_for(&c.name, &c.id, &c.storage_dir);
-            if want == c.id {
-                continue;
-            }
-            let old = self.camera_dir(&c);
-            let new = old.with_file_name(&want);
-            if old.exists() && !new.exists() && std::fs::rename(&old, &new).is_ok() {
-                self.cameras[i].folder = want;
-                changed = true;
-            }
-        }
         // 1.0.53: GAZE is opened on its https address only. An older file
         // could turn it off (0), or give it the plain port.
         let plain = self.server.listen.rsplit(':').next().and_then(|p| p.parse::<u16>().ok());
@@ -2167,6 +2151,45 @@ impl Config {
         }
         if self.storage.timelapse_width > 384 {
             self.storage.timelapse_width = 384;
+            changed = true;
+        }
+        changed
+    }
+
+    /// A camera's recordings are in a folder called like the camera (0.6.91). One without a folder of its own yet records
+    /// into one named after its id: that folder is renamed, once (on the same drive: instant), and kept as it is when the
+    /// name is taken or it can't be renamed. Returns whether the settings changed (they are to be saved then).
+    ///
+    /// Only for GAZE's start, before anything records.
+    pub fn name_folders(&mut self) -> bool {
+        let mut changed = false;
+        for i in 0..self.cameras.len() {
+            let cam = self.cameras[i].clone();
+            if !cam.folder.trim().is_empty() {
+                continue;
+            }
+            let want = self.folder_for(&cam.name, &cam.id, &cam.storage_dir);
+            let old = self.camera_dir(&cam);
+            // (A drive or NAS that isn't there right now: what is on it can't be told. At the next start, then.)
+            if !old.parent().is_some_and(Path::is_dir) {
+                continue;
+            }
+            let new = self.camera_dir(&CameraConfig { folder: want.clone(), ..cam.clone() });
+            // (On Windows "Front" is there when "front" is.)
+            let named = want != cam.id
+                && !new.exists()
+                && (!old.exists()
+                    || match std::fs::rename(&old, &new) {
+                        Ok(()) => {
+                            tracing::info!("[{}] recordings folder renamed to \"{want}\"", cam.name);
+                            true
+                        }
+                        Err(e) => {
+                            tracing::warn!("[{}] the recordings folder keeps its name; it can't be renamed to \"{want}\": {}", cam.name, crate::oswhy::file(&e, &old));
+                            false
+                        }
+                    });
+            self.cameras[i].folder = if named { want } else { cam.id };
             changed = true;
         }
         changed
@@ -2761,13 +2784,29 @@ mod tests {
             "[storage]\ndir = {:?}\n[[cameras]]\nid = \"cam-1\"\nname = \"Front Door\"\nurl = \"rtsp://x\"\n[[cameras]]\nid = \"cam-2\"\nname = \"Garage\"\nurl = \"rtsp://y\"\n",
             base.display().to_string()
         );
-        let (cfg, migrated) = Config::from_toml(&toml).unwrap();
-        assert!(migrated);
-        assert_eq!(cfg.cameras[0].folder, "Front Door");
+        // Reading settings (a backup, a file being checked) leaves the folders alone.
+        let (mut cfg, _) = Config::from_toml(&toml).unwrap();
+        assert!(base.join("cam-1").join("a.mp4").exists() && !base.join("Front Door").exists());
+        // At the start it gets its name, once.
+        assert!(cfg.name_folders());
         assert!(base.join("Front Door").join("a.mp4").exists() && !base.join("cam-1").exists());
-        // Nothing recorded yet: nothing to rename (new cameras are named when added).
-        assert_eq!(cfg.cameras[1].folder, "");
         assert_eq!(cfg.camera_dir(&cfg.cameras[0]), base.join("Front Door"));
+        // Nothing recorded yet: the name is all there is.
+        assert_eq!(cfg.cameras[1].folder, "Garage");
+        assert!(!cfg.name_folders());
+        // The name is taken (on Windows also by the same folder in other letters): the folder stays, and so does the camera's use of it.
+        for d in ["cam-1", "Garden"] {
+            std::fs::create_dir_all(base.join(d)).unwrap();
+        }
+        cfg.cameras[0].folder = String::new();
+        cfg.cameras[0].name = "Garden".into();
+        assert!(cfg.name_folders());
+        assert_eq!(cfg.cameras[0].folder, "cam-1");
+        assert!(base.join("cam-1").exists());
+        // The drive isn't there: nothing is decided.
+        cfg.storage.dir = base.join("not-there");
+        cfg.cameras[0].folder = String::new();
+        assert!(!cfg.name_folders() && cfg.cameras[0].folder.is_empty());
         let _ = std::fs::remove_dir_all(&base);
     }
 

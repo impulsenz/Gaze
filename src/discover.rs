@@ -12,7 +12,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::UdpSocket;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Found {
@@ -80,8 +80,13 @@ async fn ws_discovery(wait: Duration) -> Vec<Found> {
 }
 
 async fn ws_discovery_from(ip: Ipv4Addr, wait: Duration) -> Vec<Found> {
-    let Ok(sock) = UdpSocket::bind((ip, 0)).await else {
-        return vec![];
+    let from = if ip.is_unspecified() { "the usual network adapter".to_string() } else { format!("the network adapter with {ip}") };
+    let sock = match UdpSocket::bind((ip, 0)).await {
+        Ok(s) => s,
+        Err(e) => {
+            debug!("looking for cameras (ONVIF) from {from} isn't possible: {e}");
+            return vec![];
+        }
     };
     let _ = sock.set_broadcast(true);
     if !ip.is_unspecified() {
@@ -90,15 +95,24 @@ async fn ws_discovery_from(ip: Ipv4Addr, wait: Duration) -> Vec<Found> {
     let msg = probe_message();
     let target: SocketAddr = "239.255.255.250:3702".parse().unwrap();
     for _ in 0..2 {
-        let _ = sock.send_to(msg.as_bytes(), target).await;
+        if let Err(e) = sock.send_to(msg.as_bytes(), target).await {
+            debug!("looking for cameras (ONVIF) from {from}: the question couldn't be sent: {e}");
+        }
         tokio::time::sleep(Duration::from_millis(150)).await;
     }
     let mut out = Vec::new();
     let mut buf = vec![0u8; 65536];
     let end = tokio::time::Instant::now() + wait;
-    while let Ok(Ok((n, _))) = tokio::time::timeout_at(end, sock.recv_from(&mut buf)).await {
-        if let Some(f) = parse_match(&String::from_utf8_lossy(&buf[..n])) {
-            out.push(f);
+    while let Ok(got) = tokio::time::timeout_at(end, sock.recv_from(&mut buf)).await {
+        // (Windows says here that an earlier question found nobody: the next answer may still come.)
+        let Ok((n, who)) = got else {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            continue;
+        };
+        let text = String::from_utf8_lossy(&buf[..n]);
+        match parse_match(&text) {
+            Some(f) => out.push(f),
+            None => debug!(detail = %text, "looking for cameras (ONVIF): an answer from {who} that GAZE can't read"),
         }
     }
     out
@@ -106,11 +120,12 @@ async fn ws_discovery_from(ip: Ipv4Addr, wait: Duration) -> Vec<Found> {
 
 /// The port one camera says its ONVIF service is on (asked at the camera itself).
 pub async fn announced_port(host: &str) -> Option<u16> {
-    let sock = UdpSocket::bind(("0.0.0.0", 0)).await.ok()?;
+    let failed = |e: &std::io::Error| debug!("asking {host} for its ONVIF port: {e}");
+    let sock = UdpSocket::bind(("0.0.0.0", 0)).await.inspect_err(failed).ok()?;
     let msg = probe_message();
     let mut buf = vec![0u8; 65536];
     for _ in 0..2 {
-        sock.send_to(msg.as_bytes(), (host, 3702)).await.ok()?;
+        sock.send_to(msg.as_bytes(), (host, 3702)).await.inspect_err(failed).ok()?;
         if let Ok(Ok((n, _))) = tokio::time::timeout(Duration::from_millis(700), sock.recv_from(&mut buf)).await {
             return parse_match(&String::from_utf8_lossy(&buf[..n])).map(|f| f.onvif_port).filter(|p| *p > 0);
         }
@@ -174,23 +189,37 @@ async fn rtsp_sweep(extra: Vec<[u8; 3]>) -> Vec<String> {
 async fn sweep(nets: Vec<[u8; 3]>, port: u16) -> Vec<String> {
     let sem = Arc::new(tokio::sync::Semaphore::new(128));
     let mut tasks = Vec::new();
-    for n in nets {
+    for n in &nets {
         for h in 1..=254u8 {
             let ip = Ipv4Addr::new(n[0], n[1], n[2], h);
             let sem = sem.clone();
             tasks.push(tokio::spawn(async move {
-                let _p = sem.acquire().await.ok()?;
-                let ok = tokio::time::timeout(Duration::from_millis(400), tokio::net::TcpStream::connect((ip, port))).await;
-                matches!(ok, Ok(Ok(_))).then(|| ip.to_string())
+                let _p = sem.acquire().await;
+                match tokio::time::timeout(Duration::from_millis(400), tokio::net::TcpStream::connect((ip, port))).await {
+                    Ok(Ok(_)) => Ok(ip.to_string()),
+                    Ok(Err(e)) => Err(e.to_string()),
+                    Err(_) => Err("no answer".to_string()),
+                }
             }));
         }
     }
     let mut out = Vec::new();
+    // (A firewall, or a network this computer has no way to, looks like "no cameras" otherwise.)
+    let mut others: BTreeMap<String, usize> = BTreeMap::new();
     for t in tasks {
-        if let Ok(Some(ip)) = t.await {
-            out.push(ip);
+        match t.await {
+            Ok(Ok(ip)) => out.push(ip),
+            Ok(Err(why)) => *others.entry(why).or_default() += 1,
+            Err(_) => {}
         }
     }
+    let list = |n: &[u8; 3]| format!("{}.{}.{}.x", n[0], n[1], n[2]);
+    debug!(
+        "looking for cameras on port {port} of {}: {} answer; the others: {}",
+        if nets.is_empty() { "no network".into() } else { nets.iter().map(list).collect::<Vec<_>>().join(", ") },
+        out.len(),
+        others.iter().map(|(why, n)| format!("{n} × {why}")).collect::<Vec<_>>().join(", ")
+    );
     out
 }
 

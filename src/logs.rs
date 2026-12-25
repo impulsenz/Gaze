@@ -14,6 +14,7 @@ use crate::clock::{DateTime, Local, NaiveDateTime};
 use crate::logfile::{self, LogFile};
 use crate::sync::MutexExt;
 use serde::Serialize;
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -387,7 +388,10 @@ impl LogBuffer {
 
     /// Add a line.
     fn push(&self, mut e: LogEntry) {
-        if let std::borrow::Cow::Owned(m) = crate::hide::text(&e.message) {
+        if let Cow::Owned(m) = crate::hide::text(&e.message) {
+            e.message = m;
+        }
+        if let Cow::Owned(m) = crate::oswhy::explained(&e.message) {
             e.message = m;
         }
         // One line; what comes after it is a detail.
@@ -400,7 +404,8 @@ impl LogBuffer {
             e.message = first;
         }
         e.camera = camera_of(&e.message);
-        e.detail = e.detail.map(|d| shortened(crate::hide::text(d.trim_end()).into_owned(), MAX_DETAIL)).filter(|d| !d.is_empty());
+        let told = |d: String| shortened(crate::oswhy::explained(&crate::hide::text(d.trim_end())).into_owned(), MAX_DETAIL);
+        e.detail = e.detail.map(told).filter(|d| !d.is_empty());
         let mut k = self.0.locked();
         // (Every alert and every sign-in counts.)
         if e.alert.is_none() && matches!(e.kind, "system" | "notify") {

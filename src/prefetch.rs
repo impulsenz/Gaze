@@ -24,7 +24,7 @@ pub fn mark_first_install(data_dir: &Path) {
     if let Some(d) = m.parent() {
         let _ = std::fs::create_dir_all(d);
     }
-    let _ = std::fs::write(&m, b"");
+    let _ = crate::sync::write(&m, b"");
 }
 
 pub async fn run(mgr: Arc<crate::manager::Manager>) {

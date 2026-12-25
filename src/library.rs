@@ -971,7 +971,7 @@ fn prefetch_heights(dir: &std::path::Path, names: &[String]) {
         // Files deleted since (old footage): forgotten.
         all.retain(|n, _| storage::parse_start(n).is_some_and(|t| Local::now() - t < CDuration::days(400)));
         if let Ok(t) = serde_json::to_string(&all) {
-            let _ = std::fs::write(&f, t);
+            let _ = crate::sync::write(&f, t);
         }
     }
 }

@@ -440,7 +440,7 @@ pub fn auto_cached(data_dir: &std::path::Path, caps: &Capabilities) -> Option<(S
 
 pub fn auto_remember(data_dir: &std::path::Path, caps: &Capabilities, hw: &HardwareConfig) {
     let v = serde_json::json!({"key": auto_key(caps), "hwaccel": hw.hwaccel, "encoder": hw.encoder, "gpu_substreams": hw.gpu_substreams});
-    let _ = std::fs::write(data_dir.join(AUTO_FILE), v.to_string());
+    let _ = crate::sync::write(&data_dir.join(AUTO_FILE), v.to_string());
 }
 
 /// First start (or ffmpeg changed): measure after GAZE has started, then

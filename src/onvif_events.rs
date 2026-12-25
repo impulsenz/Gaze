@@ -7,7 +7,7 @@
 
 use crate::config::CameraConfig;
 use crate::manager::Manager;
-use crate::onvif::{Message, Target, attr_values, capability_xaddr, soap, tag_text};
+use crate::onvif::{Message, Target, attr_values, capability_xaddr, soap, tag_text, unusual};
 use crate::sync::MutexExt;
 use anyhow::Result;
 use std::collections::HashMap;
@@ -100,7 +100,10 @@ async fn watch(mgr: &Arc<Manager>, cam: &CameraConfig) -> Result<()> {
             r#"<GetCapabilities xmlns="http://www.onvif.org/ver10/device/wsdl"><Category>Events</Category></GetCapabilities>"#,
         )
         .await?;
-    let events = capability_xaddr(&caps, "Events").ok_or_else(|| anyhow::anyhow!("this camera doesn't offer ONVIF events"))?;
+    let events = capability_xaddr(&caps, "Events").ok_or_else(|| {
+        unusual(&c.t, "there are no events among its services", &caps);
+        anyhow::anyhow!("this camera doesn't offer ONVIF events")
+    })?;
     let events = c.t.service(&events);
     let sub = c
         .call(
@@ -109,7 +112,10 @@ async fn watch(mgr: &Arc<Manager>, cam: &CameraConfig) -> Result<()> {
             "<tev:CreatePullPointSubscription><tev:InitialTerminationTime>PT120S</tev:InitialTerminationTime></tev:CreatePullPointSubscription>",
         )
         .await?;
-    let addr = tag_text(&sub, "Address").map(|a| c.t.service(&a)).ok_or_else(|| anyhow::anyhow!("the camera didn't give a subscription address"))?;
+    let addr = tag_text(&sub, "Address").map(|a| c.t.service(&a)).ok_or_else(|| {
+        unusual(&c.t, "no address in its answer to the subscription", &sub);
+        anyhow::anyhow!("the camera didn't give a subscription address")
+    })?;
     set(&cam.id, |s| {
         s.connected = true;
         s.error = None;
@@ -138,14 +144,20 @@ async fn watch(mgr: &Arc<Manager>, cam: &CameraConfig) -> Result<()> {
                 "<tev:PullMessages><tev:Timeout>PT10S</tev:Timeout><tev:MessageLimit>32</tev:MessageLimit></tev:PullMessages>",
             )
             .await?;
-        for (topic, active) in parse_messages(&xml) {
+        let messages = parse_messages(&xml);
+        if messages.is_empty() && xml.contains("NotificationMessage") {
+            unusual(&c.t, "events that GAZE can't read", &xml);
+        }
+        for (topic, active) in messages {
             let was = on.insert(topic.clone(), active).unwrap_or(false);
             if !active || was {
                 continue;
             }
             let Some((label, note)) = meaning(&topic, cam.onvif_motion) else {
                 if unused.get(&topic).is_none_or(|t| t.elapsed() > Duration::from_secs(600)) {
-                    unused.insert(topic.clone(), std::time::Instant::now());
+                    if unused.insert(topic.clone(), std::time::Instant::now()).is_none() {
+                        unusual(&c.t, &format!("the event {topic}, which GAZE doesn't use"), &xml);
+                    }
                     crate::camlog::add(&cam.id, "camera", Some(&topic), &format!("The camera reported {} (not used by GAZE)", topic.rsplit('/').next().unwrap_or(&topic)));
                 }
                 continue;

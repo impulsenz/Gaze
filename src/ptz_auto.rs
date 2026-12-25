@@ -85,7 +85,15 @@ pub async fn run(mgr: Arc<Manager>) {
                 st.moving_since = None;
                 continue;
             }
-            let Ok(t) = Target::from(cam, &cam.ptz) else { continue };
+            let t = match Target::from(cam, &cam.ptz) {
+                Ok(t) => t,
+                Err(e) => {
+                    if crate::logs::changed(&format!("moving {} by itself", cam.id), &format!("{e:#}")) {
+                        warn!("[{}] GAZE can't move this camera by itself: {e:#}", cam.name);
+                    }
+                    continue;
+                }
+            };
             let onvif = mgr.onvif(&cam.id);
             let det = mgr.camera(&cam.id).and_then(|r| r.detector()).map(|d| d.status());
             // Follow: a person (or what's chosen) found by the AI takes over
@@ -118,7 +126,9 @@ pub async fn run(mgr: Arc<Manager>) {
                             warn!("[{}] follow: {e:#}", cam.name);
                         }
                         tokio::time::sleep(Duration::from_millis(350)).await;
-                        let _ = onvif.stop(&t).await;
+                        if let Err(e) = onvif.stop(&t).await {
+                            warn!("[{}] follow: the camera couldn't be told to stop: {e:#}", cam.name);
+                        }
                     }
                     continue;
                 }

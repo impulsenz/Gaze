@@ -96,7 +96,7 @@ fn save_index(dir: &Path, v: &[Recording]) {
         let _ = std::fs::create_dir_all(p);
     }
     let tmp = f.with_extension("tmp");
-    if std::fs::write(&tmp, gz).is_ok() {
+    if crate::sync::write(&tmp, gz).is_ok() {
         let _ = std::fs::rename(&tmp, &f);
     }
     INDEX_SAVED.locked().insert(dir.to_path_buf(), std::time::Instant::now());
@@ -767,7 +767,8 @@ impl Candidate {
                     true
                 }
                 Err(e) => {
-                    warn!("retention: could not delete {}: {e}", dir.join(name).display());
+                    let path = dir.join(name);
+                    warn!("retention: could not delete {}: {}", path.display(), crate::oswhy::file(&e, &path));
                     false
                 }
             },
@@ -1204,12 +1205,15 @@ pub async fn watch_roots(m: std::sync::Arc<crate::manager::Manager>) {
                 roots.push(d);
             }
         }
-        let bad = tokio::task::spawn_blocking(move || roots.into_iter().filter(|r| std::fs::read_dir(r).is_err()).map(|r| r.display().to_string()).collect::<Vec<_>>())
-            .await
-            .unwrap_or_default();
-        let was = std::mem::replace(&mut *UNREACHABLE.locked(), bad.clone());
-        for b in bad.iter().filter(|b| !was.contains(b)) {
-            tracing::warn!("the recordings folder {b} can't be reached");
+        let look = move || roots.into_iter().filter_map(|r| std::fs::read_dir(&r).err().map(|e| (r.display().to_string(), crate::oswhy::file(&e, &r)))).collect::<Vec<_>>();
+        let bad = tokio::task::spawn_blocking(look).await.unwrap_or_default();
+        let now: Vec<String> = bad.iter().map(|(dir, _)| dir.clone()).collect();
+        let was = std::mem::replace(&mut *UNREACHABLE.locked(), now.clone());
+        for (dir, why) in bad.iter().filter(|(dir, _)| !was.contains(dir)) {
+            tracing::warn!("the recordings folder {dir} can't be reached: {why}");
+        }
+        for dir in was.iter().filter(|dir| !now.contains(dir)) {
+            tracing::info!("the recordings folder {dir} can be reached again");
         }
         tokio::time::sleep(std::time::Duration::from_secs(30)).await;
     }

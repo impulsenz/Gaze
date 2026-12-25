@@ -174,7 +174,7 @@ impl Recorder {
         let cam = &self.cam;
         let env = &self.env;
         let spec = &self.spec;
-        std::fs::create_dir_all(&spec.dir)?;
+        std::fs::create_dir_all(&spec.dir).map_err(crate::oswhy::failed("can't make the folder", &spec.dir))?;
         // Named in UTC where this ffmpeg can (no name repeats when the
         // clocks go back; see storage::utc_names).
         let utc = crate::storage::utc_names(&env.ffmpeg_path);

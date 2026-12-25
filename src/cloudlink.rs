@@ -30,6 +30,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
+use tracing::{debug, warn};
 
 /// Built-in app IDs (empty until registered; the settings can give them).
 const GOOGLE_APP_ID: &str = "";
@@ -203,7 +204,13 @@ pub async fn connect(mgr: std::sync::Arc<Manager>, s: Service, cfg: &CloudConfig
                 }
                 Service::OneDrive => c.post(MS_TOKEN).form(&[("client_id", id.as_str()), ("device_code", device.as_str()), ("grant_type", grant)]).send().await,
             };
-            let Ok(r) = r else { continue };
+            let r = match r {
+                Ok(r) => r,
+                Err(e) => {
+                    debug!("{} sign-in: {:#}", s.name(), anyhow::Error::from(e));
+                    continue;
+                }
+            };
             let v: Value = r.json().await.unwrap_or(Value::Null);
             match v["error"].as_str() {
                 Some("authorization_pending") => continue,
@@ -226,7 +233,7 @@ pub async fn connect(mgr: std::sync::Arc<Manager>, s: Service, cfg: &CloudConfig
                 && let Some(scope) = v["scope"].as_str()
                 && !has_drive(scope)
             {
-                tracing::warn!("cloud backup: Google sign-in without the Drive permission (granted: {scope})");
+                warn!("cloud backup: Google sign-in without the Drive permission (granted: {scope})");
                 set("failed", NO_DRIVE.into());
                 return;
             }
@@ -323,7 +330,9 @@ async fn access(mgr: &Manager, cfg: &CloudConfig, s: Service) -> Result<String> 
     TOKENS.locked().insert(s.key().into(), (t.clone(), until));
     if let Some(new) = v["refresh_token"].as_str().filter(|n| *n != cfg.token) {
         let new = new.to_string();
-        let _ = mgr.edit_cloud(move |c| c.token = new).await;
+        if let Err(e) = mgr.edit_cloud(move |c| c.token = new).await {
+            warn!("{}: its new sign-in couldn't be saved ({e:#}): it may have to be connected again after a restart", s.name());
+        }
     }
     Ok(t)
 }
@@ -563,7 +572,7 @@ impl WebCopy {
             Ok(Some(_)) => WebCopy(Some(out)),
             Ok(None) => WebCopy(None),
             Err(e) => {
-                tracing::warn!("cloud backup: sending {} as it is ({e:#})", src.display());
+                warn!("cloud backup: sending {} as it is ({e:#})", src.display());
                 WebCopy(None)
             }
         }

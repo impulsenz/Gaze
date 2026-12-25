@@ -697,7 +697,7 @@ impl Notifier {
             }
             Err(e) => {
                 self.retry_after = Some(std::time::Instant::now() + Duration::from_secs(30));
-                let msg = format!("{e:#}");
+                let msg = crate::oswhy::explained(&format!("{e:#}")).into_owned();
                 if msg != self.last_error {
                     warn!(target: "notify", "notifications: {msg}");
                     self.last_error = msg.clone();

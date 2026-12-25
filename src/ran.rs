@@ -400,16 +400,14 @@ pub fn meaning(c: i32) -> Option<String> {
             28 => "the drive is full",
             32 => "the other end closed the connection",
             40 => "not possible with this one",
-            // (The numbers of Windows' C library, then those of its network.)
-            106 | 10053 => "the connection was given up",
-            107 | 10061 => "the connection was refused",
-            108 | 10054 => "the connection was reset by the other end",
-            110 | 10065 => "there is no way to that address",
-            118 | 10051 => "there is no way to that network",
-            138 | 10060 => "no answer in time",
-            10013 => "access denied: a firewall or an antivirus",
-            10049 => "that address isn't possible",
-            11001 | 11004 => "there is nothing by that name",
+            // (The numbers of Windows' C library.)
+            106 => "the connection was given up",
+            107 => "the connection was refused",
+            108 => "the connection was reset by the other end",
+            110 => "there is no way to that address",
+            118 => "there is no way to that network",
+            138 => "no answer in time",
+            _ if n >= 10_000 => crate::oswhy::meaning(n as i32).unwrap_or_default(),
             _ => "",
         },
     };
@@ -428,7 +426,7 @@ mod tests {
         assert_eq!((shown_code(-1094995529), meaning(-1094995529).unwrap().as_str()), ("-1094995529".into(), "the data isn't what it should be"));
         assert_eq!(meaning(-825242872).unwrap(), "the camera answered 401 Unauthorized");
         assert_eq!((shown_code(-138), meaning(-138).unwrap().as_str()), ("-138".into(), "no answer in time"));
-        assert_eq!(meaning(-10061).unwrap(), "the connection was refused");
+        assert_eq!(meaning(-10061).unwrap(), "the device answered, but nothing listens on that port");
         assert_eq!(meaning(-77), None);
         assert_eq!((meaning(i32::MIN), meaning(0)), (None, None));
     }

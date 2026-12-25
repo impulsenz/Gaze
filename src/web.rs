@@ -300,7 +300,7 @@ pub fn router(mgr: Arc<Manager>) -> Router {
 struct Reason(String);
 
 fn err(code: StatusCode, e: impl std::fmt::Display) -> Response {
-    let why = e.to_string();
+    let why = crate::oswhy::explained(&e.to_string()).into_owned();
     let mut res = (code, Json(json!({ "error": why }))).into_response();
     res.extensions_mut().insert(Reason(why));
     res
@@ -4833,7 +4833,7 @@ async fn make_evidence_zip(
     playable: bool,
     job: &crate::jobs::Job,
     dl: Option<&str>,
-) -> std::result::Result<(), String> {
+) -> std::result::Result<Vec<String>, String> {
     let _ = std::fs::create_dir_all(&tmpdir);
     // Each video's format; with "playable", a copy any web browser can play of those that aren't (H.265 is not
     // played by Chrome or Firefox: the review page's videos stayed empty). The original stays in the ZIP too.
@@ -4845,12 +4845,14 @@ async fn make_evidence_zip(
             for i in c.items.iter().filter(|i| vis.as_ref().is_none_or(|v| v.contains(&i.camera))) {
                 let Some(file) = i.video.clone().filter(|f| !f.contains(['/', '\\']) && !f.contains("..")) else { continue };
                 let src = dir.join(&file);
-                if let Some(codec) = ffmpeg::video_codec(&ffmpeg_path, &src).await {
-                    if playable && codec != "h264" {
-                        todo.push((c.id.clone(), file.clone(), src));
-                    }
-                    prep.codecs.insert((c.id.clone(), file), codec);
+                let Some(codec) = ffmpeg::video_codec(&ffmpeg_path, &src).await else {
+                    tracing::warn!("Evidence Locker export: what kind of video {file} is can't be told (by ffprobe): it goes in as it is, without a copy for web browsers");
+                    continue;
+                };
+                if playable && codec != "h264" {
+                    todo.push((c.id.clone(), file.clone(), src));
                 }
+                prep.codecs.insert((c.id.clone(), file), codec);
             }
         }
         let mut made = Vec::new();
@@ -4931,7 +4933,7 @@ async fn make_evidence_zip(
         let _ = std::fs::remove_file(t);
     }
     match res {
-        Ok(Ok(())) => Ok(()),
+        Ok(Ok(missing)) => Ok(missing),
         Ok(Err(e)) if crate::jobs::was_cancelled(&e) => Err(CANCELLED.into()),
         Ok(Err(e)) => Err(format!("{e:#}")),
         Err(e) => Err(e.to_string()),
@@ -4941,6 +4943,18 @@ async fn make_evidence_zip(
 /// What a download (System → Downloads) says when its task was cancelled.
 const CANCELLED: &str = "Cancelled";
 
+/// An evidence ZIP is made: into the log, with the footage it had to do without (`missing`), if any.
+fn evidence_made(name: &str, locked: bool, missing: &[String]) {
+    let locked = if locked { " (password protected)" } else { "" };
+    match missing {
+        [] => tracing::info!("Evidence Locker: exported “{name}”{locked}"),
+        [first, rest @ ..] => {
+            let more = if rest.is_empty() { String::new() } else { format!(" (and {} more)", rest.len()) };
+            tracing::warn!(detail = missing.join("\n"), "Evidence Locker: exported “{name}”{locked}, but footage is missing in it: {first}{more}");
+        }
+    }
+}
+
 /// One case, or all of them, as a ZIP straight to the browser (`GET /api/cases/{id}/export`): the page makes
 /// them in the background instead (`POST`, kept in System → Downloads).
 async fn cases_zip(m: &Manager, user: &Option<axum::Extension<CurrentUser>>, cases: Vec<crate::cases::Case>, name: String, req: Request) -> Response {
@@ -4948,8 +4962,8 @@ async fn cases_zip(m: &Manager, user: &Option<axum::Extension<CurrentUser>>, cas
     let out = tmpdir.join(format!("evidence-{}.zip", Local::now().format("%Y%m%d%H%M%S%3f")));
     let job = crate::jobs::start("export", format!("Evidence Locker: “{name}” as a ZIP"));
     match make_evidence_zip(m.config().server.ffmpeg_path, tmpdir, visible(user), cases, out.clone(), None, true, &job, None).await {
-        Ok(()) => {
-            tracing::info!("Evidence Locker: exported “{name}”");
+        Ok(missing) => {
+            evidence_made(&name, false, &missing);
             let mut req = req;
             // Always a download.
             if let Ok(u) = format!("{}?download=1", req.uri().path()).parse() {
@@ -5030,14 +5044,17 @@ async fn cases_export_start(m: &Manager, user: &Option<axum::Extension<CurrentUs
         }
         let res = if job.cancelled() { Err(CANCELLED.to_string()) } else { make_evidence_zip(ffmpeg_path, tmpdir, vis, cases, out, password, o.playable, &job, Some(&id2)).await };
         match &res {
-            Ok(()) => tracing::info!("Evidence Locker: exported “{name}”{}", if locked { " (password protected)" } else { "" }),
+            Ok(missing) => {
+                evidence_made(&name, locked, missing);
+                crate::downloads::set_missing(&id2, missing.join("\n"));
+            }
             Err(e) if e == CANCELLED => tracing::info!("Evidence Locker: exporting “{name}” was cancelled"),
             Err(e) => tracing::warn!("Evidence Locker: exporting “{name}” failed: {e}"),
         }
         if let Err(e) = &res {
             job.fail(e);
         }
-        crate::downloads::finish(&id2, res);
+        crate::downloads::finish(&id2, res.map(drop));
     });
     Json(json!({"id": id})).into_response()
 }
@@ -5194,21 +5211,18 @@ async fn serve_file(path: PathBuf, req: Request, name: Option<String>, force: bo
     if path.extension().is_some_and(|e| e == "mp4") {
         return serve_video(path, req, name.filter(|_| download)).await;
     }
-    match ServeFile::new(path).oneshot(req).await {
-        Ok(res) => {
-            let mut res = res.map(Body::new);
-            // (Video is cached by the browser as usual: its players read the
-            // file through that cache, and without it every switch between
-            // them and every jump downloaded the file again.)
-            if let Some(name) = name.filter(|_| download)
-                && let Ok(v) = HeaderValue::from_str(&attachment(&name))
-            {
-                res.headers_mut().insert(header::CONTENT_DISPOSITION, v);
-            }
-            res
-        }
-        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    // (It never fails: what goes wrong is in its answer.)
+    let Ok(res) = ServeFile::new(path).oneshot(req).await;
+    let mut res = res.map(Body::new);
+    // (Video is cached by the browser as usual: its players read the
+    // file through that cache, and without it every switch between
+    // them and every jump downloaded the file again.)
+    if let Some(name) = name.filter(|_| download)
+        && let Ok(v) = HeaderValue::from_str(&attachment(&name))
+    {
+        res.headers_mut().insert(header::CONTENT_DISPOSITION, v);
     }
+    res
 }
 
 async fn serve_recording(State(m): App, Path((id, name)): Path<(String, String)>, req: Request) -> Response {

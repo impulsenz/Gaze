@@ -5,7 +5,6 @@
 use crate::sync::MutexExt;
 use serde::Serialize;
 use std::collections::VecDeque;
-use std::io::Write;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Mutex;
@@ -115,6 +114,16 @@ enum GpuSource {
     None,
 }
 
+impl std::fmt::Display for GpuSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(match self {
+            GpuSource::NvidiaSmi => "from nvidia-smi",
+            GpuSource::WindowsCounters => "from Windows' counters",
+            GpuSource::None => "none (neither nvidia-smi nor Windows' counters answer)",
+        })
+    }
+}
+
 #[derive(Clone)]
 struct GpuReading {
     util: f32,
@@ -186,7 +195,7 @@ impl Monitor {
         // counters answering slowly), or that stops answering later, would
         // otherwise leave the GPU unread ("–") until GAZE restarts.
         let gpu = std::sync::Arc::new(Mutex::new((detect_gpu().await, std::time::Instant::now())));
-        info!("system monitor: GPU readings via {:?}", gpu.locked().0);
+        info!("system monitor: graphics card readings: {}", gpu.locked().0);
         tokio::spawn(redetect_gpu(gpu.clone()));
         let mut tick = tokio::time::interval(Duration::from_secs(FINE_SECS as u64));
         // The card's real name (Windows counters only say "GPU").
@@ -345,9 +354,7 @@ impl Monitor {
             p.net_in,
             p.net_out
         );
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&self.file) {
-            let _ = f.write_all(line.as_bytes());
-        }
+        let _ = crate::sync::append(&self.file, line.as_bytes());
         // Keep the file from growing forever: rewrite it once a day.
         if p.t % 86_400 < 60 {
             let m = self.minutes.locked();
@@ -370,7 +377,7 @@ impl Monitor {
                     )
                 })
                 .collect();
-            let _ = std::fs::write(&self.file, text);
+            let _ = crate::sync::write(&self.file, text);
         }
     }
 }
@@ -680,17 +687,17 @@ async fn redetect_gpu(gpu: std::sync::Arc<Mutex<(GpuSource, std::time::Instant)>
         let (was, seen) = *gpu.locked();
         if seen.elapsed() < Duration::from_secs(30) {
             if stalled {
-                info!("system monitor: GPU readings are back ({was:?})");
+                info!("system monitor: the graphics card's readings are back ({was})");
                 stalled = false;
             }
             continue;
         }
         let now = detect_gpu().await;
         if now != was {
-            info!("system monitor: GPU readings now via {now:?} (were {was:?})");
+            info!("system monitor: graphics card readings now {now}; they were {was}");
             gpu.locked().0 = now;
         } else if was != GpuSource::None && !stalled {
-            warn!("system monitor: no GPU reading from {was:?} for {} s; still trying", seen.elapsed().as_secs());
+            warn!("system monitor: no graphics card readings {was} for {} s; still trying", seen.elapsed().as_secs());
             stalled = true;
         }
     }

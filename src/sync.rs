@@ -67,9 +67,51 @@ pub async fn keep_running<F: Future<Output = ()>>(name: &str, mut start: impl Fn
 }
 
 /// Replace `path` with `bytes`: written to `<path>.tmp`, flushed to the disk,
-/// then renamed over it.
+/// then renamed over it. (The log says when that can't be done: see `told`.)
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    put_in_place(&write_beside(path, bytes)?, path)
+    told(path, write_beside(path, bytes).and_then(|tmp| put_in_place(&tmp, path)))
+}
+
+/// The same without the care: for what can be made again.
+pub fn write(path: &Path, bytes: impl AsRef<[u8]>) -> std::io::Result<()> {
+    told(path, std::fs::write(path, bytes))
+}
+
+/// Add to the end of a file.
+pub fn append(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    told(path, std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| f.write_all(bytes)))
+}
+
+/// The log says why a file can't be saved (once, when that begins), and when it can be again. On a full drive that is
+/// nearly every file: then only the first ones are warnings.
+fn told(path: &Path, r: std::io::Result<()>) -> std::io::Result<()> {
+    static FAILING: Mutex<std::collections::BTreeMap<PathBuf, Instant>> = Mutex::new(std::collections::BTreeMap::new());
+    const MOST: usize = 8;
+    let mut failing = FAILING.locked();
+    let Err(e) = &r else {
+        let again = failing.remove(path).is_some();
+        drop(failing);
+        if again {
+            tracing::info!("{} can be saved again", path.display());
+        }
+        return r;
+    };
+    // (One that isn't tried again, such as a picture, is forgotten after a while.)
+    failing.retain(|_, tried| tried.elapsed() < Duration::from_secs(3600));
+    let new = !failing.contains_key(path);
+    let warn = new && failing.len() < MOST;
+    if warn || !new {
+        failing.insert(path.to_path_buf(), Instant::now());
+    }
+    drop(failing);
+    let why = crate::oswhy::file(e, path);
+    if warn {
+        tracing::warn!("{} can't be saved: {why}", path.display());
+    } else {
+        tracing::debug!("{} can't be saved: {why}", path.display());
+    }
+    r
 }
 
 /// `<path>.tmp`: what is about to replace `path`.
@@ -119,7 +161,7 @@ pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
         Err(e) => {
-            tracing::error!("{} can't be read: {e}", path.display());
+            tracing::error!("{} can't be read: {}", path.display(), crate::oswhy::file(&e, path));
             return None;
         }
     };

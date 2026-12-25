@@ -18,6 +18,7 @@ use sha1::{Digest, Sha1};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+use tracing::{debug, info};
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Preset {
@@ -197,8 +198,20 @@ enum Answer {
     Failed(String),
 }
 
-/// Send a message once. `login`: signed in this way, or without a login.
+/// Send a message once. `login`: signed in this way, or without a login. (Whatever a camera doesn't do as it should is
+/// in the log's details, in its own words: most callers go on without it.)
 async fn ask(client: &reqwest::Client, t: &Target, url: &str, m: &Message<'_>, login: Option<&mut Way>) -> Result<Answer> {
+    let how = match &login {
+        Some(way) if !t.user.is_empty() => {
+            if way.http.is_some() {
+                "signed in with HTTP Digest"
+            } else {
+                "signed in"
+            }
+        }
+        _ => "without a login",
+    };
+    let what = format!("{}:{}: ONVIF {} ({how})", t.host, t.port, m.action.rsplit('/').next().unwrap_or_default());
     let mut head = m.head.to_string();
     let mut request = client.post(url).header("Content-Type", format!("application/soap+xml; charset=utf-8; action=\"{}\"", m.action));
     if let Some(way) = login.filter(|_| !t.user.is_empty()) {
@@ -217,15 +230,18 @@ async fn ask(client: &reqwest::Client, t: &Target, url: &str, m: &Message<'_>, l
         r#"<?xml version="1.0" encoding="UTF-8"?><s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:tt="http://www.onvif.org/ver10/schema"{}>{head}<s:Body>{}</s:Body></s:Envelope>"#,
         m.ns, m.body
     );
-    let resp = request.body(env).send().await.with_context(|| format!("cannot reach the camera's ONVIF service at {url}"))?;
+    let sent = request.body(env).send().await.with_context(|| format!("cannot reach the camera's ONVIF service at {url}"));
+    let resp = sent.inspect_err(|e| debug!("{what}: {e:#}"))?;
     let status = resp.status();
     let digest = Auth::asked(resp.headers().get_all("www-authenticate").iter().filter_map(|v| v.to_str().ok()));
-    let text = resp.text().await.unwrap_or_default();
+    // (Some close the connection too early, and have done it all the same.)
+    let text = resp.text().await.inspect_err(|e| debug!("{what}: {status}, but the answer broke off: {e}")).unwrap_or_default();
     // (Some answer "200 OK" with a fault inside.)
     if status.is_success() && !text.contains("Fault>") {
         return Ok(Answer::Fine(text));
     }
     let reason = tag_text(&text, "Text").or_else(|| tag_text(&text, "Reason")).filter(|r| !r.is_empty()).unwrap_or_else(|| status.to_string());
+    debug!(detail = text, "{what}: {status}: {reason}");
     let low = text.to_lowercase();
     if status.as_u16() == 401 || ["notauthorized", "not authorized", "failedauthentication", "failed authentication", "unauthorized"].iter().any(|w| low.contains(w)) {
         return Ok(Answer::Refused(reason, Some(digest).filter(|d| matches!(d, Auth::Digest { .. }))));
@@ -268,7 +284,19 @@ pub(crate) async fn soap(client: &reqwest::Client, t: &Target, url: &str, m: Mes
         && !way.given_up(t)
     {
         match other_ways(client, t, url, &m, &way, digest.clone()).await {
-            Some((text, new)) => (answer, way) = (Answer::Fine(text), new),
+            Some((text, new)) => {
+                match new.clock {
+                    0 => info!("{}:{}: ONVIF takes the login with HTTP Digest", t.host, t.port),
+                    s => info!(
+                        "{}:{}: the camera's clock is {} s {}: ONVIF takes the login with the camera's own time",
+                        t.host,
+                        t.port,
+                        s.abs(),
+                        if s < 0 { "slow" } else { "fast" }
+                    ),
+                }
+                (answer, way) = (Answer::Fine(text), new);
+            }
             None => way.refused = Some((t.user.clone(), t.pass.clone(), Instant::now())),
         }
     }
@@ -311,6 +339,11 @@ async fn other_ways(client: &reqwest::Client, t: &Target, url: &str, m: &Message
         return signed(Way { http: digest, ..Default::default() }).await;
     }
     None
+}
+
+/// An answer that GAZE can make nothing of goes in the log's details: it may be from a camera nobody has tried yet.
+pub(crate) fn unusual(t: &Target, what: &str, answer: &str) {
+    debug!(detail = answer, "{}:{}: ONVIF: {what}", t.host, t.port);
 }
 
 #[derive(Default, Clone)]
@@ -358,7 +391,10 @@ impl Onvif {
             )
             .await?;
         let media = capability_xaddr(&caps, "Media").map_or_else(|| t.device_url(), |u| t.service(&u));
-        let ptz = capability_xaddr(&caps, "PTZ").ok_or_else(|| anyhow!("this camera does not report PTZ support over ONVIF"))?;
+        let ptz = capability_xaddr(&caps, "PTZ").ok_or_else(|| {
+            unusual(t, "there is no pan / tilt / zoom among its services", &caps);
+            anyhow!("this camera does not report PTZ support over ONVIF")
+        })?;
         let ptz = t.service(&ptz);
         let d = Discovered { target: Some(t.clone()), ptz, profile: self.moving_profile(t, &media).await? };
         *self.cache.locked() = d.clone();

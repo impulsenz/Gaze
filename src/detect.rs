@@ -1366,7 +1366,7 @@ impl Detector {
                             {
                                 let path = dir.join(name);
                                 let pic = f.clone();
-                                let saved = tokio::task::spawn_blocking(move || pic.jpeg(92).and_then(|j| Ok(std::fs::write(&path, j)?))).await;
+                                let saved = tokio::task::spawn_blocking(move || pic.jpeg(92).and_then(|j| Ok(crate::sync::write(&path, j)?))).await;
                                 if !matches!(saved, Ok(Ok(()))) {
                                     tracing::debug!("[{}] HD face picture not saved", cam.name);
                                 }
@@ -1618,8 +1618,8 @@ impl Detector {
             let (bn, an) = (format!("{stem}-before.jpg"), format!("{stem}-after.jpg"));
             let dir = self.store.dir();
             if let (Ok(b), Ok(a)) = (before.jpeg(85), after.jpeg(85))
-                && std::fs::write(dir.join(&bn), b).is_ok()
-                && std::fs::write(dir.join(&an), a).is_ok()
+                && crate::sync::write(&dir.join(&bn), b).is_ok()
+                && crate::sync::write(&dir.join(&an), a).is_ok()
             {
                 pic = an.clone();
                 item = Some(crate::events::ItemChange { zone: "the package spot".into(), before: bn, after: an, checked: false });

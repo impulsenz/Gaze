@@ -80,7 +80,7 @@ async fn hub(models_dir: &Path, kind: &str) -> Vec<(String, u64)> {
     match ask_hub(kind).await {
         Ok(list) => {
             let _ = std::fs::create_dir_all(hub_lists(models_dir));
-            let _ = std::fs::write(&file, serde_json::to_vec(&list).unwrap_or_default());
+            let _ = crate::sync::write(&file, serde_json::to_vec(&list).unwrap_or_default());
             list
         }
         Err(e) => {

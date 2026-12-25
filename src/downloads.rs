@@ -43,6 +43,9 @@ pub struct Download {
     pub state: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub error: String,
+    /// It's ready, but something that should be in it isn't: what, and why.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub missing: String,
     /// While making: how far (seconds of video, or files), of how much.
     #[serde(default)]
     pub done: f64,
@@ -110,6 +113,7 @@ pub fn begin(kind: &str, title: String, name: String, cameras: Vec<String>, by: 
             size: 0,
             state: "making".into(),
             error: String::new(),
+            missing: String::new(),
             done: 0.0,
             total: 0.0,
             step: String::new(),
@@ -145,6 +149,15 @@ pub fn step(id: &str, what: impl Into<String>) {
     with(|s| {
         if let Some(d) = s.list.iter_mut().find(|d| d.id == id) {
             d.step = w;
+        }
+    });
+}
+
+/// What should be in it and couldn't be added (see [`Download::missing`]).
+pub fn set_missing(id: &str, what: String) {
+    with(|s| {
+        if let Some(d) = s.list.iter_mut().find(|d| d.id == id) {
+            d.missing = what;
         }
     });
 }

@@ -252,7 +252,7 @@ impl Job {
     /// It went wrong (or, once the user cancelled it, it stopped: then it
     /// shows as cancelled, not failed).
     pub fn fail(&self, e: impl std::fmt::Display) {
-        let e = e.to_string();
+        let e = crate::oswhy::explained(&e.to_string()).into_owned();
         self.with(|j| {
             if j.stop == 2 {
                 j.state = "cancelled";
@@ -364,7 +364,7 @@ pub fn download_client() -> reqwest::Result<reqwest::Client> {
 }
 
 /// SHA-256 of a file, read a piece at a time.
-pub fn sha256_raw(path: &std::path::Path) -> anyhow::Result<[u8; 32]> {
+pub fn sha256_raw(path: &std::path::Path) -> std::io::Result<[u8; 32]> {
     use sha2::Digest;
     use std::io::Read;
     let mut f = std::io::BufReader::with_capacity(1 << 20, std::fs::File::open(path)?);

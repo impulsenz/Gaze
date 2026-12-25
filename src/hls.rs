@@ -314,7 +314,7 @@ pub fn index_cached(path: &Path) -> Option<Arc<FileIndex>> {
     {
         let _ = std::fs::create_dir_all(f.parent().unwrap());
         if let Ok(t) = serde_json::to_vec(&ix) {
-            let _ = std::fs::write(&f, t);
+            let _ = crate::sync::write(&f, t);
         }
     }
     let ix = Arc::new(ix);
