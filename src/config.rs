@@ -2028,6 +2028,7 @@ impl Config {
     /// Parse (and migrate) config text, e.g. from an imported backup.
     pub fn from_toml(text: &str) -> Result<(Self, bool)> {
         let text = &crate::secrets::open(text);
+        crate::hide::know(crate::secrets::found(text));
         let mut cfg: Config = toml::from_str(text).context("not a valid NVR configuration")?;
         let migrated = cfg.migrate();
         cfg.validate()?;
@@ -2298,7 +2299,9 @@ impl Config {
         }
         // Camera passwords and API keys are in here: only the owner reads it.
         // (Sealed on Windows: see secrets.rs.)
-        let text = crate::secrets::seal(&self.to_toml()?);
+        let text = self.to_toml()?;
+        crate::hide::know(crate::secrets::found(&text));
+        let text = crate::secrets::seal(&text);
         crate::sync::write_atomic(path, text.as_bytes()).with_context(|| format!("replacing {}", path.display()))?;
         // What was just saved is good: the copy safe mode starts from.
         let _ = crate::sync::write_atomic(&path.with_extension("toml.good"), text.as_bytes());

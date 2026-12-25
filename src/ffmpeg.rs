@@ -2,7 +2,6 @@
 
 use crate::address::redact;
 use crate::config::HardwareConfig;
-use crate::load::SpawnTied;
 use crate::sync::MutexExt;
 use anyhow::{Context, Result, bail};
 use base64::Engine;
@@ -95,8 +94,7 @@ pub fn encoder_works(ffmpeg: &str, encoder: &str) -> bool {
     let out = encoder_args(encoder, false);
     let mut c = crate::load::std_cmd(ffmpeg);
     c.args(["-v", "error", "-nostdin"]).args(["-f", "lavfi", "-i", "color=c=black:s=256x144:r=5:d=0.6"]).args(&out).args(["-f", "null", "-"]);
-    c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    let ok = c.status().is_ok_and(|s| s.success());
+    let ok = crate::ran::output_blocking(c.stdin(Stdio::null())).is_ok_and(|o| o.status.success());
     TRIED.locked().insert(encoder.to_string(), ok);
     ok
 }
@@ -142,8 +140,7 @@ fn ffprobe_path(ffmpeg: &str) -> String {
 }
 
 async fn run(cmd: &mut Command, secs: u64) -> Result<std::process::Output> {
-    cmd.stdin(Stdio::null()).kill_on_drop(true);
-    tokio::time::timeout(Duration::from_secs(secs), cmd.output()).await.context("timed out")?.context("could not run ffmpeg")
+    crate::ran::output(cmd.stdin(Stdio::null()), Duration::from_secs(secs)).await
 }
 
 /// The most useful error from ffmpeg's stderr: the first line usually names the
@@ -570,16 +567,18 @@ pub async fn probe(ffmpeg: &str, url: &str, transport: &str) -> ProbeResult {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    let mut child = match cmd.spawn_tied() {
+    let (mut child, lines) = match crate::ran::start(&mut cmd, "looking at a camera") {
         Ok(c) => c,
-        Err(e) => return ProbeResult { error: Some(format!("cannot start ffmpeg: {e}")), ..res },
+        Err(e) => return ProbeResult { error: Some(format!("cannot start ffmpeg: {}", e.root_cause())), ..res },
     };
     let (Some(mut out), Some(mut err)) = (child.stdout.take(), child.stderr.take()) else { return res };
     let (mut picture, mut said) = (Vec::new(), Vec::new());
     let in_time = tokio::time::timeout(Duration::from_secs(20), async { tokio::join!(out.read_to_end(&mut picture), err.read_to_end(&mut said)) }).await.is_ok();
     let mut why = None;
     let mut filter = StderrFilter::default();
-    for line in String::from_utf8_lossy(&said).lines() {
+    let said = String::from_utf8_lossy(&said);
+    said.lines().for_each(|l| lines.add(l));
+    for line in said.lines() {
         let (level, msg) = level_of(line);
         match level {
             // (What follows is the preview picture's own stream.)
@@ -606,6 +605,7 @@ pub async fn probe(ffmpeg: &str, url: &str, transport: &str) -> ProbeResult {
             (None, None) if in_time => "there is no picture in this stream".into(),
             (None, None) => "the camera did not answer within 20 seconds (timed out)".into(),
         });
+        tracing::debug!(detail = lines.report(), "{} gives no picture: {}", crate::address::mask_url(url), res.error.as_deref().unwrap_or_default());
     } else {
         res.ok = true;
         res.snapshot = Some(format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(&picture)));
@@ -788,16 +788,15 @@ async fn sprite_with(ffmpeg: &str, file: &std::path::Path, prefix: &std::path::P
     cmd.args(["-hide_banner", "-loglevel", "error"]);
     cmd.args(hw);
     cmd.args(["-skip_frame", "nokey"]);
-    let mut child = cmd
-        .arg("-i")
+    cmd.arg("-i")
         .arg(file)
         .args(["-an", "-vf", &vf, "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn_tied()
-        .context("starting ffmpeg for previews")?;
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let (mut child, said) = crate::ran::start(cmd, "scrubbing pictures")?;
+    said.listen(child.stderr.take());
     let mut out = child.stdout.take().context("no output")?;
     let frame_len = (tw * th * 3) as usize;
     let mut page: Vec<Vec<u8>> = Vec::new();
@@ -852,13 +851,13 @@ async fn sprite_with(ffmpeg: &str, file: &std::path::Path, prefix: &std::path::P
             break;
         }
     }
-    let _ = child.kill().await;
+    let why = said.over(&mut child).await;
     if !page.is_empty() {
         save(page, pages).await?;
         pages += 1;
     }
     if count == 0 {
-        bail!("no pictures could be read from the recording");
+        bail!("no pictures could be read from the recording{}", why.map(|w| format!(": {w}")).unwrap_or_default());
     }
     // Not kept as if it were complete (it would never be made again): the caller keeps the older one, or tries later.
     if cut_short && duration > 0.0 && (count as f64) * interval < duration * 0.8 {
@@ -1068,7 +1067,7 @@ async fn export_once(
     alike: Option<(f64, bool)>,
     progress: &mut impl FnMut(f64),
 ) -> Result<()> {
-    use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+    use tokio::io::{AsyncBufReadExt, BufReader};
     let list = out.with_extension("txt");
     let mut text = String::new();
     for (path, inpoint, outpoint) in parts {
@@ -1131,13 +1130,9 @@ async fn export_once(
     cmd.args(["-movflags", "+faststart"]).arg(out);
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     let res = async {
-        let mut child = cmd.spawn_tied().context("could not run ffmpeg")?;
-        let (stdout, mut stderr) = (child.stdout.take().context("no output")?, child.stderr.take().context("no output")?);
-        let errs = tokio::spawn(async move {
-            let mut b = Vec::new();
-            let _ = stderr.read_to_end(&mut b).await;
-            b
-        });
+        let (mut child, said) = crate::ran::start(&mut cmd, "making a video")?;
+        said.listen(child.stderr.take());
+        let stdout = child.stdout.take().context("no output")?;
         // Copying is quick; re-encoding takes about as long as the video on
         // a slow computer: the time limit allows for that.
         let limit = Duration::from_secs(600 + if size.is_some() { (total * 3.0) as u64 } else { 0 });
@@ -1150,10 +1145,11 @@ async fn export_once(
             }
             child.wait().await
         };
-        let status = tokio::time::timeout(limit, read).await.context("timed out")?.context("ffmpeg stopped")?;
-        let stderr = errs.await.unwrap_or_default();
-        if !status.success() {
-            bail!("{}", first_error(&stderr));
+        let in_time = tokio::time::timeout(limit, read).await;
+        let why = said.over(&mut child).await;
+        in_time.context("timed out")?.context("ffmpeg stopped")?;
+        if let Some(why) = why {
+            bail!("{why}");
         }
         progress(total);
         Ok(())

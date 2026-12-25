@@ -60,18 +60,15 @@ async fn refragment(ffmpeg: &str, path: &Path) -> anyhow::Result<()> {
     let part = path.with_file_name(format!(".{}{}", path.file_stem().unwrap_or_default().to_string_lossy(), crate::mp4fix::PART_SUFFIX));
     let mut cmd = crate::load::cmd(ffmpeg);
     crate::load::background(&mut cmd);
-    let out = cmd
-        .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
+    cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
         .arg(path)
         .args(["-map", "0", "-c", "copy"])
         .args(crate::ffmpeg::hevc_tag(ffmpeg, path).await)
         .args(FRAGMENTED)
         .args(["-f", "mp4"])
         .arg(&part)
-        .stdin(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .output()
-        .await?;
+        .stdin(std::process::Stdio::null());
+    let out = crate::ran::output(&mut cmd, Duration::from_secs(3 * 3600)).await?;
     if !out.status.success() || !part.exists() {
         let _ = std::fs::remove_file(&part);
         anyhow::bail!("{}", String::from_utf8_lossy(&out.stderr).lines().next().unwrap_or("ffmpeg failed"));

@@ -17,7 +17,6 @@
 
 use crate::clock::{DateTime, Local, NaiveDate, NaiveTime};
 use crate::config::LongLapse;
-use crate::load::SpawnTied;
 use crate::manager::Manager;
 use crate::sync::MutexExt;
 use anyhow::{Context, Result, bail};
@@ -249,7 +248,7 @@ fn concat_list(pics: &[PathBuf], fps: u32) -> String {
 }
 
 async fn make_video_inner(mgr: &Manager, dir: &Path, pics: &[Pic], fps: u32, dl: Option<&str>, job: &crate::jobs::Job) -> Result<PathBuf> {
-    use tokio::io::{AsyncBufReadExt, AsyncReadExt};
+    use tokio::io::AsyncBufReadExt;
     let vdir = dir.join("videos");
     std::fs::create_dir_all(&vdir)?;
     // The size of the first picture (later ones that differ are fitted inside it).
@@ -276,13 +275,9 @@ async fn make_video_inner(mgr: &Manager, dir: &Path, pics: &[Pic], fps: u32, dl:
     let n = pics.len() as u64;
     let mut set = job.setter();
     let run = async {
-        let mut child = cmd.spawn_tied().context("could not run ffmpeg")?;
-        let (stdout, mut stderr) = (child.stdout.take().context("no output")?, child.stderr.take().context("no output")?);
-        let errs = tokio::spawn(async move {
-            let mut b = Vec::new();
-            let _ = stderr.read_to_end(&mut b).await;
-            b
-        });
+        let (mut child, said) = crate::ran::start(&mut cmd, "long-term time-lapse")?;
+        said.listen(child.stderr.take());
+        let stdout = child.stdout.take().context("no output")?;
         let mut lines = tokio::io::BufReader::new(stdout).lines();
         while let Ok(Some(l)) = lines.next_line().await {
             if let Some(f) = l.strip_prefix("frame=").and_then(|v| v.trim().parse::<u64>().ok()) {
@@ -292,13 +287,13 @@ async fn make_video_inner(mgr: &Manager, dir: &Path, pics: &[Pic], fps: u32, dl:
                 }
             }
         }
-        let status = child.wait().await.context("ffmpeg stopped")?;
-        anyhow::Ok((status, errs.await.unwrap_or_default()))
+        child.wait().await.context("ffmpeg stopped")?;
+        anyhow::Ok(said.over(&mut child).await)
     };
     // (Cancelled: ffmpeg is stopped as the work is dropped.)
     let run = tokio::time::timeout(Duration::from_secs(3600), job.unless_cancelled(run)).await;
     let _ = std::fs::remove_file(&list);
-    let (status, stderr) = match run {
+    let why = match run {
         Err(_) => {
             let _ = std::fs::remove_file(&tmp);
             bail!("making the video took more than an hour")
@@ -309,9 +304,9 @@ async fn make_video_inner(mgr: &Manager, dir: &Path, pics: &[Pic], fps: u32, dl:
         }
         Ok(Ok(r)) => r.inspect_err(|_| drop(std::fs::remove_file(&tmp)))?,
     };
-    if !status.success() {
+    if let Some(why) = why {
         let _ = std::fs::remove_file(&tmp);
-        bail!("ffmpeg: {}", String::from_utf8_lossy(&stderr).lines().next().unwrap_or("it failed"));
+        bail!("ffmpeg: {why}");
     }
     std::fs::rename(&tmp, &out)?;
     set(n);

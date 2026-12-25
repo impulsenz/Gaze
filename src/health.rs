@@ -125,11 +125,13 @@ pub async fn run(mgr: Arc<Manager>) {
                 if !w.told && now - since >= OFFLINE_AFTER {
                     w.told = true;
                     let why = st.error.clone().unwrap_or_else(|| "no answer".into());
+                    // (What a closer look has found out: whynot.rs.)
+                    let (reason, advice) = st.hint.map_or((String::new(), " Check its power and network."), |h| (format!(": {h}"), ""));
                     out.push((
                         c.id.clone(),
                         message(
                             format!("{} is offline", c.name),
-                            format!("Offline since {}. GAZE can't reach this camera ({why}). Nothing is being recorded from it. Check its power and network.", wall(now, since)),
+                            format!("Offline since {}. GAZE can't reach this camera ({why}){reason}. Nothing is being recorded from it.{advice}", wall(now, since)),
                             "warning,camera",
                             4,
                         ),

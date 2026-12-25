@@ -12,6 +12,15 @@
   - *Of a recorder, or with several lenses:* the arrows moved the first one, whichever was watched. Now they move the one that is shown.
 - **Clearer reasons when a camera doesn't connect.** The camera window and the log say what the camera answered (wrong login, no stream at this address, another connection type wanted) and what to do about it. A password that stands further on in a stream address, as some no-name cameras want it, is now hidden like the one at its beginning.
 
+- **The log now says why something failed, also on a computer or with a camera nobody has tried before.**
+  - *Cameras.* After three failures in a row GAZE looks for the reason itself: is the camera there, is the port open, what does it answer, which sign-in does it want? The camera window, **Test connection**, the log and the warning that a camera is offline say what it found, in plain words.
+  - *ffmpeg, go2rtc and the other programs.* If one doesn't start or ends badly, the log has its whole command, everything it said, how long it ran, and what its code means. go2rtc's own lines never reached the log before, though GAZE pointed to them.
+  - *The computer.* Every start notes the Windows version, processor, graphics card and driver, drives, network, antivirus, and which settings aren't the usual ones. Every change of a setting is noted too, old and new.
+  - *How GAZE ended.* If it wasn't closed, the next start says what is known: a power cut, ended by force, or a crash, with the part of the program it happened in. The log also says when GAZE hung, the computer slept, or its clock was put right.
+  - *What Windows noticed.* A power cut or blue screen, a graphics driver that was started again, a drive with errors or an antivirus that stopped GAZE is taken over from Windows' own log.
+  - *Passwords, tokens and keys* are taken out of every line. The log is kept in several files, 60 MB at most.
+- **Shutting down Windows closes GAZE properly.** When GAZE ran as a normal program, Windows simply ended it at every shutdown, and the last recordings were cut off. Now it finishes them first.
+
 ## 1.0.55 — December 2026
 - **Cameras that drop out or freeze are picked up again at once.** After each drop GAZE used to wait longer before it tried again (up to a minute), so a camera with weak Wi-Fi lost about half its footage.
   - It now tries again after 2 seconds whenever the camera had just been working. The wait only grows while the camera can't be reached.

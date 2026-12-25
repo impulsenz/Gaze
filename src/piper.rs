@@ -3,7 +3,6 @@
 //! huggingface.co/rhasspy/piper-voices). Downloaded on request (the engine
 //! about 20 MB once, each voice about 60 MB), kept under nvr-data/voices.
 
-use crate::load::SpawnTied;
 use crate::sync::MutexExt;
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
@@ -167,25 +166,10 @@ pub async fn speak(id: &str, text: &str, rate: i32, wav: &Path) -> Result<()> {
     }
     // Longer = slower.
     let length = 1.0 / 1.08f64.powi(rate.clamp(-10, 10));
-    let mut child = crate::load::cmd(exe())
-        .current_dir(exe().parent().unwrap_or(Path::new(".")))
-        .arg("--model")
-        .arg(model(id))
-        .arg("--output_file")
-        .arg(wav)
-        .arg("--length_scale")
-        .arg(format!("{length:.3}"))
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .spawn_tied()
-        .context("couldn't start the voice engine")?;
-    if let Some(mut i) = child.stdin.take() {
-        use tokio::io::AsyncWriteExt;
-        i.write_all(text.replace('\n', " ").as_bytes()).await?;
-        i.write_all(b"\n").await?;
-    }
-    let out = tokio::time::timeout(std::time::Duration::from_secs(60), child.wait_with_output()).await.context("the voice engine took too long")??;
+    let mut cmd = crate::load::cmd(exe());
+    cmd.current_dir(exe().parent().unwrap_or(Path::new("."))).arg("--model").arg(model(id)).arg("--output_file").arg(wav).arg("--length_scale").arg(format!("{length:.3}"));
+    let spoken = text.replace('\n', " ") + "\n";
+    let out = crate::ran::output_of(&mut cmd, spoken.as_bytes(), std::time::Duration::from_secs(60)).await.context("the voice engine")?;
     if !out.status.success() || !wav.exists() {
         bail!("the voice engine failed: {}", String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or(""));
     }

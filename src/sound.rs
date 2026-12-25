@@ -5,7 +5,6 @@
 //! last second of sound. What's heard makes an alert like a person seen.
 
 use crate::config::CameraConfig;
-use crate::load::SpawnTied;
 use crate::manager::Manager;
 use crate::sync::MutexExt;
 use anyhow::{Context, Result};
@@ -180,16 +179,16 @@ async fn listen(mgr: &Arc<Manager>, cam: &CameraConfig) -> Result<()> {
     let has = |a: Option<String>| a.is_some_and(|a| !a.is_empty());
     let relay = if rt.relay_main.audio().as_deref() == Some("") && has(rt.relay_sub.audio()) { rt.relay_sub.clone() } else { rt.relay_main.clone() };
     let ffmpeg = mgr.config().server.ffmpeg_path;
-    let mut child = crate::load::cmd(&ffmpeg)
-        .args(["-hide_banner", "-loglevel", "error"])
+    let mut cmd = crate::load::cmd(&ffmpeg);
+    cmd.args(["-hide_banner", "-loglevel", "error"])
         .args(crate::relay::pipe_input_args_low_delay())
         .args(["-vn", "-map", "0:a:0", "-ac", "1", "-ar", "16000", "-f", "f32le", "pipe:1"])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .spawn_tied()
-        .context("starting ffmpeg")?;
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    let (mut child, said) = crate::ran::start(&mut cmd, &format!("[{}] listening for sounds", cam.name))?;
+    said.listen(child.stderr.take());
     let stop = tokio_util::sync::CancellationToken::new();
     let _feed = crate::relay::feed(relay.subscribe(), child.stdin.take().context("no stdin")?, stop.clone());
     let _stop = stop.drop_guard();
@@ -207,10 +206,16 @@ async fn listen(mgr: &Arc<Manager>, cam: &CameraConfig) -> Result<()> {
     let mut checked = Instant::now();
     loop {
         let n = match tokio::time::timeout(Duration::from_secs(20), out.read(&mut buf)).await {
-            Ok(Ok(0)) => anyhow::bail!("the camera isn't sending sound"),
+            Ok(Ok(0)) => match said.over(&mut child).await {
+                Some(e) if !e.contains("matches no streams") => anyhow::bail!("the sound can't be read: {e}"),
+                _ => anyhow::bail!("the camera isn't sending sound"),
+            },
             Ok(Ok(n)) => n,
             Ok(Err(e)) => return Err(e.into()),
-            Err(_) => anyhow::bail!("no sound from the camera for 20 s"),
+            Err(_) => {
+                said.over(&mut child).await;
+                anyhow::bail!("no sound from the camera for 20 s")
+            }
         };
         raw.extend_from_slice(&buf[..n]);
         let whole = raw.len() / 4 * 4;

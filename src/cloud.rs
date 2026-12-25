@@ -24,10 +24,11 @@ use std::time::Duration;
 use tracing::{info, warn};
 
 async fn rclone(cfg: &CloudConfig, args: &[&str], secs: u64) -> Result<String> {
-    let out = tokio::time::timeout(Duration::from_secs(secs), crate::load::cmd(&cfg.rclone_path).args(args).stdin(std::process::Stdio::null()).kill_on_drop(true).output())
-        .await
-        .map_err(|_| anyhow::anyhow!("rclone timed out"))?
-        .map_err(|e| anyhow::anyhow!("cannot run rclone ({e}); install it from rclone.org"))?;
+    let mut cmd = crate::load::cmd(&cfg.rclone_path);
+    let out = crate::ran::output(cmd.args(args).stdin(std::process::Stdio::null()), Duration::from_secs(secs)).await.map_err(|e| match e.downcast_ref::<std::io::Error>() {
+        Some(e) => anyhow::anyhow!("cannot run rclone ({e}); install it from rclone.org"),
+        None => anyhow::anyhow!("rclone: {e}"),
+    })?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         bail!("{}", err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("rclone failed").trim());
@@ -134,7 +135,15 @@ pub async fn connect_share_to(remote: &str, user: &str, password: &str) {
     // \\server\share
     let share: String = r.split('\\').filter(|p| !p.is_empty()).take(2).collect::<Vec<_>>().join("\\");
     let share = format!("\\\\{share}");
-    let _ = crate::load::cmd("net").args(["use", &share, password, &format!("/user:{}", user.trim()), "/persistent:no"]).stdin(std::process::Stdio::null()).output().await;
+    // (Its command line isn't logged: the password is in it.)
+    match crate::load::cmd("net").args(["use", &share, password, &format!("/user:{}", user.trim()), "/persistent:no"]).stdin(std::process::Stdio::null()).output().await {
+        Ok(o) if !o.status.success() => {
+            let said = String::from_utf8_lossy(&o.stderr).trim().to_string();
+            tracing::debug!(detail = said, "signing in to {share} as {}: Windows' net use {}", user.trim(), crate::ran::ended(o.status));
+        }
+        Err(e) => tracing::debug!("signing in to {share}: Windows' net use couldn't be started: {e}"),
+        _ => {}
+    }
 }
 #[cfg(not(windows))]
 async fn connect_share(_cfg: &CloudConfig) {}

@@ -98,7 +98,7 @@ async fn answers(device: &str) -> bool {
 
 /// One ping (the system's own `ping`, no shell; `address_ok` keeps out options).
 /// A reply carries "ttl=": Windows' exit code is 0 for "unreachable" too.
-async fn pings(device: &str) -> bool {
+pub async fn pings(device: &str) -> bool {
     if !address_ok(device) {
         return false;
     }

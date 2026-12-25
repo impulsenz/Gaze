@@ -6,7 +6,6 @@ use crate::config::{CameraConfig, Config, DashboardConfig};
 use crate::ffmpeg;
 use crate::library::{self, Query as LibQuery};
 use crate::live::Quality;
-use crate::load::SpawnTied;
 use crate::logs::{self, LogQuery};
 use crate::manager::{Manager, SettingsUpdate};
 use crate::storage;
@@ -100,6 +99,7 @@ pub fn router(mgr: Arc<Manager>) -> Router {
         .route("/api/playback-report", post(playback_report))
         .route("/api/restart", post(restart_server))
         .route("/api/logs/download", get(download_logs))
+        .route("/api/logs/report", get(log_report))
         .route("/api/settings", get(get_settings).put(put_settings))
         .route("/api/dashboard", put(put_dashboard))
         .route("/api/discover", post(discover_now))
@@ -295,8 +295,15 @@ pub fn router(mgr: Arc<Manager>) -> Router {
         .with_state(mgr)
 }
 
+/// Why a request failed (for the log, `note_failure`).
+#[derive(Clone)]
+struct Reason(String);
+
 fn err(code: StatusCode, e: impl std::fmt::Display) -> Response {
-    (code, Json(json!({ "error": e.to_string() }))).into_response()
+    let why = e.to_string();
+    let mut res = (code, Json(json!({ "error": why }))).into_response();
+    res.extensions_mut().insert(Reason(why));
+    res
 }
 
 fn bad(e: anyhow::Error) -> Response {
@@ -484,6 +491,7 @@ fn other_disks(cfg: &Config) -> Vec<serde_json::Value> {
 async fn status_value(m: &Arc<Manager>, user: &Option<axum::Extension<CurrentUser>>, device: &str) -> serde_json::Value {
     let cfg = m.config();
     let vis = visible(user);
+    let admin = user.as_ref().is_some_and(|u| u.0.0.role == crate::users::Role::Admin);
     let disk = recordings_disk(&cfg.storage.dir).await;
     let cameras: Vec<_> = m
         .cameras()
@@ -492,6 +500,11 @@ async fn status_value(m: &Arc<Manager>, user: &Option<axum::Extension<CurrentUse
         .map(|c| {
             // Options that change without a restart come from the current config.
             let cur = cfg.cameras.iter().find(|x| x.id == c.cfg.id).unwrap_or(&c.cfg);
+            // (Why a stream fails names this computer's networks, and is put right in the settings: for admins.)
+            let stream = |r: &crate::relay::Relay| {
+                let s = r.status();
+                crate::relay::RelayStatus { hint: s.hint.filter(|_| admin), ..s }
+            };
             json!({
                 "osd": cur.osd,
                 "view": cur.view,
@@ -525,8 +538,8 @@ async fn status_value(m: &Arc<Manager>, user: &Option<axum::Extension<CurrentUse
                 "viewers": c.live_sub.viewers() + c.live_main.viewers(),
                 "info": { "main": c.relay_main.info(), "sub": c.relay_sub.info() },
                 "streams": {
-                    "main": c.relay_main.status(),
-                    "sub": c.cfg.has_sub().then(|| c.relay_sub.status()),
+                    "main": stream(&c.relay_main),
+                    "sub": c.cfg.has_sub().then(|| stream(&c.relay_sub)),
                 },
             })
         })
@@ -574,7 +587,7 @@ async fn status_value(m: &Arc<Manager>, user: &Option<axum::Extension<CurrentUse
         "has_remotes": !cfg.remotes.is_empty(),
         "safe_mode_good_copy": Config::safe_mode().is_some() && m.cfg_path.with_extension("toml.good").is_file(),
         "safe_mode_recording": Config::safe_mode_on_good_copy(),
-        "new_cameras": if user.as_ref().is_some_and(|u| u.0.0.role == crate::users::Role::Admin) { m.new_cameras.locked().len() } else { 0 },
+        "new_cameras": if admin { m.new_cameras.locked().len() } else { 0 },
         "problems": { "warnings": warnings, "errors": errors, "error_ids": logs::buffer().error_ids_since(Local::now() - crate::clock::Duration::days(1)) },
         "monitor": m.monitor.current(),
         "disk": disk.map(|(free, total)| json!({"free": free, "total": total})),
@@ -803,6 +816,15 @@ async fn activity(State(m): App, user: Option<axum::Extension<CurrentUser>>) -> 
 
 async fn get_logs(Query(q): Query<LogQuery>) -> Response {
     Json(logs::buffer().query(&q)).into_response()
+}
+
+/// Everything that helps to find out what is wrong, as one file (report.rs).
+async fn log_report(State(m): App, user: Option<axum::Extension<CurrentUser>>) -> Response {
+    let mut now = status_value(&m, &user, "").await;
+    match crate::report::make(&m, now["cameras"].take()).await {
+        Ok(path) => send_zip(path, format!("GAZE-report-{}.zip", Local::now().format("%Y-%m-%d-%H%M"))).await,
+        Err(e) => bad(e),
+    }
 }
 
 async fn download_logs(req: Request) -> Response {
@@ -2038,6 +2060,25 @@ impl Drop for TempDownload {
     }
 }
 
+/// Send a ZIP made for this download, then delete it.
+async fn send_zip(path: PathBuf, name: String) -> Response {
+    let file = match tokio::fs::File::open(&path).await {
+        Ok(f) => f,
+        Err(e) => return bad(e.into()),
+    };
+    let len = file.metadata().await.map(|x| x.len()).unwrap_or(0);
+    let body = Body::from_stream(TempDownload { stream: Some(tokio_util::io::ReaderStream::new(file)), path });
+    (
+        [
+            (header::CONTENT_TYPE, "application/zip".to_string()),
+            (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{name}\"")),
+            (header::CONTENT_LENGTH, len.to_string()),
+        ],
+        body,
+    )
+        .into_response()
+}
+
 /// Backup format (manifest.json in the .zip). Version 1 (before 0.6.89)
 /// had no manifest. Every version reads every older backup; an older GAZE
 /// reading a newer backup ignores the settings it doesn't know.
@@ -2151,26 +2192,7 @@ async fn export_config(
         Err(e) => Err(anyhow::anyhow!("{e}")),
     };
     match res {
-        Ok(()) => {
-            let name = format!("gaze-backup-{}.zip", Local::now().format("%Y-%m-%d"));
-            let (file, len) = match tokio::fs::File::open(&tmp).await {
-                Ok(f) => {
-                    let len = f.metadata().await.map(|x| x.len()).unwrap_or(0);
-                    (f, len)
-                }
-                Err(e) => return bad(e.into()),
-            };
-            let body = Body::from_stream(TempDownload { stream: Some(tokio_util::io::ReaderStream::new(file)), path: tmp });
-            (
-                [
-                    (header::CONTENT_TYPE, "application/zip".to_string()),
-                    (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{name}\"")),
-                    (header::CONTENT_LENGTH, len.to_string()),
-                ],
-                body,
-            )
-                .into_response()
-        }
+        Ok(()) => send_zip(tmp, format!("gaze-backup-{}.zip", Local::now().format("%Y-%m-%d"))).await,
         Err(e) => {
             let _ = std::fs::remove_file(&tmp);
             bad(e)
@@ -2733,6 +2755,9 @@ struct StreamReq {
     url: String,
     #[serde(default)]
     rtsp_transport: String,
+    /// Test connection's second question: what the first try came to. (Now find out why.)
+    #[serde(default)]
+    error: String,
 }
 
 /// A running camera connection for this URL, if the NVR already has one.
@@ -2758,8 +2783,25 @@ async fn probe(State(m): App, Json(req): Json<StreamReq>) -> Response {
         return err(StatusCode::BAD_REQUEST, "that isn't a streaming address (use rtsp://, rtsps://, http:// or rtmp://)");
     }
     let ffmpeg = m.config().server.ffmpeg_path;
-    if let Some((c, q)) = running_stream(&m, req.url.trim()) {
-        let relay = if q == Quality::Main { c.relay_main.clone() } else { c.relay_sub.clone() };
+    let url = req.url.trim();
+    let running = running_stream(&m, url).map(|(c, q)| if q == Quality::Main { c.relay_main.clone() } else { c.relay_sub.clone() });
+    if !req.error.is_empty() {
+        // (A camera GAZE is connected to may have been looked at already.)
+        if let Some(why) = running.and_then(|r| r.status().hint) {
+            return Json(json!({ "hint": why })).into_response();
+        }
+        let error: String = req.error.chars().filter(|c| !c.is_control()).take(400).collect();
+        let (look, report) = crate::whynot::closer(url, &req.rtsp_transport, &ffmpeg, &error).await;
+        let why = if look.works { Some("this time it gave a picture: press Test connection again".to_string()) } else { look.why };
+        tracing::warn!(
+            detail = report,
+            "Test connection to {}: {error}: {}",
+            mask_url(url),
+            why.as_deref().unwrap_or("a closer look didn't find the reason (its details say what was tried)")
+        );
+        return Json(json!({ "hint": why })).into_response();
+    }
+    if let Some(relay) = running {
         let _connect = relay.subscribe();
         let info = relay.wait_info(Duration::from_secs(20)).await;
         let mut res = ffmpeg::ProbeResult { ok: info.is_some(), ..Default::default() };
@@ -2769,7 +2811,7 @@ async fn probe(State(m): App, Json(req): Json<StreamReq>) -> Response {
         }
         return Json(res).into_response();
     }
-    Json(ffmpeg::probe(&ffmpeg, req.url.trim(), &req.rtsp_transport).await).into_response()
+    Json(ffmpeg::probe(&ffmpeg, url, &req.rtsp_transport).await).into_response()
 }
 
 /// What the camera can do, asked at the camera itself (camera window, after Test connection).
@@ -2812,31 +2854,34 @@ async fn preview_stream(State(m): App, Path(token): Path<String>) -> Response {
         return err(StatusCode::NOT_FOUND, "preview expired");
     };
     let ffmpeg = m.config().server.ffmpeg_path;
-    let child = crate::load::cmd(&ffmpeg)
-        .args(["-hide_banner", "-nostdin", "-loglevel", "error", "-fflags", "nobuffer"])
+    let mut cmd = crate::load::cmd(&ffmpeg);
+    cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error", "-fflags", "nobuffer"])
         .args(ffmpeg::input_args(&url, &transport))
         .args(["-an", "-vf", "fps=5,scale='min(640,iw)':-2", "-q:v", "6", "-t", "600", "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1"])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .spawn_tied();
-    let mut child = match child {
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    let (mut child, said) = match crate::ran::start(&mut cmd, "camera preview") {
         Ok(c) => c,
-        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
     };
+    said.listen(child.stderr.take());
     let mut stdout = child.stdout.take().unwrap();
     let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(2);
     tokio::spawn(async move {
         use tokio::io::AsyncReadExt;
-        let _child = child; // killed when this task ends
+        let mut child = child; // killed when this task ends
         let mut buf = bytes::BytesMut::new();
         let mut chunk = vec![0u8; 65536];
         let mut scan = 0;
         loop {
             let n = match tokio::time::timeout(Duration::from_secs(20), stdout.read(&mut chunk)).await {
                 Ok(Ok(n)) if n > 0 => n,
-                _ => return,
+                _ => {
+                    said.over(&mut child).await;
+                    return;
+                }
             };
             buf.extend_from_slice(&chunk[..n]);
             while let Some(frame) = crate::live::next_jpeg(&mut buf, &mut scan) {
@@ -3425,6 +3470,12 @@ async fn restart_server(user: Option<axum::Extension<CurrentUser>>) -> Response 
 struct PlaybackReport {
     #[serde(default)]
     report: Vec<PlaybackCam>,
+    /// Faults of the page itself, and live video that can't play here.
+    #[serde(default)]
+    faults: Vec<PageFault>,
+    /// What this browser is and can play (once when the page opens).
+    #[serde(default)]
+    browser: String,
     /// How long Recordings took to show (a sentence).
     #[serde(default)]
     timing: String,
@@ -3445,9 +3496,79 @@ struct PlaybackCam {
     file: String,
 }
 
-/// What went wrong for a browser playing recordings (stalls, holes in the
-/// footage, restarts), per camera, written to the log.
-async fn playback_report(State(m): App, Json(r): Json<PlaybackReport>) -> Response {
+#[derive(Deserialize)]
+struct PageFault {
+    what: String,
+    /// The calls that led there, the format of the video …
+    #[serde(default)]
+    detail: String,
+    /// The camera it is about, if any.
+    #[serde(default)]
+    camera: String,
+    /// Nothing is wrong: this browser can't do it, and GAZE does it another way.
+    #[serde(default)]
+    known: bool,
+}
+
+/// Faults of the page an account may have written down in an hour.
+const FAULTS_AN_HOUR: usize = 40;
+
+/// Faults a browser met go in the log, as text that somebody else wrote: cut, one line, no more than so many.
+fn note_page_faults(m: &Manager, user: &str, agent: &str, r: &PlaybackReport) {
+    static SENT: std::sync::Mutex<Option<HashMap<String, Vec<Instant>>>> = std::sync::Mutex::new(None);
+    let line = |s: &str, max: usize| s.chars().map(|c| if c.is_control() { ' ' } else { c }).take(max).collect::<String>();
+    let detail = |s: &str| s.lines().take(40).map(|l| line(l, 300)).collect::<Vec<_>>().join("\n");
+    if !r.browser.is_empty() && logs::changed(&format!("browser {user} {agent}"), &r.browser) {
+        tracing::debug!(detail = detail(&r.browser), "the page is open in {}, by {user}", browser_name(agent));
+    }
+    let mut sent = SENT.locked();
+    let sent = sent.get_or_insert_default().entry(user.to_string()).or_default();
+    sent.retain(|t| t.elapsed() < Duration::from_secs(3600));
+    for f in r.faults.iter().take(FAULTS_AN_HOUR.saturating_sub(sent.len())) {
+        sent.push(Instant::now());
+        let camera = m.camera(&f.camera).map(|c| format!("[{}] ", c.cfg.name)).unwrap_or_default();
+        let detail = format!("{}\nby {user} in {}", detail(&f.detail), line(agent, 300));
+        let what = format!("{camera}the page in {}: {}", browser_name(agent), line(&f.what, 300));
+        if f.known { tracing::info!(detail, "{what}") } else { tracing::warn!(detail, "{what}") }
+    }
+}
+
+/// "Edge 143 on Windows", from what a browser says of itself.
+fn browser_name(agent: &str) -> String {
+    let version = |mark: &str| agent.split_once(mark).map(|(_, v)| v.chars().take_while(char::is_ascii_digit).collect::<String>());
+    // (Each calls itself by the names of those before it, too.)
+    let which = [
+        ("Edg/", "Edge"),
+        ("EdgiOS/", "Edge"),
+        ("EdgA/", "Edge"),
+        ("OPR/", "Opera"),
+        ("SamsungBrowser/", "Samsung Internet"),
+        ("Firefox/", "Firefox"),
+        ("FxiOS/", "Firefox"),
+        ("CriOS/", "Chrome"),
+        ("Chrome/", "Chrome"),
+        ("Version/", "Safari"),
+    ]
+    .into_iter()
+    .find_map(|(mark, name)| Some(format!("{name} {}", version(mark)?)))
+    .unwrap_or("a browser".into());
+    let on = [
+        ("Windows", "Windows"),
+        ("iPhone", "an iPhone"),
+        ("iPad", "an iPad"),
+        ("Android", "Android"),
+        ("CrOS", "a Chromebook"),
+        ("Macintosh", "a Mac or iPad"),
+        ("Linux", "Linux"),
+    ];
+    on.into_iter().find(|(mark, _)| agent.contains(mark)).map_or(which.clone(), |(_, on)| format!("{which} on {on}"))
+}
+
+/// What went wrong for a browser: the page itself, live video, and playing recordings (stalls, holes in the
+/// footage, restarts, per camera), written to the log.
+async fn playback_report(State(m): App, user: Option<axum::Extension<CurrentUser>>, headers: axum::http::HeaderMap, Json(r): Json<PlaybackReport>) -> Response {
+    let agent = headers.get(header::USER_AGENT).and_then(|a| a.to_str().ok()).unwrap_or_default();
+    note_page_faults(&m, user.as_ref().map_or("someone", |u| u.0.0.username.as_str()), agent, &r);
     if !r.timing.is_empty() {
         tracing::info!("{}", r.timing.chars().take(200).collect::<String>());
     }
@@ -3501,24 +3622,43 @@ async fn slow_requests(req: Request, next: Next) -> Response {
     let t = Instant::now();
     let res = next.run(req).await;
     let took = t.elapsed();
-    if took > Duration::from_millis(1500) && !path.ends_with("/video") && !path.contains("/live/") && path != "/api/live/ws" {
-        // (Kinds: "/media/x/rec", "/api/hls", "/api/timeline" …)
-        let kind: String = path
-            .split('/')
-            .filter(|x| !x.is_empty())
-            .enumerate()
-            .filter(|(i, x)| *i == 0 || (*i == 1 && *x != "media") || (*i == 2 && path.starts_with("/media")))
-            .map(|(_, x)| x)
-            .collect::<Vec<_>>()
-            .join("/");
-        static LAST: std::sync::LazyLock<std::sync::Mutex<HashMap<String, Instant>>> = std::sync::LazyLock::new(Default::default);
-        let mut l = LAST.locked();
-        if l.get(&kind).is_none_or(|x| x.elapsed() > Duration::from_secs(10)) {
-            l.insert(kind, Instant::now());
-            tracing::warn!("slow to answer: {path} took {:.1} s (the disk or network drive may be busy)", took.as_secs_f64());
-        }
+    if took > Duration::from_millis(1500) && !path.ends_with("/video") && !path.contains("/live/") && path != "/api/live/ws" && now_and_then("slow", &path) {
+        tracing::warn!("slow to answer: {path} took {:.1} s (the disk or network drive may be busy)", took.as_secs_f64());
     }
     res
+}
+
+/// What a request asked for that failed, and why (detail level; a fault of GAZE itself is a warning).
+fn note_failure(asked: &str, from: Option<std::net::IpAddr>, res: &Response) {
+    let code = res.status();
+    if !(code.is_client_error() || code.is_server_error()) || !now_and_then(code.as_str(), asked.split(' ').next_back().unwrap_or_default()) {
+        return;
+    }
+    let why = res.extensions().get::<Reason>().map_or("", |r| r.0.as_str());
+    let from = from.map(|ip| format!(" from {ip}")).unwrap_or_default();
+    if code.is_server_error() {
+        tracing::warn!("{asked}{from} failed ({}): {why}", code.as_u16());
+    } else {
+        tracing::debug!("{asked}{from} was refused ({}): {why}", code.as_u16());
+    }
+}
+
+/// At most every 10 s for one kind of address ("/media/x/rec", "/api/hls", "/api/timeline" …).
+fn now_and_then(what: &str, path: &str) -> bool {
+    let parts = path.split('/').filter(|x| !x.is_empty()).enumerate();
+    let kind: Vec<&str> = parts.filter(|(i, x)| *i == 0 || (*i == 1 && *x != "media") || (*i == 2 && path.starts_with("/media"))).map(|(_, x)| x).collect();
+    static LAST: std::sync::Mutex<Option<HashMap<String, Instant>>> = std::sync::Mutex::new(None);
+    let mut last = LAST.locked();
+    let last = last.get_or_insert_default();
+    if last.len() > 1000 {
+        last.retain(|_, t| t.elapsed() < Duration::from_secs(10));
+    }
+    let key = format!("{what} {}", kind.join("/"));
+    if last.get(&key).is_some_and(|t| t.elapsed() < Duration::from_secs(10)) {
+        return false;
+    }
+    last.insert(key, Instant::now());
+    true
 }
 
 /// Files of a camera brought in from another server (its recordings, alert
@@ -4313,6 +4453,13 @@ async fn archive_file(State(m): App, user: Option<axum::Extension<CurrentUser>>,
 
 // ---------- Evidence Locker (cases) ----------
 
+/// Save one picture of a video as `out` (`from`, `how`: more options before and after the video).
+async fn first_picture(ffmpeg: &str, video: &std::path::Path, from: &[&str], how: &[&str], out: &std::path::Path) -> bool {
+    let mut cmd = crate::load::cmd(ffmpeg);
+    cmd.args(["-hide_banner", "-loglevel", "error", "-y"]).args(from).arg("-i").arg(video).args(["-frames:v", "1"]).args(how).arg(out).stdin(std::process::Stdio::null());
+    crate::ran::output(&mut cmd, Duration::from_secs(300)).await.is_ok_and(|o| o.status.success()) && out.exists()
+}
+
 /// The cases this account may see: every case, but only the items of
 /// cameras it can see.
 async fn cases_list(State(m): App, user: Option<axum::Extension<CurrentUser>>) -> Response {
@@ -4332,15 +4479,7 @@ async fn cases_list(State(m): App, user: Option<axum::Extension<CurrentUser>>) -
                 let Some(dir) = crate::cases::case_dir(&cid) else { return };
                 let name = crate::cases::file_name(&title, "jpg");
                 for ss in ["1", "0"] {
-                    let ok = crate::load::cmd(&ff)
-                        .args(["-hide_banner", "-loglevel", "error", "-y", "-ss", ss, "-i"])
-                        .arg(dir.join(&v))
-                        .args(["-frames:v", "1", "-vf", "scale=640:-2", "-q:v", "3"])
-                        .arg(dir.join(&name))
-                        .status()
-                        .await
-                        .is_ok_and(|s| s.success());
-                    if ok && dir.join(&name).exists() {
+                    if first_picture(&ff, &dir.join(&v), &["-ss", ss], &["-vf", "scale=640:-2", "-q:v", "3"], &dir.join(&name)).await {
                         let _ = crate::cases::set_picture(&cid, &iid, &name);
                         break;
                     }
@@ -4603,14 +4742,7 @@ async fn case_copy(
             return Err(format!("{e:#}"));
         }
         let name = crate::cases::file_name(title, "jpg");
-        let ok = crate::load::cmd(ffmpeg_path)
-            .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
-            .arg(&tmp)
-            .args(["-frames:v", "1", "-q:v", "2"])
-            .arg(dir.join(&name))
-            .status()
-            .await
-            .is_ok_and(|s| s.success());
+        let ok = first_picture(ffmpeg_path, &tmp, &[], &["-q:v", "2"], &dir.join(&name)).await;
         let _ = tokio::fs::remove_file(&tmp).await;
         if !ok {
             let _ = std::fs::remove_file(dir.join(&name));
@@ -4624,15 +4756,7 @@ async fn case_copy(
     {
         let name = crate::cases::file_name(title, "jpg");
         for ss in ["1", "0"] {
-            let ok = crate::load::cmd(ffmpeg_path)
-                .args(["-hide_banner", "-loglevel", "error", "-y", "-ss", ss, "-i"])
-                .arg(dir.join(v))
-                .args(["-frames:v", "1", "-vf", "scale=640:-2", "-q:v", "3"])
-                .arg(dir.join(&name))
-                .status()
-                .await
-                .is_ok_and(|s| s.success());
-            if ok && dir.join(&name).exists() {
+            if first_picture(ffmpeg_path, &dir.join(v), &["-ss", ss], &["-vf", "scale=640:-2", "-q:v", "3"], &dir.join(&name)).await {
                 picture = Some(name.clone());
                 break;
             }
@@ -4734,8 +4858,8 @@ async fn make_evidence_zip(
                     crate::downloads::progress(id, n as f64, total as f64 + 1.0);
                 }
                 let dst = tmpdir.join(format!("evidence-web-{}-{n}.mp4", Local::now().format("%H%M%S%3f")));
-                let convert = crate::load::cmd(&ffmpeg_path)
-                    .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
+                let mut cmd = crate::load::cmd(&ffmpeg_path);
+                cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
                     .arg(&src)
                     .args([
                         "-map",
@@ -4756,8 +4880,8 @@ async fn make_evidence_zip(
                         "+faststart",
                     ])
                     .arg(&dst)
-                    .kill_on_drop(true)
-                    .output();
+                    .stdin(std::process::Stdio::null());
+                let convert = crate::ran::output(&mut cmd, Duration::from_secs(6 * 3600));
                 // Cancelled in Tasks: ffmpeg is stopped and what was made so far removed.
                 let Ok(ok) = job.unless_cancelled(convert).await else {
                     let _ = std::fs::remove_file(&dst);
@@ -5162,17 +5286,12 @@ async fn play_converted(State(m): App, Path((id, kind, name)): Path<(String, Str
     let mut why = String::new();
     for gpu in tries {
         let mut cmd = converter(&cfg.server.ffmpeg_path, hw, gpu, &src, &q);
-        let mut child = match cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true).spawn_tied() {
+        cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
+        let (mut child, said) = match crate::ran::start(&mut cmd, &format!("[{}] converting for a browser", c.cfg.name)) {
             Ok(c) => c,
-            Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e),
+            Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
         };
-        let mut stderr = child.stderr.take().unwrap();
-        let errs = tokio::spawn(async move {
-            use tokio::io::AsyncReadExt;
-            let mut b = Vec::new();
-            let _ = (&mut stderr).take(64 * 1024).read_to_end(&mut b).await;
-            b
-        });
+        said.listen(child.stderr.take());
         let mut r = tokio_util::io::ReaderStream::new(child.stdout.take().unwrap());
         use futures_util::StreamExt;
         // (Starting a graphics card's encoder can take several seconds.)
@@ -5181,13 +5300,17 @@ async fn play_converted(State(m): App, Path((id, kind, name)): Path<(String, Str
             Ok(Some(Ok(chunk))) => {
                 // The ffmpeg process lives as long as the response body (browser disconnect ends it).
                 let head = futures_util::stream::once(async move { Ok::<_, std::io::Error>(chunk) });
-                let rest = futures_util::stream::unfold((r, child, permit, errs), |(mut r, c, p, e)| async move { r.next().await.map(|x| (x, (r, c, p, e))) });
+                let rest = futures_util::stream::unfold((r, child, permit, said), |(mut r, mut c, p, said)| async move {
+                    let next = r.next().await;
+                    if next.is_none() {
+                        said.over(&mut c).await;
+                    }
+                    next.map(|x| (x, (r, c, p, said)))
+                });
                 return Response::builder().header(header::CONTENT_TYPE, "video/mp4").header(header::CACHE_CONTROL, "no-store").body(Body::from_stream(head.chain(rest))).unwrap();
             }
             _ => {
-                let _ = child.kill().await;
-                let e = errs.await.unwrap_or_default();
-                why = if e.is_empty() { "ffmpeg made no video".to_string() } else { ffmpeg::first_error(&e) };
+                why = said.over(&mut child).await.unwrap_or_else(|| "ffmpeg made no video".to_string());
                 tracing::warn!("[{}] converting {name} for the browser{}: {why}", c.cfg.name, if gpu { " on the graphics card" } else { "" });
             }
         }
@@ -5324,21 +5447,22 @@ async fn timelapse_export(State(m): App, user: Option<axum::Extension<CurrentUse
         return err(StatusCode::SERVICE_UNAVAILABLE, "too many videos are being made right now — try again in a moment");
     };
     let ffmpeg_path = m.config().server.ffmpeg_path.clone();
-    let child = crate::load::cmd(&ffmpeg_path)
-        .args(["-hide_banner", "-loglevel", "error", "-f", "image2pipe", "-framerate", &fps.to_string(), "-c:v", "mjpeg", "-i", "pipe:0"])
+    let mut cmd = crate::load::cmd(&ffmpeg_path);
+    cmd.args(["-hide_banner", "-loglevel", "error", "-f", "image2pipe", "-framerate", &fps.to_string(), "-c:v", "mjpeg", "-i", "pipe:0"])
         // Even sizes for H.264; the pictures may differ in size over time.
         .args(["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23"])
         .args(["-f", "mp4", "-movflags", "frag_keyframe+empty_moov+default_base_moof", "pipe:1"])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .spawn_tied();
-    let mut child = match child {
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    let (mut child, said) = match crate::ran::start(&mut cmd, &format!("[{}] time-lapse", c.cfg.name)) {
         Ok(c) => c,
-        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
     };
+    said.listen(child.stderr.take());
     let mut stdin = child.stdin.take().unwrap();
+    let of = c.cfg.name.clone();
     let ffmpeg2 = ffmpeg_path.clone();
     // Shown in System → Tasks while it's being made (the download itself
     // is in the browser): one step per picture, or per recorded file.
@@ -5385,15 +5509,16 @@ async fn timelapse_export(State(m): App, user: Option<axum::Extension<CurrentUse
                 .args(["-vf", &format!("fps=1/{every},scale='min({width},iw)':-2"), "-f", "image2pipe", "-c:v", "mjpeg", "-q:v", "3", "pipe:1"])
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::null())
+                .stderr(std::process::Stdio::piped())
                 .kill_on_drop(true);
-            let Ok(mut ch) = x.spawn_tied() else { break };
+            let Ok((mut ch, said)) = crate::ran::start(&mut x, &format!("[{of}] time-lapse, reading a recording")) else { break };
+            said.listen(ch.stderr.take());
             let mut out = ch.stdout.take().unwrap();
             if tokio::io::copy(&mut out, &mut stdin).await.is_err() {
                 job.fail("the download was stopped");
                 return;
             }
-            let _ = ch.wait().await;
+            said.over(&mut ch).await;
             job.done_one();
         }
         let _ = stdin.shutdown().await;
@@ -5401,15 +5526,19 @@ async fn timelapse_export(State(m): App, user: Option<axum::Extension<CurrentUse
     let stdout = child.stdout.take().unwrap();
     // Cancelled in Tasks: the download ends as failed (not as a shorter video that looks complete) and
     // ffmpeg is stopped (dropped with the stream's state).
-    let stream = futures_util::stream::unfold(Some((tokio_util::io::ReaderStream::new(stdout), child, _permit, stopped)), |st| async move {
+    let stream = futures_util::stream::unfold(Some((tokio_util::io::ReaderStream::new(stdout), child, said, _permit, stopped)), |st| async move {
         use futures_util::StreamExt;
-        let (mut r, c, p, stop) = st?;
+        let (mut r, mut c, said, p, stop) = st?;
         let next = tokio::select! {
             x = r.next() => Some(x),
             _ = crate::jobs::until_stopped(&stop) => None,
         };
         match next {
-            Some(x) => x.map(|x| (x, Some((r, c, p, stop)))),
+            Some(Some(x)) => Some((x, Some((r, c, said, p, stop)))),
+            Some(None) => {
+                said.over(&mut c).await;
+                None
+            }
             None => Some((Err(std::io::Error::other("cancelled")), None)),
         }
     });
@@ -6105,26 +6234,23 @@ async fn live_audio(State(m): App, Path(id): Path<String>) -> Response {
         return err(StatusCode::NOT_FOUND, NO_SOUND);
     }
     let rx = relay.subscribe_now();
-    let child = crate::load::cmd(&ffmpeg)
-        .args(["-hide_banner", "-loglevel", "error"])
+    let mut cmd = crate::load::cmd(&ffmpeg);
+    cmd.args(["-hide_banner", "-loglevel", "error"])
         .args(crate::relay::pipe_input_args_low_delay())
         .args(["-vn", "-map", "0:a:0", "-c:a", "libmp3lame", "-b:a", "64k", "-ac", "1", "-ar", "22050", "-reservoir", "0"])
         .args(["-flush_packets", "1", "-f", "mp3", "pipe:1"])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true)
-        .spawn_tied();
-    let mut child = match child {
+        .kill_on_drop(true);
+    let (mut child, said) = match crate::ran::start(&mut cmd, &format!("[{}] live sound", c.cfg.name)) {
         Ok(c) => c,
-        Err(e) => {
-            return err(StatusCode::INTERNAL_SERVER_ERROR, format!("can't start ffmpeg: {e}"));
-        }
+        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
     };
+    said.listen(child.stderr.take());
     let stop = tokio_util::sync::CancellationToken::new();
     crate::relay::feed(rx, child.stdin.take().unwrap(), stop.clone());
     let mut stdout = child.stdout.take().unwrap();
-    let mut stderr = child.stderr.take().unwrap();
     use tokio::io::AsyncReadExt;
     // Wait for the first sound before answering, so a camera without sound
     // gets a message the page can show instead of an empty file.
@@ -6134,9 +6260,8 @@ async fn live_audio(State(m): App, Path(id): Path<String>) -> Response {
         Ok(Ok(n)) if n > 0 => n,
         other => {
             stop.cancel();
-            let _ = child.kill().await;
-            let mut e = String::new();
-            let _ = tokio::time::timeout(std::time::Duration::from_millis(500), stderr.read_to_string(&mut e)).await;
+            said.over(&mut child).await;
+            let e = said.text();
             let audio = relay.audio();
             let msg = if audio.as_deref() == Some("") || e.contains("matches no streams") {
                 NO_SOUND.to_string()
@@ -6154,14 +6279,13 @@ async fn live_audio(State(m): App, Path(id): Path<String>) -> Response {
     let (tx, mut out) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(8);
     let _ = tx.try_send(Ok(Bytes::copy_from_slice(&buf[..n])));
     tokio::spawn(async move {
-        // Keep stderr drained so ffmpeg never blocks on it.
-        tokio::spawn(async move {
-            let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
-        });
         loop {
             tokio::select! {
                 n = stdout.read(&mut buf) => match n {
-                    Ok(0) | Err(_) => break,
+                    Ok(0) | Err(_) => {
+                        said.over(&mut child).await;
+                        break;
+                    }
                     Ok(n) => if tx.send(Ok(Bytes::copy_from_slice(&buf[..n]))).await.is_err() { break },
                 },
                 _ = tx.closed() => break,
@@ -6768,23 +6892,25 @@ async fn live_stream_mp4(State(m): App, Path(id): Path<String>, Query(lq): Query
     let main = !matches!(lq.q, Some(Quality::Sub)) || !c.cfg.has_sub();
     let relay = if main { c.relay_main.clone() } else { c.relay_sub.clone() };
     let ffmpeg_path = m.config().server.ffmpeg_path.clone();
-    let child = crate::load::cmd(&ffmpeg_path)
-        .args(["-hide_banner", "-loglevel", "error", "-fflags", "+genpts"])
+    let mut cmd = crate::load::cmd(&ffmpeg_path);
+    cmd.args(["-hide_banner", "-loglevel", "error", "-fflags", "+genpts"])
         .args(relay.input_args())
         .args(["-map", "0:v:0", "-map", "0:a:0?", "-c", "copy"])
         .args(["-f", "mp4", "-movflags", "empty_moov+default_base_moof+frag_keyframe", "-frag_duration", "500000", "pipe:1"])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .spawn_tied();
-    let Ok(mut child) = child else { return err(StatusCode::INTERNAL_SERVER_ERROR, "ffmpeg") };
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    let Ok((mut child, said)) = crate::ran::start(&mut cmd, &format!("[{}] video for another GAZE", c.cfg.name)) else {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, "ffmpeg");
+    };
+    said.listen(child.stderr.take());
     let stop = tokio_util::sync::CancellationToken::new();
     let feed = crate::relay::feed(relay.subscribe(), child.stdin.take().unwrap(), stop.clone());
     let out = child.stdout.take().unwrap();
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(8);
     tokio::spawn(async move {
-        let _child = child;
+        let mut child = child;
         let _feed = feed;
         let _stop = stop.drop_guard();
         let mut out = out;
@@ -6792,7 +6918,10 @@ async fn live_stream_mp4(State(m): App, Path(id): Path<String>, Query(lq): Query
         use tokio::io::AsyncReadExt;
         loop {
             match out.read(&mut buf).await {
-                Ok(0) | Err(_) => break,
+                Ok(0) | Err(_) => {
+                    said.over(&mut child).await;
+                    break;
+                }
                 Ok(n) => {
                     if tx.send(Ok(Bytes::copy_from_slice(&buf[..n]))).await.is_err() {
                         break;
@@ -7725,10 +7854,11 @@ fn https_location(host: Option<&str>, port: u16, uri: &axum::http::Uri) -> Optio
 }
 
 async fn auth(State(m): App, req: Request, next: Next) -> Response {
-    if foreign_origin(&req) {
-        return harden(err(StatusCode::FORBIDDEN, "requests from other websites are not allowed"));
-    }
-    harden(check_access(m, req, next).await)
+    let asked = format!("{} {}", req.method(), req.uri().path());
+    let from = req.extensions().get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|a| client_ip(a.0, req.headers()));
+    let res = if foreign_origin(&req) { err(StatusCode::FORBIDDEN, "requests from other websites are not allowed") } else { check_access(m, req, next).await };
+    note_failure(&asked, from, &res);
+    harden(res)
 }
 
 async fn check_access(m: Arc<Manager>, mut req: Request, next: Next) -> Response {
@@ -8537,6 +8667,23 @@ mod tests {
         // An entry that no route answers is left over.
         for r in READS {
             assert!(routes.iter().any(|(_, s)| route_matches(r, s)), "READS has {r}, which no route answers");
+        }
+    }
+
+    #[test]
+    fn browsers_are_named_as_people_know_them() {
+        for (agent, name) in [
+            ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0", "Edge 143 on Windows"),
+            ("Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0", "Firefox 140 on Windows"),
+            ("Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1", "Safari 18 on an iPhone"),
+            (
+                "Mozilla/5.0 (Linux; Android 14; SM-S911B) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/27.0 Chrome/125.0.0.0 Mobile Safari/537.36",
+                "Samsung Internet 27 on Android",
+            ),
+            ("curl/8.5", "a browser"),
+            ("", "a browser"),
+        ] {
+            assert_eq!(browser_name(agent), name);
         }
     }
 

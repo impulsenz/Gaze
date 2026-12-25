@@ -14,9 +14,52 @@ static CPU: AtomicU32 = AtomicU32::new(0);
 /// GPU % + 1 (0 = unknown).
 static GPU: AtomicU32 = AtomicU32::new(0);
 
+/// Memory in use %, and what GAZE and its programs use of it (MB).
+static MEMORY: (AtomicU32, AtomicU64) = (AtomicU32::new(0), AtomicU64::new(0));
+/// Programs GAZE has running.
+static PROGRAMS: AtomicU32 = AtomicU32::new(0);
+
 pub fn update(cpu: f32, gpu: Option<f32>) {
     CPU.store(cpu.round() as u32, Ordering::Relaxed);
     GPU.store(gpu.map(|g| g.round() as u32 + 1).unwrap_or(0), Ordering::Relaxed);
+}
+
+pub fn update_memory(used_percent: f32, own_bytes: u64, programs: u32) {
+    MEMORY.0.store(used_percent.round() as u32, Ordering::Relaxed);
+    MEMORY.1.store(own_bytes >> 20, Ordering::Relaxed);
+    PROGRAMS.store(programs, Ordering::Relaxed);
+}
+
+static STARTED: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
+
+/// How long GAZE has been running.
+pub fn running_for() -> std::time::Duration {
+    STARTED.elapsed()
+}
+
+/// The computer at this moment, for the log: "computer: processor 12 %, graphics 3 %, memory 41 % (GAZE and its 9
+/// programs 1.2 GB); GAZE running for 3 h 12 min".
+pub fn now() -> String {
+    let up = in_words(running_for());
+    if MEMORY.1.load(Ordering::Relaxed) == 0 {
+        return format!("computer: no readings yet; GAZE running for {up}");
+    }
+    let gpu = gpu().map_or(String::new(), |g| format!("graphics {g} %, "));
+    let gb = MEMORY.1.load(Ordering::Relaxed) as f64 / 1024.0;
+    let (cpu, memory, programs) = (cpu(), MEMORY.0.load(Ordering::Relaxed), PROGRAMS.load(Ordering::Relaxed));
+    format!("computer: processor {cpu} %, {gpu}memory {memory} % (GAZE and its {programs} programs {gb:.1} GB); GAZE running for {up}")
+}
+
+/// A time as one says it: "0.4 s", "2 min 5 s", "3 h 12 min", "4 days 3 h".
+pub fn in_words(t: std::time::Duration) -> String {
+    let s = t.as_secs();
+    match s {
+        0..10 => format!("{:.1} s", t.as_secs_f64()),
+        10..60 => format!("{s} s"),
+        60..3600 => format!("{} min {} s", s / 60, s % 60),
+        3600..86_400 => format!("{} h {} min", s / 3600, s % 3600 / 60),
+        _ => format!("{} day{} {} h", s / 86_400, if s < 172_800 { "" } else { "s" }, s % 86_400 / 3600),
+    }
 }
 
 pub fn cpu() -> u32 {

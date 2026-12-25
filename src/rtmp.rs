@@ -7,7 +7,6 @@
 //! so a stream doesn't fill the processor; failing that, the processor does.
 
 use crate::config::CameraConfig;
-use crate::load::SpawnTied;
 use crate::manager::Manager;
 use crate::sync::MutexExt;
 use std::collections::{HashMap, HashSet};
@@ -93,7 +92,9 @@ async fn stream(mgr: &Arc<Manager>, cam: &CameraConfig) -> anyhow::Result<()> {
     if !has_audio {
         cmd.arg("-shortest");
     }
-    let mut child = cmd.args(["-f", "flv", cam.stream_url.trim()]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true).spawn_tied()?;
+    cmd.args(["-f", "flv", cam.stream_url.trim()]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true);
+    let (mut child, said) = crate::ran::start(&mut cmd, &format!("[{}] live stream", cam.name))?;
+    said.listen(child.stderr.take());
     let stop = tokio_util::sync::CancellationToken::new();
     let _feed = crate::relay::feed(relay.subscribe(), child.stdin.take().unwrap(), stop.clone());
     let _stop = stop.drop_guard();
@@ -111,21 +112,6 @@ async fn stream(mgr: &Arc<Manager>, cam: &CameraConfig) -> anyhow::Result<()> {
         }
     );
     let started = std::time::Instant::now();
-    let mut err = String::new();
-    let mut stderr = child.stderr.take().unwrap();
-    let wait = async {
-        use tokio::io::AsyncReadExt;
-        let mut b = vec![0u8; 4096];
-        while let Ok(n) = stderr.read(&mut b).await {
-            if n == 0 {
-                break;
-            }
-            err.push_str(&String::from_utf8_lossy(&b[..n]));
-            if err.len() > 2000 {
-                err = err[err.len() - 1000..].to_string();
-            }
-        }
-    };
     // Until it ends, or the settings change.
     let cfg_changed = async {
         loop {
@@ -136,10 +122,12 @@ async fn stream(mgr: &Arc<Manager>, cam: &CameraConfig) -> anyhow::Result<()> {
         }
     };
     tokio::select! {
-        _ = wait => {}
+        _ = child.wait() => {}
         _ = cfg_changed => { return Ok(()); }
     }
-    let last = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("the stream stopped").trim().to_string();
+    said.over(&mut child).await;
+    let err = said.text();
+    let last = err.lines().next_back().unwrap_or("the stream stopped").trim().to_string();
     // The graphics card gave up straight away: the processor next time.
     // (Only for the card's own errors: a wrong key or a dropped connection isn't its fault.)
     let card_error =

@@ -175,19 +175,14 @@ impl EventBuffer {
         let list = self.dir.join(format!("{event_id}.txt"));
         let text: String = parts.iter().map(|p| format!("file '{}'\n", crate::ffmpeg::concat_path(&p.path))).collect();
         std::fs::write(&list, text)?;
-        let out = tokio::time::timeout(
-            Duration::from_secs(300),
-            crate::load::cmd(&self.ffmpeg)
-                .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i"])
-                .arg(&list)
-                .args(["-c", "copy", "-movflags", "+faststart"])
-                .args(crate::ffmpeg::hevc_tag(&self.ffmpeg, &parts[0].path).await)
-                .arg(&part)
-                .stdin(std::process::Stdio::null())
-                .kill_on_drop(true)
-                .output(),
-        )
-        .await??;
+        let mut cmd = crate::load::cmd(&self.ffmpeg);
+        cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i"])
+            .arg(&list)
+            .args(["-c", "copy", "-movflags", "+faststart"])
+            .args(crate::ffmpeg::hevc_tag(&self.ffmpeg, &parts[0].path).await)
+            .arg(&part)
+            .stdin(std::process::Stdio::null());
+        let out = crate::ran::output(&mut cmd, Duration::from_secs(300)).await?;
         let _ = std::fs::remove_file(&list);
         if !out.status.success() {
             let _ = std::fs::remove_file(&part);

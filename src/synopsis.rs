@@ -34,7 +34,6 @@
 //! at low priority, waiting while the computer is busy.
 
 use crate::clock::{DateTime, Duration as CDuration, Local, NaiveDate, TimeZone};
-use crate::load::SpawnTied;
 use crate::manager::{CameraRuntime, Manager};
 use crate::storage::{self, Recording};
 use crate::sync::MutexExt;
@@ -159,6 +158,7 @@ fn hw() -> Option<crate::config::HardwareConfig> {
 
 struct Decoder {
     child: Child,
+    said: Arc<crate::ran::Said>,
     out: std::process::ChildStdout,
     /// The first picture, already read to see that the graphics card could decode this.
     first: Option<Vec<u8>>,
@@ -177,6 +177,7 @@ impl Decoder {
                     d.first = Some(first);
                     return Ok(d);
                 }
+                d.said.over_blocking(&mut d.child);
             }
         }
         Self::spawn(ffmpeg, s, fps, keyframes, &[])
@@ -192,10 +193,11 @@ impl Decoder {
         }
         c.args(["-ss", &format!("{:.3}", s.skip), "-t", &format!("{:.3}", s.dur), "-i"]).arg(&s.path);
         c.args(["-an", "-vf", &vf, "-pix_fmt", "rgb24", "-f", "rawvideo", "-"]);
-        c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-        let mut child = c.spawn_tied().context("could not start ffmpeg")?;
+        c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let (mut child, said) = crate::ran::start_blocking(&mut c, "daily summary")?;
+        said.listen_blocking(child.stderr.take());
         let out = child.stdout.take().context("no ffmpeg output")?;
-        Ok(Decoder { child, out, first: None })
+        Ok(Decoder { child, said, out, first: None })
     }
 
     /// The next picture into `buf`; false at the end.
@@ -204,7 +206,11 @@ impl Decoder {
             buf.copy_from_slice(&f);
             return true;
         }
-        self.out.read_exact(buf).is_ok()
+        let got = self.out.read_exact(buf).is_ok();
+        if !got {
+            self.said.over_blocking(&mut self.child);
+        }
+        got
     }
 }
 
@@ -1110,25 +1116,20 @@ fn encode_to(ffmpeg: &str, out: &Path, run: impl FnOnce(&mut dyn FnMut(&[u8]) ->
         }
     }
     c.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
-    let mut child = c.spawn_tied().context("could not start ffmpeg")?;
+    let (mut child, said) = crate::ran::start_blocking(&mut c, "daily summary")?;
+    said.listen_blocking(child.stderr.take());
     let mut stdin = child.stdin.take().context("no ffmpeg input")?;
-    let mut stderr = child.stderr.take().context("no ffmpeg error output")?;
-    let errs = std::thread::spawn(move || {
-        let mut s = String::new();
-        let _ = stderr.by_ref().take(4000).read_to_string(&mut s);
-        s
-    });
     let r = run(&mut |f| stdin.write_all(f).context("ffmpeg stopped while the video was being made"));
     drop(stdin);
-    let status = child.wait()?;
-    let msg = errs.join().unwrap_or_default();
+    child.wait()?;
+    let why = said.over_blocking(&mut child);
     if let Err(e) = r {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
-    if !status.success() {
+    if let Some(why) = why {
         let _ = std::fs::remove_file(&tmp);
-        bail!("ffmpeg could not make the video: {}", msg.trim());
+        bail!("ffmpeg could not make the video: {why}");
     }
     std::fs::rename(&tmp, out)?;
     Ok(())

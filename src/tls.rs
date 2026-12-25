@@ -8,6 +8,7 @@ use crate::sync::MutexExt;
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 use tracing::{info, warn};
 
 /// The names a certificate GAZE makes is for: this computer's name,
@@ -173,7 +174,9 @@ async fn mark_https(mut req: axum::extract::Request, next: axum::middleware::Nex
 pub async fn from_tailscale(data_dir: &Path) -> Result<(String, String, String)> {
     let exe = if cfg!(windows) { "C:\\Program Files\\Tailscale\\tailscale.exe" } else { "tailscale" };
     let exe = if Path::new(exe).exists() { exe.to_string() } else { "tailscale".to_string() };
-    let out = tokio::process::Command::new(&exe).args(["status", "--json"]).output().await.context("Tailscale isn't installed on this computer (tailscale.com/download)")?;
+    let out = crate::ran::output(crate::load::cmd(&exe).args(["status", "--json"]), Duration::from_secs(60))
+        .await
+        .context("Tailscale isn't installed on this computer (tailscale.com/download)")?;
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).context("Tailscale didn't answer — is it signed in?")?;
     let name = v["Self"]["DNSName"].as_str().unwrap_or("").trim_end_matches('.').to_string();
     if name.is_empty() {
@@ -182,7 +185,7 @@ pub async fn from_tailscale(data_dir: &Path) -> Result<(String, String, String)>
     let dir = own_dir(data_dir);
     std::fs::create_dir_all(&dir)?;
     let (c, k) = (dir.join("tailscale.crt"), dir.join("tailscale.key"));
-    let out = tokio::process::Command::new(&exe).args(["cert", "--cert-file"]).arg(&c).arg("--key-file").arg(&k).arg(&name).output().await?;
+    let out = crate::ran::output(crate::load::cmd(&exe).args(["cert", "--cert-file"]).arg(&c).arg("--key-file").arg(&k).arg(&name), Duration::from_secs(300)).await?;
     if !out.status.success() {
         let e = String::from_utf8_lossy(&out.stderr);
         anyhow::bail!("Tailscale couldn't make a certificate: {} (turn on HTTPS certificates in the Tailscale admin page, DNS tab)", e.trim());

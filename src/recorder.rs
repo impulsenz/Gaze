@@ -6,7 +6,6 @@ use crate::address::{mask_url, redact};
 use crate::clock::{DateTime, Local};
 use crate::config::CameraConfig;
 use crate::ffmpeg;
-use crate::load::SpawnTied;
 use crate::manager::RuntimeEnv;
 use crate::sync::MutexExt;
 use bytes::Bytes;
@@ -171,7 +170,7 @@ impl Recorder {
         });
     }
 
-    fn spawn_ffmpeg(&self, use_gpu: bool) -> std::io::Result<(Child, Option<String>)> {
+    fn spawn_ffmpeg(&self, use_gpu: bool) -> anyhow::Result<(Child, Arc<crate::ran::Said>, Option<String>)> {
         let cam = &self.cam;
         let env = &self.env;
         let spec = &self.spec;
@@ -246,7 +245,8 @@ impl Recorder {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        Ok((cmd.spawn_tied()?, gpu_desc))
+        let (child, said) = crate::ran::start(&mut cmd, &format!("[{}] {}", self.cam.name, self.spec.label))?;
+        Ok((child, said, gpu_desc))
     }
 
     /// Runs until the camera is removed or reconfigured.
@@ -319,10 +319,10 @@ impl Recorder {
             }
             let use_gpu = self.use_gpu.load(Ordering::SeqCst);
             info!("{tag}: starting ({})", mask_url(self.spec.relay.url()));
-            let (mut child, gpu_desc) = match self.spawn_ffmpeg(use_gpu) {
+            let (mut child, said, gpu_desc) = match self.spawn_ffmpeg(use_gpu) {
                 Ok(c) => c,
                 Err(e) => {
-                    let msg = format!("failed to start ffmpeg: {e}");
+                    let msg = format!("failed to start ffmpeg: {e:#}");
                     warn!("{tag}: {msg}");
                     self.update(|s| s.last_error = Some(msg));
                     self.set_state(RecState::Retrying);
@@ -348,14 +348,12 @@ impl Recorder {
             if let Some(stdout) = child.stdout.take() {
                 tokio::spawn(self.clone().read_progress(stdout));
             }
-            if let Some(stderr) = child.stderr.take() {
-                tokio::spawn(self.clone().read_errors(stderr));
-            }
+            let mut errors = child.stderr.take().map(|stderr| tokio::spawn(self.clone().read_errors(stderr, said.clone())));
 
             let mut watchdog = tokio::time::interval(Duration::from_secs(5));
             let outcome = loop {
                 tokio::select! {
-                    res = child.wait() => break Exit::Died(res.map(|s| s.to_string()).unwrap_or_else(|e| e.to_string())),
+                    res = child.wait() => break Exit::Died(res.map(crate::ran::ended).unwrap_or_else(|e| e.to_string())),
                     _ = wait_until_false(&mut want) => break Exit::Stopped,
                     _ = self.cancel.cancelled() => break Exit::Cancelled,
                     _ = watchdog.tick() => {
@@ -385,7 +383,13 @@ impl Recorder {
                     graceful_stop(&mut child, &stop_feed).await;
                     continue;
                 }
-                Exit::Died(status) => format!("ffmpeg exited ({status})"),
+                Exit::Died(how) => {
+                    // (Its last words may still be on their way.)
+                    if let Some(e) = errors.take() {
+                        let _ = tokio::time::timeout(Duration::from_secs(1), e).await;
+                    }
+                    format!("ffmpeg {how}")
+                }
                 Exit::Stalled => {
                     let _ = child.kill().await;
                     "no video received for 30s (stream stalled)".to_string()
@@ -398,7 +402,7 @@ impl Recorder {
             if dropped || self.status().recorded_seconds >= crate::relay::WORKED.as_secs_f64() {
                 backoff = FIRST_BACKOFF;
             }
-            warn!("{tag}: {reason}; retrying in {}s", backoff.as_secs());
+            warn!(detail = said.report(), "{tag}: {reason}; retrying in {}s", backoff.as_secs());
             // The file it was writing may end mid-way: make it playable (during the wait; before anything writes there again).
             let repair = {
                 let (dir, prefix) = (self.spec.dir.clone(), self.spec.prefix.clone());
@@ -476,11 +480,12 @@ impl Recorder {
         }
     }
 
-    async fn read_errors(self: Arc<Self>, stderr: tokio::process::ChildStderr) {
+    async fn read_errors(self: Arc<Self>, stderr: tokio::process::ChildStderr, said: Arc<crate::ran::Said>) {
         let mut lines = BufReader::new(stderr).lines();
         let mut first = true;
         let mut filter = ffmpeg::StderrFilter::default();
         while let Ok(Some(raw)) = lines.next_line().await {
+            said.add(&raw);
             if let Some(s) = filter.summary(false) {
                 info!("[{}] {}: {s}", self.cam.name, self.spec.label);
             }

@@ -14,14 +14,13 @@
 //!
 //! The FFmpeg pipeline is untouched and stays the default.
 
-use crate::load::SpawnTied;
 use crate::sync::MutexExt;
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 /// go2rtc's RTSP server and API: on this computer only.
 pub const RTSP_PORT: u16 = 18554;
@@ -77,7 +76,8 @@ pub fn yaml(cameras: &[crate::config::CameraConfig]) -> String {
     out += &format!("rtsp:\n  listen: {}\n", q(&format!("127.0.0.1:{RTSP_PORT}")));
     // No WebRTC / RTMP / SRTP servers on the network (not used yet).
     out += "webrtc:\n  listen: \"\"\nrtmp:\n  listen: \"\"\nsrtp:\n  listen: \"\"\n";
-    out += "log:\n  level: warn\n";
+    // (To its error output, which `serve` reads: by itself this version writes to the other one.)
+    out += "log:\n  level: info\n  output: stderr\n  format: text\n";
     out += "streams:\n";
     // (Only the addresses go2rtc can read: the others are read directly, see `source`.)
     for c in cameras.iter().filter(|c| c.enabled) {
@@ -192,6 +192,18 @@ pub async fn run(mgr: Arc<crate::manager::Manager>) {
     }
 }
 
+/// A line of go2rtc's log ("10:11:12.345 WRN [rtsp] error=…"): is it a warning (or worse), and the line without its time.
+fn said_by_go2rtc(line: &str) -> (bool, &str) {
+    let line = line.trim();
+    let l = line.split_once(' ').filter(|(t, _)| t.starts_with(|c: char| c.is_ascii_digit()) && t.contains(':')).map_or(line, |(_, l)| l.trim_start());
+    // (What isn't in its log's form is a fault: Go's own words when it crashes.)
+    match l.split_once(' ') {
+        Some(("TRC" | "DBG" | "INF", l)) => (false, l),
+        Some(("WRN" | "ERR" | "FTL" | "PNC", l)) => (true, l),
+        _ => (true, l),
+    }
+}
+
 /// One run of go2rtc, until it stops, its settings change or FFmpeg is
 /// chosen again.
 async fn serve(mgr: &Arc<crate::manager::Manager>) -> Result<()> {
@@ -203,24 +215,22 @@ async fn serve(mgr: &Arc<crate::manager::Manager>) -> Result<()> {
     let conf = mgr.data_dir.join("go2rtc.yaml");
     let text = yaml(&cfg.cameras);
     std::fs::write(&conf, &text)?;
-    let mut child = crate::load::cmd(&exe)
-        .arg("-config")
-        .arg(&conf)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true)
-        .spawn_tied()
-        .with_context(|| format!("can't start {}", exe.display()))?;
-    // Its warnings go to GAZE's log (camera passwords hidden).
+    let mut cmd = crate::load::cmd(&exe);
+    cmd.arg("-config").arg(&conf).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
+    let (mut child, said) = crate::ran::start(&mut cmd, "cameras")?;
+    // What it says goes to GAZE's log (camera passwords hidden).
     if let Some(err) = child.stderr.take() {
-        let cams = cfg.cameras.clone();
+        let (cams, said) = (cfg.cameras.clone(), said.clone());
         tokio::spawn(async move {
             use tokio::io::AsyncBufReadExt;
             let mut lines = tokio::io::BufReader::new(err).lines();
             while let Ok(Some(l)) = lines.next_line().await {
                 let l = cams.iter().fold(l, |l, c| crate::address::redact(&crate::address::redact(&l, &c.url), &c.live_url));
-                warn!("go2rtc: {l}");
+                said.add(&l);
+                match said_by_go2rtc(&l) {
+                    (true, l) => warn!("go2rtc: {l}"),
+                    (false, l) => debug!("go2rtc: {l}"),
+                }
             }
         });
     }
@@ -232,11 +242,13 @@ async fn serve(mgr: &Arc<crate::manager::Manager>) -> Result<()> {
             break;
         }
         if let Ok(Some(s)) = child.try_wait() {
-            bail!("go2rtc stopped straight away ({s})");
+            let why = said.over(&mut child).await.map(|w| format!(": {w}")).unwrap_or_default();
+            bail!("go2rtc {} straight away{why}", crate::ran::ended(s));
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
     if !up {
+        said.over(&mut child).await;
         bail!("go2rtc didn't answer within 15 s");
     }
     info!("go2rtc: running ({} stream(s)); cameras now connect through it", text.matches("rtsp://").count() + text.matches("rtsps://").count());
@@ -247,7 +259,8 @@ async fn serve(mgr: &Arc<crate::manager::Manager>) -> Result<()> {
         tokio::select! {
             s = child.wait() => {
                 HEALTHY.store(false, Ordering::Relaxed);
-                bail!("go2rtc stopped ({})", s.map(|s| s.to_string()).unwrap_or_else(|e| e.to_string()));
+                said.over(&mut child).await;
+                bail!("go2rtc {}", s.map(crate::ran::ended).unwrap_or_else(|e| e.to_string()));
             }
             _ = tokio::time::sleep(Duration::from_secs(5)) => {}
         }
@@ -271,7 +284,7 @@ async fn serve(mgr: &Arc<crate::manager::Manager>) -> Result<()> {
             misses += 1;
             if misses >= 3 {
                 HEALTHY.store(false, Ordering::Relaxed);
-                let _ = child.kill().await;
+                said.over(&mut child).await;
                 bail!("go2rtc stopped answering");
             }
         }
@@ -282,6 +295,14 @@ async fn serve(mgr: &Arc<crate::manager::Manager>) -> Result<()> {
 mod tests {
     use super::*;
     use crate::config::CameraConfig;
+
+    #[test]
+    fn reads_the_lines_of_its_log() {
+        assert_eq!(said_by_go2rtc("10:11:12.345 WRN [rtsp] error=\"dial tcp: timeout\" stream=a_main"), (true, "[rtsp] error=\"dial tcp: timeout\" stream=a_main"));
+        assert_eq!(said_by_go2rtc("10:11:12.345 INF [api] listen addr=127.0.0.1:11984"), (false, "[api] listen addr=127.0.0.1:11984"));
+        assert_eq!(said_by_go2rtc("panic: runtime error: index out of range"), (true, "panic: runtime error: index out of range"));
+        assert_eq!(said_by_go2rtc(""), (true, ""));
+    }
 
     #[test]
     fn settings_hold_every_stream_on_this_computer_only() {

@@ -481,14 +481,14 @@ fn tz_followed(ffmpeg: &str) -> Result<bool> {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir)?;
     let before = crate::clock::Utc::now();
-    let out = crate::load::std_cmd(ffmpeg)
-        // POSIX and Windows alike: "GZT-7" is 7 hours ahead of UTC.
-        .env("TZ", format!("GZT{}", -ahead))
+    let mut cmd = crate::load::std_cmd(ffmpeg);
+    // POSIX and Windows alike: "GZT-7" is 7 hours ahead of UTC.
+    cmd.env("TZ", format!("GZT{}", -ahead))
         .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i", "color=c=black:s=16x16:r=1:d=1"])
         .args(["-c:v", "rawvideo", "-f", "segment", "-segment_time", "60", "-segment_format", "nut", "-strftime", "1"])
         .arg(dir.join("t_%Y-%m-%d_%H-%M-%S.nut"))
-        .stdin(std::process::Stdio::null())
-        .output()?;
+        .stdin(std::process::Stdio::null());
+    let out = crate::ran::output_blocking(&mut cmd)?;
     let after = crate::clock::Utc::now();
     let named: Vec<String> = std::fs::read_dir(&dir)?.flatten().filter_map(|e| e.file_name().to_str().map(String::from)).collect();
     let _ = std::fs::remove_dir_all(&dir);

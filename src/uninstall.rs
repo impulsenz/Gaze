@@ -231,7 +231,7 @@ pub fn register(exe: &Path) {
         ("NoRepair", "REG_DWORD", "1"),
     ];
     for (name, kind, data) in values {
-        let _ = crate::load::std_cmd("reg").args(["add", key, "/v", name, "/t", kind, "/d", data, "/f"]).output();
+        let _ = crate::ran::output_blocking(crate::load::std_cmd("reg").args(["add", key, "/v", name, "/t", kind, "/d", data, "/f"]));
     }
 }
 

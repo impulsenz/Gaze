@@ -5,7 +5,7 @@
 //! (piper.rs).
 
 use crate::config::TtsConfig;
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use serde::Serialize;
 use std::path::Path;
 
@@ -139,7 +139,7 @@ async fn powershell(script: &str, env: &[(&str, String)]) -> Result<std::process
     for (k, v) in env {
         c.env(k, v);
     }
-    c.output().await.context("couldn't start Windows' voice (PowerShell)")
+    crate::ran::output(&mut c, std::time::Duration::from_secs(180)).await.map_err(|e| e.context("Windows' voice (PowerShell)"))
 }
 
 /// The voices this computer has: downloaded ones first, then its own.
@@ -265,15 +265,14 @@ $r.ReadBytes($b)
 /// then at the chosen loudness.
 async fn to_samples(ffmpeg: &str, wav: &Path, volume: u32) -> Result<Vec<i16>> {
     let vol = volume.clamp(10, 100) as f32 / 100.0;
-    let o = crate::load::cmd(ffmpeg)
-        .args(["-v", "error", "-i"])
+    let mut cmd = crate::load::cmd(ffmpeg);
+    cmd.args(["-v", "error", "-i"])
         .arg(wav)
         .arg("-af")
         .arg(format!("loudnorm=I=-14:TP=-1.5,aresample=8000,volume={vol:.2}"))
         .args(["-ac", "1", "-ar", "8000", "-f", "s16le", "-"])
-        .output()
-        .await
-        .context("couldn't start ffmpeg")?;
+        .stdin(std::process::Stdio::null());
+    let o = crate::ran::output(&mut cmd, std::time::Duration::from_secs(180)).await?;
     if !o.status.success() {
         bail!("ffmpeg: {}", String::from_utf8_lossy(&o.stderr).trim());
     }

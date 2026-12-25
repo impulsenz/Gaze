@@ -15,7 +15,9 @@ mod clip;
 mod clock;
 mod cloud;
 mod cloudlink;
+mod computer;
 mod config;
+mod crash;
 mod describe;
 mod desktop;
 mod detect;
@@ -33,6 +35,7 @@ mod getffmpeg;
 mod go2rtc;
 mod health;
 mod heatmap;
+mod hide;
 mod hls;
 mod hooks;
 mod identify;
@@ -46,6 +49,7 @@ mod library;
 mod live;
 mod livemux;
 mod load;
+mod logfile;
 mod logs;
 mod longlapse;
 mod mail;
@@ -66,6 +70,8 @@ mod plan;
 mod prefetch;
 mod presence;
 mod ptz_auto;
+mod pulse;
+mod ran;
 mod recog;
 mod recorder;
 #[cfg(test)]
@@ -73,6 +79,7 @@ mod recording_tests;
 mod relay;
 mod remote;
 mod removed;
+mod report;
 mod rtmp;
 mod rtsp;
 mod scrub;
@@ -103,6 +110,8 @@ mod users;
 mod vstore;
 mod watchdog_ctl;
 mod web;
+mod whynot;
+mod winlog;
 mod winservice;
 mod zones;
 
@@ -142,12 +151,23 @@ fn run_until_closed(path: &std::path::Path, with_tray: bool) -> Result<()> {
     // interrupted (a model being loaded, a listing or copy on a slow network drive) gets a moment, then ends with the
     // program: copies are written under a temporary name and renamed, so that loses nothing.
     rt.shutdown_timeout(std::time::Duration::from_secs(2));
+    if let Err(e) = &res {
+        error!("{e:#}");
+    }
+    last_words();
     res
+}
+
+/// Before GAZE ends: that it closes (the next start would take it for a crash), and the log's last lines.
+fn last_words() {
+    crash::closed();
+    logs::flush();
 }
 
 fn main() -> Result<()> {
     #[cfg(windows)]
     use winservice::Mode;
+    load::running_for(); // (Counted from here.)
     let _ = EXE.set(std::env::current_exe()?);
     // An update GAZE wasn't allowed to put in place itself, with an
     // administrator's permission: `--swap-update <new> <program>`.
@@ -195,8 +215,7 @@ fn main() -> Result<()> {
             let p = path.clone();
             let ok = winservice::run_service(
                 move || {
-                    if let Err(e) = run_until_closed(&p, false) {
-                        error!("{e:#}");
+                    if run_until_closed(&p, false).is_err() {
                         // Ending without saying "stopped" is a crash to Windows, and it starts the service again (after
                         // 5 seconds, then every minute) until what is in the way is gone.
                         std::process::exit(1);
@@ -253,7 +272,6 @@ fn main() -> Result<()> {
     });
     let res = run_until_closed(&path, true);
     if let Err(e) = &res {
-        error!("{e:#}");
         // Started a second time by Windows or the watchdog (--dir): nothing to tell. By you: here is the one that runs.
         if e.is::<AlreadyRunning>() {
             let at = launch::address_of(&path);
@@ -288,6 +306,8 @@ fn start_next(path: &std::path::Path) -> Result<()> {
             // The service is taking over; the icon stays for this user.
             std::process::Command::new(exe()).arg("--companion").arg(path).spawn()?;
         }
+        // (The watchdog ends too, or starts GAZE again.)
+        Some(tray::Action::WindowsEnds) => {}
         // Closed on purpose (Quit): the watchdog, if there is one, leaves it closed.
         _ => {
             let data = launch::data_dir(path);
@@ -328,12 +348,20 @@ fn companion(path: &std::path::Path, just_installed: bool) -> Result<()> {
 
 async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
     let path = path.to_path_buf();
+    use tracing_subscriber::Layer;
+    use tracing_subscriber::filter::{FilterFn, LevelFilter};
     use tracing_subscriber::layer::SubscriberExt;
     use tracing_subscriber::util::SubscriberInitExt;
+    // (The details of a line, `detail`, are for the log; in a console window they would be in the way.)
+    let fields = tracing_subscriber::fmt::format::debug_fn(|w, field, value| match field.name() {
+        "message" => write!(w, "{}", hide::text(&format!("{value:?}"))),
+        "detail" => Ok(()),
+        name => write!(w, "{name}={value:?}"),
+    });
+    let console = tracing_subscriber::fmt::layer().with_target(false).with_ansi(use_color()).fmt_fields(fields);
     tracing_subscriber::registry()
-        .with(tracing_subscriber::fmt::layer().with_target(false).with_ansi(use_color()))
-        .with(tracing_subscriber::filter::LevelFilter::INFO)
-        .with(logs::LogLayer)
+        .with(console.with_filter(LevelFilter::INFO))
+        .with(logs::LogLayer.with_filter(FilterFn::new(logs::wanted).with_max_level_hint(LevelFilter::DEBUG)))
         .init();
     // HTTPS (cloud AI, model download) uses rustls with the ring crypto backend.
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -343,6 +371,7 @@ async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
     let _only = launch::only_one(&data_dir, std::time::Duration::from_secs(20))?;
     logs::buffer().set_file(data_dir.join("nvr.log"));
     logs::catch_crashes();
+    crash::begin(&data_dir);
     // A new version that keeps failing: the one before it is back in its place, and is started.
     if update::went_back(&data_dir) {
         update::restart_now();
@@ -504,6 +533,8 @@ async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
         // The old login is now an account: take its password out of the file.
         mgr.config().save(&path)?;
     }
+    pulse::start(&mgr);
+    job(&mgr, "computer facts", computer::run);
     job(&mgr, "clean-up", manager::Manager::housekeeping);
     job(&mgr, "keeping awake", awake::run);
     job(&mgr, "privacy mode", manager::Manager::privacy_watch);
@@ -528,9 +559,10 @@ async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
     // Home / Away / Night: a spoken warning or the siren when a person is seen (if the mode asks).
     job(&mgr, "siren and warnings", siren::respond);
     job(&mgr, "presence", presence::run);
-    // Windows notifications, shown by the tray icon (tray.rs).
     if cfg!(windows) {
+        // Shown by the tray icon (tray.rs).
         job(&mgr, "Windows notifications", desktop::run);
+        job(&mgr, "Windows' own log", winlog::run);
     }
     job(&mgr, "health warnings", health::run);
     job(&mgr, "time-lapses", longlapse::run);
@@ -653,6 +685,7 @@ async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
         if with_tray && let Err(e) = start_next(&path) {
             error!("GAZE couldn't be started again: {e:#}");
         }
+        last_words();
         #[cfg(windows)]
         winservice::stopped();
         std::process::exit(0);

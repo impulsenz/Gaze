@@ -299,14 +299,13 @@ if ($env:GAZE_DESKTOP -eq '1') {
     let data = data_dir.to_path_buf();
     std::thread::spawn(move || {
         let _ = std::fs::create_dir_all(&data);
-        let ok = crate::load::std_cmd("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script])
+        let mut cmd = crate::load::std_cmd("powershell");
+        cmd.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script])
             .env("GAZE_EXE", &exe)
             .env("GAZE_DIR", &dir)
             .env("GAZE_DATA", &data)
-            .env("GAZE_DESKTOP", if desktop { "1" } else { "0" })
-            .status()
-            .is_ok_and(|s| s.success());
+            .env("GAZE_DESKTOP", if desktop { "1" } else { "0" });
+        let ok = crate::ran::output_blocking(&mut cmd).is_ok_and(|o| o.status.success());
         if ok && desktop {
             let _ = std::fs::write(&flag, version);
         }

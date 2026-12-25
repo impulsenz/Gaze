@@ -149,11 +149,9 @@ fn program() -> String {
 }
 
 async fn smartctl(args: &[&str]) -> Result<String> {
-    let out = tokio::time::timeout(Duration::from_secs(30), crate::load::cmd(program()).args(args).kill_on_drop(true).output())
-        .await
-        .context("smartctl took too long")?
-        .context("smartctl")?;
-    // (Its exit code is a bit mask of findings, not just success or failure.)
+    // (Its exit code is a bit mask of findings, not just success or failure: the lowest three say it couldn't look.)
+    let looked = |s: std::process::ExitStatus| s.code().is_some_and(|c| c & 7 == 0);
+    let out = crate::ran::output_unless(crate::load::cmd(program()).args(args), Duration::from_secs(30), looked).await?;
     Ok(String::from_utf8_lossy(&out.stdout).to_string())
 }
 
@@ -163,7 +161,7 @@ pub async fn scan() -> Overview {
     let list = match smartctl(&["--scan", "-j"]).await {
         Ok(t) => t,
         Err(e) => {
-            let missing = e.root_cause().to_string().to_lowercase().contains("no such file") || e.root_cause().to_string().to_lowercase().contains("cannot find");
+            let missing = e.root_cause().downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound);
             o.note =
                 if missing { "smartctl isn't installed. smartmontools is the free, standard program that reads a drive's own health report.".into() } else { format!("{e:#}") };
             return o;
@@ -266,6 +264,7 @@ async fn install_windows() -> Result<()> {
     match run {
         Err(_) => anyhow::bail!("the installer didn't finish (it may be waiting for administrator permission on the screen of this computer)"),
         Ok(Err(e)) => anyhow::bail!("the installer couldn't run: {e} — if you declined the permission prompt, press Install again and allow it"),
+        Ok(Ok(s)) if !s.success() => tracing::debug!("the smartmontools installer {}", crate::ran::ended(s)),
         Ok(Ok(_)) => {}
     }
     if smartctl(&["--version"]).await.map(|t| t.contains("smartctl")).unwrap_or(false) {

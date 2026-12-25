@@ -63,6 +63,79 @@ pub fn open(text: &str) -> String {
     })
 }
 
+/// Every secret in a settings text (opened), as it may turn up in what a
+/// program says: for the log to leave out (`hide.rs`).
+pub fn found(text: &str) -> Vec<String> {
+    let all = std::cell::RefCell::new(Vec::new());
+    walk(text, &|key, v, hooks| {
+        if holds_secret(key, v, hooks) {
+            all.borrow_mut().extend(forms(key, v, hooks));
+        }
+        None
+    });
+    all.into_inner()
+}
+
+/// The parts of a secret value that are secret on their own.
+fn forms(key: &str, value: &str, in_webhooks: bool) -> Vec<String> {
+    if SECRET_KEYS.contains(&key) {
+        // (A cloud's token is a small JSON text: the keys in it.)
+        return match serde_json::from_str::<serde_json::Value>(value) {
+            Ok(serde_json::Value::Object(o)) => o.values().filter_map(|v| v.as_str()).filter(|s| s.len() >= 16).map(String::from).collect(),
+            _ => vec![value.to_string()],
+        };
+    }
+    let mut out: Vec<String> = crate::address::passwords(value).into_iter().map(|r| value[r].to_string()).collect();
+    if (key == "stream_url" || in_webhooks)
+        && let Some(p) = crate::address::parts(value)
+    {
+        // What comes after the host; of a live-streaming address its last part, the key.
+        let path = if in_webhooks { p.path } else { p.path.rsplit('/').next().unwrap_or("") };
+        out.push(path.to_string());
+    }
+    out
+}
+
+/// A setting as the log and the report may show it: secrets, what could be used by a stranger, and who it is about are
+/// left out.
+pub fn shown(key: &str, value: &str, in_webhooks: bool) -> String {
+    // (Whoever knows the topic reads the notifications; the link is this home's address on the internet.)
+    const ALSO: [&str; 4] = ["google_app_secret", "topic", "link", "account"];
+    const SET: &str = "(set)";
+    if value.is_empty() {
+        return "(empty)".into();
+    }
+    if SECRET_KEYS.contains(&key) || ALSO.contains(&key) {
+        return SET.into();
+    }
+    if ADDRESS_KEYS.contains(&key) && (in_webhooks || key == "stream_url") {
+        let Some(p) = crate::address::parts(value) else { return SET.into() };
+        let port = p.port.map_or(String::new(), |n| format!(":{n}"));
+        return format!("{}://{}{port}/{}", p.scheme, p.host, crate::hide::HIDDEN);
+    }
+    let value = crate::address::mask_url(value);
+    // An email address: its first letter and where it is.
+    match value.split_once('@') {
+        Some((name, at)) if !value.contains("://") && at.contains('.') && !value.contains(' ') => format!("{}…@{at}", name.chars().next().map(String::from).unwrap_or_default()),
+        _ => match value.char_indices().nth(200) {
+            Some((i, _)) => format!("{}… ({} letters)", &value[..i], value.chars().count()),
+            None => value,
+        },
+    }
+}
+
+/// The same for a number, a yes or no, or a list of `items` words: names of people and what is said aloud stay here.
+pub fn shown_list(key: &str, value: String, items: usize) -> String {
+    const PRIVATE: [&str; 3] = ["known", "phrases", "siren_messages"];
+    if PRIVATE.contains(&key) {
+        return format!("({items} entries)");
+    }
+    match value.char_indices().nth(200) {
+        Some((i, _)) => format!("{}…", &value[..i]),
+        None => value,
+    }
+}
+
 /// Rewrites string values: `change(key, value, inside webhooks)` gives the
 /// new value, or None to keep it.
 fn walk(text: &str, change: &dyn Fn(&str, &str, bool) -> Option<String>) -> String {
@@ -180,6 +253,15 @@ mod tests {
     use super::*;
 
     const TEXT: &str = "# NVR configuration.\n\n[server]\nlisten = \"0.0.0.0:8080\"\n\n[notify.email]\npassword = \"mail-pw\"\nusername = \"me\"\n\n[[cameras]]\nname = \"Door\"\nurl = \"rtsp://admin:cam-pw@192.168.1.5/101\"\nlive_url = \"rtsp://192.168.1.5/102\"\nstream_url = \"rtmp://a.rtmp.youtube.com/live2/KEY\"\n\n[[cameras.stream_saved]]\nservice = \"twitch\"\nstream_url = \"rtmp://live.twitch.tv/app/TWKEY\"\n\n[[webhooks]]\nurl = \"http://ha.local/api/webhook/abc\"\n";
+
+    #[test]
+    fn finds_the_secrets_a_program_might_repeat() {
+        let mut found = found(TEXT);
+        found.sort();
+        assert_eq!(found, ["/api/webhook/abc", "KEY", "TWKEY", "cam-pw", "mail-pw"]);
+        assert_eq!(super::found("[cloud]\ntoken = '{\"access_token\":\"ya29.a0Ab-0123456789\",\"token_type\":\"Bearer\"}'\n"), ["ya29.a0Ab-0123456789"]);
+        assert!(super::found("[server]\npassword = \"\"\n").is_empty());
+    }
 
     /// Sealing (a stand-in here: reversible) touches exactly the secrets,
     /// keeps the comments, and opening gives the same settings back.

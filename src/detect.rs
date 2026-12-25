@@ -14,10 +14,9 @@ use crate::config::CameraConfig;
 use crate::events::{Event, EventStore, Label, SeenBox};
 use crate::ffmpeg;
 use crate::imgutil::Frame;
-use crate::load::SpawnTied;
 use crate::manager::RuntimeEnv;
 use crate::sync::MutexExt;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -663,12 +662,22 @@ impl Detector {
         self.latest.locked().clone()
     }
 
-    /// Analysis size: 640 px wide, keeping the sub-stream's shape.
+    /// Analysis size: 640 px wide, keeping the sub-stream's shape. Comes once the camera sends video (a decoder started
+    /// before that only says that nothing comes).
     async fn frame_size(&self) -> (u32, u32) {
         // Holding a subscription makes the relay connect.
-        let _connect = self.relay.subscribe();
+        let mut video = self.relay.subscribe();
+        while video.recv().await.is_none() {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            video = self.relay.subscribe();
+        }
         let info = self.relay.wait_info(Duration::from_secs(30)).await;
-        let (sw, sh) = info.and_then(|i| Some((i.width?, i.height?))).map(|(w, h)| self.relay.rotated(w, h)).unwrap_or((16, 9));
+        let size = info.as_ref().and_then(|i| Some((i.width?, i.height?))).map(|(w, h)| self.relay.rotated(w, h));
+        // (The camera doesn't say how large its picture is: wide, as nearly all are, rather than a picture of 16×8.)
+        let (sw, sh) = size.unwrap_or_else(|| {
+            warn!("[{}] detection: the size of the camera's picture isn't known ({info:?}): taken for 16:9", self.cam.name);
+            (ANALYSIS_WIDTH, ANALYSIS_WIDTH * 9 / 16)
+        });
         let w = ANALYSIS_WIDTH.min(sw.max(2)) & !1;
         let h = (((w as f32 * sh as f32 / sw.max(1) as f32).round() as u32).max(2)) & !1;
         (w, h)
@@ -735,15 +744,13 @@ impl Detector {
         if use_gpu {
             cmd.args(ffmpeg::decode_args(&self.env.hardware, false));
         }
-        let mut child = cmd
-            .args(self.relay.decode_input_args())
+        cmd.args(self.relay.decode_input_args())
             .args(["-an", "-vf", &format!("fps={},scale={w}:{h}", d.fps), "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn_tied()
-            .context("starting ffmpeg for detection")?;
+            .kill_on_drop(true);
+        let (mut child, said) = crate::ran::start(&mut cmd, &format!("[{}] detection", self.cam.name))?;
         let mut stdout = child.stdout.take().context("no stdout")?;
         let stop_feed = CancellationToken::new();
         let _feed = crate::relay::feed(self.relay.subscribe(), child.stdin.take().context("no stdin")?, stop_feed.clone());
@@ -752,13 +759,14 @@ impl Detector {
         // are smeared until the next keyframe: don't use them.
         let damaged_at: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
         if let Some(stderr) = child.stderr.take() {
-            let name = self.cam.name.clone();
+            let (name, said) = (self.cam.name.clone(), said.clone());
             let damaged = damaged_at.clone();
             let ending = cancel.clone();
             tokio::spawn(async move {
                 let mut lines = BufReader::new(stderr).lines();
                 let mut filter = ffmpeg::StderrFilter::default();
                 while let Ok(Some(line)) = lines.next_line().await {
+                    said.add(&line);
                     // Lost or corrupt stream data: the next frames are broken.
                     let l = line.to_ascii_lowercase();
                     if l.contains("[mpegts") || l.contains("corrupt") || l.contains("concealing") {
@@ -809,9 +817,17 @@ impl Detector {
             let mut buf;
             tokio::select! {
                 r = tokio::time::timeout(Duration::from_secs(20).saturating_sub(frame_started.elapsed()), reader.read_from(&mut stdout)) => {
-                    match r.context("no video for 20s")?.context("detection stream ended")? {
-                        Some(b) => buf = b,
-                        None => continue,
+                    match r {
+                        Ok(Ok(Some(b))) => buf = b,
+                        Ok(Ok(None)) => continue,
+                        Ok(Err(e)) => match said.over(&mut child).await {
+                            Some(why) => bail!("detection stream ended: {why}"),
+                            None => return Err(e).context("detection stream ended"),
+                        },
+                        Err(_) => {
+                            said.over(&mut child).await;
+                            bail!("no video for 20s")
+                        }
                     }
                     frame_started = Instant::now();
                 }

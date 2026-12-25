@@ -431,7 +431,7 @@ async fn try_out(new: &Path, version: &str, settings: &Path) -> Result<()> {
     };
     let said = |b: &[u8]| String::from_utf8_lossy(b).trim().chars().take(300).collect::<String>();
     if !out.status.success() {
-        bail!("the new version doesn't work on this computer ({}: {}); nothing was changed", out.status, said(&out.stderr));
+        bail!("the new version doesn't work on this computer (it {}: {}); nothing was changed", crate::ran::ended(out.status), said(&out.stderr));
     }
     if said(&out.stdout) != version {
         bail!("the download is GAZE {} instead of {version}; nothing was changed", said(&out.stdout));

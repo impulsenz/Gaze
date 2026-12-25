@@ -460,7 +460,12 @@ impl Manager {
         crate::removed::drop_used(&mut new);
         new.save(&self.cfg_path)?;
         crate::picturelog::configure(&new.storage);
-        *self.config.writer() = new;
+        let old = std::mem::replace(&mut *self.config.writer(), new.clone());
+        let changes = crate::computer::changes(&old, &new);
+        if let Some(first) = changes.first() {
+            let more = if changes.len() > 1 { format!(" (and {} more)", changes.len() - 1) } else { String::new() };
+            info!(detail = changes.join("\n"), "settings changed: {first}{more}");
+        }
         Ok(())
     }
 
@@ -1232,15 +1237,13 @@ async fn backfill_colors(mgr: Arc<Manager>) {
             let Some(thumb) = &e.thumb else { continue };
             let (w, h) = (160u32, 90u32);
             crate::load::wait_for_cpu(70, Duration::from_secs(600)).await;
-            let Ok(out) = crate::load::background(&mut crate::load::cmd(&ffmpeg))
+            let mut cmd = crate::load::cmd(&ffmpeg);
+            crate::load::background(&mut cmd)
                 .args(["-hide_banner", "-loglevel", "error", "-i"])
                 .arg(store.dir().join(thumb))
                 .args(["-vf", &format!("scale={w}:{h}"), "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"])
-                .stdin(std::process::Stdio::null())
-                .kill_on_drop(true)
-                .output()
-                .await
-            else {
+                .stdin(std::process::Stdio::null());
+            let Ok(out) = crate::ran::output(&mut cmd, Duration::from_secs(120)).await else {
                 return; // no ffmpeg
             };
             if out.stdout.len() != (w * h * 3) as usize {

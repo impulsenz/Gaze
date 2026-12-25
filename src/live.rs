@@ -6,7 +6,6 @@
 use crate::address::redact;
 use crate::config::CameraConfig;
 use crate::ffmpeg;
-use crate::load::SpawnTied;
 use crate::manager::RuntimeEnv;
 use crate::sync::MutexExt;
 use anyhow::{Context, Result, bail};
@@ -222,27 +221,28 @@ impl Live {
     /// (that could be seconds old). Only that one frame is decoded.
     pub async fn snapshot(&self) -> Result<Bytes> {
         // Uses the shared camera connection (no extra session on the camera).
-        let mut child = crate::load::cmd(&self.env.ffmpeg_path)
-            .args(["-hide_banner", "-loglevel", "error"])
+        let mut cmd = crate::load::cmd(&self.env.ffmpeg_path);
+        cmd.args(["-hide_banner", "-loglevel", "error"])
             .args(self.relay.decode_input_args())
             .args(self.cam.view_filter().map(|f| vec!["-vf".to_string(), f]).unwrap_or_default())
             .args(["-frames:v", "1", "-q:v", "2", "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn_tied()
-            .context("running ffmpeg")?;
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let (mut child, said) = crate::ran::start(&mut cmd, &format!("[{}] {}: a picture", self.cam.name, self.relay.label))?;
+        said.listen(child.stderr.take());
         let stop = CancellationToken::new();
         let _feed = crate::relay::feed(self.relay.subscribe(), child.stdin.take().unwrap(), stop.clone());
         let mut out = Vec::new();
         let mut stdout = child.stdout.take().unwrap();
         let r = tokio::time::timeout(Duration::from_secs(25), stdout.read_to_end(&mut out)).await;
         stop.cancel();
+        let why = if out.is_empty() { said.over(&mut child).await } else { None };
         let _ = child.kill().await;
         r.context("timed out waiting for a picture from the camera")??;
         if out.is_empty() {
-            let err = self.relay.status().error.unwrap_or_else(|| "no picture".into());
+            let err = self.relay.status().error.or(why).unwrap_or_else(|| "no picture".into());
             bail!("no image from camera: {}", redact(&err, &self.cam.url));
         }
         Ok(Bytes::from(out))
@@ -377,27 +377,26 @@ impl Live {
         }
         let mut back = crate::load::BackToGpu::default();
         let mut back_tick = tokio::time::interval(Duration::from_secs(5));
-        let mut child = cmd
-            .args(["-fflags", "nobuffer+discardcorrupt", "-flags", "+low_delay-output_corrupt"]) // (see relay::DISCARD_DAMAGED)
+        cmd.args(["-fflags", "nobuffer+discardcorrupt", "-flags", "+low_delay-output_corrupt"]) // (see relay::DISCARD_DAMAGED)
             .args(self.relay.input_args())
             .args(["-an", "-vf", &vf, "-q:v", &live.quality.to_string()])
             .args(["-f", "image2pipe", "-c:v", "mjpeg", "pipe:1"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn_tied()
-            .context("starting ffmpeg for live view")?;
+            .kill_on_drop(true);
+        let (mut child, said) = crate::ran::start(&mut cmd, &format!("[{}] live ({})", self.cam.name, self.q()))?;
         let mut stdout = child.stdout.take().context("no stdout")?;
         let stop_feed = CancellationToken::new();
         let _feed = crate::relay::feed(self.relay.subscribe(), child.stdin.take().context("no stdin")?, stop_feed.clone());
         let _stop_on_exit = stop_feed.drop_guard();
         if let Some(stderr) = child.stderr.take() {
-            let name = self.cam.name.clone();
+            let (name, said) = (self.cam.name.clone(), said.clone());
             tokio::spawn(async move {
                 let mut lines = BufReader::new(stderr).lines();
                 let mut filter = ffmpeg::StderrFilter::default();
                 while let Ok(Some(line)) = lines.next_line().await {
+                    said.add(&line);
                     if let Some(msg) = filter.filter(&line) {
                         warn!("[{name}] live ffmpeg: {}", redact(&msg, &url));
                     }
@@ -417,9 +416,13 @@ impl Live {
         let mut got = false;
         loop {
             let n = tokio::select! {
-                r = tokio::time::timeout(Duration::from_secs(20), stdout.read(&mut chunk)) => {
-                    r.context("live stream stalled")??
-                }
+                r = tokio::time::timeout(Duration::from_secs(20), stdout.read(&mut chunk)) => match r {
+                    Ok(n) => n?,
+                    Err(_) => {
+                        said.over(&mut child).await;
+                        bail!("live stream stalled: no picture for 20 s")
+                    }
+                },
                 _ = self.cancel.cancelled() => 0,
                 _ = self.view_changed.notified() => {
                     let _ = child.kill().await;
@@ -437,7 +440,7 @@ impl Live {
                 if self.cancel.is_cancelled() {
                     return Ok(got);
                 }
-                bail!("live ffmpeg exited");
+                bail!("{}", said.over(&mut child).await.unwrap_or_else(|| "live ffmpeg exited".into()));
             }
             buf.extend_from_slice(&chunk[..n]);
 

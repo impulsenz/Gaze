@@ -119,8 +119,13 @@ async fn control_port(onvif: &Onvif, t: &Target) -> Option<u16> {
     None
 }
 
+/// Every port cameras usually have something on.
+pub fn ports() -> impl Iterator<Item = u16> {
+    CONTROL_PORTS.into_iter().chain(VIDEO_PORTS.into_iter().filter(|p| !CONTROL_PORTS.contains(p)))
+}
+
 /// Which of these ports are open, in the same order.
-async fn open_ports(host: &str, ports: &[u16]) -> Vec<u16> {
+pub async fn open_ports(host: &str, ports: &[u16]) -> Vec<u16> {
     let tasks: Vec<_> = ports
         .iter()
         .map(|&port| {
@@ -339,7 +344,7 @@ pub async fn find(req: &FindReq) -> Found {
 
 /// Which of these open ports have video: those that answer in RTSP. (If none does, the ones that are for nothing else:
 /// some cameras only answer once they're asked for a stream they have.)
-async fn video_ports(host: &str, open: &[u16]) -> Vec<u16> {
+pub async fn video_ports(host: &str, open: &[u16]) -> Vec<u16> {
     let tasks: Vec<_> = open
         .iter()
         .map(|&port| {
@@ -461,7 +466,7 @@ async fn connect(t: &rtsp::Target) -> anyhow::Result<Rtsp> {
 }
 
 /// The kinds of video in a stream's description (SDP): "H264", "H265", "MP4V-ES", "JPEG".
-fn video(sdp: &str) -> Vec<String> {
+pub fn video(sdp: &str) -> Vec<String> {
     let mut out = Vec::new();
     for media in sdp.split("\nm=").skip(1).filter(|m| m.starts_with("video")) {
         let named: Vec<String> =
@@ -502,7 +507,7 @@ fn fits(known: &str, name: &str, channel: Option<usize>) -> Option<usize> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::sync::MutexExt;
     use std::sync::{Arc, Mutex};
@@ -641,10 +646,12 @@ mod tests {
 
     /// A camera for the tests: video and ONVIF on one port of this computer.
     #[derive(Default)]
-    struct Cam {
+    pub struct Cam {
         /// Its addresses, and what each holds.
-        streams: Vec<(&'static str, &'static str)>,
-        login: Option<(&'static str, &'static str)>,
+        pub streams: Vec<(&'static str, &'static str)>,
+        pub login: Option<(&'static str, &'static str)>,
+        /// It wants to be signed in to with SHA-256 instead of MD5.
+        pub sha256: bool,
         /// Its clock is so many seconds ahead.
         clock: i64,
         /// ONVIF wants HTTP Digest instead of a login in the message.
@@ -675,7 +682,7 @@ mod tests {
 
     impl Cam {
         /// Switch it on. → its port
-        async fn on(self) -> (Arc<Cam>, u16) {
+        pub async fn on(self) -> (Arc<Cam>, u16) {
             let _ = rustls::crypto::ring::default_provider().install_default();
             let cam = Arc::new(self);
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -724,10 +731,14 @@ mod tests {
             }
         }
 
+        fn digest(&self) -> &'static str {
+            if self.sha256 { r#"Digest realm="camera", nonce="4f1c", algorithm=SHA-256"# } else { DIGEST }
+        }
+
         /// Is this the right login? (`None`: none was given.)
         fn knows(&self, header: Option<&str>, method: &str, uri: &str) -> Option<bool> {
             let (user, pass) = self.login?;
-            let right = rtsp::Auth::asked([DIGEST].into_iter()).header(user, pass, method, uri).unwrap();
+            let right = rtsp::Auth::asked([self.digest()].into_iter()).header(user, pass, method, uri).unwrap();
             header.map(|h| h == right).inspect(|right| *self.wrong.locked() += !right as u32)
         }
 
@@ -738,7 +749,7 @@ mod tests {
             let path = uri.split_once("://").and_then(|(_, r)| r.find('/').map(|i| &r[i..])).unwrap_or("/");
             self.asked.locked().push(path.to_string());
             if self.login.is_some() && self.knows(login.as_deref(), method, uri) != Some(true) {
-                return Some(format!("RTSP/1.0 401 Unauthorized\r\nCSeq: {cseq}\r\nWWW-Authenticate: {DIGEST}\r\n\r\n"));
+                return Some(format!("RTSP/1.0 401 Unauthorized\r\nCSeq: {cseq}\r\nWWW-Authenticate: {}\r\n\r\n", self.digest()));
             }
             let kind = self.streams.iter().find(|(p, _)| *p == path).map(|(_, k)| *k).or(self.any.then_some("H264"));
             let Some(kind) = kind else {
@@ -830,7 +841,7 @@ mod tests {
         c
     }
 
-    fn whole() -> Cam {
+    pub fn whole() -> Cam {
         Cam {
             streams: vec![("/Streaming/Channels/101", "H264"), ("/Streaming/Channels/102", "H264")],
             login: Some(("admin", "p@ss word")),

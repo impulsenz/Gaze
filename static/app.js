@@ -432,12 +432,13 @@ function streamErrors(c) {
   const out = [];
   for (const [k, label] of [['main', 'Main stream'], ['sub', 'Sub-stream']]) {
     const s = c.streams && c.streams[k];
-    if (s && s.state === 'retrying' && s.error) out.push(`${label}: ${explainError(s.error)}${s.retry_in ? ` (retrying in ${s.retry_in}s)` : ''}`);
+    if (s && s.state === 'retrying' && s.error) out.push(`${label}: ${explainError(s.error, s.hint)}${s.retry_in ? ` (retrying in ${s.retry_in}s)` : ''}`);
   }
   return out;
 }
-// Plain-language hints for common camera replies.
-function explainError(e) {
+// Plain-language hints for common camera replies. `why`: what GAZE found out by looking closer (whynot.rs).
+function explainError(e, why) {
+  if (why) return e + ' — ' + why + (/[.!?]$/.test(why) ? '' : '.');
   if (/453|Not Enough Bandwidth/i.test(e)) return e + ' — the camera has too many connections open. Close other apps/NVRs viewing it, or restart the camera.';
   if (/401|Unauthorized/i.test(e) && !/wrong username/i.test(e)) return e + ' — wrong username or password.';
   if (/404|Not Found/i.test(e)) return e + ' — it has no stream at this address: press Find the streams in the camera’s settings.';
@@ -12482,7 +12483,17 @@ async function testCamera(said, run = camRun()) {
       }
       results.push(r);
       const info = $('pv-info-' + i), msg = $('pv-msg-' + i);
-      if (!r.ok) { msg.innerHTML = `<span class="err">✗ ${esc(explainError(r.error || 'Could not connect'))}</span>` + (busy(r.error) ? '<div class="hint">The camera refused another connection — it may allow only a few at once. Once saved, GAZE uses one connection per stream.</div>' : ''); if (!i) brandUi.paint(true); continue; }
+      if (!r.ok) {
+        const failed = r.error || 'Could not connect', say = (more) => { msg.innerHTML = `<span class="err">✗ ${esc(explainError(failed, r.hint))}</span>${more}`; };
+        say('<div class="hint"><span class="spinner small"></span> Finding out why…</div>');
+        if (!i) brandUi.paint(true);
+        // (The other stream, failing the same way: for the same reason.)
+        if (i && results[0].error === r.error) r.hint = results[0].hint;
+        else try { r.hint = (await api('api/probe', {method: 'POST', json: {url, rtsp_transport: transport, error: failed}, signal: run.signal})).hint; } catch (e) { /* its own words stay */ }
+        if (run.over()) return false;
+        say(busy(r.error) ? '<div class="hint">The camera refused another connection — it may allow only a few at once. Once saved, GAZE uses one connection per stream.</div>' : '');
+        continue;
+      }
       const v = video(r), a = r.streams.find(s => s.kind === 'audio');
       info.innerHTML = `<b>${label}</b> <span class="ok">✓ connected</span><br>${v ? `${esc(String(v.codec).toUpperCase())} ${+v.width || 0}×${+v.height || 0}${v.fps ? ' @ ' + v.fps + ' fps' : ''}` : ''}${a ? ' · audio ' + esc(a.codec) : ' · no audio'}`
         + (v && /jpe?g/i.test(v.codec) ? '<br><span class="errc">GAZE can’t record MJPEG: choose H.264 or H.265 in the camera’s own settings.</span>' : '')

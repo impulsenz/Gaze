@@ -7,7 +7,7 @@
 
 use crate::clock::{DateTime, Local, NaiveDateTime, TimeZone};
 use crate::manager::{CameraRuntime, Manager};
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -156,17 +156,8 @@ async fn mix(ffmpeg: &str, target: &Path, talk: &Path, offset: f64) -> Result<()
         cmd.arg("-shortest");
     }
     // Fragmented like the recordings (the continuous player streams it in pieces).
-    let out = cmd
-        .args(crate::finalize::FRAGMENTED)
-        .args(["-f", "mp4"])
-        .arg(&tmp)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true)
-        .output()
-        .await
-        .context("running ffmpeg")?;
+    cmd.args(crate::finalize::FRAGMENTED).args(["-f", "mp4"]).arg(&tmp).stdin(std::process::Stdio::null());
+    let out = crate::ran::output(&mut cmd, Duration::from_secs(3 * 3600)).await?;
     if !out.status.success() || std::fs::metadata(&tmp).map(|m| m.len()).unwrap_or(0) == 0 {
         let _ = std::fs::remove_file(&tmp);
         bail!("{}", String::from_utf8_lossy(&out.stderr).trim());

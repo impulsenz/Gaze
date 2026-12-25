@@ -31,16 +31,18 @@ fn hd_source(rt: &CameraRuntime, e: &Event, t: crate::clock::DateTime<crate::clo
     Some((rt.dir.join(&r.name), ((t - r.start).num_milliseconds() as f64 / 1000.0).max(0.0)))
 }
 
+/// How long taking a picture out of a video may take (a slow network drive).
+const ONE_PICTURE: std::time::Duration = std::time::Duration::from_secs(180);
+
 /// One picture at `offset` seconds into a video, full size.
 pub(crate) async fn grab(ffmpeg: &str, file: &std::path::Path, offset: f64) -> anyhow::Result<Frame> {
-    let out = crate::load::background(&mut crate::load::cmd(ffmpeg))
+    let mut cmd = crate::load::cmd(ffmpeg);
+    crate::load::background(&mut cmd)
         .args(["-hide_banner", "-loglevel", "error", "-ss", &format!("{offset:.2}"), "-i"])
         .arg(file)
         .args(["-frames:v", "1", "-f", "image2pipe", "-c:v", "mjpeg", "-q:v", "2", "pipe:1"])
-        .stdin(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .output()
-        .await?;
+        .stdin(std::process::Stdio::null());
+    let out = crate::ran::output(&mut cmd, ONE_PICTURE).await?;
     anyhow::ensure!(out.status.success() && !out.stdout.is_empty(), "no picture at {offset:.1} s");
     crate::imgutil::decode_jpeg(&out.stdout)
 }
@@ -49,14 +51,13 @@ pub(crate) async fn grab(ffmpeg: &str, file: &std::path::Path, offset: f64) -> a
 /// ffmpeg to at most `max_w` wide (never larger): no full-size picture
 /// encoded, decoded and shrunk again.
 pub(crate) async fn grab_jpeg(ffmpeg: &str, file: &std::path::Path, offset: f64, max_w: u32) -> anyhow::Result<Vec<u8>> {
-    let out = crate::load::background(&mut crate::load::cmd(ffmpeg))
+    let mut cmd = crate::load::cmd(ffmpeg);
+    crate::load::background(&mut cmd)
         .args(["-hide_banner", "-loglevel", "error", "-ss", &format!("{offset:.2}"), "-i"])
         .arg(file)
         .args(["-frames:v", "1", "-vf", &format!("scale='min({max_w},iw)':-2"), "-f", "image2pipe", "-c:v", "mjpeg", "-q:v", "4", "pipe:1"])
-        .stdin(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .output()
-        .await?;
+        .stdin(std::process::Stdio::null());
+    let out = crate::ran::output(&mut cmd, ONE_PICTURE).await?;
     anyhow::ensure!(out.status.success() && !out.stdout.is_empty(), "no picture at {offset:.1} s");
     Ok(out.stdout)
 }
@@ -385,14 +386,13 @@ fn saved_source(rt: &CameraRuntime, e: &Event, t: crate::clock::DateTime<crate::
 const ALIGN_W: usize = 96;
 const ALIGN_H: usize = 54;
 async fn strip(ffmpeg: &str, file: &std::path::Path, from: f64, secs: f64) -> Vec<Vec<u8>> {
-    let out = crate::load::background(&mut crate::load::cmd(ffmpeg))
+    let mut cmd = crate::load::cmd(ffmpeg);
+    crate::load::background(&mut cmd)
         .args(["-hide_banner", "-loglevel", "error", "-ss", &format!("{from:.2}"), "-i"])
         .arg(file)
         .args(["-t", &format!("{secs:.2}"), "-an", "-vf", &format!("fps=4,scale={ALIGN_W}:{ALIGN_H},format=gray"), "-f", "rawvideo", "pipe:1"])
-        .stdin(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .output()
-        .await;
+        .stdin(std::process::Stdio::null());
+    let out = crate::ran::output(&mut cmd, ONE_PICTURE).await;
     out.map(|o| o.stdout.chunks_exact(ALIGN_W * ALIGN_H).map(<[u8]>::to_vec).collect()).unwrap_or_default()
 }
 

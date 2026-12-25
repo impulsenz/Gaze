@@ -14,7 +14,6 @@
 //! can't keep up (a slow phone connection) is dropped and reconnects, rather
 //! than holding video in memory or slowing the others down.
 
-use crate::load::SpawnTied;
 use crate::relay::Relay;
 use crate::sync::MutexExt;
 use bytes::{Bytes, BytesMut};
@@ -114,7 +113,9 @@ impl LiveMux {
     async fn run(self: Arc<Self>) {
         let name = format!("[{}] {}", self.relay.name, self.relay.label);
         let res = self.serve().await;
-        if let Err(e) = &res {
+        if let Err(e) = &res
+            && !self.relay.closing()
+        {
             warn!("{name}: live video (browser) stopped: {e:#}");
         }
         let mut s = self.shared.locked();
@@ -129,16 +130,17 @@ impl LiveMux {
     async fn serve(self: &Arc<Self>) -> anyhow::Result<()> {
         // The codec decides the MP4 tag: wait (briefly) for the camera.
         let _ = self.relay.wait_info(Duration::from_secs(8)).await;
-        let mut child = crate::load::cmd(&self.ffmpeg)
-            .args(["-hide_banner", "-loglevel", "error", "-fflags", "+genpts"])
+        let mut cmd = crate::load::cmd(&self.ffmpeg);
+        cmd.args(["-hide_banner", "-loglevel", "error", "-fflags", "+genpts"])
             .args(self.relay.input_args())
             .args(["-map", "0:v:0", "-c:v", "copy", "-tag:v", self.tag(), "-an"])
             .args(["-f", "mp4", "-movflags", "empty_moov+default_base_moof+frag_keyframe", "-frag_duration", "100000", "pipe:1"])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .spawn_tied()?;
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        let (mut child, said) = crate::ran::start(&mut cmd, &format!("[{}] {}: live video (browser)", self.relay.name, self.relay.label))?;
+        said.listen(child.stderr.take());
         let stop = CancellationToken::new();
         let _feed = crate::relay::feed(self.relay.subscribe(), child.stdin.take().expect("stdin"), stop.clone());
         let _stop = stop.drop_guard();
@@ -158,7 +160,8 @@ impl LiveMux {
                 n = out.read(&mut buf) => {
                     let n = n?;
                     if n == 0 {
-                        anyhow::bail!("the camera stream ended");
+                        let why = said.over(&mut child).await;
+                        anyhow::bail!("{}", why.unwrap_or_else(|| "the camera stream ended".into()));
                     }
                     for piece in boxes.push(&buf[..n]) {
                         if !started {

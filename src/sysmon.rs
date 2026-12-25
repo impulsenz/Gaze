@@ -2,7 +2,6 @@
 //! history (fine-grained for 6 hours, per-minute for 30 days; the per-minute
 //! history is saved to disk so it survives restarts).
 
-use crate::load::SpawnTied;
 use crate::sync::MutexExt;
 use serde::Serialize;
 use std::collections::VecDeque;
@@ -232,12 +231,14 @@ impl Monitor {
             let cores = sys.cpus().len().max(1);
             let mut nvr = 0.0f32;
             let mut nvr_mem = 0u64;
+            let mut programs = 0u32;
             let mut jobs: std::collections::HashMap<&'static str, f32> = Default::default();
             if let Some(pid) = pid {
                 for (p_pid, p) in sys.processes() {
                     if *p_pid == pid || p.parent() == Some(pid) {
                         nvr += p.cpu_usage();
                         nvr_mem += p.memory();
+                        programs += (*p_pid != pid) as u32;
                         let what = if *p_pid == pid {
                             "GAZE itself (motion analysis, AI on the processor, pictures)"
                         } else {
@@ -286,6 +287,7 @@ impl Monitor {
                 net_out: tx as f32 / secs,
             };
             crate::load::update(s.cpu, s.gpu);
+            crate::load::update_memory(s.ram, nvr_mem, programs);
             *self.current.locked() = Current {
                 sample: s,
                 cpu_name: sys.cpus().first().map(|c| c.brand().trim().to_string()).unwrap_or_default(),
@@ -564,12 +566,15 @@ fn stream(name: &'static str, cmd: &'static str, args: Vec<String>, restart_ever
                 info!("system monitor: {cmd} stopped (no longer read)");
                 return;
             }
-            let child = crate::load::cmd(cmd).args(&args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true).spawn_tied();
-            let Ok(mut child) = child else {
+            let mut c = crate::load::cmd(cmd);
+            c.args(&args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+            let Ok((mut child, said)) = crate::ran::start(&mut c, "system monitor") else {
                 tokio::time::sleep(Duration::from_secs(30)).await;
                 continue;
             };
+            said.listen(child.stderr.take());
             let Some(stdout) = child.stdout.take() else { continue };
+            let mut enough = false;
             let mut lines = tokio::io::BufReader::new(stdout).lines();
             let started = std::time::Instant::now();
             let mut first_quoted = true;
@@ -593,10 +598,15 @@ fn stream(name: &'static str, cmd: &'static str, args: Vec<String>, restart_ever
                 let unused = s.read_at.elapsed() > STREAM_UNUSED;
                 drop(s);
                 if unused || restart_every.is_some_and(|d| started.elapsed() > d) {
+                    enough = true;
                     break;
                 }
             }
-            let _ = child.kill().await;
+            if enough {
+                let _ = child.kill().await;
+            } else {
+                said.over(&mut child).await;
+            }
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
     });
@@ -634,8 +644,18 @@ fn named_stream(name: &'static str, cmd: &'static str, args: &[&str], restart_ev
 }
 
 async fn run_cmd(cmd: &str, args: &[&str], secs: u64) -> Option<String> {
-    let out = tokio::time::timeout(Duration::from_secs(secs), crate::load::cmd(cmd).args(args).stdin(Stdio::null()).kill_on_drop(true).output()).await.ok()?.ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    let out = tokio::time::timeout(Duration::from_secs(secs), crate::load::cmd(cmd).args(args).stdin(Stdio::null()).kill_on_drop(true).output()).await;
+    // (Asked again and again: only said when it is another answer than before. Most computers have no nvidia-smi.)
+    let (answer, how) = match out {
+        Err(_) => (None, format!("no answer for {secs} s")),
+        Ok(Err(e)) => (None, format!("couldn't be started: {e}")),
+        Ok(Ok(o)) if o.status.success() => (Some(String::from_utf8_lossy(&o.stdout).into_owned()), "answers".to_string()),
+        Ok(Ok(o)) => (None, format!("{}: {} {}", crate::ran::ended(o.status), String::from_utf8_lossy(&o.stderr).trim(), String::from_utf8_lossy(&o.stdout).trim())),
+    };
+    if crate::logs::changed(&format!("{cmd} {}", args.join(" ")), &how) {
+        tracing::debug!("system monitor: {cmd} {how}");
+    }
+    answer
 }
 
 const NVSMI_ARGS: &[&str] = &["--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu", "--format=csv,noheader,nounits"];

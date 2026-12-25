@@ -307,11 +307,7 @@ async fn run_exe(exe: &Path, args: &[&str]) -> Result<String> {
 }
 
 async fn run_exe_for(exe: &Path, args: &[&str], secs: u64) -> Result<String> {
-    let mut cmd = tokio::process::Command::new(exe);
-    cmd.args(args).stdin(std::process::Stdio::null());
-    #[cfg(windows)]
-    cmd.creation_flags(0x0800_0000);
-    let out = tokio::time::timeout(Duration::from_secs(secs), cmd.output()).await.context("the watchdog didn't answer")??;
+    let out = crate::ran::output(crate::load::cmd(exe).args(args).stdin(std::process::Stdio::null()), Duration::from_secs(secs)).await.context("the watchdog didn't answer")?;
     let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if out.status.success() { Ok(text) } else { bail!("{}", if text.is_empty() { "it failed".to_string() } else { text }) }
 }
@@ -325,7 +321,7 @@ pub fn start(data: &Path) -> Result<()> {
     }
     // Its own Windows service: started through Windows.
     if status(data).is_some_and(|s| s["startup"] == "service") && cfg!(windows) {
-        let o = std::process::Command::new("sc").args(["start", "GazeWatchdog"]).output().context("couldn't start the service")?;
+        let o = crate::ran::output_blocking(crate::load::std_cmd("sc").args(["start", "GazeWatchdog"])).context("couldn't start the service")?;
         if !o.status.success() && o.status.code() != Some(1056) {
             bail!("the watchdog service didn't start: {}", String::from_utf8_lossy(&o.stdout).trim());
         }

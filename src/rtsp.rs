@@ -51,6 +51,8 @@ impl Target {
 
 pub struct Response {
     pub status: u16,
+    /// What the camera calls it ("Stream Not Found").
+    reason: String,
     headers: Vec<(String, String)>,
     pub body: String,
 }
@@ -59,8 +61,12 @@ impl Response {
     pub fn header<'a>(&'a self, name: &'a str) -> Option<&'a str> {
         self.headers(name).next()
     }
-    fn headers<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+    pub fn headers<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a str> + 'a {
         self.headers.iter().filter(move |(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+    }
+    /// "404 Stream Not Found"
+    pub fn said(&self) -> String {
+        format!("{} {}", self.status, self.reason).trim_end().to_string()
     }
 }
 
@@ -228,7 +234,9 @@ impl Rtsp {
             if !line.starts_with("RTSP/") {
                 continue; // a request from the camera, or noise
             }
-            let status = line.split_whitespace().nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+            let mut words = line.split_whitespace().skip(1);
+            let status = words.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+            let reason: String = words.collect::<Vec<_>>().join(" ").chars().take(80).collect();
             let mut headers = Vec::new();
             loop {
                 let l = self.line().await?;
@@ -245,14 +253,19 @@ impl Rtsp {
             }
             let mut body = vec![0u8; len];
             self.rd.read_exact(&mut body).await?;
-            return Ok(Response { status, headers, body: String::from_utf8_lossy(&body).into_owned() });
+            return Ok(Response { status, reason, headers, body: String::from_utf8_lossy(&body).into_owned() });
         }
+    }
+
+    /// Send a request and wait for its answer, whatever it is.
+    pub async fn ask(&mut self, method: &str, uri: &str, extra: &[(&str, &str)]) -> Result<Response> {
+        self.send(method, uri, extra).await?;
+        self.answer(method).await
     }
 
     /// Send a request and wait for its answer, signing in if asked to.
     pub async fn request(&mut self, method: &str, uri: &str, extra: &[(&str, &str)]) -> Result<Response> {
-        self.send(method, uri, extra).await?;
-        let r = self.answer(method).await?;
+        let r = self.ask(method, uri, extra).await?;
         if r.status != 401 {
             return Ok(r);
         }
@@ -260,8 +273,7 @@ impl Rtsp {
             return Err(Refused { missing: true, hint: String::new() }.into());
         }
         self.auth = Auth::asked(r.headers("www-authenticate"));
-        self.send(method, uri, extra).await?;
-        let r = self.answer(method).await?;
+        let r = self.ask(method, uri, extra).await?;
         if r.status == 401 {
             return Err(Refused { missing: false, hint: String::new() }.into());
         }

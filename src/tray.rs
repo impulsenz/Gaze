@@ -36,6 +36,8 @@ pub enum Action {
     Restart,
     /// The service is being set up: stop so it can take over.
     BecomeService,
+    /// Windows is shut down, or the user signs out.
+    WindowsEnds,
 }
 
 type OnQuit = Box<dyn Fn(Action) + Send + Sync>;
@@ -60,7 +62,8 @@ mod win {
     use std::ffi::c_void;
     use std::ptr::{null, null_mut};
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
+    use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
     use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
@@ -129,8 +132,12 @@ mod win {
         std::thread::Builder::new().name("tray".into()).spawn(|| unsafe { run() }).ok();
     }
 
-    /// Take the icon away (GAZE is stopping).
+    /// GAZE has stopped.
+    static STOPPED: AtomicBool = AtomicBool::new(false);
+
+    /// Take the icon away (GAZE has stopped).
     pub fn remove() {
+        STOPPED.store(true, Ordering::SeqCst);
         let h = HWND_.load(Ordering::SeqCst);
         if !h.is_null() {
             unsafe {
@@ -378,6 +385,18 @@ mod win {
                 }
                 WM_CLOSE => {
                     DestroyWindow(hwnd);
+                    0
+                }
+                // Windows ends whatever is still there 5 seconds after this: the recordings are finished before.
+                WM_ENDSESSION if wp != 0 => {
+                    tracing::info!("{}: GAZE closes", if lp as u32 & ENDSESSION_LOGOFF != 0 { "you sign out of Windows" } else { "Windows is shutting down" });
+                    if let Some((_, on_quit)) = INFO.get() {
+                        on_quit(Action::WindowsEnds);
+                    }
+                    let asked = Instant::now();
+                    while !STOPPED.load(Ordering::SeqCst) && asked.elapsed() < Duration::from_millis(4700) {
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
                     0
                 }
                 WM_DESTROY => {

@@ -14,7 +14,7 @@
 
 use crate::address::{self, mask_url, redact};
 use crate::ffmpeg::{self, StreamInfo};
-use crate::load::SpawnTied;
+use crate::ran::Said;
 use crate::sync::MutexExt;
 use bytes::{Bytes, BytesMut};
 use serde::Serialize;
@@ -52,6 +52,8 @@ type Why = Arc<Mutex<Option<(String, Instant)>>>;
 const JUST_NOW: Duration = Duration::from_secs(15);
 /// Between attempts after the camera refused the username or password.
 const LOGIN_BACKOFF: Duration = Duration::from_secs(300);
+/// So many failures in a row, and it is looked at more closely (whynot.rs).
+const LOOK_AFTER: u32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -67,9 +69,21 @@ pub struct RelayStatus {
     pub state: RelayState,
     pub consumers: usize,
     pub error: Option<String>,
+    /// Why, in plain words, once a closer look has found out.
+    pub hint: Option<String>,
     pub connects: u32,
     /// Seconds until the next connection attempt while retrying.
     pub retry_in: Option<u64>,
+}
+
+/// How a connection to the camera ended.
+struct Ended {
+    /// It had sent video.
+    got_data: bool,
+    /// What went wrong (nothing: it wasn't needed any more).
+    why: Option<String>,
+    /// Everything about it, for the log.
+    report: String,
 }
 
 struct Shared {
@@ -128,7 +142,7 @@ impl Relay {
                 gop_ok: false,
                 connected: false,
                 last_used: Instant::now(),
-                status: RelayStatus { state: RelayState::Idle, consumers: 0, error: None, connects: 0, retry_in: None },
+                status: RelayStatus { state: RelayState::Idle, consumers: 0, error: None, hint: None, connects: 0, retry_in: None },
             }),
             wake: Notify::new(),
             info: watch::Sender::new(None),
@@ -151,6 +165,11 @@ impl Relay {
 
     pub fn url(&self) -> &str {
         &self.url
+    }
+
+    /// GAZE closes, or this camera's settings were changed: what ends now ends on purpose.
+    pub fn closing(&self) -> bool {
+        self.cancel.is_cancelled()
     }
 
     pub fn status(&self) -> RelayStatus {
@@ -221,8 +240,9 @@ impl Relay {
     async fn run(self: Arc<Self>) {
         let mut backoff = FIRST_BACKOFF;
         let mut last_fail: Option<Instant> = None;
-        // Since when no connection has worked.
+        // Since when no connection has worked, and how many failed since.
         let mut failing: Option<Instant> = None;
+        let mut fails = 0u32;
         let tag = format!("[{}] {}", self.name, self.label);
         // (Started again after a fault in the middle of a connection.)
         if self.shared.locked().connected {
@@ -262,7 +282,7 @@ impl Relay {
             let via_go2rtc = self.source() != self.url;
             info!("{tag}: connecting to {}", mask_url(&self.source()));
             let started = Instant::now();
-            let (got_data, err) = self.clone().session().await;
+            let Ended { got_data, why: err, report } = self.clone().session().await;
             // go2rtc running but not getting this camera's picture (it can't
             // reach the camera, or the camera refuses it): after two tries,
             // straight to the camera for 10 minutes, so recording carries on.
@@ -294,28 +314,35 @@ impl Relay {
             match err {
                 None => {
                     info!("{tag}: disconnected (not needed)");
-                    (last_fail, failing) = (None, None);
+                    (last_fail, failing, fails) = (None, None, 0);
                     backoff = FIRST_BACKOFF;
                 }
                 Some(mut e) => {
+                    fails += 1;
                     if got_data && started.elapsed() >= WORKED {
                         backoff = FIRST_BACKOFF;
-                        failing = None;
+                        (failing, fails) = (None, 0);
                     } else if last_fail.is_some() {
                         let long = failing.get_or_insert_with(Instant::now).elapsed() > SOON;
                         backoff = (backoff * 2).min(if long { MAX_BACKOFF } else { SOON_BACKOFF });
                     }
                     // A refused login: said plainly, and tried again only every few minutes (cameras lock
                     // the account after several wrong passwords, and quick retries keep it locked).
+                    let error = e.clone();
                     if login_refused(&e) {
                         e = format!("wrong username or password: the camera at {} refused the login", address::host(&self.url));
                         backoff = LOGIN_BACKOFF;
                     }
-                    warn!("{tag}: {e}; retrying in {}s", backoff.as_secs());
-                    let mut s = self.shared.locked();
-                    s.status.state = RelayState::Retrying;
-                    s.status.error = Some(e);
+                    warn!(detail = report, "{tag}: {e}; retrying in {}s", backoff.as_secs());
+                    self.set_state(RelayState::Retrying, Some(e));
                     last_fail = Some(Instant::now());
+                    if fails >= LOOK_AFTER || login_refused(&error) {
+                        let look = crate::whynot::look(&tag, &self.url, &self.transport, &self.ffmpeg, &error, &self.cancel).await;
+                        if look.works {
+                            last_fail = None;
+                        }
+                        self.shared.locked().status.hint = look.why;
+                    }
                 }
             }
         }
@@ -325,12 +352,12 @@ impl Relay {
         let mut s = self.shared.locked();
         s.status.state = state;
         if error.is_some() || state == RelayState::Connected {
-            s.status.error = error;
+            (s.status.error, s.status.hint) = (error, None);
         }
     }
 
-    /// One camera connection. Returns (received data, error if it failed).
-    async fn session(self: Arc<Self>) -> (bool, Option<String>) {
+    /// One camera connection.
+    async fn session(self: Arc<Self>) -> Ended {
         // (Through go2rtc or straight to the camera: see source().)
         let src = self.source();
         let mut cmd = crate::load::cmd(&self.ffmpeg);
@@ -342,18 +369,21 @@ impl Relay {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        let mut child = match cmd.spawn_tied() {
+        let started = Instant::now();
+        let (mut child, said) = match crate::ran::start(&mut cmd, &format!("[{}] {}", self.name, self.label)) {
             Ok(c) => c,
-            Err(e) => return (false, Some(format!("cannot start ffmpeg: {e}"))),
+            Err(e) => return Ended { got_data: false, why: Some(format!("cannot start ffmpeg: {}", e.root_cause())), report: String::new() },
         };
         let mut stdout = child.stdout.take().unwrap();
         let why = Why::default();
-        let mut reader = child.stderr.take().map(|stderr| tokio::spawn(self.clone().read_stderr(stderr, why.clone())));
+        let mut reader = child.stderr.take().map(|stderr| tokio::spawn(self.clone().read_stderr(stderr, why.clone(), said.clone())));
 
         let mut parser = TsParser::default();
         let mut buf = BytesMut::with_capacity(256 * 1024);
         let mut chunk = vec![0u8; 64 * 1024];
         let mut got = false;
+        // What came, how long it took to begin, and whether ffmpeg ended by itself.
+        let (mut bytes, mut first, mut by_itself) = (0u64, None, false);
         // When the camera last sent something. (Looked at with every idle check: a time limit on the read itself would
         // start anew each time the idle check comes in between.)
         let mut last = Instant::now();
@@ -368,12 +398,14 @@ impl Relay {
                             if let Some(r) = reader.take() {
                                 let _ = tokio::time::timeout(Duration::from_secs(1), r).await;
                             }
+                            by_itself = true;
                             let last = why.locked().take().filter(|(_, at)| at.elapsed() <= JUST_NOW);
                             break Some(last.map_or_else(|| "camera closed the stream".into(), |(e, _)| e));
                         }
                         Ok(n) => n,
                     };
                     last = Instant::now();
+                    bytes += n as u64;
                     buf.extend_from_slice(&chunk[..n]);
                     // Resynchronise if needed, then forward whole packets.
                     while !buf.is_empty() && buf[0] != 0x47 {
@@ -391,7 +423,9 @@ impl Relay {
                         s.status.connects += 1;
                         drop(s);
                         self.set_state(RelayState::Connected, None);
-                        info!("[{}] {}: connected", self.name, self.label);
+                        let after = started.elapsed();
+                        first = Some(after);
+                        info!(detail = said.text(), "[{}] {}: connected (video after {})", self.name, self.label, crate::load::in_words(after));
                     }
                     self.forward(&mut parser, data);
                 }
@@ -416,8 +450,31 @@ impl Relay {
                 _ = self.cancel.cancelled() => break None,
             }
         };
+        let ended = if by_itself { said.end(&mut child).await } else { None };
         let _ = child.kill().await;
-        (got, result)
+        let mut report = format!("{} ({}{})\n", mask_url(&src), self.transport.to_uppercase(), if src == self.url { "" } else { ", through go2rtc" });
+        report += &match first {
+            Some(first) => format!(
+                "video after {}, then {:.1} MB in {}, the last of it {} before the end\n",
+                crate::load::in_words(first),
+                bytes as f64 / 1e6,
+                crate::load::in_words(started.elapsed().saturating_sub(first)),
+                crate::load::in_words(last.elapsed())
+            ),
+            None => format!("no video came within {}\n", crate::load::in_words(started.elapsed())),
+        };
+        if let Some(i) = self.info() {
+            report += &format!(
+                "{} {}×{} {} fps; sound: {}\n",
+                i.codec,
+                i.width.unwrap_or(0),
+                i.height.unwrap_or(0),
+                i.fps.unwrap_or(0.0),
+                self.audio().filter(|a| !a.is_empty()).unwrap_or_else(|| "none".into())
+            );
+        }
+        report += &format!("ffmpeg {}, {}", ended.map_or_else(|| "was stopped by GAZE".into(), crate::ran::ended), said.report());
+        Ended { got_data: got, why: result, report }
     }
 
     fn forward(&self, parser: &mut TsParser, data: Bytes) {
@@ -449,13 +506,14 @@ impl Relay {
         s.subs.retain(|tx| tx.try_send(data.clone()).is_ok());
     }
 
-    async fn read_stderr(self: Arc<Self>, stderr: tokio::process::ChildStderr, why: Why) {
+    async fn read_stderr(self: Arc<Self>, stderr: tokio::process::ChildStderr, why: Why, all: Arc<Said>) {
         let mut lines = BufReader::new(stderr).lines();
         let mut filter = ffmpeg::StderrFilter::default();
         let mut in_input = true;
         let mut audio = String::new();
         let mut said: Vec<String> = Vec::new();
         while let Ok(Some(line)) = lines.next_line().await {
+            all.add(&line);
             let (level, msg) = ffmpeg::level_of(&line);
             if level == "info" || level == "verbose" {
                 if msg.contains("Output #0") {
@@ -484,9 +542,11 @@ impl Relay {
             if let Some(m) = filter.filter(&msg) {
                 let m = redact(&m, &self.url);
                 // Each kind of line once per connection (some come with every packet), a warning about one part of the
-                // stream ("[rtsp @ 0x5…] max delay reached") only in the detail.
+                // stream ("[rtsp @ 0x5…] max delay reached") only in the detail. (Before the video comes: all of it is
+                // in the account of how the connection went.)
                 let kind: String = m.chars().filter(|c| !c.is_ascii_digit()).collect();
-                if level == "warning" && msg.starts_with('[') {
+                if !self.shared.locked().connected {
+                } else if level == "warning" && msg.starts_with('[') {
                     debug!("[{}] {} ffmpeg: {m}", self.name, self.label);
                 } else if said.len() < 20 && !said.contains(&kind) {
                     warn!("[{}] {} ffmpeg: {m}", self.name, self.label);
@@ -734,15 +794,7 @@ pub fn feed_from(first: Bytes, mut rx: mpsc::Receiver<Bytes>, mut stdin: ChildSt
 /// those frames come in a burst and are skipped; the first one that comes
 /// at the camera's own pace is now. (At most a few seconds.)
 pub async fn grab_rgb_live(relay: &Relay, ffmpeg: &str, w: u32, h: u32) -> anyhow::Result<Vec<u8>> {
-    let mut child: Child = crate::load::cmd(ffmpeg)
-        .args(["-hide_banner", "-loglevel", "error"])
-        .args(relay.decode_input_args())
-        .args(["-frames:v", "400", "-vf", &format!("scale={w}:{h}"), "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn_tied()?;
+    let (mut child, said) = start_grab(relay, ffmpeg, 400, w, h)?;
     let stop = CancellationToken::new();
     let _feed = feed(relay.subscribe(), child.stdin.take().unwrap(), stop.clone());
     let mut stdout = child.stdout.take().unwrap();
@@ -771,31 +823,45 @@ pub async fn grab_rgb_live(relay: &Relay, ffmpeg: &str, w: u32, h: u32) -> anyho
     }
     .await;
     stop.cancel();
+    if r.is_err() {
+        said.over(&mut child).await;
+    }
     let _ = child.kill().await;
     r?;
     Ok(frame)
 }
 
-/// Grab one RGB frame (scaled to `w`×`h`) from a relay.
-pub async fn grab_rgb(relay: &Relay, ffmpeg: &str, w: u32, h: u32) -> anyhow::Result<Vec<u8>> {
-    let mut child: Child = crate::load::cmd(ffmpeg)
-        .args(["-hide_banner", "-loglevel", "error"])
+/// Start an ffmpeg that turns a relay's video into so many RGB frames.
+fn start_grab(relay: &Relay, ffmpeg: &str, frames: u32, w: u32, h: u32) -> anyhow::Result<(Child, Arc<Said>)> {
+    let mut cmd = crate::load::cmd(ffmpeg);
+    cmd.args(["-hide_banner", "-loglevel", "error"])
         .args(relay.decode_input_args())
-        .args(["-frames:v", "1", "-vf", &format!("scale={w}:{h}"), "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"])
+        .args(["-frames:v", &frames.to_string(), "-vf", &format!("scale={w}:{h}"), "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn_tied()?;
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let (mut child, said) = crate::ran::start(&mut cmd, &format!("[{}] {}: a picture", relay.name, relay.label))?;
+    said.listen(child.stderr.take());
+    Ok((child, said))
+}
+
+/// Grab one RGB frame (scaled to `w`×`h`) from a relay.
+pub async fn grab_rgb(relay: &Relay, ffmpeg: &str, w: u32, h: u32) -> anyhow::Result<Vec<u8>> {
+    let (mut child, said) = start_grab(relay, ffmpeg, 1, w, h)?;
     let stop = CancellationToken::new();
     let _feed = feed(relay.subscribe(), child.stdin.take().unwrap(), stop.clone());
     let mut out = Vec::new();
     let mut stdout = child.stdout.take().unwrap();
     let r = tokio::time::timeout(Duration::from_secs(25), stdout.read_to_end(&mut out)).await;
     stop.cancel();
+    let whole = out.len() >= (w * h * 3) as usize;
+    if !whole {
+        said.over(&mut child).await;
+    }
     let _ = child.kill().await;
     r.map_err(|_| anyhow::anyhow!("no picture from the camera (timed out)"))??;
-    if out.len() < (w * h * 3) as usize {
+    if !whole {
         anyhow::bail!("no picture from the camera");
     }
     out.truncate((w * h * 3) as usize);
