@@ -214,12 +214,13 @@ async fn sweep(nets: Vec<[u8; 3]>, port: u16) -> Vec<String> {
         }
     }
     let list = |n: &[u8; 3]| format!("{}.{}.{}.x", n[0], n[1], n[2]);
-    debug!(
-        "looking for cameras on port {port} of {}: {} answer; the others: {}",
-        if nets.is_empty() { "no network".into() } else { nets.iter().map(list).collect::<Vec<_>>().join(", ") },
-        out.len(),
-        others.iter().map(|(why, n)| format!("{n} × {why}")).collect::<Vec<_>>().join(", ")
-    );
+    if nets.is_empty() {
+        debug!("looking for cameras on port {port}: none of this computer's addresses is in a home network (10.…, 172.16.… to 172.31.…, 192.168.…)");
+    } else {
+        let nets = nets.iter().map(list).collect::<Vec<_>>().join(", ");
+        let others = others.iter().map(|(why, n)| format!("{n} × {why}")).collect::<Vec<_>>().join(", ");
+        debug!("looking for cameras on port {port} of {nets}: {} answer; the others: {others}", out.len());
+    }
     out
 }
 

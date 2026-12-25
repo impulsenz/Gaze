@@ -146,7 +146,11 @@ async fn run(cmd: &mut Command, secs: u64) -> Result<std::process::Output> {
 /// The most useful error from ffmpeg's stderr: the first line usually names the
 /// root cause ("Cannot load libcuda.so.1"); later lines are generic fallout.
 pub fn first_error(stderr: &[u8]) -> String {
-    String::from_utf8_lossy(stderr).lines().map(clean_line).find(|l| !l.is_empty()).unwrap_or_default()
+    // (Not a failure: ffmpeg's advice about its options, and what is only for information (`-loglevel level+info`; from
+    // go2rtc: "10:11:12.345 INF [api] listen …").)
+    let aside = |l: &str| l.is_empty() || l.contains("WARNING: ") || [" INF ", " DBG ", " TRC ", "[info] ", "[verbose] "].iter().any(|i| l.contains(i));
+    let line = String::from_utf8_lossy(stderr).lines().map(clean_line).find(|l| !aside(l)).unwrap_or_default();
+    ["[fatal] ", "[error] ", "[warning] "].iter().find_map(|t| line.strip_prefix(t)).unwrap_or(&line).to_string()
 }
 
 /// Split ffmpeg's `[hevc @ 0x55d1…] message` (Linux/macOS) or
@@ -196,6 +200,11 @@ pub fn keep_error(kept: &mut Option<String>, line: String) {
     let answer = line.strip_prefix("method ").and_then(|l| l.split_once(" failed: "));
     if let Some((method, answer)) = answer {
         if kept.as_deref().is_none_or(weak) {
+            // (ffmpeg up to 9.1 says "404 Not Found", newer ones "404 (Not Found)".)
+            let answer = match answer.trim().strip_suffix(')').and_then(|a| a.split_once(" (")) {
+                Some((code, reason)) if code.parse::<u16>().is_ok() => format!("{code} {reason}"),
+                _ => answer.to_string(),
+            };
             *kept = Some(format!("the camera answered {} to {method}", answer.trim()));
         }
     } else if let Some(reason) = line.strip_prefix("Error opening input files: ").or(line.strip_prefix("Error opening input: ")) {
@@ -205,6 +214,21 @@ pub fn keep_error(kept: &mut Option<String>, line: String) {
     } else if kept.is_none() {
         *kept = Some(line);
     }
+}
+
+/// For the tests that need ffmpeg: is there one, with libx264 and libx265? Without it they are skipped, but not on GitHub's
+/// Windows machine, where nobody would notice.
+#[cfg(test)]
+pub fn for_tests() -> bool {
+    static THERE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        let all = std::process::Command::new("ffmpeg").args(["-hide_banner", "-encoders"]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+        ["libx264", "libx265"].iter().all(|e| all.as_ref().is_ok_and(|a| a.contains(e)))
+    });
+    assert!(*THERE || std::env::var_os("GITHUB_ACTIONS").is_none(), "this test needs ffmpeg with libx264 and libx265");
+    if !*THERE {
+        eprintln!("skipped: no ffmpeg with libx264 and libx265");
+    }
+    *THERE
 }
 
 /// Decoders whose complaints are about individual damaged/missing frames.
@@ -396,7 +420,7 @@ fn bench_cpu(stderr: &[u8]) -> Option<f64> {
 /// pictures motion detection uses (as GAZE does it) takes with decoder `hw`.
 async fn decode_cost(ffmpeg: &str, hw: &HardwareConfig, clip: &std::path::Path) -> Option<f64> {
     let o = run(
-        crate::load::cmd(ffmpeg).args(["-hide_banner", "-benchmark", "-loglevel", "info"]).args(decode_args(hw, false)).arg("-i").arg(clip).args([
+        crate::load::cmd(ffmpeg).args(["-hide_banner", "-benchmark", "-loglevel", "level+info"]).args(decode_args(hw, false)).arg("-i").arg(clip).args([
             "-vf",
             "scale=640:-2,format=rgb24",
             "-f",
@@ -1287,40 +1311,23 @@ mod web_tests {
     }
 
     /// A camera-like clip (H.265, G.711 sound) becomes H.264 + AAC with the
-    /// index at the front; the original is left as it was. Needs ffmpeg with
-    /// libx265 (skipped without).
+    /// index at the front; the original is left as it was.
     #[tokio::test]
     async fn a_camera_clip_becomes_web_playable() {
+        if !for_tests() {
+            return;
+        }
         let dir = std::env::temp_dir().join(format!("gaze-web-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (src, out) = (dir.join("cam.mp4"), dir.join("web.mp4"));
+        // (ffmpeg writes G.711 only into the MOV kind of the format.)
         let made = std::process::Command::new("ffmpeg")
-            .args([
-                "-v",
-                "error",
-                "-y",
-                "-f",
-                "lavfi",
-                "-i",
-                "testsrc=s=320x240:r=10:d=2",
-                "-f",
-                "lavfi",
-                "-i",
-                "sine=d=2",
-                "-c:v",
-                "libx265",
-                "-c:a",
-                "pcm_alaw",
-                "-tag:v",
-                "hvc1",
-            ])
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=320x240:r=10:d=2", "-f", "lavfi", "-i", "sine=d=2"])
+            .args(["-c:v", "libx265", "-x265-params", "log-level=error", "-tag:v", "hvc1", "-c:a", "pcm_alaw", "-f", "mov"])
             .arg(&src)
             .status()
             .is_ok_and(|s| s.success());
-        if !made {
-            eprintln!("skipped: no ffmpeg with libx265");
-            return;
-        }
+        assert!(made);
         let before = std::fs::read(&src).unwrap();
         let hw = crate::config::HardwareConfig::default();
         assert_eq!(web_copy("ffmpeg", &hw, &src, &out, true).await.unwrap(), Some(WebPlan::Encode));
@@ -1369,8 +1376,7 @@ mod tests {
     async fn a_mixed_export_decodes_cleanly() {
         use std::process::Command;
         let ff = |args: &[&str]| Command::new("ffmpeg").args(["-hide_banner", "-loglevel", "error", "-y"]).args(args).output();
-        if ff(&["-h", "encoder=libx265"]).map(|o| !o.status.success() || o.stdout.is_empty()).unwrap_or(true) {
-            eprintln!("skipped: ffmpeg with libx265 isn't installed");
+        if !for_tests() {
             return;
         }
         let dir = std::env::temp_dir().join(format!("nvr-mixed-{}", std::process::id()));
@@ -1449,6 +1455,18 @@ mod tests {
     }
 
     #[test]
+    fn names_the_fault_and_not_what_stands_before_it() {
+        let of = |l: &[&str]| super::first_error(l.join("\n").as_bytes());
+        assert_eq!(of(&["[h264_nvenc @ 0x55d0] Cannot load libnvidia-encode.so.1", "Conversion failed!"]), "Cannot load libnvidia-encode.so.1");
+        let advice = "[vist#0:0/h264 @ 0x55cb] [warning] WARNING: defaulting hwaccel_output_format to qsv for compatibility with old commandlines.";
+        assert_eq!(
+            of(&[advice, "[info] Input #0, mov, from 'a.mp4':", "[AVHWDeviceContext @ 0x5] [error] Error creating a MFX session: -9.", "[fatal] x"]),
+            "Error creating a MFX session: -9."
+        );
+        assert_eq!(of(&[]), "");
+    }
+
+    #[test]
     fn reads_the_level_of_a_line() {
         let of = |l: &str| level_of(l).0.to_string() + ": " + &level_of(l).1;
         assert_eq!(of("[error] Error opening input files: Input/output error"), "error: Error opening input files: Input/output error");
@@ -1463,16 +1481,16 @@ mod tests {
     /// Test connection on a file (needs ffmpeg with libx264: skipped without): what is in it, and a picture, from one run.
     #[tokio::test]
     async fn tests_a_stream_in_one_go() {
+        if !for_tests() {
+            return;
+        }
         let clip = std::env::temp_dir().join(format!("nvr-probe-{}.mp4", std::process::id()));
         let c = clip.to_str().unwrap();
         let made = std::process::Command::new("ffmpeg")
             .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=10", "-f", "lavfi", "-i", "sine=sample_rate=8000", "-t", "1"])
             .args(["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", c])
             .output();
-        if !made.is_ok_and(|o| o.status.success()) {
-            eprintln!("skipped: ffmpeg with libx264 isn't installed");
-            return;
-        }
+        assert!(made.is_ok_and(|o| o.status.success()));
         let r = probe("ffmpeg", c, "tcp").await;
         assert!(r.ok && r.error.is_none(), "{:?}", r.error);
         assert_eq!(

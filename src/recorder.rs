@@ -26,6 +26,8 @@ const STALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// its connection: `Relay::run`.)
 const FIRST_BACKOFF: Duration = Duration::from_secs(2);
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
+/// When ffmpeg says that something is wrong, it ends within this time or goes on.
+const MAY_END: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -368,10 +370,12 @@ impl Recorder {
             };
 
             let stalled = matches!(outcome, Exit::Stalled);
+            let mut stuck = false;
             let reason = match outcome {
                 Exit::Stopped | Exit::Cancelled => {
                     info!("{tag}: stopping");
                     graceful_stop(&mut child, &stop_feed).await;
+                    self.warn_of(last_words(&mut errors).await);
                     self.set_state(RecState::Idle);
                     if matches!(outcome, Exit::Cancelled) {
                         return;
@@ -381,23 +385,29 @@ impl Recorder {
                 // Finish the file cleanly and start again at once, on the GPU.
                 Exit::BackToGpu => {
                     graceful_stop(&mut child, &stop_feed).await;
+                    self.warn_of(last_words(&mut errors).await);
                     continue;
                 }
-                Exit::Died(how) => {
-                    // (Its last words may still be on their way.)
-                    if let Some(e) = errors.take() {
-                        let _ = tokio::time::timeout(Duration::from_secs(1), e).await;
-                    }
-                    format!("ffmpeg {how}")
-                }
+                Exit::Died(how) => match last_words(&mut errors).await.first() {
+                    Some(why) => format!("ffmpeg {how}: {why}"),
+                    None => format!("ffmpeg {how}"),
+                },
                 Exit::Stalled => {
-                    let _ = child.kill().await;
+                    // (One that waits for a drive that hangs can't be ended.)
+                    stuck = tokio::time::timeout(Duration::from_secs(5), child.kill()).await.is_err();
                     "no video received for 30s (stream stalled)".to_string()
                 }
             };
             // It recorded, or it was the camera that dropped out (its connection does the waiting then, however short it
             // was): it goes on as soon as the camera sends again.
             let dropped = self.spec.relay.dropped(connection);
+            // Or is it the drive? (ffmpeg's own words hardly say.)
+            let place = if dropped { None } else { crate::oswhy::place(&self.spec.dir, &said.text()).await };
+            if place.as_ref().is_some_and(|p| p.full) {
+                crate::storage::ROOM_NEEDED.notify_one();
+            }
+            let place = place.map(|p| p.why);
+            let reason = place.as_ref().map_or(reason.clone(), |p| format!("{p} ({reason})"));
             if dropped || self.status().recorded_seconds >= crate::relay::WORKED.as_secs_f64() {
                 backoff = FIRST_BACKOFF;
             }
@@ -405,6 +415,14 @@ impl Recorder {
                 info!("{tag}: the camera's video ended; it goes on when that is back");
             } else {
                 warn!(detail = said.report(), "{tag}: {reason}; retrying in {}s", backoff.as_secs());
+            }
+            if stuck {
+                warn!("{tag}: its ffmpeg can't even be ended: it waits for the drive. Recording goes on as soon as the drive answers.");
+                self.set_state(RecState::Retrying);
+                tokio::select! {
+                    _ = child.wait() => info!("{tag}: the drive answers again"),
+                    _ = self.cancel.cancelled() => { self.set_state(RecState::Idle); return }
+                }
             }
             // The file it was writing may end mid-way: make it playable (during the wait; before anything writes there again).
             let repair = {
@@ -433,8 +451,8 @@ impl Recorder {
 
             self.update(|s| {
                 s.restarts += 1;
-                if s.last_error.is_none() || stalled {
-                    s.last_error = Some(reason);
+                if s.last_error.is_none() || stalled || place.is_some() {
+                    s.last_error = Some(place.unwrap_or(reason));
                 }
             });
             self.set_state(RecState::Retrying);
@@ -483,11 +501,23 @@ impl Recorder {
         }
     }
 
-    async fn read_errors(self: Arc<Self>, stderr: tokio::process::ChildStderr, said: Arc<crate::ran::Said>) {
+    /// What ffmpeg says goes into the log a moment later: when it ends right after, that is told in one warning with
+    /// all of it. Returns its last words, not logged yet.
+    async fn read_errors(self: Arc<Self>, stderr: tokio::process::ChildStderr, said: Arc<crate::ran::Said>) -> Vec<String> {
         let mut lines = BufReader::new(stderr).lines();
         let mut first = true;
         let mut filter = ffmpeg::StderrFilter::default();
-        while let Ok(Some(raw)) = lines.next_line().await {
+        let (mut waiting, mut since) = (Vec::new(), Instant::now());
+        loop {
+            if !waiting.is_empty() && since.elapsed() >= MAY_END {
+                self.warn_of(std::mem::take(&mut waiting));
+            }
+            let wait = if waiting.is_empty() { Duration::MAX } else { MAY_END.saturating_sub(since.elapsed()) };
+            let raw = match tokio::time::timeout(wait, lines.next_line()).await {
+                Ok(Ok(Some(raw))) => raw,
+                Ok(_) => break,
+                Err(_) => continue,
+            };
             said.add(&raw);
             if let Some(s) = filter.summary(false) {
                 info!("[{}] {}: {s}", self.cam.name, self.spec.label);
@@ -497,17 +527,27 @@ impl Recorder {
             };
             // ffmpeg echoes the input URL in errors; never leak the password.
             let line = redact(&redact(&line, &self.cam.url), &self.cam.live_url);
-            warn!("[{}] ffmpeg: {line}", self.cam.name);
             // The first line of a failing start names the cause; while recording,
             // the latest message is the relevant one.
             let recording = self.status().state == RecState::Recording;
             if first || recording {
-                self.update(|s| s.last_error = Some(line));
+                self.update(|s| s.last_error = Some(line.clone()));
             }
             first = false;
+            if waiting.is_empty() {
+                since = Instant::now();
+            }
+            waiting.push(line);
         }
         if let Some(s) = filter.summary(true) {
             info!("[{}] {}: {s}", self.cam.name, self.spec.label);
+        }
+        waiting
+    }
+
+    fn warn_of(&self, lines: Vec<String>) {
+        for line in lines {
+            warn!("[{}] ffmpeg: {line}", self.cam.name);
         }
     }
 }
@@ -518,6 +558,12 @@ enum Exit {
     Stopped,
     Cancelled,
     BackToGpu,
+}
+
+/// What ffmpeg said right before it ended (it may still be on its way).
+async fn last_words(errors: &mut Option<tokio::task::JoinHandle<Vec<String>>>) -> Vec<String> {
+    let Some(errors) = errors.take() else { return Vec::new() };
+    tokio::time::timeout(Duration::from_secs(1), errors).await.ok().and_then(Result::ok).unwrap_or_default()
 }
 
 /// Ask ffmpeg to quit cleanly (so the current file is finalized), then kill it.

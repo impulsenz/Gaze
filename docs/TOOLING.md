@@ -75,7 +75,7 @@ release. (Not on Windows: the new program is put in place by hand.)
 |---|---|
 | `release.yml` | Builds `GAZE.exe`, `GAZE-Watchdog.exe` (+ `GAZE-Watchdog.version`) and `GAZE-Windows-Notifier.exe` on Windows and publishes the release (pushes to `main` and `v*` tags) once `quality.yml`, run at the same time, has passed |
 | `security.yml` | `cargo audit` when `main`'s dependencies change, and weekly |
-| `quality.yml` | Pushes to `main`, pull requests, by hand, and before a release is published, **on Windows**: formatting, tests, recordings named in UTC with the ffmpeg GAZE downloads, local times in four of Windows' time zones, a stand-in camera recorded (steady, dropping out, falling silent: `src/recording_tests.rs`), the AI engines' answers compared, clippy correctness lints, the page tests in `tools/e2e/` (smoke, timeline scroll, evidence export, floor plan, update wipe), the Settings search list and, in a job of its own, the program test |
+| `quality.yml` | Pushes to `main`, pull requests, by hand, and before a release is published, **on Windows**: recordings named in UTC with the ffmpeg GAZE downloads (all that follows uses that ffmpeg: the newest build, which can behave differently from one day to the next), formatting, tests, local times in four of Windows' time zones, a stand-in camera recorded (steady, dropping out, falling silent, its format changed: `src/recording_tests.rs`), the AI engines' answers compared, clippy correctness lints, the page tests in `tools/e2e/` (smoke, timeline scroll, evidence export, floor plan, update wipe), the Settings search list and, in a job of its own, the program test |
 
 ## Considered, not installed
 

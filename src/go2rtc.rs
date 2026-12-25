@@ -14,12 +14,14 @@
 //!
 //! The FFmpeg pipeline is untouched and stays the default.
 
+use crate::oswhy::failed;
 use crate::sync::MutexExt;
 use anyhow::{Context, Result, bail};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
 
 /// go2rtc's RTSP server and API: on this computer only.
@@ -32,6 +34,8 @@ const VERSION: &str = "1.9.9";
 static HEALTHY: AtomicBool = AtomicBool::new(false);
 /// What the Settings page shows.
 static STATUS: Mutex<String> = Mutex::new(String::new());
+/// What it last said went wrong with a stream (by its name), and when.
+static TROUBLE: Mutex<BTreeMap<String, (Instant, String)>> = Mutex::new(BTreeMap::new());
 
 pub fn healthy() -> bool {
     HEALTHY.load(Ordering::Relaxed)
@@ -104,6 +108,19 @@ fn source_for(url: &str) -> String {
     if (u.starts_with("rtsp://") || u.starts_with("rtsps://")) && !u.contains("#backchannel") { format!("{u}#backchannel=0") } else { u.to_string() }
 }
 
+/// Why it had no picture of this camera just now. (To whoever asks for the stream it only answers "404 Not Found".)
+pub fn trouble(camera: &str, sub: bool) -> Option<String> {
+    TROUBLE.locked().remove(&stream_name(camera, sub)).filter(|(at, _)| at.elapsed() < Duration::from_secs(20)).map(|(_, t)| t)
+}
+
+/// "[rtsp] error=\"streams: dial tcp 10.0.0.5:554: i/o timeout\" stream=front_main": (the stream, what went wrong).
+fn about_a_stream(line: &str) -> Option<(&str, &str)> {
+    let (_, rest) = line.split_once("error=")?;
+    let (error, stream) = rest.rsplit_once(" stream=")?;
+    let error = error.trim_matches('"');
+    Some((stream.trim(), error.strip_prefix("streams: ").unwrap_or(error)))
+}
+
 /// What go2rtc says about one stream (its connection to the camera and any
 /// error), for the log when a camera gets no picture through it.
 pub async fn stream_report(camera: &str, sub: bool, secrets: &[&str]) -> Option<String> {
@@ -135,7 +152,7 @@ const ASSET_SHA256: &str = "3259a04c402cd22b39092119151140d91b7d9898591c8d94422c
 async fn fetch(data_dir: &Path) -> Result<PathBuf> {
     let asset = ASSET;
     let dir = crate::getffmpeg::own_dir(data_dir).with_file_name("go2rtc");
-    std::fs::create_dir_all(&dir)?;
+    std::fs::create_dir_all(&dir).map_err(failed("can't make", &dir))?;
     let url = format!("https://github.com/AlexxIT/go2rtc/releases/download/v{VERSION}/{asset}");
     set_status(format!("downloading go2rtc {VERSION}…"));
     info!("go2rtc: downloading {url}");
@@ -150,7 +167,7 @@ async fn fetch(data_dir: &Path) -> Result<PathBuf> {
     let mut f = z.by_name("go2rtc.exe").context("go2rtc.exe isn't in the download")?;
     let mut b = Vec::new();
     f.read_to_end(&mut b)?;
-    std::fs::write(&out, b)?;
+    std::fs::write(&out, b).map_err(failed("can't write", &out))?;
     Ok(out)
 }
 
@@ -165,6 +182,8 @@ async fn answering() -> bool {
 /// change, stopped when FFmpeg is chosen again.
 pub async fn run(mgr: Arc<crate::manager::Manager>) {
     let mut backoff = Duration::from_secs(2);
+    // (The same trouble again and again is one warning, not one every five minutes for as long as it lasts.)
+    let mut warned = String::new();
     loop {
         let cfg = mgr.config();
         if cfg.streaming.engine != "go2rtc" {
@@ -173,17 +192,24 @@ pub async fn run(mgr: Arc<crate::manager::Manager>) {
             tokio::time::sleep(Duration::from_secs(5)).await;
             continue;
         }
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         let res = serve(&mgr).await;
         // It had been running fine for a while: start again promptly.
         if started.elapsed() > Duration::from_secs(120) {
             backoff = Duration::from_secs(2);
+            warned.clear();
         }
         match res {
             Ok(()) => backoff = Duration::from_secs(2),
             Err(e) => {
-                warn!("go2rtc: {e:#} — cameras connect directly meanwhile; trying again in {}s", backoff.as_secs());
-                set_status(format!("not running: {e:#} (cameras connect directly)"));
+                let (why, wait) = (format!("{e:#}"), backoff.as_secs());
+                if why == warned {
+                    debug!("go2rtc: the same again ({why}); trying again in {wait}s");
+                } else {
+                    warn!("go2rtc: {why} — cameras connect directly meanwhile; trying again in {wait}s, then every few minutes");
+                }
+                set_status(format!("not running: {why} (cameras connect directly)"));
+                warned = why;
                 tokio::time::sleep(backoff).await;
                 backoff = (backoff * 2).min(Duration::from_secs(300));
             }
@@ -204,6 +230,12 @@ fn said_by_go2rtc(line: &str) -> (bool, &str) {
     }
 }
 
+/// Whether a line says that go2rtc can't have one of its ports: "[rtsp] listen error=\"listen tcp 127.0.0.1:18554: bind:
+/// Only one usage of each socket address … is normally permitted.\"". It runs on without it.
+fn port_taken(line: &str) -> bool {
+    ["[rtsp] listen error=", "[api] listen error="].iter().any(|l| line.starts_with(l))
+}
+
 /// One run of go2rtc, until it stops, its settings change or FFmpeg is
 /// chosen again.
 async fn serve(mgr: &Arc<crate::manager::Manager>) -> Result<()> {
@@ -214,11 +246,12 @@ async fn serve(mgr: &Arc<crate::manager::Manager>) -> Result<()> {
     };
     let conf = mgr.data_dir.join("go2rtc.yaml");
     let text = yaml(&cfg.cameras);
-    std::fs::write(&conf, &text)?;
+    std::fs::write(&conf, &text).map_err(failed("can't write", &conf))?;
     let mut cmd = crate::load::cmd(&exe);
     cmd.arg("-config").arg(&conf).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
     let (mut child, said) = crate::ran::start(&mut cmd, "cameras")?;
     // What it says goes to GAZE's log (camera passwords hidden).
+    let (no_port, mut without_port) = tokio::sync::mpsc::channel::<()>(1);
     if let Some(err) = child.stderr.take() {
         let (cams, said) = (cfg.cameras.clone(), said.clone());
         tokio::spawn(async move {
@@ -228,12 +261,28 @@ async fn serve(mgr: &Arc<crate::manager::Manager>) -> Result<()> {
                 let l = cams.iter().fold(l, |l, c| crate::address::redact(&crate::address::redact(&l, &c.url), &c.live_url));
                 said.add(&l);
                 match said_by_go2rtc(&l) {
-                    (true, l) => warn!("go2rtc: {l}"),
+                    (true, l) => {
+                        if let Some((stream, error)) = about_a_stream(l) {
+                            // (Said with the camera's name by its connection, see `trouble`.)
+                            debug!("go2rtc: {l}");
+                            TROUBLE.locked().insert(stream.to_string(), (Instant::now(), error.to_string()));
+                        } else if port_taken(l) {
+                            debug!("go2rtc: {l}");
+                            let _ = no_port.send(()).await;
+                        } else {
+                            warn!("go2rtc: {l}");
+                        }
+                    }
                     (false, l) => debug!("go2rtc: {l}"),
                 }
             }
         });
     }
+    // (How it ended, and what it said about that.)
+    let how = |ended: String| match said.first_error() {
+        w if w.is_empty() => ended,
+        w => format!("{ended}: {w}"),
+    };
     // Ready when its API answers.
     let mut up = false;
     for _ in 0..30 {
@@ -242,14 +291,21 @@ async fn serve(mgr: &Arc<crate::manager::Manager>) -> Result<()> {
             break;
         }
         if let Ok(Some(s)) = child.try_wait() {
-            let why = said.over(&mut child).await.map(|w| format!(": {w}")).unwrap_or_default();
-            bail!("go2rtc {} straight away{why}", crate::ran::ended(s));
+            said.over(&mut child).await;
+            bail!(how(format!("it {} straight away", crate::ran::ended(s))));
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
+    // (Every camera would be sent to whoever has the port, get no picture there, and be sent there again ten minutes
+    // later, with a gap in its recording each time.)
+    let taken = format!("another program on this computer has the port go2rtc needs ({RTSP_PORT} or {API_PORT}): is a second go2rtc or GAZE running?");
+    if without_port.try_recv().is_ok() {
+        let _ = child.kill().await;
+        bail!(taken);
+    }
     if !up {
         said.over(&mut child).await;
-        bail!("go2rtc didn't answer within 15 s");
+        bail!(how("it didn't answer within 15 s".into()));
     }
     info!("go2rtc: running ({} stream(s)); cameras now connect through it", text.matches("rtsp://").count() + text.matches("rtsps://").count());
     HEALTHY.store(true, Ordering::Relaxed);
@@ -260,7 +316,12 @@ async fn serve(mgr: &Arc<crate::manager::Manager>) -> Result<()> {
             s = child.wait() => {
                 HEALTHY.store(false, Ordering::Relaxed);
                 said.over(&mut child).await;
-                bail!("go2rtc {}", s.map(crate::ran::ended).unwrap_or_else(|e| e.to_string()));
+                bail!(how(format!("it {}", s.map(crate::ran::ended).unwrap_or_else(|e| e.to_string()))));
+            }
+            Some(()) = without_port.recv() => {
+                HEALTHY.store(false, Ordering::Relaxed);
+                let _ = child.kill().await;
+                bail!(taken);
             }
             _ = tokio::time::sleep(Duration::from_secs(5)) => {}
         }
@@ -285,7 +346,7 @@ async fn serve(mgr: &Arc<crate::manager::Manager>) -> Result<()> {
             if misses >= 3 {
                 HEALTHY.store(false, Ordering::Relaxed);
                 said.over(&mut child).await;
-                bail!("go2rtc stopped answering");
+                bail!(how("it stopped answering".into()));
             }
         }
     }
@@ -302,6 +363,11 @@ mod tests {
         assert_eq!(said_by_go2rtc("10:11:12.345 INF [api] listen addr=127.0.0.1:11984"), (false, "[api] listen addr=127.0.0.1:11984"));
         assert_eq!(said_by_go2rtc("panic: runtime error: index out of range"), (true, "panic: runtime error: index out of range"));
         assert_eq!(said_by_go2rtc(""), (true, ""));
+        assert_eq!(about_a_stream("[rtsp] error=\"streams: dial tcp 10.0.0.5:554: i/o timeout\" stream=a_main"), Some(("a_main", "dial tcp 10.0.0.5:554: i/o timeout")));
+        assert_eq!(about_a_stream("[rtsp] error=EOF stream=a_sub"), Some(("a_sub", "EOF")));
+        assert_eq!(about_a_stream("[rtsp] listen error=\"listen tcp 127.0.0.1:18554: bind: address already in use\""), None);
+        assert!(port_taken(said_by_go2rtc("21:45:13.706 WRN [rtsp] listen error=\"listen tcp 127.0.0.1:18554: bind: address already in use\"").1));
+        assert!(!port_taken("[rtsp] error=\"listen: dial tcp 10.0.0.5:554: i/o timeout\" stream=a_main") && !port_taken("[webrtc] listen error=x"));
     }
 
     #[test]

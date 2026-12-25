@@ -243,22 +243,18 @@ fn hour_file(dir: &Path, t: i64) -> Option<PathBuf> {
 /// Add lines to a file, on a line of their own even after a line cut short
 /// (GAZE stopped while writing).
 fn append(path: &Path, text: &str) -> std::io::Result<()> {
-    use std::io::{Read, Seek, SeekFrom, Write};
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let mut f = std::fs::OpenOptions::new().create(true).read(true).append(true).open(path)?;
-    let mut torn = false;
-    if f.metadata()?.len() > 0 {
-        let mut b = [0u8; 1];
+    use std::io::{Read, Seek, SeekFrom};
+    let ends_with = || {
+        let mut f = std::fs::File::open(path)?;
         f.seek(SeekFrom::End(-1))?;
-        f.read_exact(&mut b)?;
-        torn = b[0] != b'\n';
+        let mut last = [0u8; 1];
+        f.read_exact(&mut last).map(|()| last[0])
+    };
+    let torn = ends_with().is_ok_and(|b| b != b'\n');
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
     }
-    if torn {
-        f.write_all(b"\n")?;
-    }
-    f.write_all(text.as_bytes())
+    crate::sync::append(path, format!("{}{text}", if torn { "\n" } else { "" }).as_bytes())
 }
 
 /// Write the lines waiting (every few seconds).
@@ -275,9 +271,7 @@ pub fn flush(data: &Path) {
             }
         }
         for (p, text) in by_file {
-            if let Err(e) = append(&p, &text) {
-                tracing::debug!("AI boxes: couldn't write {}: {e}", p.display());
-            }
+            let _ = append(&p, &text);
         }
     }
 }

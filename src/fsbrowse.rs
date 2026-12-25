@@ -24,6 +24,8 @@ pub struct Listing {
     /// Drives and common places.
     pub places: Vec<Place>,
     pub writable: bool,
+    /// Why not.
+    pub why: String,
     pub free_bytes: Option<u64>,
     pub total_bytes: Option<u64>,
 }
@@ -60,26 +62,20 @@ pub fn places() -> Vec<Place> {
     out
 }
 
-fn writable(dir: &Path) -> bool {
-    let probe = dir.join(".nvr-write-test");
-    let ok = std::fs::write(&probe, b"ok").is_ok();
-    let _ = std::fs::remove_file(&probe);
-    ok
-}
-
 pub fn list(path: &str) -> Result<Listing> {
     let places = places();
     if path.trim().is_empty() {
-        return Ok(Listing { path: String::new(), parent: None, folders: vec![], places, writable: false, free_bytes: None, total_bytes: None });
+        return Ok(Listing { path: String::new(), parent: None, folders: vec![], places, writable: false, why: String::new(), free_bytes: None, total_bytes: None });
     }
     let p = PathBuf::from(path.trim());
     let p = if p.is_relative() { std::env::current_dir()?.join(p) } else { p };
-    if !p.is_dir() {
-        bail!("folder not found: {}", p.display());
+    // (On a NAS "not there" is mostly something else: a wrong name or password, or no network yet.)
+    if !std::fs::metadata(&p).map_err(crate::oswhy::failed("can't open", &p))?.is_dir() {
+        bail!("{} isn't a folder", p.display());
     }
     let p = std::fs::canonicalize(&p).unwrap_or(p);
     let mut folders: Vec<Place> = std::fs::read_dir(&p)
-        .with_context(|| format!("cannot open {}", p.display()))?
+        .map_err(crate::oswhy::failed("can't open", &p))?
         .flatten()
         .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
         .filter_map(|e| {
@@ -91,7 +87,17 @@ pub fn list(path: &str) -> Result<Listing> {
         .collect();
     folders.sort_by_key(|f| f.name.to_lowercase());
     let space = crate::sysmon::disk_space(&p);
-    Ok(Listing { path: display(&p), parent: p.parent().map(display), writable: writable(&p), folders, places, free_bytes: space.map(|s| s.0), total_bytes: space.map(|s| s.1) })
+    let why = crate::oswhy::writable(&p).err().map(|e| crate::oswhy::file(&e, &p));
+    Ok(Listing {
+        path: display(&p),
+        parent: p.parent().map(display),
+        writable: why.is_none(),
+        why: why.unwrap_or_default(),
+        folders,
+        places,
+        free_bytes: space.map(|s| s.0),
+        total_bytes: space.map(|s| s.1),
+    })
 }
 
 /// Windows canonical paths start with \\?\ — show them normally.
@@ -106,7 +112,7 @@ pub fn mkdir(parent: &str, name: &str) -> Result<String> {
         bail!("invalid folder name");
     }
     let p = Path::new(parent.trim()).join(name);
-    std::fs::create_dir_all(&p).with_context(|| format!("cannot create {}", p.display()))?;
+    std::fs::create_dir_all(&p).map_err(crate::oswhy::failed("can't make", &p))?;
     Ok(display(&p))
 }
 

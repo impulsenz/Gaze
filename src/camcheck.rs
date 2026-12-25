@@ -1013,8 +1013,7 @@ pub mod tests {
     /// Test connection passes on what the camera itself answered (needs ffmpeg: skipped without).
     #[tokio::test]
     async fn test_connection_says_what_the_camera_answered() {
-        if std::process::Command::new("ffmpeg").arg("-version").output().is_err() {
-            eprintln!("skipped: ffmpeg isn't installed");
+        if !crate::ffmpeg::for_tests() {
             return;
         }
         let (cam, port) = whole().on().await;

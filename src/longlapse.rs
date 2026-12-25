@@ -360,7 +360,6 @@ mod tests {
 
     #[tokio::test]
     async fn pictures_are_listed_in_date_order_and_a_video_is_made_from_them() {
-        let ff = "ffmpeg";
         let data = std::env::temp_dir().join(format!("nvr-longlapse-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&data);
         let d = dir(&data, "ll-test").unwrap();
@@ -382,8 +381,8 @@ mod tests {
         let t = thumbnail(&d, "2026-11-01.jpg").unwrap();
         assert!(t.is_file() && thumbnail(&d, "2026-11-01.jpg").unwrap() == t);
         assert!(thumbnail(&d, "notes.txt").is_err());
-        // The video (when this computer has ffmpeg with libx264).
-        if std::process::Command::new(ff).arg("-version").output().is_ok() {
+        // The video.
+        if crate::ffmpeg::for_tests() {
             let mgr_cfg = crate::config::Config::default();
             // (make_video_inner needs a Manager only for the ffmpeg path: run the same command here.)
             let list_path = d.join("videos").join("l.txt");
@@ -396,14 +395,10 @@ mod tests {
                 .args(["-vf", "scale=160:90,format=yuv420p", "-r", "5", "-c:v", "libx264"])
                 .arg(&out)
                 .status();
-            if ok.is_ok_and(|s| s.success()) {
-                assert!(std::fs::metadata(&out).unwrap().len() > 500);
-                let dur = std::process::Command::new("ffprobe").args(["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0"]).arg(&out).output();
-                if let Ok(o) = dur {
-                    let secs: f64 = String::from_utf8_lossy(&o.stdout).trim().parse().unwrap_or(0.0);
-                    assert!((0.9..=1.3).contains(&secs), "five pictures at 5 per second: {secs}");
-                }
-            }
+            assert!(ok.is_ok_and(|s| s.success()) && std::fs::metadata(&out).unwrap().len() > 500);
+            let o = std::process::Command::new("ffprobe").args(["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0"]).arg(&out).output().unwrap();
+            let secs: f64 = String::from_utf8_lossy(&o.stdout).trim().parse().unwrap_or(0.0);
+            assert!((0.9..=1.3).contains(&secs), "five pictures at 5 per second: {secs}");
         }
         assert_eq!(video_name(NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(), NaiveDate::from_ymd_opt(2026, 11, 20).unwrap(), 12), "2026-01-01_to_2026-11-20_12fps.mp4");
         let _ = std::fs::remove_dir_all(&data);

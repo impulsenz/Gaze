@@ -18,11 +18,19 @@
   - *The computer.* Every start notes the Windows version, processor, graphics card and driver, drives, network, antivirus, and which settings aren't the usual ones. Every change of a setting is noted too, old and new.
   - *How GAZE ended.* If it wasn't closed, the next start says what is known: a power cut, ended by force, or a crash, with the part of the program it happened in. The log also says when GAZE hung, the computer slept, or its clock was put right.
   - *What Windows noticed.* A power cut or blue screen, a graphics driver that was started again, a drive with errors or an antivirus that stopped GAZE is taken over from Windows' own log.
-  - *Files and drives.* Windows' error numbers are explained in plain words, whatever language the computer speaks, and GAZE says what it finds out about them: the drive isn't there, it is full, the file is in use by another program (and by which). Settings, lists and pictures that can't be saved were passed over in many places; now there is one line when it begins and one when it is over.
+  - *Files and drives.* Windows' error numbers are explained in plain words, whatever language the computer speaks, and GAZE says what it finds out about them: the drive isn't there, it is full, it gives no answer, the file is in use by another program (and by which). The window for choosing a folder says why GAZE can't save in one. Settings, lists and pictures that can't be saved were passed over in many places; now there is one line when it begins and one when it is over.
   - *Finding and controlling cameras.* What a camera answered that GAZE can't use, and what each stream address it tried answered, is in the details. So is why the network search found nothing.
   - *The page.* A fault in the page itself, or video that a browser can't play, is now noted with the browser it happened in. A browser that is too old for GAZE says so instead of staying empty.
   - *Passwords, tokens and keys* are taken out of every line. The log is kept in several files, 60 MB at most.
 - **Settings → Logs: click a line** to see its details and everything that happened in the minute before and after. **Download report** puts all that helps to find a fault into one file to send: the log, the computer, the settings, the state of the cameras and drives, and what Windows noted. No passwords are in it.
+- **A recordings drive that is full or doesn't answer.**
+  - *Full:* GAZE makes room at once and goes on recording within seconds. Before, nothing was recorded until its next clean-up, up to 5 minutes later. The page and the log say that the drive is full and how much is free on it, and if GAZE can't make room, why not.
+  - *No answer* (it is asleep or failing, or the network is down): GAZE says so, and records on by itself as soon as the drive answers.
+  - What the log couldn't write meanwhile isn't lost: it follows.
+- **Test connection is quicker, and tests what you chose.** For a camera that is set up already it took 20 seconds to say that something is wrong, and a change between TCP and UDP wasn't tested at all. If the camera works again, GAZE now connects to it at once instead of at its next try, up to 5 minutes later.
+- **Live view says why a camera is offline,** as soon as GAZE knows. Before, the picture said "Connecting…" for 30 seconds and then only that there is no picture.
+- **A camera whose own video format is changed** (H.264 to H.265 or back) had no live view from then on, until GAZE was started again. What was recorded after a change to H.265 didn't play on Apple's devices.
+- **With go2rtc switched on:** if another program has its port, GAZE notices at once, says so, and connects to the cameras directly. Before, every camera was sent to that other program again every ten minutes, with a gap in its recording each time. A wrong password is also tried less often, as many cameras lock the account after a few tries.
 - **A camera that was offline for a while comes back fully.**
   - *Live view* stayed on still pictures afterwards, until the page was loaded again.
   - *The graphics card* was blamed for the missing video: live view, and detection where it uses the graphics card, could then stay on the processor until the next start.
@@ -32,6 +40,7 @@
 - **Searching the network for cameras** could end early on Windows, at the first address where nobody answered.
 - **If an update can't be put in place** and the earlier program can't be put back at once either (an antivirus may be looking at it), GAZE tries again several times, and the log says which file to rename by hand if it never works.
 - **Shutting down Windows closes GAZE properly.** When GAZE ran as a normal program, Windows simply ended it at every shutdown, and the last recordings were cut off. Now it finishes them first.
+- **The automatic checks** on Windows now use the ffmpeg that GAZE downloads for its users, for every test, and check that GAZE closes properly when Windows shuts down.
 
 ## 1.0.55 — December 2026
 - **Cameras that drop out or freeze are picked up again at once.** After each drop GAZE used to wait longer before it tried again (up to a minute), so a camera with weak Wi-Fi lost about half its footage.

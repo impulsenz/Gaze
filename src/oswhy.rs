@@ -10,6 +10,7 @@ use std::borrow::Cow;
 use std::fmt::Display;
 use std::io::{Error, ErrorKind};
 use std::path::Path;
+use std::time::Duration;
 
 /// A text with what the numbers of Windows' errors in it mean: "(os error 64: the connection … was lost)".
 pub fn explained(text: &str) -> Cow<'_, str> {
@@ -48,6 +49,57 @@ pub fn file(e: &Error, path: &Path) -> String {
 /// For `map_err`: "couldn't write C:\…: …".
 pub fn failed(what: impl Display, path: &Path) -> impl FnOnce(Error) -> anyhow::Error {
     move |e| anyhow::anyhow!("{what} {}: {}", path.display(), file(&e, path))
+}
+
+/// Can GAZE save something in this folder?
+pub fn writable(dir: &Path) -> std::io::Result<()> {
+    let probe = dir.join(".nvr-write-test");
+    let r = std::fs::write(&probe, b"ok");
+    let _ = std::fs::remove_file(&probe);
+    r
+}
+
+/// What is wrong with a folder.
+#[derive(Debug, PartialEq)]
+pub struct Fault {
+    pub why: String,
+    /// Its drive is full.
+    pub full: bool,
+}
+
+/// A program broke off that was writing into this folder: is it the folder's fault, or that of its drive? `said`: the
+/// program's own words. (On Windows it only says "Invalid argument" for most of what can happen to a drive.)
+pub async fn place(dir: &Path, said: &str) -> Option<Fault> {
+    // (On a drive that hangs a look may never end: not one more with every try.)
+    static LOOKS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+    let (d, no_space) = (dir.to_path_buf(), said.contains("No space left on device"));
+    let look = async {
+        let one = LOOKS.acquire().await;
+        tokio::task::spawn_blocking(move || {
+            let _one = one;
+            look_at(&d, no_space)
+        })
+        .await
+    };
+    match tokio::time::timeout(Duration::from_secs(3), look).await {
+        Ok(found) => found.ok().flatten(),
+        Err(_) => Some(Fault { why: format!("{} gives no answer: its drive is asleep or failing, or the network is down", dir.display()), full: false }),
+    }
+}
+
+fn look_at(dir: &Path, no_space: bool) -> Option<Fault> {
+    let (free, total) = crate::sysmon::disk_space(dir).unwrap_or((0, 0));
+    let room = if total > 0 { format!(", {:.1} GB free of {:.0} GB", free as f64 / 1e9, total as f64 / 1e9) } else { String::new() };
+    let fault = |why: String, full: bool| Some(Fault { why, full });
+    if total > 0 && free < 20_000_000 || no_space && free < 1_000_000_000 {
+        return fault(format!("the drive is full: {}{room}", dir.display()), true);
+    }
+    if no_space {
+        return fault(format!("{} takes no more{room}: is a limit (quota) set there?", dir.display()), false);
+    }
+    // (Asked about a file in it: then a folder that is gone is said to be.)
+    let e = writable(dir).err()?;
+    fault(format!("GAZE can't save in {}: {}", dir.display(), file(&e, &dir.join("a file"))), false)
 }
 
 fn about(e: &Error, path: &Path) -> Option<String> {
@@ -175,6 +227,19 @@ mod tests {
         let said = failed("couldn't read", &far)(std::fs::read(&far).unwrap_err()).to_string();
         assert!(said.starts_with(&format!("couldn't read {}: ", far.display())), "{said}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn looks_at_the_place_itself() {
+        let dir = std::env::temp_dir().join(format!("gaze-place-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(place(&dir, "Conversion failed!").await, None, "nothing is wrong with it");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "it leaves nothing there");
+        let Fault { why, full } = place(&dir, "[out#0/segment @ 0x55] Error muxing a packet: No space left on device").await.unwrap();
+        assert!(if full { why.starts_with("the drive is full: ") } else { why.contains(" takes no more, ") }, "{why}");
+        std::fs::remove_dir_all(&dir).unwrap();
+        let Fault { why, full } = place(&dir, "Invalid argument").await.unwrap();
+        assert!(!full && why.starts_with(&format!("GAZE can't save in {}: ", dir.display())) && why.contains("isn't there"), "{why}");
     }
 
     #[test]

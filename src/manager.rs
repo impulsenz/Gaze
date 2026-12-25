@@ -1175,11 +1175,26 @@ impl Manager {
         tokio::spawn(backfill_colors(self.clone()));
         let mut tick = tokio::time::interval(Duration::from_secs(60));
         let mut n = 0u64;
+        // (When a drive is full, every camera asks for room.)
+        let mut not_before = tokio::time::Instant::now();
         loop {
-            tick.tick().await;
+            let room_needed = async {
+                tokio::time::sleep_until(not_before).await;
+                storage::ROOM_NEEDED.notified().await;
+            };
+            let now = tokio::select! { _ = tick.tick() => false, _ = room_needed => true };
             let cfg = self.config();
             let stores = self.event_stores();
             let me = self.clone();
+            if now {
+                let clear = move || {
+                    storage::cleanup(&cfg, &stores);
+                    *me.usage.locked() = Self::compute_usage(&cfg);
+                };
+                let _ = tokio::task::spawn_blocking(clear).await;
+                not_before = tokio::time::Instant::now() + Duration::from_secs(10);
+                continue;
+            }
             let gone = tokio::task::spawn_blocking(move || {
                 let mut gone = Vec::new();
                 if n.is_multiple_of(5) {

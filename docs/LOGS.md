@@ -18,7 +18,12 @@ Does the page not open at all? The log is `nvr-data\nvr.log` in GAZE's folder, w
 | --- | --- |
 | `… main stream: a closer look: …` | After three failures GAZE looked for the reason itself. This is what it found, its details say everything it tried. |
 | `… main stream: …; retrying in 4s` | One connection ended. The details have the whole command, all that ffmpeg said, and how long the video had been coming. |
-| `… recording: ffmpeg ended with code …` | The recording program failed although the camera was there: its code and its last words say why (a full drive, a graphics card that can't do it). |
+| `… main stream: the camera now sends hevc 2560×1440 (before: …)` | Somebody changed the camera's own settings. |
+| `… recording: ffmpeg ended with code …` | The recording program failed although the camera was there: its code and its last words say why. |
+| `… recording: the drive is full: …`, `… gives no answer: …`, `GAZE can't save in …` | The same, and GAZE found the reason at the place it records to. The rest of the line is what ffmpeg said. |
+| `D:\Recordings: only 1.2 GB of 931 GB are free after the clean-up, …` | GAZE may not delete more of what it has there. All else on the drive is other files. `there is enough room again` ends it. |
+| `this file couldn't be written since …: …. The lines from then on:` | The drive with the log was full or away. What came meanwhile was kept and follows here (1 MB at most; the rest was counted). |
+| `go2rtc: …` | go2rtc doesn't run: another program has its port, or it ended. The cameras are connected to directly meanwhile. |
 | `… (os error 32: another program is using it) (in use by OneDrive (process 4711))` | Windows refused something: its number, what it means, and what GAZE found out about it. |
 | `… can't be saved: …`, later `… can be saved again` | GAZE couldn't write one of its own files. It says so once, and once more when it is over. |
 | `camera at …: found its stream`, `no stream at 12 addresses …` | The camera window's **Find the streams**. The details have every address that was tried and what the camera answered. |

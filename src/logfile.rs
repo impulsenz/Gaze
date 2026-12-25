@@ -1,9 +1,10 @@
 //! The log file `nvr.log`, and the ones before it: `nvr.log.1` (the newest) to `nvr.log.5`, 10 MB each.
 //!
 //! A thread of its own writes it, so a slow or full drive never holds up what logs (recording). Lines wait in a queue;
-//! what doesn't fit in it is counted, and the count is written. A file that can't be written is tried again every half
-//! minute. After a warning or an error the lines are put on the drive for real (`sync_data`), at most every five
-//! seconds: they are what is needed after a power cut or a blue screen.
+//! what doesn't fit in it is counted, and the count is written. A file that can't be written (the drive is full) is
+//! tried again every half minute; the lines wait in memory and follow then. After a warning or an error the lines are put
+//! on the drive for real (`sync_data`), at most every five seconds: they are what is needed after a power cut or a blue
+//! screen.
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -19,6 +20,8 @@ const OLD_FILES: usize = 5;
 /// Lines that may wait.
 const QUEUE: usize = 4096;
 const TRY_AGAIN: Duration = Duration::from_secs(30);
+/// How much waits while the file can't be written.
+const KEEP: usize = 1 << 20;
 const SYNC_EVERY: Duration = Duration::from_secs(5);
 /// How often `idle` is asked for lines.
 const IDLE: Duration = Duration::from_secs(20);
@@ -53,7 +56,7 @@ impl LogFile {
         let (queue, jobs) = sync_channel(QUEUE);
         let lost = Arc::new(AtomicU64::new(0));
         let size = file.metadata().map(|m| m.len()).unwrap_or(0);
-        let mut w = Writer { path: path.clone(), max, size, file: Some(file), missed: 0, why: String::new(), retry: Instant::now(), rotate_at: max };
+        let mut w = Writer::new(path.clone(), max, size, Some(file));
         let l = lost.clone();
         std::thread::Builder::new().name("log file".into()).spawn(move || w.run(&jobs, &l, &idle))?;
         Ok(LogFile { path, queue, lost })
@@ -108,16 +111,22 @@ struct Writer {
     path: PathBuf,
     max: u64,
     size: u64,
-    /// None: it couldn't be written (`why`); tried again at `retry`.
+    /// None: it can't be written (since when, and why); tried again at `retry`.
     file: Option<File>,
-    missed: u64,
-    why: String,
+    trouble: (String, String),
     retry: Instant,
+    /// What waits for that: from the first line on (it tells how it began), as much as fits; and how many lines didn't.
+    held: String,
+    missed: u64,
     /// The size at which the next file is started (later than `max` when that didn't work: another program has it open).
     rotate_at: u64,
 }
 
 impl Writer {
+    fn new(path: PathBuf, max: u64, size: u64, file: Option<File>) -> Writer {
+        Writer { path, max, size, file, trouble: Default::default(), retry: Instant::now(), held: String::new(), missed: 0, rotate_at: max }
+    }
+
     fn run(&mut self, jobs: &Receiver<Job>, lost: &AtomicU64, idle: &dyn Fn()) {
         let mut synced = Instant::now();
         let mut unsynced = false;
@@ -148,6 +157,9 @@ impl Writer {
             if left_out > 0 {
                 text += &note(&format!("{left_out} line(s) left out of this file here: they came faster than the drive could write them"));
             }
+            if self.file.is_none() && (Instant::now() >= self.retry || !asked.is_empty()) {
+                self.open_again();
+            }
             if !text.is_empty() {
                 self.write(&text, lines);
             }
@@ -168,37 +180,49 @@ impl Writer {
     }
 
     fn write(&mut self, text: &str, lines: u64) {
-        if self.file.is_none() && Instant::now() >= self.retry {
-            match append(&self.path) {
-                Ok(mut f) => {
-                    let said = note(&format!("{} line(s) are missing here: this file couldn't be written ({})", self.missed, self.why));
-                    if f.write_all(said.as_bytes()).is_ok() {
-                        self.size = f.metadata().map(|m| m.len()).unwrap_or(0);
-                        self.missed = 0;
-                        self.file = Some(f);
-                    }
-                }
-                Err(e) => self.why = e.to_string(),
-            }
-        }
-        let Some(f) = self.file.as_mut() else {
-            self.missed += lines;
-            if Instant::now() >= self.retry {
-                self.retry = Instant::now() + TRY_AGAIN;
-            }
-            return;
-        };
-        if let Err(e) = f.write_all(text.as_bytes()) {
-            self.why = e.to_string();
-            self.missed += lines;
+        let written = self.file.as_mut().map(|f| f.write_all(text.as_bytes()));
+        if let Some(Err(e)) = &written {
+            self.trouble = (now(), crate::oswhy::file(e, &self.path));
             self.file = None;
             self.retry = Instant::now() + TRY_AGAIN;
+            self.cut();
+        }
+        if !matches!(written, Some(Ok(()))) {
+            if self.missed == 0 && self.held.len() + text.len() <= KEEP {
+                self.held += text;
+            } else {
+                self.missed += lines;
+            }
             return;
         }
         self.size += text.len() as u64;
         if self.size >= self.rotate_at {
             self.next_file();
         }
+    }
+
+    /// The file couldn't be written: can it now? Then with what waited for it.
+    fn open_again(&mut self) {
+        self.retry = Instant::now() + TRY_AGAIN;
+        let Ok(mut f) = append(&self.path) else { return };
+        self.size = f.metadata().map(|m| m.len()).unwrap_or(0);
+        let mut text = note(&format!("this file couldn't be written since {}: {}. The lines from then on:", self.trouble.0, self.trouble.1));
+        text += &self.held;
+        if self.missed > 0 {
+            text += &note(&format!("{} more line(s) are missing here: too many to wait for the drive", self.missed));
+        }
+        if f.write_all(text.as_bytes()).is_err() {
+            self.cut();
+            return;
+        }
+        self.size += text.len() as u64;
+        self.file = Some(f);
+        (self.held, self.missed) = (String::new(), 0);
+    }
+
+    /// Take away what was written only in part. (Not with the handle that writes: Windows lets that one only add.)
+    fn cut(&self) {
+        let _ = OpenOptions::new().write(true).open(&self.path).and_then(|f| f.set_len(self.size));
     }
 
     /// `nvr.log` becomes `nvr.log.1` (that one `.2` …) and a new one is started.
@@ -222,9 +246,13 @@ impl Writer {
     }
 }
 
+fn now() -> String {
+    crate::clock::Local::now().format("%Y-%m-%d %H:%M:%S%.3f").to_string()
+}
+
 /// A line this module writes itself.
 fn note(text: &str) -> String {
-    format!("{} WARN   {text}  (logfile.rs)\n", crate::clock::Local::now().format("%Y-%m-%d %H:%M:%S%.3f"))
+    format!("{} WARN   {text}  (logfile.rs)\n", now())
 }
 
 #[cfg(test)]
@@ -257,17 +285,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(p.parent().unwrap());
     }
 
+    /// (A file opened for reading only stands for one on a full drive: every write to it fails.)
     #[test]
-    fn says_what_is_missing_when_the_file_could_not_be_written() {
-        let p = place("missing");
+    fn what_could_not_be_written_follows_later() {
+        let p = place("later");
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        let mut w = Writer { path: p.clone(), max: 1000, size: 0, file: None, missed: 0, why: "the drive is full".into(), retry: Instant::now() + TRY_AGAIN, rotate_at: 1000 };
-        w.write("one\ntwo\n", 2);
-        assert!(!p.exists(), "not tried again at once");
-        w.retry = Instant::now();
-        w.write("three\n", 1);
+        std::fs::write(&p, "one\n").unwrap();
+        let mut w = Writer::new(p.clone(), MAX_FILE, 4, Some(File::open(&p).unwrap()));
+        w.write("two\n", 1);
+        w.write("three\nfour\n", 2);
+        assert!(w.file.is_none() && w.retry > Instant::now(), "not tried again at once");
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "one\n");
+        w.open_again();
+        w.write("five\n", 1);
         let text = std::fs::read_to_string(&p).unwrap();
-        assert!(text.contains(" WARN   2 line(s) are missing here: this file couldn't be written (the drive is full)") && text.ends_with("\nthree\n"), "{text}");
+        let (first, rest) = text.split_once('\n').unwrap();
+        let (said, rest) = rest.split_once('\n').unwrap();
+        assert_eq!((first, rest), ("one", "two\nthree\nfour\nfive\n"));
+        assert!(said.contains(" WARN   this file couldn't be written since 20") && said.ends_with(". The lines from then on:  (logfile.rs)"), "{said}");
+        assert_eq!(w.size, text.len() as u64);
+        // As many as fit; the rest is counted.
+        w.file = Some(File::open(&p).unwrap());
+        w.write(&"x".repeat(KEEP), 7);
+        w.write("eight\nnine\n", 2);
+        w.write("ten\n", 1);
+        w.open_again();
+        let text = std::fs::read_to_string(&p).unwrap();
+        assert!(text.len() > KEEP && text.trim_end().ends_with("WARN   3 more line(s) are missing here: too many to wait for the drive  (logfile.rs)"));
         let _ = std::fs::remove_dir_all(p.parent().unwrap());
     }
 

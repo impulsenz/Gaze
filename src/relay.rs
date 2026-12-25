@@ -113,6 +113,8 @@ pub struct Relay {
     ffmpeg: String,
     shared: Mutex<Shared>,
     wake: Notify,
+    /// The camera is known to work again: don't wait any longer before the next try.
+    again: Notify,
     info: watch::Sender<Option<StreamInfo>>,
     /// The camera's sound track as ffmpeg described it at the last connect:
     /// `None` before the first connect, `Some("")` when it sends no sound.
@@ -145,6 +147,7 @@ impl Relay {
                 status: RelayStatus { state: RelayState::Idle, consumers: 0, error: None, hint: None, connects: 0, retry_in: None },
             }),
             wake: Notify::new(),
+            again: Notify::new(),
             info: watch::Sender::new(None),
             audio: Mutex::new(None),
             cancel,
@@ -179,13 +182,39 @@ impl Relay {
         st
     }
 
-    /// Codec, size and frame rate, once connected.
+    /// How GAZE is to reach the camera (the setting: "tcp", "udp").
+    pub fn transport(&self) -> &str {
+        &self.transport
+    }
+
+    /// The camera answers again (Test connection got a picture): connect now, without waiting for the next try.
+    pub fn try_again(&self) {
+        if self.offline().is_some() {
+            self.again.notify_one();
+        }
+    }
+
+    /// Wait for the connection that is being made to come to something: the kind of video, or what went wrong.
+    pub async fn outcome(&self, longest: Duration) -> Result<StreamInfo, String> {
+        let until = Instant::now() + longest;
+        loop {
+            let s = self.status();
+            match (s.state, self.info()) {
+                (RelayState::Connected, Some(i)) => return Ok(i),
+                (RelayState::Retrying, _) => return Err(s.error.unwrap_or_default()),
+                _ if Instant::now() >= until || self.closing() => return Err(s.error.unwrap_or_else(|| "no picture from the camera yet".into())),
+                _ => tokio::time::sleep(Duration::from_millis(100)).await,
+            }
+        }
+    }
+
     /// The sound the camera sends on this stream ("pcm_mulaw, 8000 Hz"),
     /// `Some("")` when it sends none, `None` when not connected yet.
     pub fn audio(&self) -> Option<String> {
         self.audio.locked().clone()
     }
 
+    /// Codec, size and frame rate, once connected (and while it is offline: from the last connection).
     pub fn info(&self) -> Option<StreamInfo> {
         self.info.borrow().clone()
     }
@@ -226,6 +255,12 @@ impl Relay {
     pub fn offline(&self) -> Option<String> {
         let s = self.status();
         if s.state == RelayState::Retrying { s.hint.or(s.error) } else { None }
+    }
+
+    /// What a closer look at this camera has found out already, if it was for this error.
+    pub fn known_reason(&self, error: &str) -> Option<String> {
+        let s = self.status();
+        s.hint.filter(|_| s.error.is_some_and(|e| e == error || (login_refused(&e) || e.starts_with(WRONG_LOGIN)) && login_refused(error)))
     }
 
     /// Whether the camera itself went away since (`connection`: `status().connects` from before). Then what was fed with
@@ -297,22 +332,25 @@ impl Relay {
                 if wanted {
                     break;
                 }
-                self.set_state(RelayState::Idle, None);
+                // (After a failure everybody who needs it asks again within a second or so. It is still that it failed.)
+                let failed = pause(last_fail, backoff);
+                if failed.is_none() {
+                    self.set_state(RelayState::Idle, None);
+                }
                 tokio::select! {
                     _ = self.wake.notified() => {}
+                    _ = tokio::time::sleep(failed.unwrap_or(Duration::MAX)) => {}
                     _ = self.cancel.cancelled() => return,
                 }
             }
             // Respect the back-off after a failure, so a camera that refuses
             // connections is not hammered.
-            if let Some(t) = last_fail {
-                let wait = backoff.saturating_sub(t.elapsed());
-                if !wait.is_zero() {
-                    self.shared.locked().status.retry_in = Some(wait.as_secs() + 1);
-                    tokio::select! {
-                        _ = tokio::time::sleep(wait) => {}
-                        _ = self.cancel.cancelled() => return,
-                    }
+            if let Some(wait) = pause(last_fail, backoff) {
+                self.shared.locked().status.retry_in = Some(wait.as_secs() + 1);
+                tokio::select! {
+                    _ = tokio::time::sleep(wait) => {}
+                    _ = self.again.notified() => {}
+                    _ = self.cancel.cancelled() => return,
                 }
             }
             self.shared.locked().status.retry_in = None;
@@ -321,9 +359,16 @@ impl Relay {
             info!("{tag}: connecting to {}", mask_url(&self.source()));
             let started = Instant::now();
             let Ended { got_data, why: err, report } = self.clone().session().await;
+            // (It was go2rtc that answered, not the camera: what it knows says more.)
+            let err = match crate::go2rtc::trouble(&self.stream.0, self.stream.1) {
+                Some(t) if via_go2rtc && !got_data => err.map(|_| format!("go2rtc: {t}")),
+                _ if via_go2rtc => err.map(|e| e.replacen("the camera answered", "go2rtc answered", 1)),
+                _ => err,
+            };
             // go2rtc running but not getting this camera's picture (it can't
             // reach the camera, or the camera refuses it): after two tries,
             // straight to the camera for 10 minutes, so recording carries on.
+            // (A refused login after one: cameras lock an account that is tried often.)
             if via_go2rtc && err.is_some() && !got_data {
                 use std::sync::atomic::Ordering::Relaxed;
                 // go2rtc's own account of this stream, in the log.
@@ -331,13 +376,13 @@ impl Relay {
                 let tag2 = tag.clone();
                 tokio::spawn(async move {
                     if let Some(r) = crate::go2rtc::stream_report(&cam, sub, &[&url]).await {
-                        warn!("{tag2}: go2rtc says: {r}");
+                        debug!(detail = r, "{tag2}: what go2rtc knows about it");
                     }
                 });
-                if self.go2rtc_fails.fetch_add(1, Relaxed) + 1 >= 2 {
+                if self.go2rtc_fails.fetch_add(1, Relaxed) + 1 >= 2 || err.as_deref().is_some_and(login_refused) {
                     self.go2rtc_fails.store(0, Relaxed);
                     *self.bypass_until.locked() = Some(Instant::now() + Duration::from_secs(600));
-                    warn!("{tag}: no picture through go2rtc (see the go2rtc lines in the log) — connecting straight to the camera for 10 minutes");
+                    warn!(detail = report, "{tag}: no picture through go2rtc ({}) — connecting straight to the camera for 10 minutes", err.unwrap_or_default());
                     backoff = FIRST_BACKOFF;
                     last_fail = None;
                     continue;
@@ -368,7 +413,7 @@ impl Relay {
                     // the account after several wrong passwords, and quick retries keep it locked).
                     let error = e.clone();
                     if login_refused(&e) {
-                        e = format!("wrong username or password: the camera at {} refused the login", address::host(&self.url));
+                        e = format!("{WRONG_LOGIN}: the camera at {} refused the login", address::host(&self.url));
                         backoff = LOGIN_BACKOFF;
                     }
                     warn!(detail = report, "{tag}: {e}; retrying in {}s", backoff.as_secs());
@@ -414,7 +459,8 @@ impl Relay {
         };
         let mut stdout = child.stdout.take().unwrap();
         let why = Why::default();
-        let mut reader = child.stderr.take().map(|stderr| tokio::spawn(self.clone().read_stderr(stderr, why.clone(), said.clone())));
+        let (known, mut is_known) = tokio::sync::oneshot::channel();
+        let mut reader = child.stderr.take().map(|stderr| tokio::spawn(self.clone().read_stderr(stderr, why.clone(), said.clone(), known)));
 
         let mut parser = TsParser::default();
         let mut buf = BytesMut::with_capacity(256 * 1024);
@@ -456,6 +502,9 @@ impl Relay {
                     let data = buf.split_to(whole).freeze();
                     if !got {
                         got = true;
+                        // (ffmpeg says what kind of video it is before it hands on the first of it. Whoever takes the
+                        // video needs to know that: recordings and live video are marked with it.)
+                        let _ = tokio::time::timeout(Duration::from_secs(1), &mut is_known).await;
                         let mut s = self.shared.locked();
                         s.connected = true;
                         s.status.connects += 1;
@@ -515,6 +564,24 @@ impl Relay {
         Ended { got_data: got, why: result, report }
     }
 
+    /// What kind of video the camera sends: looked at with every connection, as the camera's own settings may have been
+    /// changed since the last one.
+    fn it_sends(&self, mut now: StreamInfo) {
+        let was = self.info();
+        let words = |i: &StreamInfo| format!("{} {}×{}", i.codec, i.width.unwrap_or(0), i.height.unwrap_or(0));
+        let tag = format!("[{}] {}", self.name, self.label);
+        match &was {
+            None => info!("{tag}: {} {} fps", words(&now), now.fps.unwrap_or(0.0)),
+            // (Not every camera says its picture's size every time.)
+            Some(w) if w.codec == now.codec && now.width.is_none() => now = w.clone(),
+            Some(w) if words(w) != words(&now) => info!("{tag}: the camera now sends {} (before: {}): its own settings were changed", words(&now), words(w)),
+            Some(_) => {}
+        }
+        if was.as_ref() != Some(&now) {
+            self.info.send_replace(Some(now));
+        }
+    }
+
     fn forward(&self, parser: &mut TsParser, data: Bytes) {
         let mut s = self.shared.locked();
         for pkt in data.chunks_exact(TS) {
@@ -544,10 +611,13 @@ impl Relay {
         s.subs.retain(|tx| tx.try_send(data.clone()).is_ok());
     }
 
-    async fn read_stderr(self: Arc<Self>, stderr: tokio::process::ChildStderr, why: Why, all: Arc<Said>) {
+    /// `known` is told once ffmpeg has said all about what the camera sends.
+    async fn read_stderr(self: Arc<Self>, stderr: tokio::process::ChildStderr, why: Why, all: Arc<Said>, known: tokio::sync::oneshot::Sender<()>) {
         let mut lines = BufReader::new(stderr).lines();
         let mut filter = ffmpeg::StderrFilter::default();
+        let mut known = Some(known);
         let mut in_input = true;
+        let mut video = false;
         let mut audio = String::new();
         let mut said: Vec<String> = Vec::new();
         while let Ok(Some(line)) = lines.next_line().await {
@@ -562,6 +632,9 @@ impl Relay {
                         *self.audio.locked() = Some(audio.clone());
                     }
                     in_input = false;
+                    if let Some(k) = known.take() {
+                        let _ = k.send(());
+                    }
                 } else if in_input
                     && audio.is_empty()
                     && let Some(a) = parse_audio_line(&msg)
@@ -569,11 +642,11 @@ impl Relay {
                     info!("[{}] {}: sound {a}", self.name, self.label);
                     audio = a;
                 } else if in_input
-                    && self.info.borrow().is_none()
+                    && !video
                     && let Some(i) = parse_stream_line(&msg)
                 {
-                    info!("[{}] {}: {} {}×{} {} fps", self.name, self.label, i.codec, i.width.unwrap_or(0), i.height.unwrap_or(0), i.fps.unwrap_or(0.0));
-                    self.info.send_replace(Some(i));
+                    video = true;
+                    self.it_sends(i);
                 }
                 continue;
             }
@@ -696,9 +769,16 @@ impl TsParser {
     }
 }
 
-/// Did the camera refuse the username or password?
+/// Did the camera refuse the username or password? (The last two are go2rtc's words.)
+/// How long still until the next try.
+fn pause(last_fail: Option<Instant>, backoff: Duration) -> Option<Duration> {
+    last_fail.map(|t| backoff.saturating_sub(t.elapsed())).filter(|w| !w.is_zero())
+}
+
+const WRONG_LOGIN: &str = "wrong username or password";
+
 fn login_refused(e: &str) -> bool {
-    e.contains("401") || e.contains("Unauthorized")
+    ["401", "Unauthorized", "wrong user/pass", "user/pass not provided"].iter().any(|w| e.contains(w))
 }
 
 /// PMT PID of the first program.
@@ -916,6 +996,12 @@ mod tests {
         ffmpeg::keep_error(&mut kept, "method DESCRIBE failed: 401 Unauthorized".into());
         ffmpeg::keep_error(&mut kept, "Error opening input files: Server returned 401 Unauthorized (authorization failed)".into());
         assert_eq!(kept.as_deref(), Some("the camera answered 401 Unauthorized to DESCRIBE"));
+        // The same from every ffmpeg.
+        for (said, is) in [("404 (Stream Not Found)", "404 Stream Not Found"), ("453 ()", "453"), ("404 Not Found (channel 3)", "404 Not Found (channel 3)")] {
+            let mut kept = None;
+            ffmpeg::keep_error(&mut kept, format!("method SETUP failed: {said}"));
+            assert_eq!(kept, Some(format!("the camera answered {is} to SETUP")));
+        }
         assert!(super::login_refused(kept.as_deref().unwrap()));
         let mut kept = Some("Connection timed out".to_string());
         ffmpeg::keep_error(&mut kept, "Error opening input files: End of file".into());
@@ -923,6 +1009,27 @@ mod tests {
     }
 
     use super::*;
+
+    /// Test connection for a camera that is set up: what is known is told at once, and it counts for the same fault only.
+    #[tokio::test]
+    async fn tells_what_a_connection_came_to() {
+        let r = Relay::new("t", ("t", false), "main stream", "rtsp://127.0.0.1:1/x", "tcp", "no-such-ffmpeg", CancellationToken::new(), 0);
+        let i = |codec: &str, width: Option<u32>| StreamInfo { kind: "video".into(), codec: codec.into(), width, height: width.map(|w| w * 9 / 16), fps: Some(15.0) };
+        r.it_sends(i("h264", Some(1280)));
+        assert_eq!(r.outcome(Duration::ZERO).await, Err("no picture from the camera yet".into()), "that was the last connection");
+        r.set_state(RelayState::Connected, None);
+        assert_eq!(r.outcome(Duration::ZERO).await, Ok(i("h264", Some(1280))));
+        // The size stays known when the camera leaves it out; another format or size is taken over.
+        r.it_sends(i("h264", None));
+        assert_eq!(r.info(), Some(i("h264", Some(1280))));
+        r.it_sends(i("hevc", None));
+        assert_eq!(r.info(), Some(i("hevc", None)));
+        r.set_state(RelayState::Retrying, Some("wrong username or password: the camera at 127.0.0.1 refused the login".into()));
+        r.shared.locked().status.hint = Some("why".into());
+        assert!(r.outcome(Duration::from_secs(9)).await.unwrap_err().starts_with("wrong username"));
+        assert_eq!(r.known_reason("the camera answered 401 Unauthorized to DESCRIBE").as_deref(), Some("why"));
+        assert_eq!(r.known_reason("Connection refused"), None, "something else is wrong now");
+    }
 
     #[test]
     fn parses_stream_lines() {

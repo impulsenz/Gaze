@@ -3,13 +3,13 @@
 # "Version x.y.z" commit therefore doesn't start them a second time).
 # GAZE is a Windows program, so they run on Windows:
 #
-# - formatting, tests (GAZE and the watchdog) and clippy's correctness /
-#   suspicious lints;
 # - recordings are named in UTC with the ffmpeg GAZE downloads for its users
 #   (its first-start download, then the time-zone check: `storage` test
-#   `downloaded_ffmpeg_names_files_in_utc`), and local times are Windows' own (src/clock.rs);
-# - GAZE records a stand-in camera with that ffmpeg: a steady one, two that
-#   keep dropping out and one that falls silent (src/recording_tests.rs);
+#   `downloaded_ffmpeg_names_files_in_utc`); all that follows uses that ffmpeg;
+# - formatting, tests (GAZE and the watchdog) and clippy's correctness /
+#   suspicious lints; local times are Windows' own (src/clock.rs);
+# - GAZE records a stand-in camera: a steady one, two that keep dropping out, one
+#   that falls silent and one whose video format is changed (src/recording_tests.rs);
 # - the page smoke test: every page and settings section in both themes, no
 #   script errors (tools/e2e/smoke.js, with Playwright's Chromium);
 # - the timeline scroll test: moving back along the Recordings timeline loads
@@ -67,10 +67,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Formatting (cargo fmt; settings in rustfmt.toml)
         run: cargo fmt --check
-      - name: Tests
-        run: cargo test --locked
       # Its own step: the download is large, and the test is skipped (and passes) unless this asks for it, so the
-      # line it prints at the end shows it really ran.
+      # line it prints at the end shows it really ran. It is the first: everything after it uses that ffmpeg, the newest
+      # build, which GAZE's users get (what it says and does can change from one day to the next).
       - name: Recordings named in UTC with the ffmpeg GAZE downloads (first-start download, then the time-zone check)
         env:
           GAZE_TEST_DOWNLOAD_FFMPEG: ${{ runner.temp }}/gaze-ffmpeg
@@ -78,6 +77,9 @@ jobs:
           set -o pipefail
           cargo test --locked downloaded_ffmpeg_names_files_in_utc -- --nocapture 2>&1 | tee "$RUNNER_TEMP/utc-names.txt"
           grep -q "UTC names checked:" "$RUNNER_TEMP/utc-names.txt"
+          cygpath -w "$RUNNER_TEMP/gaze-ffmpeg" >> "$GITHUB_PATH"
+      - name: Tests
+        run: cargo test --locked
       # Local times as Windows tells them (src/clock.rs), around the clock changes and with "Adjust for daylight saving
       # time automatically" off.
       - name: Local times in Windows' own time zones
@@ -89,14 +91,14 @@ jobs:
           check "Newfoundland Standard Time" "2026-01-15T12:00:00Z=2026-01-15T08:30:00-03:30 2026-07-15T12:00:00Z=2026-07-15T09:30:00-02:30"
           check "AUS Eastern Standard Time" "2026-01-15T12:00:00Z=2026-01-15T23:00:00+11:00 2026-07-15T12:00:00Z=2026-07-15T22:00:00+10:00"
           tzutil //s "$before"
-      # With the ffmpeg the step before downloaded. (These print what they recorded too, or they were skipped.)
-      - name: Recording a camera that is steady, drops out, falls silent
+      # (These print what they recorded too, or they were skipped.)
+      - name: Recording a camera that is steady, drops out, falls silent, changes its format
         env:
           GAZE_TEST_RECORDING: ${{ runner.temp }}/gaze-ffmpeg/ffmpeg.exe
         run: |
           set -o pipefail
           cargo test --locked recording_tests -- --nocapture 2>&1 | tee "$RUNNER_TEMP/recording.txt"
-          test "$(grep -c "recorded for" "$RUNNER_TEMP/recording.txt")" = 4
+          test "$(grep -c "recorded for" "$RUNNER_TEMP/recording.txt")" = 5
       # The engine GAZE downloads for its users (ONNX Runtime, from NuGet) against the built-in one.
       - name: The AI engine gives the same answers as the built-in one
         env:
@@ -111,8 +113,6 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D clippy::correctness -D clippy::suspicious
       - name: Page script syntax
         run: node --check static/app.js
-      - name: ffmpeg for the page tests (with H.265 for the evidence export test)
-        run: command -v ffmpeg || choco install ffmpeg -y --no-progress
       - name: Page smoke test (every page, both themes)
         run: |
           cargo build --locked
@@ -145,6 +145,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build as for a release
         run: cargo build --release --locked --bin nvr
+      # (Chocolatey's: a small program that starts the real one, which must end with GAZE too.)
       - name: ffmpeg
         run: command -v ffmpeg || choco install ffmpeg -y --no-progress
       - name: GAZE goes on recording (its port taken, started twice, ended by force, as a service, after a bad update)

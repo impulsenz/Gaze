@@ -464,17 +464,16 @@ mod tests {
     /// where they are, every fragment kept.
     #[test]
     fn finds_keyframes_in_ffmpeg_output() {
-        let Ok(out) = std::process::Command::new("ffmpeg")
+        if !crate::ffmpeg::for_tests() {
+            return;
+        }
+        let out = std::process::Command::new("ffmpeg")
             .args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25", "-t", "4"])
             .args(["-c:v", "libx264", "-g", "25", "-f", "mp4", "-movflags", "empty_moov+default_base_moof+frag_keyframe"])
             .args(["-frag_duration", "100000", "pipe:1"])
             .output()
-        else {
-            return;
-        };
-        if !out.status.success() || out.stdout.is_empty() {
-            return;
-        }
+            .unwrap();
+        assert!(out.status.success() && !out.stdout.is_empty());
         let mut r = BoxReader::default();
         let got = r.push(&out.stdout);
         let keys = got.iter().filter(|p| matches!(p, Piece::Fragment { keyframe: true, .. })).count();

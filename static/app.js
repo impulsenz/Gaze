@@ -395,21 +395,24 @@ document.addEventListener('dblclick', (e) => {
   if (document.fullscreenElement === s) document.exitFullscreen().catch(() => {});
   else goFullscreen(s);
 });
-// "Connecting…" for at most 30 s, then "Camera offline" (red) until a
-// picture arrives.
-function offlineAfter(msg, img, secs = 30) {
-  if (!msg || !msg.textContent.startsWith('Connecting')) return;
-  const started = img.getAttribute('src') ? null : Date.now();
-  if (!started) return;
-  const t = setInterval(() => {
-    if (!msg.isConnected || msg.hidden || img.getAttribute('src')) { clearInterval(t); msg.classList.remove('offline'); return; }
-    if (Date.now() - started > secs * 1000) {
-      msg.classList.add('offline');
-      msg.innerHTML = '<span class="off-dot"></span>Camera offline<small>No picture for 30 seconds. It keeps trying to reconnect.</small>';
-      clearInterval(t);
-      const back = () => { msg.classList.remove('offline'); msg.hidden = true; img.removeEventListener('load', back); };
-      img.addEventListener('load', back);
-    }
+// "Connecting…" until a picture arrives. As soon as GAZE knows that the camera is offline, or after 30 s, "Camera
+// offline" (red) and why.
+function offlineAfter(msg, img, id) {
+  if (!msg) return;
+  clearInterval(msg._off); msg.classList.remove('offline');
+  if (!msg.textContent.startsWith('Connecting') || img.getAttribute('src')) return;
+  const started = Date.now();
+  let shown = '', text = msg.textContent;
+  msg._off = setInterval(() => {
+    // (There is a picture, or something else is said in this place by now.)
+    if (!msg.isConnected || msg.hidden || img.getAttribute('src') || msg.textContent !== text) { clearInterval(msg._off); msg.classList.remove('offline'); return; }
+    const c = cam(id), s = c && c.streams && c.streams.main, known = s && s.state === 'retrying' && s.error;
+    if (!known && (shown || Date.now() - started < 30000)) return;
+    const why = known ? explainError(s.error, s.hint) : 'No picture for 30 seconds.';
+    if (why === shown) return;
+    shown = why; msg.classList.add('offline');
+    msg.innerHTML = `<span class="off-dot"></span>Camera offline<small>${esc(why)}</small><small>It keeps trying to reconnect.</small>`;
+    text = msg.textContent;
   }, 1000);
 }
 // A single click that isn't the first half of a double-click.
@@ -1049,7 +1052,7 @@ function liveWhileShown(img, camId) {
   const on = () => { if (un) return; const a = Live.bind(img, camId, 'sub'), b = wantLive(camId); un = () => { a(); b(); un = null; }; };
   const io = new IntersectionObserver((es) => es.forEach(e => { if (e.isIntersecting) on(); else if (un) un(); }));
   io.observe(box);
-  offlineAfter(msg, img);
+  offlineAfter(msg, img, camId);
   const gone = () => { if (!box.isConnected) { io.disconnect(); if (un) un(); } else setTimeout(gone, 1000); };
   setTimeout(gone, 1000);
 }
@@ -1064,7 +1067,7 @@ function liveCheck(id, {title, text, ok = 'Save', overlay = '', opened}) {
     const img = dlg.querySelector('img'), msg = dlg.querySelector('.msg');
     img.onload = () => { msg.hidden = true; };
     const unbind = Live.bind(img, id, 'sub'), release = wantLive(id);
-    offlineAfter(msg, img);
+    offlineAfter(msg, img, id);
     let done = false;
     const end = (v) => { if (done) return; done = true; unbind(); release(); dlg.close(); dlg.remove(); resolve(v); };
     dlg.querySelector('[data-k=no]').onclick = () => end(false);
@@ -3925,7 +3928,7 @@ function renderDash() {
       el.querySelector('.msg').hidden = true; img.decoding = 'sync';
     }
     unbinders.set(c.id, bindLive(img, c.id, q));
-    offlineAfter(el.querySelector('.msg'), img);
+    offlineAfter(el.querySelector('.msg'), img, c.id);
     wireOverlay(el);
     if (!editing) wireTileControls(el, c);
     el.onclick = singleClick(() => {
@@ -4521,7 +4524,7 @@ function bindFocusImage(c) {
   $('focus-msg').hidden = false; $('focus-msg').textContent = 'Connecting…';
   img.onload = () => { $('focus-msg').hidden = true; };
   focusUnbind = bindLive(img, c.id, q);
-  offlineAfter($('focus-msg'), img);
+  offlineAfter($('focus-msg'), img, c.id);
   // Stream 2 is often another shape (4:3): fill the box like stream 1.
   img.classList.toggle('fill', q === 'sub');
   if (img.getAttribute('src')) $('focus-msg').hidden = true;
@@ -4543,7 +4546,7 @@ function showFocusLoading() {
   el.hidden = false;
   el.querySelector('span').textContent = 'Loading full quality…';
   // Also catches a picture that was already playing (no "first frame" then).
-  loadingPoll = setInterval(() => { if (focusId !== id || mainReady(id)) hideFocusLoading(); }, 400);
+  loadingPoll = setInterval(() => { if (focusId !== id || mainReady(id) || $('focus-msg').classList.contains('offline')) hideFocusLoading(); }, 400);
   loadingTimer = setTimeout(() => { clearInterval(loadingPoll); el.querySelector('span').textContent = 'Full-quality stream not available — showing sub-stream'; setTimeout(() => el.hidden = true, 5000); }, 20000);
 }
 function hideFocusLoading() { clearTimeout(loadingTimer); clearInterval(loadingPoll); $('focus-loading').hidden = true; }
@@ -13318,7 +13321,7 @@ function pickFolder(initial, title) {
             <div class="fs-list">${l.parent ? `<button type="button" data-path="${esc(l.parent)}">⬑ Up one level</button>` : ''}
               ${l.folders.map(d => `<button type="button" data-path="${esc(d.path)}">📁 ${esc(d.name)}</button>`).join('') || '<div class="muted" style="padding:8px">No folders here.</div>'}</div>
             <div class="row" style="margin-top:8px"><input type="text" id="fs-new" placeholder="New folder name" style="flex:1"><button type="button" id="fs-mk">Create folder</button></div>
-            ${l.writable ? '' : '<div class="err" style="margin-top:8px">The NVR cannot write to this folder. Choose another or change its permissions.</div>'}`
+            ${l.writable ? '' : `<div class="err" style="margin-top:8px">GAZE can’t save in this folder${l.why ? ': ' + esc(l.why) : ''}. Choose another, or change its permissions.</div>`}`
           : '<div class="muted">Choose a drive above, or type a path.</div>'}
           <div class="hint" style="margin-top:8px">Network drives: type the share path (e.g. <code>\\\\NAS\\cameras</code>) or pick a mapped drive letter. Cloud drives: pick the synced folder, e.g. Google Drive for desktop's <code>G:\\My Drive</code>.</div>
         </div>
@@ -15260,7 +15263,7 @@ async function renderStates(body) {
       const img = box.querySelector('img'), msg = box.querySelector('.msg');
       img.onload = () => { msg.hidden = true; };
       const unbind = Live.bind(img, st.camera, 'sub'), release = wantLive(st.camera);
-      offlineAfter(msg, img);
+      offlineAfter(msg, img, st.camera);
       const stop = () => { if (!box.isConnected) { unbind(); release(); } else setTimeout(stop, 1000); }; setTimeout(stop, 1000);
       const paint = wirePainter({cv: box.querySelector('canvas'), cells: () => cells, rgba: [80, 160, 255, 120], tools: box.querySelector('.st-tool'), brush: box.querySelector('.st-brush'), brushKey: 'stBrush', brushDefault: '7', changed: () => { areaChanged = true; }});
       box.querySelector('.st-whole').onclick = () => { cells.fill(false); areaChanged = true; paint(); };

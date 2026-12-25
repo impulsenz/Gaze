@@ -167,14 +167,14 @@ impl EventBuffer {
 
     async fn build_clip(&self, event_id: &str, parts: &[Seg]) -> anyhow::Result<String> {
         let out_dir = self.store.dir().to_path_buf();
-        std::fs::create_dir_all(&out_dir)?;
+        std::fs::create_dir_all(&out_dir).map_err(crate::oswhy::failed("can't make", &out_dir))?;
         let name = format!("{event_id}.mp4");
         // Written under a temporary name and renamed when complete, so a
         // crash or power cut never leaves a broken clip behind.
         let part = out_dir.join(format!("{event_id}{}", crate::mp4fix::PART_SUFFIX));
         let list = self.dir.join(format!("{event_id}.txt"));
         let text: String = parts.iter().map(|p| format!("file '{}'\n", crate::ffmpeg::concat_path(&p.path))).collect();
-        std::fs::write(&list, text)?;
+        std::fs::write(&list, text).map_err(crate::oswhy::failed("can't write", &list))?;
         let mut cmd = crate::load::cmd(&self.ffmpeg);
         cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i"])
             .arg(&list)
@@ -188,7 +188,7 @@ impl EventBuffer {
             let _ = std::fs::remove_file(&part);
             anyhow::bail!("{}", String::from_utf8_lossy(&out.stderr).lines().next().unwrap_or("ffmpeg failed"));
         }
-        crate::mp4fix::commit(&part, &out_dir.join(&name))?;
+        crate::mp4fix::commit(&part, &out_dir.join(&name)).map_err(crate::oswhy::failed("can't save", &out_dir.join(&name)))?;
         let secs = (parts.last().unwrap().end - parts[0].start).num_seconds();
         info!(target: "event", "[{}] saved {}s full-quality clip for event {}", self.name, secs, event_id);
         Ok(name)

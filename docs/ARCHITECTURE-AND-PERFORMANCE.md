@@ -200,14 +200,17 @@ shared libraries are counted once, not once per process.
     go2rtc runs, that's through go2rtc; when it stops or can't start, it's
     the camera itself. Switching moves cameras over within seconds, and a new
     recording file starts.
-  * **Tested here**:
-    * Switching over to a go2rtc stand-in (same ports) and back.
-    * Losing it mid-stream: all streams reconnected directly within ~6 s.
+    A camera that refuses the login through go2rtc is asked directly after one
+    try (cameras lock accounts).
+  * **Tested here** with go2rtc 1.9.9 itself and five stand-in cameras (a good
+    one, wrong password, path and port, one that isn't there):
+    * Losing it mid-stream: all streams reconnected directly within ~8 s.
+    * Its port taken by another program: noticed at once, one warning, and the
+      cameras are connected to directly until the port is free.
     * A go2rtc that can't start: recording carried on, retries backed off.
-  * **Not tested here**: the go2rtc program itself. It wasn't allowed to be
-    downloaded and run in the build environment. GAZE fetches go2rtc 1.9.9 when
-    it's switched on, or you can set the path to your own copy. **Try it on a
-    test camera first.**
+  * **Not tested**: go2rtc with real cameras. GAZE fetches it when it's
+    switched on, or you can set the path to your own copy. **Try it on a test
+    camera first.**
   * **Next step**: go2rtc's WebRTC for PTZ and remote viewing, served through
     GAZE's sign-in.
 
@@ -285,7 +288,7 @@ Backup to a folder or NAS share:
 * **End to end against a running GAZE with simulated cameras**:
   * Evidence Locker: refusals with the case named, copies served, path
     traversal refused.
-  * go2rtc: switching, fallback, a program that can't start.
+  * go2rtc: switching, fallback, its port taken, a program that can't start.
 * **Browser (headless Chromium)**: every page loads with no script errors;
   camera menu, digital zoom, full-screen drawer, opened-camera layout.
 * **Hidden tab**: the shared repackagers went from 2 to 0 while hidden, and
@@ -295,8 +298,7 @@ Backup to a folder or NAS share:
 
 * **Not measured here**: GPU behaviour, real cameras, 12 to 16 cameras, and
   live latency. They need the user's hardware.
-* **go2rtc**: switching and fallback are tested, but the go2rtc program itself
-  hasn't been run.
+* **go2rtc**: run here with stand-in cameras, never with real ones.
 * **SQLite and the folder layout**: not done, by decision (see 4).
 * **NAS backup**: no bandwidth limit.
 

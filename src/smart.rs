@@ -289,6 +289,20 @@ pub async fn run(mgr: Arc<Manager>) {
     let mut told: HashSet<String> = HashSet::new();
     loop {
         let o = refresh().await;
+        let said = |d: &Drive| {
+            let more: Vec<&str> = d.problems.iter().map(String::as_str).chain((!d.note.is_empty()).then_some(d.note.as_str())).collect();
+            format!(
+                "{} {} is {}{}",
+                d.name,
+                d.model,
+                if d.health == "unknown" { "not known" } else { &d.health },
+                if more.is_empty() { String::new() } else { format!(" ({})", more.join("; ")) }
+            )
+        };
+        let all = if o.drives.is_empty() { o.note.clone() } else { o.drives.iter().map(said).collect::<Vec<_>>().join(", ") };
+        if crate::logs::changed("drive health", &all) {
+            tracing::info!("drive health: {all}");
+        }
         let cfg = mgr.config();
         for d in o.drives.iter().filter(|d| d.health == "failing" || d.health == "warning") {
             let key = format!("{}|{}|{}", d.name, d.model, d.problems.join(";"));

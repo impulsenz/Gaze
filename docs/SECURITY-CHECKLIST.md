@@ -110,6 +110,12 @@ See the S-entries in `TECH-DEBT.md`.
       connection's own address, or, from a proxy on this computer, the **last**
       `X-Forwarded-For` address. IPv6 is counted per /64 (`users::ip_bucket`).
 
+## The log and the report
+
+- [ ] `/api/logs`, its download and `/api/logs/report` are for administrators only: lines name every camera, addresses in the network and folders. So is the reason why a camera is offline (`RelayStatus.hint`, left out of the status for others): it names this computer's networks.
+- [ ] A new secret in the settings is known to `hide.rs` (`secrets::found`), so that it is taken out of every line, the details and the report.
+- [ ] What a camera, another program or a browser said is data: into the details, cut to a length, on the page only through `esc()`. `POST /api/playback-report` (the page's own faults) may come from any account: at most 40 an hour from each.
+
 ## Heat map
 
 - [ ] `GET /api/stats` counts only the cameras in `visible(&user)` and only learned states on those cameras (known people and plates come from those cameras' alerts); a `cameras=` choice only narrows that (a camera the account can't see gives nothing).

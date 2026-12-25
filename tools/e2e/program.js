@@ -4,7 +4,8 @@
 // - Another program has its web port: it records, its page is on https, and it takes the port once that is free.
 // - It is started a second time: that one ends, the first records on.
 // - It asks Windows to stay awake (powercfg /requests).
-// - It is ended by force: the ffmpeg programs it started end with it.
+// - Windows shuts down (its window is told so): it closes by itself, in time.
+// - It is ended by force: the ffmpeg programs it started end with it, and its log says so at the next start.
 // - It is closed while it waits for a camera: that doesn't take long.
 // - As a Windows service: it records. An update that can't start changes nothing. One that starts takes its place; ended by
 //   force three times just after that (Windows starts it again each time), the version before is back, and records.
@@ -124,6 +125,11 @@ function ffmpegs() {
   const all = WIN ? powershell(`Get-CimInstance Win32_Process -Filter "Name='ffmpeg.exe'" | ForEach-Object { "$($_.ProcessId) $($_.CommandLine)" }`) : run('ps', ['-eo', 'pid,args']);
   return all.out.split('\n').filter((l) => /ffmpeg/.test(l) && (l.includes(dir) || l.includes(`:${CAMERA}/`)));
 }
+/** GAZE's own log says it. */
+function logged(what) {
+  must(fs.readFileSync(path.join(data, 'nvr.log'), 'utf8').includes(what), `not in GAZE's log: ${what}`);
+  say(`in its log: ${what} …`);
+}
 const kill = (pid) => (WIN ? run('taskkill', ['/f', '/pid', String(pid)]) : process.kill(pid, 'SIGKILL'));
 
 /** The service's process, while it runs. */
@@ -196,7 +202,18 @@ async function asAProgram() {
   must(gaze.exitCode === null, 'the first GAZE ended when a second was started');
   await records('started a second time');
 
-  if (WIN) awake();
+  if (WIN) {
+    awake();
+    const t = Date.now();
+    const told = shutsDown();
+    must((await Promise.race([gaze.done, sleep(10).then(() => 'none')])) === 0, `GAZE did not close when Windows shut down: ${told}`);
+    await until('its ffmpeg programs ending with it', 15, () => ffmpegs().length === 0);
+    say(`Windows shuts down: it closed by itself (${told}, ${((Date.now() - t) / 1000).toFixed(1)} s with asking)`);
+    logged('Windows is shutting down: GAZE closes');
+    gaze = start();
+    await answers(PAGE, 60);
+    await records('started again');
+  }
   must(ffmpegs().length >= 2, `its ffmpeg programs: ${ffmpegs()}`);
   kill(gaze.pid);
   await gaze.done;
@@ -206,8 +223,20 @@ async function asAProgram() {
   if (!WIN) { // (On Windows: --restart-service, below.)
     gaze = start();
     await answers(PAGE, 60);
+    logged(ENDED);
     await closes('closed', async () => { gaze.kill('SIGINT'); await gaze.done; });
   }
+}
+
+const ENDED = "GAZE wasn't closed the last time";
+
+/** Windows shuts down, as far as GAZE can tell: its window is asked (WM_QUERYENDSESSION) and told (WM_ENDSESSION). */
+function shutsDown() {
+  const calls = '[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t); '
+    + '[DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, IntPtr l);';
+  const { out } = powershell(`Add-Type -Namespace Gaze -Name Ends -MemberDefinition '${calls}'; $h = [Gaze.Ends]::FindWindow('GAZE.tray', 'GAZE'); `
+    + 'if ($h -eq [IntPtr]::Zero) { "it has no window" } else { $a = [Gaze.Ends]::SendMessage($h, 0x11, [IntPtr]0, [IntPtr]0); $t = Get-Date; [void][Gaze.Ends]::SendMessage($h, 0x16, [IntPtr]1, [IntPtr]0); "asked: $a, answered in $([int]((Get-Date) - $t).TotalMilliseconds) ms" }');
+  return out;
 }
 
 /** It was started a moment ago and waits for its camera, which takes seconds to answer: `close` doesn't. */
@@ -229,6 +258,7 @@ async function asAService() {
   await installService();
   await closes('started again as a service', async () => restartService());
   await answers(PAGE, 60);
+  logged(ENDED);
   await records('as a Windows service');
   awake();
 

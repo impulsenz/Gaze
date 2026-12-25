@@ -1756,6 +1756,9 @@ mod tests {
 
     #[test]
     fn graphics_card_settings_that_do_not_work_fall_back_to_the_processor() {
+        if !crate::ffmpeg::for_tests() {
+            return;
+        }
         let ff = "ffmpeg";
         let dir = std::env::temp_dir().join(format!("nvr-syn-hw-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1765,9 +1768,7 @@ mod tests {
             .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=5:d=3", "-c:v", "libx264", "-pix_fmt", "yuv420p"])
             .arg(&src)
             .status();
-        if !made.is_ok_and(|s| s.success()) {
-            return; // no ffmpeg with libx264 here
-        }
+        assert!(made.is_ok_and(|s| s.success()));
         // A decoder and an encoder this computer doesn't have: the picture and the video still come out.
         *HW.locked() = Some(crate::config::HardwareConfig { hwaccel: "nosuchaccel".into(), encoder: "h264_nosuch".into(), ..Default::default() });
         let source = Source { path: src, start: Local::now(), skip: 0.0, dur: 2.0 };
@@ -2149,11 +2150,10 @@ mod tests {
 
     #[test]
     fn a_whole_day_from_real_files() {
-        // Needs ffmpeg with libx264; skipped without it.
-        let ff = "ffmpeg";
-        if std::process::Command::new(ff).arg("-version").output().is_err() {
+        if !crate::ffmpeg::for_tests() {
             return;
         }
+        let ff = "ffmpeg";
         let dir = std::env::temp_dir().join(format!("gaze-syn-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();

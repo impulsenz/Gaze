@@ -39,7 +39,7 @@ stop that. Background: `docs/AUDIT-2026-11.md`, `docs/ARCHITECTURE.md`,
 ## Build, test, check
 
 ```bash
-cargo test                      # GAZE (about 390 tests), the watchdog (17), the notifier (2)
+cargo test                      # GAZE (about 455 tests), the watchdog (17), the notifier (2)
 cargo fmt                       # formatting (rustfmt.toml); CI runs `cargo fmt --check`
 cargo clippy --all-targets      # currently no warnings: keep it that way
 cargo audit                     # dependency advisories (0 vulnerabilities)

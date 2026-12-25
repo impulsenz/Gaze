@@ -152,8 +152,10 @@ pub fn repair_dir(dir: &Path, hours: u64) -> usize {
             let p = e.path();
             // Leftovers of files that were being written when it stopped.
             if p.to_string_lossy().ends_with(PART_SUFFIX) {
-                info!("removing incomplete file {}", p.display());
-                let _ = std::fs::remove_file(&p);
+                match std::fs::remove_file(&p) {
+                    Ok(()) => info!("removed incomplete file {}", p.display()),
+                    Err(e) => tracing::warn!("the incomplete file {} can't be removed: {}", p.display(), crate::oswhy::file(&e, &p)),
+                }
                 continue;
             }
             if p.extension().is_none_or(|x| x != "mp4") {
@@ -269,8 +271,7 @@ mod tests {
     fn a_real_recording_cut_anywhere_is_repaired_to_a_clean_file() {
         use std::process::{Command, Stdio};
         let ff = |args: &[&str]| Command::new("ffmpeg").args(["-hide_banner", "-loglevel", "error", "-y"]).args(args).stdin(Stdio::null()).output();
-        if ff(&["-version"]).map(|o| !o.status.success()).unwrap_or(true) {
-            eprintln!("skipped: ffmpeg isn't installed");
+        if !crate::ffmpeg::for_tests() {
             return;
         }
         let dir = std::env::temp_dir().join(format!("nvr-powercut-{}", std::process::id()));

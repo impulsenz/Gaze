@@ -91,7 +91,8 @@ fn how_it_ended(data: &Path, booted: Option<DateTime<Local>>) -> Option<(String,
     let ran = match note.and_then(|n| serde_json::from_slice::<Note>(&n).ok()) {
         Some(n) => {
             let long = (seen - n.started).to_std().unwrap_or_default();
-            format!("GAZE {}, started {}, had run for {}, until about {until}", n.version, n.started.format("%Y-%m-%d %H:%M"), crate::load::in_words(long))
+            let long = if long.as_secs() < 60 { "less than a minute".into() } else { crate::load::in_words(long) };
+            format!("GAZE {}, started {}, had run for {long}, until about {until}", n.version, n.started.format("%Y-%m-%d %H:%M"))
         }
         None => format!("it ran until about {until}"),
     };
@@ -200,7 +201,7 @@ mod win {
             // SAFETY: Windows gives valid pointers for as long as this function runs.
             if let Some(r) = unsafe { info.as_ref().and_then(|i| i.ExceptionRecord.as_ref()) } {
                 let mut t = Text { bytes: [0; 512], len: 0 };
-                let _ = write!(t, "{} (0x{:08X}{}) at {}\n", super::kind(r.ExceptionCode as u32), r.ExceptionCode, More(r), Place(r.ExceptionAddress));
+                let _ = writeln!(t, "{} (0x{:08X}{}) at {}", super::kind(r.ExceptionCode as u32), r.ExceptionCode, More(r), Place(r.ExceptionAddress));
                 let _ = file.write_all(&t.bytes[..t.len]);
             }
             let mut t = Text { bytes: [0; 512], len: 0 };

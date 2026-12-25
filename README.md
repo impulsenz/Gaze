@@ -121,6 +121,10 @@ Everything is kept next to the program:
 - **Sleep.** While a camera is set to record and the computer is plugged in, GAZE asks Windows to stay awake
   (Settings → Recording & storage → Keep this computer awake). On battery it can go to sleep, and then nothing
   is recorded.
+- **Something doesn't work?** The camera's window, the live picture and Settings → Logs say why, as far as GAZE
+  can find out. **Settings → Logs → Download report** puts everything that helps to find the cause into one file to
+  send on. Passwords aren't in it, but your cameras' names and addresses in your network are.
+  [docs/LOGS.md](docs/LOGS.md) explains the lines.
 - **Updates**: see [UPDATES.md](UPDATES.md). How it's built: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Testing without a camera

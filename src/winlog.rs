@@ -213,7 +213,7 @@ fn text(b: &[u8]) -> String {
     if !wide {
         return String::from_utf8_lossy(b).into_owned();
     }
-    let units: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    let units: Vec<u16> = b.as_chunks().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
     String::from_utf16_lossy(&units).trim_start_matches('\u{feff}').to_string()
 }
 

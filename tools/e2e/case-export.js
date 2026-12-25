@@ -14,6 +14,8 @@ const BASE = `http://127.0.0.1:${PORT}`;
 const fail = (m) => { console.error('FAIL: ' + m); process.exitCode = 1; };
 (async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gaze-case-'));
+  // What GAZE says about a failure (its log keeps every program's own words).
+  const log = () => { try { console.error('--- nvr.log:\n' + fs.readFileSync(path.join(dir, 'nvr-data', 'nvr.log'), 'utf8').split('\n').slice(-150).join('\n')); } catch { /* it never started */ } };
   // Not offered the watchdog (as if its "Don't ask me again" was ticked): its box would cover the page.
   fs.mkdirSync(path.join(dir, 'nvr-data'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'nvr-data', 'watchdog-dont-ask'), '');
@@ -36,7 +38,7 @@ const fail = (m) => { console.error('FAIL: ' + m); process.exitCode = 1; };
   await ctx.request.post(`${BASE}/api/auth/setup`, { data: { username: 'admin', password: 'smoke-test-password-1' } });
   const c = await (await ctx.request.post(`${BASE}/api/cases`, { data: { name: 'Codec test', notes: '' } })).json();
   const it = await ctx.request.post(`${BASE}/api/cases/${c.id}/items`, { data: { kind: 'clip', camera: 'front', from: new Date(start.getTime() + 1000).toISOString(), to: new Date(start.getTime() + 6000).toISOString(), title: 'Clip' } });
-  if (!it.ok()) { fail('adding the clip: ' + (await it.text())); stop(); process.exit(1); }
+  if (!it.ok()) { fail('adding the clip: ' + (await it.text())); stop(); log(); process.exit(1); }
   const run = async (form, label) => {
     // The export is a background job (System → Tasks); its ZIP appears in Downloads when it is ready.
     const st = await ctx.request.post(`${BASE}/api/cases/${c.id}/export`, { data: form });
@@ -75,8 +77,7 @@ const fail = (m) => { console.error('FAIL: ' + m); process.exitCode = 1; };
   const a = await run({ playable: true }, 'with-copy'); if (a) await check(a, 'with copy', true);
   const b = await run({}, 'original-only'); if (b) await check(b, 'original only', false);
   await browser.close(); stop();
-  // What GAZE says about it (its log keeps every program's own words).
-  if (process.exitCode) { try { console.error('--- nvr.log:\n' + fs.readFileSync(path.join(dir, 'nvr-data', 'nvr.log'), 'utf8').split('\n').slice(-150).join('\n')); } catch { /* it never started */ } }
+  if (process.exitCode) log();
   try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { /* still in use as GAZE stops: leave the temp folder */ }
   if (!process.exitCode) console.log('case export e2e ok');
 })();

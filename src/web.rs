@@ -2763,15 +2763,16 @@ struct StreamReq {
     error: String,
 }
 
-/// A running camera connection for this URL, if the NVR already has one.
+/// A running camera connection for this URL (made the same way), if the NVR already has one.
 /// Using it avoids opening another session on the camera (many cameras
 /// only allow two or three).
-fn running_stream(m: &Manager, url: &str) -> Option<(Arc<crate::manager::CameraRuntime>, Quality)> {
-    m.cameras().into_iter().find_map(|c| {
+fn running_stream(m: &Manager, url: &str, transport: &str) -> Option<(Arc<crate::relay::Relay>, String)> {
+    m.cameras().into_iter().filter(|c| transport.is_empty() || transport == c.relay_main.transport()).find_map(|c| {
+        let live = |q: &str| format!("live/{}/stream.mjpeg?q={q}", c.cfg.id);
         if c.cfg.url == url {
-            Some((c, Quality::Main))
+            Some((c.relay_main.clone(), live("main")))
         } else if c.cfg.has_sub() && c.cfg.live_url == url {
-            Some((c, Quality::Sub))
+            Some((c.relay_sub.clone(), live("sub")))
         } else {
             None
         }
@@ -2787,10 +2788,10 @@ async fn probe(State(m): App, Json(req): Json<StreamReq>) -> Response {
     }
     let ffmpeg = m.config().server.ffmpeg_path;
     let url = req.url.trim();
-    let running = running_stream(&m, url).map(|(c, q)| if q == Quality::Main { c.relay_main.clone() } else { c.relay_sub.clone() });
+    let running = running_stream(&m, url, &req.rtsp_transport).map(|(relay, _)| relay);
     if !req.error.is_empty() {
-        // (A camera GAZE is connected to may have been looked at already.)
-        if let Some(why) = running.and_then(|r| r.status().hint) {
+        // (A camera that is set up may have been looked at already, for the same fault.)
+        if let Some(why) = running.and_then(|r| r.known_reason(&req.error)) {
             return Json(json!({ "hint": why })).into_response();
         }
         let error: String = req.error.chars().filter(|c| !c.is_control()).take(400).collect();
@@ -2804,17 +2805,20 @@ async fn probe(State(m): App, Json(req): Json<StreamReq>) -> Response {
         );
         return Json(json!({ "hint": why })).into_response();
     }
-    if let Some(relay) = running {
+    if let Some(relay) = running.as_ref().filter(|r| r.offline().is_none()) {
         let _connect = relay.subscribe();
-        let info = relay.wait_info(Duration::from_secs(20)).await;
-        let mut res = ffmpeg::ProbeResult { ok: info.is_some(), ..Default::default() };
-        match info {
-            Some(i) => res.streams.push(i),
-            None => res.error = Some(relay.status().error.unwrap_or_else(|| "no picture from the camera yet".into())),
-        }
-        return Json(res).into_response();
+        return Json(match relay.outcome(Duration::from_secs(20)).await {
+            Ok(i) => ffmpeg::ProbeResult { ok: true, streams: vec![i], ..Default::default() },
+            Err(e) => ffmpeg::ProbeResult { error: Some(e), ..Default::default() },
+        })
+        .into_response();
     }
-    Json(ffmpeg::probe(&ffmpeg, url, &req.rtsp_transport).await).into_response()
+    // (Also a camera whose connection has failed: its next try may be minutes away.)
+    let res = ffmpeg::probe(&ffmpeg, url, &req.rtsp_transport).await;
+    if let Some(relay) = running.filter(|_| res.ok) {
+        relay.try_again();
+    }
+    Json(res).into_response()
 }
 
 /// What the camera can do, asked at the camera itself (camera window, after Test connection).
@@ -2841,10 +2845,10 @@ async fn start_preview(State(m): App, Json(req): Json<StreamReq>) -> Response {
     if !crate::config::stream_url_ok(&req.url) {
         return err(StatusCode::BAD_REQUEST, "that isn't a streaming address (use rtsp://, rtsps://, http:// or rtmp://)");
     }
-    // Already connected: show the NVR's own live stream instead of a new session.
-    if let Some((c, q)) = running_stream(&m, req.url.trim()) {
-        let q = if q == Quality::Main { "main" } else { "sub" };
-        return Json(json!({ "url": format!("live/{}/stream.mjpeg?q={q}", c.cfg.id) })).into_response();
+    // Already connected: show the NVR's own live stream instead of a new session (also when the connection has failed:
+    // the picture comes with the next one, which a good test makes at once).
+    if let Some((_, live)) = running_stream(&m, req.url.trim(), &req.rtsp_transport) {
+        return Json(json!({ "url": live })).into_response();
     }
     let token = format!("{:016x}", rand_core::RngCore::next_u64(&mut rand_core::OsRng));
     m.previews.locked().insert(token.clone(), (req.url.trim().to_string(), req.rtsp_transport, Instant::now()));

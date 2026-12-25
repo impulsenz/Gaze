@@ -1037,6 +1037,7 @@ pub async fn run(mgr: Arc<crate::manager::Manager>) {
     // starting point, not a change in the scene (not logged or told).
     let mut taught: HashMap<String, u64> = HashMap::new();
     let mut retaught: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut failing: std::collections::HashSet<String> = std::collections::HashSet::new();
     loop {
         mgr.states.carry_on_from_history();
         let asked = mgr.states.take_asked();
@@ -1121,11 +1122,16 @@ pub async fn run(mgr: Arc<crate::manager::Manager>) {
             let verdict = match verdict {
                 Ok(Ok(v)) => v,
                 Ok(Err(e)) => {
-                    tracing::debug!("learned states: {}: {e:#}", s.name);
+                    if failing.insert(s.id.clone()) {
+                        tracing::warn!("learned state \"{}\": the picture can't be looked at: {e:#}", s.name);
+                    }
                     continue;
                 }
                 Err(_) => continue,
             };
+            if failing.remove(&s.id) {
+                tracing::info!("learned state \"{}\": looked at again", s.name);
+            }
             let prev = mgr.states.current(&s.id);
             let now = Local::now();
             let d = debounce.entry(s.id.clone()).or_default();

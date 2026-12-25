@@ -129,7 +129,9 @@ mod win {
         if autostart_on() {
             set_autostart(true);
         }
-        std::thread::Builder::new().name("tray".into()).spawn(|| unsafe { run() }).ok();
+        if let Err(e) = std::thread::Builder::new().name("tray".into()).spawn(|| unsafe { run() }) {
+            tracing::warn!("no icon by the clock: {e}");
+        }
     }
 
     /// GAZE has stopped.
@@ -160,8 +162,9 @@ mod win {
 
     fn open(target: &str) {
         let (op, t) = (w("open"), w(target));
-        unsafe {
-            ShellExecuteW(null_mut(), op.as_ptr(), t.as_ptr(), null(), null(), SW_SHOWNORMAL);
+        // (32 and below: it didn't work.)
+        if unsafe { ShellExecuteW(null_mut(), op.as_ptr(), t.as_ptr(), null(), null(), SW_SHOWNORMAL) } as usize <= 32 {
+            tracing::warn!("Windows can't open {target}: {}", std::io::Error::last_os_error());
         }
     }
 
@@ -327,7 +330,9 @@ mod win {
                         match crate::winservice::elevate("--uninstall-service", true) {
                             Some(0) => {
                                 let exe = std::env::current_exe().unwrap_or_default();
-                                let _ = std::process::Command::new(exe).arg(&info.config).spawn();
+                                if let Err(e) = std::process::Command::new(&exe).arg(&info.config).spawn() {
+                                    tracing::error!("GAZE can't be started as a normal program: {}", crate::oswhy::file(&e, &exe));
+                                }
                                 on_quit(Action::Quit);
                             }
                             Some(_) => {}
@@ -437,6 +442,8 @@ mod win {
             let title = w("GAZE");
             let hwnd = CreateWindowExW(0, class.as_ptr(), title.as_ptr(), 0, 0, 0, 0, 0, null_mut(), null_mut(), inst, null());
             if hwnd.is_null() {
+                let e = std::io::Error::last_os_error();
+                tracing::warn!("no icon by the clock and no notifications; GAZE also isn't told when Windows shuts down: Windows can't make its window ({e})");
                 return;
             }
             HWND_.store(hwnd, Ordering::SeqCst);

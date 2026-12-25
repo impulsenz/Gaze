@@ -59,8 +59,12 @@ pub async fn facts(mgr: &Manager) -> String {
     let how = if hw.auto { "chosen by GAZE" } else { "set by hand" };
     all.push(("video work", format!("decoding {}, encoding {}, {how}", hw.hwaccel, hw.encoder)));
     all.push(("AI", crate::infer::status()));
-    let go2rtc = crate::go2rtc::status();
-    all.push(("go2rtc", if go2rtc.is_empty() { "not used".into() } else { go2rtc }));
+    let go2rtc = match (cfg.streaming.engine.as_str(), crate::go2rtc::status()) {
+        ("go2rtc", s) if s.is_empty() => "chosen; it is being started".into(),
+        ("go2rtc", s) => s,
+        _ => "not used".into(),
+    };
+    all.push(("go2rtc", go2rtc));
     for (what, dir) in [("data", mgr.data_dir.as_path()), ("recordings", &cfg.storage.dir), ("deep storage", &cfg.storage.archive.dir)] {
         if !dir.as_os_str().is_empty() {
             all.push((what, place(dir)));
@@ -136,12 +140,18 @@ mod own {
     const WINDOWS: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
     const CONTROL: &str = r"SYSTEM\CurrentControlSet\Control";
 
+    /// What the registry says there, if anything.
+    fn said(key: &str, name: &str) -> String {
+        text(key, name).map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).unwrap_or("not known".into())
+    }
+
     fn windows() -> String {
         let get = |n: &str| text(WINDOWS, n).unwrap_or_default();
         let build: u32 = get("CurrentBuild").parse().unwrap_or(0);
         // (Windows 11 still calls itself 10 in there.)
         let name = if build >= 22000 { get("ProductName").replace("Windows 10", "Windows 11") } else { get("ProductName") };
-        format!("{name} {} ({build}.{})", get("DisplayVersion"), number(WINDOWS, "UBR").unwrap_or(0))
+        let version = text(WINDOWS, "DisplayVersion").or_else(|| text(WINDOWS, "ReleaseId")).map_or(String::new(), |v| format!(" {v}"));
+        format!("{name}{version} ({build}.{})", number(WINDOWS, "UBR").unwrap_or(0))
     }
 
     /// "32.0.15.6094" is what NVIDIA calls 560.94.
@@ -180,20 +190,22 @@ mod own {
             Some(_) => "on",
             None => "not set",
         };
-        let edition = text(WINDOWS, "EditionID").unwrap_or_default();
+        let edition = said(WINDOWS, "EditionID");
         let bare = if edition.ends_with('N') { " (an edition without Microsoft's media parts)" } else { "" };
         out.push(("Windows", format!("{}, edition {edition}{bare}", windows())));
         let up = sysinfo::System::uptime().map(|s| crate::load::in_words(std::time::Duration::from_secs(s))).unwrap_or_default();
         out.push(("on since", format!("{up} (fast startup: {})", on(number(&format!(r"{CONTROL}\Session Manager\Power"), "HiberbootEnabled")))));
-        let bios = |n: &str| text(r"HARDWARE\DESCRIPTION\System\BIOS", n).unwrap_or_default();
-        let machine = format!("{} {}, {} {} of {}", bios("SystemManufacturer"), bios("SystemProductName"), bios("BIOSVendor"), bios("BIOSVersion"), bios("BIOSReleaseDate"));
+        let bios = |(before, n): (&str, &str)| text(r"HARDWARE\DESCRIPTION\System\BIOS", n).filter(|t| !t.trim().is_empty()).map(|t| format!("{before}{}", t.trim()));
+        let parts = [("", "SystemManufacturer"), ("", "SystemProductName"), ("BIOS of ", "BIOSVendor"), ("version ", "BIOSVersion"), ("from ", "BIOSReleaseDate")];
+        let machine = parts.into_iter().filter_map(bios).collect::<Vec<_>>().join(", ");
+        let machine = if machine.is_empty() { "not known".into() } else { machine };
         let low = machine.to_lowercase();
         let made_up = ["virtual", "vmware", "qemu", "kvm", "xen", "parallels", "proxmox", "bochs", "innotek", "google compute", "amazon ec2"].iter().any(|v| low.contains(v));
         out.push(("computer", machine + if made_up { " (a virtual machine)" } else { "" }));
         let cpu = r"HARDWARE\DESCRIPTION\System\CentralProcessor\0";
         // (GAZE is made for x64: on an ARM computer Windows translates it.)
-        let kind = text(&format!(r"{CONTROL}\Session Manager\Environment"), "PROCESSOR_ARCHITECTURE").unwrap_or_default();
-        out.push(("processor", format!("{}, {} MHz, {kind}", text(cpu, "ProcessorNameString").unwrap_or_default().trim(), number(cpu, "~MHz").unwrap_or(0))));
+        let kind = said(&format!(r"{CONTROL}\Session Manager\Environment"), "PROCESSOR_ARCHITECTURE");
+        out.push(("processor", format!("{}, {} MHz, {kind}", said(cpu, "ProcessorNameString"), number(cpu, "~MHz").unwrap_or(0))));
         out.extend(graphics().into_iter().map(|g| ("graphics card", g)));
         out.push(("graphics cards' own scheduling", on(number(&format!(r"{CONTROL}\GraphicsDrivers"), "HwSchMode").map(|m| m - 1)).to_string()));
         // What the drivers and Windows bring for video and the AI.
@@ -216,15 +228,11 @@ mod own {
         out.push(("runs as", runs_as()));
         out.push(("power", power()));
         let zone = format!(r"{CONTROL}\TimeZoneInformation");
-        let clock = text(r"SYSTEM\CurrentControlSet\Services\W32Time\Parameters", "Type").unwrap_or_default();
-        out.push(("clock", format!("{} ({}), set by itself: {clock}", text(&zone, "TimeZoneKeyName").unwrap_or_default(), crate::pulse::utc(crate::clock::Local::now().offset()))));
+        let clock = said(r"SYSTEM\CurrentControlSet\Services\W32Time\Parameters", "Type");
+        out.push(("clock", format!("{} ({}), set by itself: {clock}", said(&zone, "TimeZoneKeyName"), crate::pulse::utc(crate::clock::Local::now().offset()))));
         out.push((
             "letters",
-            format!(
-                "code page {}, long paths {}",
-                text(&format!(r"{CONTROL}\Nls\CodePage"), "ACP").unwrap_or_default(),
-                on(number(&format!(r"{CONTROL}\FileSystem"), "LongPathsEnabled"))
-            ),
+            format!("code page {}, long paths {}", said(&format!(r"{CONTROL}\Nls\CodePage"), "ACP"), on(number(&format!(r"{CONTROL}\FileSystem"), "LongPathsEnabled"))),
         ));
         let cards = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\NetworkCards";
         out.extend(keys(cards).into_iter().filter_map(|k| Some(("network card", text(&format!(r"{cards}\{k}"), "Description")?))));
@@ -269,7 +277,7 @@ mod own {
             (true, _, f) if f & 128 == 0 => format!("plugged in, with a battery ({} %)", s.BatteryLifePercent),
             _ => "plugged in".to_string(),
         };
-        let plan = text(r"SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes", "ActivePowerScheme").unwrap_or_default();
+        let plan = said(r"SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes", "ActivePowerScheme");
         let plan = match plan.split('-').next().unwrap_or_default() {
             "381b4222" => "balanced".to_string(),
             "8c5e7fda" => "high performance".into(),

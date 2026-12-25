@@ -771,7 +771,7 @@ body.no-boxes .bxs { display: none; }
 .zw .bx { border-width: calc(1.5px / var(--z, 1)); border-radius: calc(2px / var(--z, 1)); box-shadow: 0 0 0 calc(1px / var(--z, 1)) rgba(0,0,0,.5); }
 /* Camera offline */
 .msg.offline { color: #fecaca; display: flex; flex-direction: column; align-items: center; gap: 4px; text-align: center; }
-.msg.offline small { color: var(--muted); font-size: 12px; }
+.msg.offline small { color: var(--muted); font-size: 12px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
 .off-dot { width: 22px; height: 22px; border-radius: 50%; border: 3px solid var(--red); position: relative; margin-bottom: 4px; }
 .off-dot::after { content: ""; position: absolute; left: 50%; top: -4px; bottom: -4px; width: 3px; background: var(--red); transform: translateX(-50%) rotate(45deg); }
 /* Volume: slider appears on hover */

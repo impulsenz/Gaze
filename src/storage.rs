@@ -1108,6 +1108,7 @@ fn cleanup_inner(cfg: &Config, stores: &HashMap<String, Arc<EventStore>>, space_
         }
     }
     removed += deleted;
+    short_of_room(cfg, &dirs, space_of);
     if held_back {
         // Footage kept for deep storage while the disk needs room: move it now, oldest first.
         URGENT_MOVE.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -1115,6 +1116,41 @@ fn cleanup_inner(cfg: &Config, stores: &HashMap<String, Arc<EventStore>>, space_
     }
     removed
 }
+
+/// After the clean-up: a drive that still has too little room gets a line in the log with what GAZE has there (when that
+/// begins, and when it is over).
+fn short_of_room(cfg: &Config, dirs: &[(PathBuf, bool)], space_of: SpaceOf) {
+    static SHORT: std::sync::Mutex<std::collections::BTreeSet<String>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+    type Folders<'a> = Vec<&'a (PathBuf, bool)>;
+    let mut by_disk: HashMap<String, (Room, Folders)> = HashMap::new();
+    for d in dirs {
+        if let Some(room) = space_of(&d.0) {
+            by_disk.entry(room.disk.clone()).or_insert_with(|| (room, Vec::new())).1.push(d);
+        }
+    }
+    for (disk, (room, dirs)) in by_disk {
+        let (reserve, size) = (levels_for(cfg.storage.min_free_gb, 0, room.total).reserve, |b: u64| b as f64 / (1u64 << 30) as f64);
+        let place = dirs[0].0.parent().unwrap_or(&dirs[0].0).display();
+        if room.free >= reserve {
+            if SHORT.locked().remove(&disk) {
+                info!("{place}: there is enough room again ({:.1} GB free)", size(room.free));
+            }
+        } else if SHORT.locked().insert(disk) {
+            let own: u64 = dirs.iter().map(|(d, gone)| used_in(d, *gone)).sum();
+            warn!(
+                "{place}: only {:.1} GB of {:.0} GB are free after the clean-up, {:.1} GB should be. GAZE's recordings and alerts there take {:.1} GB, and it may not delete more of them: the newest recording of each camera, what an Evidence Locker case holds, what waits for deep storage. All the rest is other files.",
+                size(room.free),
+                size(room.total),
+                size(reserve),
+                size(own)
+            );
+        }
+    }
+}
+
+/// A recording ended because its drive is full: the clean-up is to run now, not at its next round
+/// (`Manager::housekeeping`).
+pub static ROOM_NEEDED: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
 /// Set when the clean-up kept footage that deep storage still has to take in, because the disk needs room.
 static URGENT_MOVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1308,11 +1344,10 @@ mod tests {
         assert_eq!(parse_start(&name(second)).unwrap(), second);
     }
 
-    /// This computer's ffmpeg follows TZ, so recordings are named in UTC
-    /// (skipped without ffmpeg).
+    /// This computer's ffmpeg follows TZ, so recordings are named in UTC.
     #[test]
     fn ffmpeg_names_files_by_the_zone_it_is_given() {
-        if std::process::Command::new("ffmpeg").arg("-version").output().is_err() {
+        if !crate::ffmpeg::for_tests() {
             return;
         }
         assert!(tz_followed("ffmpeg").unwrap());
@@ -1801,6 +1836,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         // (One folder for all tests: the setting is made once per run.)
         init_index(&std::env::temp_dir().join("gaze-test-index-data"));
+        let _ = std::fs::remove_file(index_file(&dir).unwrap()); // (of an earlier run with the same process number)
         for n in 0..2 {
             std::fs::write(dir.join(format!("cam_2026-11-19_10-0{n}-00.mp4")), b"x").unwrap();
         }

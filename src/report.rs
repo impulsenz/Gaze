@@ -142,6 +142,7 @@ mod tests {
         }
         assert!(!text.contains("report-secret-1") && !text.contains("someone@"), "{text}");
         assert!(text.contains("mail to s…@example.com with ****\r\n") && text.contains("broken letters"), "{text}");
+        drop(z);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -111,6 +111,7 @@ pub fn start_blocking(cmd: &mut std::process::Command, what: &str) -> Result<(st
 
 /// What a running program has said: its first lines (the cause is often there) and its last ones.
 pub struct Said {
+    path: std::path::PathBuf,
     program: String,
     /// The program and what it is for: "[Garage] live view: ffmpeg".
     who: String,
@@ -142,18 +143,23 @@ const TO_END: Duration = Duration::from_secs(1);
 
 impl Said {
     fn of(cmd: &std::process::Command, what: &str) -> Arc<Said> {
-        let program = std::path::Path::new(cmd.get_program()).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let path = std::path::PathBuf::from(cmd.get_program());
+        let program = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let who = if what.is_empty() { program.clone() } else { format!("{what}: {program}") };
-        Arc::new(Said { program, who, command: command_line(cmd), started: Instant::now(), lines: Default::default(), listener: Default::default() })
+        Arc::new(Said { path, program, who, command: command_line(cmd), started: Instant::now(), lines: Default::default(), listener: Default::default() })
     }
 
     fn log_not_started(&self, e: &std::io::Error) {
-        debug!(detail = self.command, "{} couldn't be started: {e}", self.who);
+        // (A bare name is looked for in many places.)
+        let why = if self.path.is_absolute() { crate::oswhy::file(e, &self.path) } else { e.to_string() };
+        debug!(detail = self.command, "{} couldn't be started: {why}", self.who);
     }
 
     fn not_started(&self, e: std::io::Error) -> anyhow::Error {
         self.log_not_started(&e);
-        anyhow::Error::new(e).context(format!("could not run {}", self.program))
+        // (Easily chosen in the settings, and Windows only says "Access is denied".)
+        let more = if self.path.is_dir() { format!(": {} is a folder", self.path.display()) } else { String::new() };
+        anyhow::Error::new(e).context(format!("could not run {}{more}", self.program))
     }
 
     pub fn add(&self, line: &str) {
@@ -459,6 +465,11 @@ mod tests {
         assert_eq!(s.first_error(), "line 1");
         s.add(&"é".repeat(5000));
         assert!(s.report().ends_with("é…"));
+        let s = Said::of(&std::process::Command::new("go2rtc.exe"), "cameras");
+        s.add("10:11:12.345 INF [api] listen addr=127.0.0.1:11984");
+        assert_eq!(s.first_error(), "");
+        s.add("panic: runtime error: index out of range [3] with length 3");
+        assert_eq!(s.first_error(), "panic: runtime error: index out of range [3] with length 3");
     }
 
     #[cfg(unix)]
@@ -501,5 +512,6 @@ mod tests {
         said.listen_blocking(child.stderr.take());
         assert_eq!(said.over_blocking(&mut child).as_deref(), Some("gone"));
         assert!(start(&mut Command::new("/no/such-program"), "x").is_err_and(|e| e.to_string() == "could not run such-program"));
+        assert!(start(&mut Command::new("/usr/bin"), "x").is_err_and(|e| e.to_string() == "could not run bin: /usr/bin is a folder"));
     }
 }
