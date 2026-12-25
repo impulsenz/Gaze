@@ -294,7 +294,10 @@ async function takesTheStep(as, replaced) {
   const lost = before.filter((x) => !now.includes(x));
   must(!lost.length, `gone after the update: ${lost.join(', ')}`);
   say(`still there: ${before.length} things (${before.slice(0, 4).join(', ')} …)`);
-  await until('the program of before being tidied away', 90, () => !fs.existsSync(path.join(dir, 'GAZE.old.exe')));
+  // (From 1.0.55 on, GAZE keeps the program of before for a day, to go back to.)
+  const old = () => fs.existsSync(path.join(dir, 'GAZE.old.exe'));
+  if (WIN && fs.existsSync(path.join(data, 'update.json'))) must(old(), 'the version before is not kept');
+  else await until('the program of before being tidied away', 90, () => !old());
 }
 
 async function fromTheRelease() {
