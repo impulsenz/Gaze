@@ -17,6 +17,8 @@
 # - the evidence export test (a ZIP made in the background; its H.265 clip
 #   plays, or says why not: tools/e2e/case-export.js) and the floor plan test
 #   (tools/e2e/plan.js);
+# - the camera window fills in the right addresses, control port and speaker
+#   for every brand in the list (tools/e2e/camera-brands.js);
 # - a browser that last ran another build is wiped and signed out
 #   (tools/e2e/update-wipe.js);
 # - the Settings search list has every setting on the pages
@@ -123,6 +125,8 @@ jobs:
         run: node tools/e2e/case-export.js
       - name: Floor plan test
         run: node tools/e2e/plan.js
+      - name: Camera brands test (every brand fills in its addresses, control port and speaker)
+        run: node tools/e2e/camera-brands.js
       - name: Browser wiped after an update (storage, cookies, sign-in)
         run: node tools/e2e/update-wipe.js
       - name: Settings search covers every setting

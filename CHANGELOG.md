@@ -1,5 +1,17 @@
 # What's new in GAZE
 
+## Unreleased
+- **Adding a camera: 184 brands and types instead of 25, and the brand sets all that goes with it.**
+  - *Streams.* GAZE knows 303 different stream addresses (it was 37), also of less usual cameras: no-name ones, listed by the app they come with (XMeye / iCSee, CamHi, V380, Yoosee, VStarcam, Tuya …), doorbells and intercoms, recorders, and a phone used as a camera. A brand whose models differ has a **Model or type** to choose from; recorders and cameras with several lenses have a **Channel**. The addresses were compared with the makers' own pages and published lists, and those filled in for Reolink, EZVIZ, Eufy, Bosch, Panasonic / i-PRO and INSTAR were changed to what their current models use (the earlier ones are still there to choose).
+  - *Pan / tilt / zoom and two-way audio.* Choosing a brand also sets the control port (8000 for Reolink, 2020 for Tapo, 8899, 8080 or 5000 for many no-name cameras …), video over TCP or UDP, and the address of the speaker where that isn't the main stream's. What you changed by hand stays, and cameras that are set up already aren't touched.
+  - *The camera has the last word.* **Test connection** also asks the camera for its make and model, the port its controls are on, whether it can pan, tilt and zoom, and whether GAZE can talk through its speaker. In a new camera this is set at once; for one that was set up before there is a button.
+  - *Not in the list, or no picture?* The new button **Find the streams** asks the camera for its addresses. If it doesn't say, GAZE tries every address it knows, also at an unusual port, until one has a picture. It stops at a refused login, so that the camera doesn't lock the account.
+- **Cameras that couldn't be used before, or not fully.**
+  - *With an empty password*, as many no-name cameras have: GAZE didn't sign in at all.
+  - *With a wrong clock, or that want the login in another way (HTTP Digest):* pan / tilt / zoom, the camera's own alerts and its settings now work with them.
+  - *Of a recorder, or with several lenses:* the arrows moved the first one, whichever was watched. Now they move the one that is shown.
+- **Clearer reasons when a camera doesn't connect.** The camera window and the log say what the camera answered (wrong login, no stream at this address, another connection type wanted) and what to do about it. A password that stands further on in a stream address, as some no-name cameras want it, is now hidden like the one at its beginning.
+
 ## 1.0.55 — December 2026
 - **Cameras that drop out or freeze are picked up again at once.** After each drop GAZE used to wait longer before it tried again (up to a minute), so a camera with weak Wi-Fi lost about half its footage.
   - It now tries again after 2 seconds whenever the camera had just been working. The wait only grows while the camera can't be reached.

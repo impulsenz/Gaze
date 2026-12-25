@@ -32,7 +32,7 @@ address is entered (`stream_url_ok`).
 
 ## Audit result (1.7.43) — `python3 tools/audit/config_usage.py`
 
-* **Mentioned only by the page:** the camera's `brand` (1.7.48: a label in the camera window, so the chosen brand is shown again), the on-screen display layout (`OsdConfig.*`),
+* **Mentioned only by the page:** the camera's `brand` (a label for the camera window: the id of its entry in `static/camera-brands.json`; an id that entry had in an older version is in its `was`, and one the table doesn't know is shown and kept as it is), the on-screen display layout (`OsdConfig.*`),
   `DisplayConfig.clock_format`, `ViewConfig.grid_quality` (no longer offered in the camera window since 1.7.48 — the Live page's Stream 1 / Stream 2 decides — and kept as it was),
   dewarp view (`yaw/pitch/lens`),
   `ModesConfig.auto_night`, schedule, deep-storage and privacy-mode fields.

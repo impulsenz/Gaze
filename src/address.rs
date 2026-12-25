@@ -35,6 +35,12 @@ impl Parts<'_> {
         let host = if self.host.contains(':') { format!("[{}]", self.host) } else { self.host.to_string() };
         self.port.map_or(host.clone(), |p| format!("{host}:{p}"))
     }
+
+    /// The address, put together again.
+    pub fn url(&self) -> String {
+        let login = self.login.map(|l| format!("{l}@")).unwrap_or_default();
+        format!("{}://{login}{}{}", self.scheme, self.host_port(), self.path)
+    }
 }
 
 pub fn parts(url: &str) -> Option<Parts<'_>> {
@@ -72,11 +78,7 @@ pub fn host(url: &str) -> &str {
 /// Replace the host of an address if it is `old`.
 pub fn swap_host(url: &str, old: &str, new: &str) -> String {
     match parts(url) {
-        Some(p) if p.host == old => {
-            let login = p.login.map(|l| format!("{l}@")).unwrap_or_default();
-            let port = p.port.map(|n| format!(":{n}")).unwrap_or_default();
-            format!("{}://{login}{new}{port}{}", p.scheme, p.path)
-        }
+        Some(p) if p.host == old => Parts { host: new, ..p }.url(),
         _ => url.to_string(),
     }
 }
@@ -151,6 +153,29 @@ pub fn with_login(url: &str, host: &str, user: &str, pass: &str, written: impl F
         _ => format!("{}:{}@", pct_encode(user), pct_encode(pass)),
     };
     Some(format!("{}://{login}{}{path}", p.scheme, Parts { host, ..p }.host_port()))
+}
+
+/// An address without the options that ask for ONVIF's own kind of stream.
+pub fn without_options(url: String) -> String {
+    let Some((path, query)) = url.split_once('?') else { return url };
+    let drop = |field: &str| {
+        let name = field.split('=').next().unwrap_or("").to_ascii_lowercase();
+        matches!(name.as_str(), "transportmode" | "unicast" | "proto") || (name == "profile" && path.contains("/Streaming/"))
+    };
+    let kept: Vec<&str> = query.split('&').filter(|f| !drop(f)).collect();
+    // (A "?" with nothing behind it belongs to some addresses.)
+    if kept.is_empty() { path.to_string() } else { format!("{path}?{}", kept.join("&")) }
+}
+
+/// What names a stream in its address: the path in small letters, without the logins in it and ONVIF's options.
+pub fn stream_name(url: &str) -> Option<String> {
+    let bare = without_options(with_login(url, "camera", "", "", |_| String::new())?);
+    Some(parts(&bare)?.path.to_ascii_lowercase()).filter(|p| p.len() > 1)
+}
+
+/// Do two addresses name the same stream of a camera, whatever the host, the login and ONVIF's options?
+pub fn same_stream(a: &str, b: &str) -> bool {
+    stream_name(a).is_some_and(|x| stream_name(b) == Some(x))
 }
 
 /// Has the path a place for a password?
@@ -274,6 +299,17 @@ mod tests {
         // A different camera's address is left alone.
         assert_eq!(swap_host("rtsp://192.168.1.640/s", "192.168.1.64", "1.2.3.4"), "rtsp://192.168.1.640/s");
         assert_eq!(swap_host("person.mp4", "192.168.1.64", "1.2.3.4"), "person.mp4");
+    }
+
+    #[test]
+    fn knows_a_stream_by_another_address() {
+        let same = |a: &str, b: &str| same_stream(&format!("rtsp://{a}"), &format!("rtsp://{b}"));
+        assert!(same("10.0.0.7:554/Streaming/Channels/401?transportmode=unicast&profile=Profile_401", "me:pw@192.168.1.9/Streaming/channels/401"));
+        assert!(same("10.0.0.7/cam/realmonitor?channel=4&subtype=1&unicast=true&proto=Onvif", "a:b@cam:554/cam/realmonitor?channel=4&subtype=1"));
+        assert!(same("10.0.0.7/user=x_password=tlJwpbo6_channel=2_stream=0.sdp?real_stream", "cam/user=admin_password=pw_channel=2_stream=0.sdp?real_stream"));
+        assert!(!same("10.0.0.7/Streaming/Channels/401", "10.0.0.7/Streaming/Channels/402"));
+        assert!(!same("10.0.0.7/cam/realmonitor?channel=4&subtype=1", "10.0.0.7/cam/realmonitor?channel=3&subtype=1"));
+        assert!(!same("10.0.0.7", "10.0.0.7/") && !same_stream("clip.mp4", "clip.mp4"));
     }
 
     #[test]

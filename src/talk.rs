@@ -18,12 +18,33 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
 const BACKCHANNEL: &str = "www.onvif.org/ver20/backchannel";
-const NO_SPEAKER: &str = "this camera doesn't offer two-way audio (no ONVIF audio backchannel)";
 /// Samples per RTP packet (20 ms at 8 kHz).
 const PACKET: usize = 160;
 
 /// Cameras someone is talking through right now (one at a time each).
 static BUSY: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+
+/// Why there's no talking through a camera at an address.
+#[derive(Debug)]
+pub enum NoTalk {
+    /// It has no stream there.
+    WrongAddress,
+    NoSpeaker,
+    /// Its speaker takes only this kind of sound.
+    Wants(String),
+}
+
+impl std::fmt::Display for NoTalk {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::WrongAddress => f.write_str("the camera doesn't know this address (404)"),
+            Self::NoSpeaker => f.write_str("this camera doesn't offer two-way audio (no ONVIF audio backchannel)"),
+            Self::Wants(codec) => write!(f, "the camera's speaker wants {codec} audio, which GAZE can't send yet (G.711 only)"),
+        }
+    }
+}
+
+impl std::error::Error for NoTalk {}
 
 /// The camera's speaker track, from the DESCRIBE answer.
 #[derive(Debug, PartialEq)]
@@ -65,12 +86,7 @@ fn find_speaker(sdp: &str, base: &str) -> Result<Speaker> {
         }
         other = pts.first().map(|&pt| name_of(pt));
     }
-    match other {
-        Some(c) => {
-            bail!("the camera's speaker wants {c} audio, which GAZE can't send yet (G.711 only)")
-        }
-        None => bail!("{NO_SPEAKER}"),
-    }
+    Err(other.map_or(NoTalk::NoSpeaker, NoTalk::Wants).into())
 }
 
 /// Connect and ask for the speaker: the connection, the stream's own address and its speaker track.
@@ -81,8 +97,8 @@ async fn connect(url: &str) -> Result<(Rtsp, String, Speaker)> {
     let r = rtsp.describe(&uri).await?;
     match r.status {
         200 => {}
-        551 => bail!("{NO_SPEAKER}"),
-        404 => bail!("the camera doesn't know this address (404)"),
+        551 => return Err(NoTalk::NoSpeaker.into()),
+        404 => return Err(NoTalk::WrongAddress.into()),
         s => bail!("the camera answered {s} to DESCRIBE"),
     }
     let base = r.header("content-base").or(r.header("content-location")).unwrap_or(&uri).to_string();

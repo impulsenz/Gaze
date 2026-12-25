@@ -32,6 +32,8 @@ pub struct Target {
     pub port: u16,
     pub user: String,
     pub pass: String,
+    /// The camera's stream: which lens, or which of a recorder's channels, it shows.
+    pub stream: String,
 }
 
 impl Target {
@@ -45,7 +47,7 @@ impl Target {
         let (user, pass) = url.map(|p| p.login()).unwrap_or_default();
         let user = if ptz.username.is_empty() { user } else { ptz.username.clone() };
         let pass = if ptz.password.is_empty() { pass } else { ptz.password.clone() };
-        Ok(Self { host: host.to_string(), port: ptz.port, user, pass })
+        Ok(Self { host: host.to_string(), port: ptz.port, user, pass, stream: cam.url.clone() })
     }
 
     pub(crate) fn device_url(&self) -> String {
@@ -358,9 +360,7 @@ impl Onvif {
         let media = capability_xaddr(&caps, "Media").map_or_else(|| t.device_url(), |u| t.service(&u));
         let ptz = capability_xaddr(&caps, "PTZ").ok_or_else(|| anyhow!("this camera does not report PTZ support over ONVIF"))?;
         let ptz = t.service(&ptz);
-        let profiles = self.call(t, &media, "http://www.onvif.org/ver10/media/wsdl/GetProfiles", r#"<GetProfiles xmlns="http://www.onvif.org/ver10/media/wsdl"/>"#).await?;
-        let profile = ptz_profile(&profiles).ok_or_else(|| anyhow!("the camera has no media profiles"))?;
-        let d = Discovered { target: Some(t.clone()), ptz, profile };
+        let d = Discovered { target: Some(t.clone()), ptz, profile: self.moving_profile(t, &media).await? };
         *self.cache.locked() = d.clone();
         Ok(d)
     }
@@ -455,8 +455,8 @@ impl Onvif {
     }
 }
 
-/// The profile to move the camera with: the first one with pan / tilt / zoom, or else the first.
-fn ptz_profile(xml: &str) -> Option<String> {
+/// The profile to move a camera with: the first one with pan / tilt / zoom, or else the first.
+pub(crate) fn ptz_profile(xml: &str) -> Option<String> {
     let all = crate::onvif_device::elements(xml, "Profiles");
     let with = all.iter().find(|(_, p)| !crate::onvif_device::elements(p, "PTZConfiguration").is_empty());
     crate::onvif_device::attr(with.or(all.first())?.0, "token")
@@ -528,7 +528,7 @@ mod tests {
     fn target_from_stream_url() {
         let cam = CameraConfig { url: "rtsp://admin:p%40ss@192.168.1.64:554/Streaming/Channels/101".into(), ..Default::default() };
         let t = Target::from(&cam, &PtzConfig::default()).unwrap();
-        assert_eq!(t, Target { host: "192.168.1.64".into(), port: 80, user: "admin".into(), pass: "p@ss".into() });
+        assert_eq!(t, Target { host: "192.168.1.64".into(), port: 80, user: "admin".into(), pass: "p@ss".into(), stream: cam.url.clone() });
         let t = Target::from(&cam, &PtzConfig { host: "10.0.0.9".into(), port: 2020, username: "u".into(), password: "p".into(), ..Default::default() }).unwrap();
         assert_eq!((t.host.as_str(), t.port, t.user.as_str()), ("10.0.0.9", 2020, "u"));
         // The camera's own idea of its address doesn't count, only the path.

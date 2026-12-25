@@ -346,8 +346,8 @@ static SCENE_JS: std::sync::LazyLock<Packed> = std::sync::LazyLock::new(|| pack(
 static APP_CSS: std::sync::LazyLock<Packed> = std::sync::LazyLock::new(|| pack(include_str!("../static/app.css")));
 /// Settings search: every setting with the words that find it (made by tools/e2e/settings-index.js).
 static SETTINGS_INDEX: std::sync::LazyLock<Packed> = std::sync::LazyLock::new(|| pack(include_str!("../static/settings-index.json")));
-/// Every brand and type of camera the camera window can fill in (checked by the tests in camcheck.rs).
-static CAMERA_BRANDS: std::sync::LazyLock<Packed> = std::sync::LazyLock::new(|| pack(include_str!("../static/camera-brands.json")));
+/// Every brand and type of camera the camera window can fill in.
+static CAMERA_BRANDS: std::sync::LazyLock<Packed> = std::sync::LazyLock::new(|| pack(crate::camcheck::BRANDS));
 static HLS_JS: std::sync::LazyLock<Packed> = std::sync::LazyLock::new(|| pack(include_str!("../static/vendor/hls.min.js")));
 
 /// Send a packed text: 304 when the browser already has this version, gzip
@@ -2564,7 +2564,7 @@ fn ptz_target(m: &Manager, id: &str) -> anyhow::Result<crate::onvif::Target> {
     let cfg = m.config();
     let cam = cfg.cameras.iter().find(|c| c.id == id).ok_or_else(|| anyhow::anyhow!("camera not found"))?;
     if !cam.ptz.enabled {
-        anyhow::bail!("PTZ is not turned on for this camera (camera settings → PTZ)");
+        anyhow::bail!("PTZ is not turned on for this camera (camera settings → Camera control)");
     }
     crate::onvif::Target::from(cam, &cam.ptz)
 }
@@ -6966,7 +6966,7 @@ async fn talk_ws(State(m): App, Path(id): Path<String>, user: Option<axum::Exten
         return err(StatusCode::NOT_FOUND, "no such camera");
     };
     if !cam.talk {
-        return err(StatusCode::BAD_REQUEST, "two-way audio is off for this camera (camera settings → General)");
+        return err(StatusCode::BAD_REQUEST, "two-way audio is off for this camera (camera settings → Recording)");
     }
     let talk_url = if cam.talk_url.trim().is_empty() { cam.url.clone() } else { cam.talk_url.trim().to_string() };
     let who = user.map(|u| u.0.0.username.clone()).unwrap_or_default();
@@ -7075,7 +7075,7 @@ async fn siren_start(State(m): App, Path(id): Path<String>, user: Option<axum::E
         return err(StatusCode::NOT_FOUND, "no such camera");
     };
     if !cam.talk {
-        return err(StatusCode::BAD_REQUEST, "two-way audio is off for this camera (camera settings → Audio)");
+        return err(StatusCode::BAD_REQUEST, "two-way audio is off for this camera (camera settings → Recording)");
     }
     let who = user.map(|u| u.0.0.username.clone()).unwrap_or_default();
     match crate::siren::sound(m.clone(), cam, if who.is_empty() { "someone".into() } else { who }).await {
@@ -7118,7 +7118,7 @@ async fn say(State(m): App, Path(id): Path<String>, user: Option<axum::Extension
         return err(StatusCode::NOT_FOUND, "no such camera");
     };
     if !cam.talk {
-        return err(StatusCode::BAD_REQUEST, "two-way audio is off for this camera (camera settings → Audio)");
+        return err(StatusCode::BAD_REQUEST, "two-way audio is off for this camera (camera settings → Recording)");
     }
     let who = user.map(|u| u.0.0.username.clone()).unwrap_or_default();
     match crate::siren::say(&m, &cam, &r.text, if who.is_empty() { "someone" } else { &who }).await {

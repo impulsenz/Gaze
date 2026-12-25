@@ -9,15 +9,21 @@
 //!
 //! Both only ask: nothing is changed on the camera, and nothing is saved.
 
-use crate::address::{self, parts};
+use crate::address::{self, Parts, parts};
 use crate::config::CameraConfig;
 use crate::onvif::{Onvif, Target};
 use crate::onvif_device::Profile;
 use crate::rtsp::{self, Refused, Rtsp};
+use crate::talk::NoTalk;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeSet, HashSet};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 use tracing::info;
 
+/// Every brand and type of camera GAZE knows (read by the camera window too).
+pub static BRANDS: &str = include_str!("../static/camera-brands.json");
 /// Where cameras have their ONVIF service, the most common ports first.
 const CONTROL_PORTS: [u16; 14] = [80, 8000, 8080, 2020, 8899, 5000, 8081, 888, 10080, 8090, 6688, 8001, 81, 9080];
 /// Where cameras have their video, besides the ports in the addresses to try.
@@ -49,7 +55,7 @@ pub struct Report {
     /// The addresses of the ones to record and to look at live ("": not known).
     pub main: String,
     pub sub: String,
-    /// GAZE can talk through its speaker, at this address ("": at the main stream's), in this kind of sound.
+    /// GAZE can talk through its speaker, at this address, in this kind of sound.
     pub talk: bool,
     pub talk_url: String,
     pub talk_codec: String,
@@ -179,14 +185,7 @@ fn own_address(given: &str, host: &str, user: &str, pass: &str, plain: bool) -> 
     parts(given).filter(|p| p.scheme.eq_ignore_ascii_case("rtsp") || p.scheme.eq_ignore_ascii_case("rtsps"))?;
     let coded = |there: &str| there.len() == 8 && there.bytes().all(|b| b.is_ascii_alphanumeric());
     let url = address::with_login(given, host, user, pass, |there| if coded(there) { xm_hash(pass) } else { pass.to_string() })?;
-    let Some((path, query)) = url.split_once('?').filter(|_| plain) else { return Some(url) };
-    let drop = |field: &str| {
-        let name = field.split('=').next().unwrap_or("").to_ascii_lowercase();
-        matches!(name.as_str(), "transportmode" | "unicast" | "proto") || (name == "profile" && path.contains("/Streaming/"))
-    };
-    let kept: Vec<&str> = query.split('&').filter(|f| !drop(f)).collect();
-    // (A "?" with nothing behind it belongs to some addresses.)
-    Some(if kept.is_empty() { path.to_string() } else { format!("{path}?{}", kept.join("&")) })
+    Some(if plain { address::without_options(url) } else { url })
 }
 
 /// The way XMeye cameras write a password in an address: eight letters and digits made from its MD5.
@@ -196,12 +195,14 @@ fn xm_hash(password: &str) -> String {
     md5::Md5::digest(password.as_bytes()).chunks(2).map(|b| LETTERS[(b[0] as usize + b[1] as usize) % 62] as char).collect()
 }
 
-/// Has the camera a speaker for GAZE? Asked at the talk address, the main stream's (also as the camera names it) and
-/// the sub-stream's.
+/// Has the camera a speaker for GAZE? Asked at the talk address, the main stream's (the one typed, and the camera's own
+/// without and with ONVIF's options) and the sub-stream's.
 async fn ask_speaker(cam: &CameraConfig, raw_main: &str, r: &mut Report) {
-    let main = if cam.url.trim().is_empty() { r.main.clone() } else { cam.url.trim().to_string() };
+    let own = r.main.clone();
     let mut asked: Vec<&str> = Vec::new();
-    for url in [cam.talk_url.trim(), &main, raw_main, cam.live_url.trim()] {
+    // (An address the camera doesn't know says nothing about its speaker: the most telling answer counts.)
+    let mut best = 0;
+    for url in [cam.talk_url.trim(), cam.url.trim(), &own, raw_main, cam.live_url.trim()] {
         if asked.contains(&url) || rtsp::Target::parse(url).is_none() {
             continue;
         }
@@ -211,12 +212,19 @@ async fn ask_speaker(cam: &CameraConfig, raw_main: &str, r: &mut Report) {
                 r.talk = true;
                 r.talk_error = None;
                 r.talk_codec = codec;
-                r.talk_url = if url == main { String::new() } else { url.to_string() };
+                r.talk_url = url.to_string();
                 return;
             }
             Err(e) => {
                 let refused = e.downcast_ref::<Refused>().is_some();
-                if r.talk_error.is_none() || refused {
+                let tells = match e.downcast_ref::<NoTalk>() {
+                    Some(NoTalk::Wants(_)) => 4,
+                    Some(NoTalk::NoSpeaker) => 3,
+                    None => 2,
+                    Some(NoTalk::WrongAddress) => 1,
+                };
+                if tells > best || refused {
+                    best = tells;
                     r.talk_error = Some(format!("{e:#}"));
                 }
                 if refused {
@@ -232,7 +240,7 @@ async fn ask_speaker(cam: &CameraConfig, raw_main: &str, r: &mut Report) {
 pub struct FindReq {
     /// The addresses to try, each with the sub-streams to look for once it answers.
     pub tries: Vec<Vec<String>>,
-    /// The camera's open video ports, from the answer before (empty: not looked at yet).
+    /// The camera's video ports, from the answer before (empty: not looked for yet).
     #[serde(default)]
     pub ports: Vec<u16>,
 }
@@ -249,6 +257,8 @@ pub struct Found {
     pub codec: String,
     /// The camera has a stream at any address whatever, so this one is only the likeliest.
     pub any: bool,
+    /// One of the addresses had a stream, but MJPEG (which GAZE can't record).
+    pub jpeg: bool,
     /// Trying on is no use, and why.
     pub error: Option<String>,
 }
@@ -265,24 +275,29 @@ pub async fn find(req: &FindReq) -> Found {
     let mut cam = Asked { host: first.host.clone(), ..Default::default() };
     if f.ports.is_empty() {
         let mut ports: Vec<u16> = req.tries.iter().filter_map(|t| rtsp::Target::parse(t.first()?)).map(|t| t.port).chain(VIDEO_PORTS).collect();
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         ports.retain(|p| seen.insert(*p));
-        f.ports = open_ports(&first.host, &ports).await;
+        let open = open_ports(&first.host, &ports).await;
+        f.ports = video_ports(&first.host, &open).await;
         if f.ports.is_empty() {
-            f.error = Some(
-                "nothing answers on any of the usual video ports of this address: check the IP address, and that RTSP (or ONVIF) is switched on in the camera's app or web page"
-                    .into(),
-            );
+            let how = "that RTSP (or ONVIF) is switched on in the camera's app or web page";
+            f.error = Some(match open.is_empty() {
+                true => format!("nothing answers on any of the usual video ports of this address: check the IP address, and {how}"),
+                false => format!("there is something at this address, but it has no video stream (RTSP) on any of the usual ports: check {how}"),
+            });
             return f;
         }
         // An address no camera has: does it answer whatever it's asked?
-        let likeliest = req.tries.iter().find(|t| t.first().and_then(|u| rtsp::Target::parse(u)).is_some_and(|t| f.ports.contains(&t.port)));
-        if let Some((likeliest, p)) = likeliest.and_then(|t| Some((t, parts(&t[0])?))) {
-            let nothing = rtsp::Target { url: format!("rtsp://{}/gaze-asks-for-nothing", p.host_port()), port: p.port.unwrap_or(554), ..first };
+        let likeliest = req.tries.iter().find(|t| t.first().is_some_and(|u| rtsp::Target::parse(u).is_some()));
+        if let Some((likeliest, main)) = likeliest.and_then(|t| Some((t, at_video_port(&t[0], &f.ports)?)))
+            && let Some(p) = parts(&main)
+        {
+            let nothing = rtsp::Target { url: Parts { login: None, path: "/gaze-asks-for-nothing", ..p }.url(), port: p.port.unwrap_or(554), ..first };
             match cam.ask(&nothing).await {
                 Ok(Some(codec)) => {
                     f.any = true;
-                    (f.main, f.sub, f.codec) = (likeliest[0].clone(), likeliest.get(1).cloned().unwrap_or_default(), codec);
+                    f.sub = likeliest.get(1).and_then(|s| at_video_port(s, &f.ports)).unwrap_or_default();
+                    (f.main, f.codec) = (main, codec);
                     return f;
                 }
                 Ok(None) => {}
@@ -318,16 +333,52 @@ pub async fn find(req: &FindReq) -> Found {
             }
         }
     }
-    if cam.jpeg && f.tried == req.tries.len() {
-        f.error = Some("this camera's stream is MJPEG, which GAZE can't record: choose H.264 or H.265 in the camera's own settings".into());
-    }
+    f.jpeg = cam.jpeg;
     f
+}
+
+/// Which of these open ports have video: those that answer in RTSP. (If none does, the ones that are for nothing else:
+/// some cameras only answer once they're asked for a stream they have.)
+async fn video_ports(host: &str, open: &[u16]) -> Vec<u16> {
+    let tasks: Vec<_> = open
+        .iter()
+        .map(|&port| {
+            let url = Parts { scheme: "rtsp", login: None, host, port: Some(port), path: "/" }.url();
+            let t = rtsp::Target { url, host: host.to_string(), port, user: String::new(), pass: String::new() };
+            tokio::spawn(async move {
+                let Ok(mut conn) = Rtsp::connect(t.clone(), None).await else { return false };
+                match tokio::time::timeout(Duration::from_secs(4), conn.request("OPTIONS", &t.url, &[])).await {
+                    Ok(Ok(_)) => true,
+                    Ok(Err(e)) => e.downcast_ref::<Refused>().is_some(),
+                    Err(_) => false,
+                }
+            })
+        })
+        .collect();
+    let mut answer = Vec::new();
+    for (port, task) in open.iter().zip(tasks) {
+        if task.await.unwrap_or(false) {
+            answer.push(*port);
+        }
+    }
+    if answer.is_empty() { open.iter().copied().filter(|p| [554, 8554, 10554].contains(p)).collect() } else { answer }
+}
+
+/// This address at a port the camera has video on: its own, or else the camera's.
+fn at_video_port(url: &str, ports: &[u16]) -> Option<String> {
+    let t = rtsp::Target::parse(url)?;
+    if ports.contains(&t.port) {
+        return Some(url.to_string());
+    }
+    Some(Parts { port: Some(*ports.first()?), ..parts(url)? }.url())
 }
 
 /// A camera being asked for one address after another, over one connection as long as it keeps it open.
 #[derive(Default)]
 struct Asked {
     host: String,
+    /// The addresses asked already. (At another port, two may come to the same.)
+    done: HashSet<String>,
     open: Option<(u16, Rtsp)>,
     refused: u8,
     silent: u8,
@@ -338,15 +389,15 @@ struct Asked {
 impl Asked {
     /// Has the camera this stream? → its address (a password in the path may have to be coded) and the kind of video.
     async fn look(&mut self, url: &str, ports: &[u16]) -> Result<Option<(String, String)>, String> {
-        if rtsp::Target::parse(url).is_none_or(|t| t.host != self.host || !ports.contains(&t.port)) {
+        let Some(url) = at_video_port(url, ports).filter(|u| parts(u).is_some_and(|p| p.host == self.host) && self.done.insert(u.clone())) else {
             return Ok(None);
-        }
-        let mut urls = vec![url.to_string()];
-        if address::password_in_path(url)
-            && let Some(p) = parts(url)
+        };
+        let mut urls = vec![url.clone()];
+        if address::password_in_path(&url)
+            && let Some(p) = parts(&url)
         {
             let (user, pass) = p.login();
-            urls.extend(address::with_login(url, p.host, &user, &pass, |_| xm_hash(&pass)));
+            urls.extend(address::with_login(&url, p.host, &user, &pass, |_| xm_hash(&pass)));
         }
         for url in urls {
             if let Some(t) = rtsp::Target::parse(&url)
@@ -422,21 +473,54 @@ fn video(sdp: &str) -> Vec<String> {
     out
 }
 
+/// The number of the channel (a recorder's input, or a lens) an address asks for, if the table of brands tells: 4 for
+/// "/Streaming/Channels/401", but also for "/ch3_0.264", which counts from 0.
+pub fn channel(url: &str) -> Option<usize> {
+    static KNOWN: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
+        let table: Value = serde_json::from_str(BRANDS).unwrap_or_default();
+        let lists = |v: &Value| v.as_array().cloned().unwrap_or_default();
+        let brands = lists(&table["groups"]).into_iter().flat_map(|g| lists(&g["brands"]));
+        let streams = brands.flat_map(|b| lists(&b["streams"])).flat_map(|s| [s[0].clone(), s[1].clone()]);
+        streams.filter_map(|t| t.as_str().and_then(|t| address::stream_name(&if t.contains("://") { t.to_string() } else { format!("rtsp://camera{t}") }))).collect()
+    });
+    let name = address::stream_name(url)?;
+    let mut says = KNOWN.iter().filter_map(|k| fits(k, &name, None));
+    let n = says.next()?;
+    // (Where one maker counts from 0 and another from 1, or has it for a camera without channels, it tells nothing.)
+    (says.all(|other| other == n) && (n == 1 || !KNOWN.contains(&name))).then_some(n)
+}
+
+/// Does this stream fit one of the table? → the channel's number in it (the same one wherever it stands).
+fn fits(known: &str, name: &str, channel: Option<usize>) -> Option<usize> {
+    let Some((before, rest)) = known.split_once('{') else { return channel.filter(|_| known == name) };
+    let ((kind, known), name) = (rest.split_once('}')?, name.strip_prefix(before)?);
+    let digits = name.find(|c: char| !c.is_ascii_digit()).unwrap_or(name.len());
+    (1..=digits).find_map(|n| {
+        let is = name[..n].parse::<usize>().ok()? + (kind == "ch0") as usize;
+        if is == 0 || channel.is_some_and(|c| c != is) { None } else { fits(known, &name[n..], Some(is)) }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::sync::MutexExt;
-    use serde_json::Value;
     use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     // ---------------------------------------------------------------- the table of brands
 
     /// An address of the table for a camera at 192.168.1.5 (as `brandUrl` in app.js makes it).
-    fn filled(template: &str, port: u64) -> String {
-        let t = [("{ch}", "1"), ("{ch2}", "01"), ("{ch0}", "0"), ("{ip}", "192.168.1.5"), ("{user}", "admin"), ("{pass}", "s3cret")]
-            .iter()
-            .fold(template.to_string(), |t, (from, to)| t.replace(from, to));
+    fn filled(template: &str, port: u64, ch: usize) -> String {
+        let is = [
+            ("{ch}", ch.to_string()),
+            ("{ch2}", format!("{ch:02}")),
+            ("{ch0}", (ch - 1).to_string()),
+            ("{ip}", "192.168.1.5".into()),
+            ("{user}", "admin".into()),
+            ("{pass}", "s3cret".into()),
+        ];
+        let t = is.iter().fold(template.to_string(), |t, (from, to)| t.replace(from, to));
         match t.chars().next() {
             Some('/') => format!("rtsp://admin:s3cret@192.168.1.5:{port}{t}"),
             Some(':') => format!("rtsp://admin:s3cret@192.168.1.5{t}"),
@@ -446,10 +530,10 @@ mod tests {
 
     #[test]
     fn every_brand_can_be_filled_in() {
-        let table: Value = serde_json::from_str(include_str!("../static/camera-brands.json")).unwrap();
+        let table: Value = serde_json::from_str(BRANDS).unwrap();
         let brands: Vec<&Value> = table["groups"].as_array().unwrap().iter().flat_map(|g| g["brands"].as_array().unwrap()).collect();
         let text = |b: &Value, k: &str| b[k].as_str().unwrap_or("").to_string();
-        let (mut ids, mut names) = (std::collections::HashSet::new(), std::collections::HashSet::new());
+        let (mut ids, mut names) = (HashSet::new(), HashSet::new());
         for b in &brands {
             let id = text(b, "id");
             assert!(!id.is_empty() && ids.insert(id.clone()), "{id} twice");
@@ -505,9 +589,15 @@ mod tests {
             }
             let port = of("port").as_u64().unwrap_or(554);
             let check = |t: &str| {
-                let url = filled(t, port);
+                let url = filled(t, port, 1);
                 assert!(!url.contains(['{', '}', ' ']) && crate::config::stream_url_ok(&url), "{id}: {url}");
                 assert_eq!(parts(&url).unwrap().host, "192.168.1.5", "{id}: {url}");
+                // Its channel is read from it again (pan / tilt / zoom needs that).
+                for ch in [1, 4, 12] {
+                    let url = filled(t, port, ch);
+                    let want = if t.contains("{ch") { Some(ch) } else { channel(&url).filter(|n| *n == 1) };
+                    assert_eq!(channel(&url), want, "{id}: {url}");
+                }
             };
             let streams = of("streams");
             let streams = streams.as_array().unwrap_or_else(|| panic!("{id}: no streams"));
@@ -530,6 +620,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn reads_the_channel_of_an_address() {
+        for (path, n) in [
+            ("/Streaming/Channels/401?transportmode=unicast&profile=Profile_401", Some(4)),
+            ("/streaming/channels/1202", Some(12)),
+            ("/user=me_password=x_channel=3_stream=0.sdp?real_stream", Some(3)),
+            ("/ch3_0.264", Some(4)),
+            // One maker's second channel, and another's only camera.
+            ("/cam1/h264", None),
+            ("/stream1", None),
+            ("/my/own/path/2", None),
+            ("", None),
+        ] {
+            assert_eq!(channel(&format!("rtsp://me:pw@10.0.0.7:8554{path}")), n, "{path}");
+        }
+    }
+
     // ---------------------------------------------------------------- a stand-in camera
 
     /// A camera for the tests: video and ONVIF on one port of this computer.
@@ -547,19 +654,22 @@ mod tests {
         speaker: bool,
         any: bool,
         hangs_up: bool,
-        /// Logins it refused, and the addresses it was asked for.
+        /// It's a recorder with so many cameras more, and these (from 1) don't move.
+        more: usize,
+        still: Vec<usize>,
+        /// Logins it refused, and the addresses it was asked for (also the profiles it was told to move).
         wrong: Mutex<u32>,
         asked: Mutex<Vec<String>>,
     }
 
     const PROFILES: &str = r#"
-<trt:Profiles token="P1" fixed="true"><tt:Name>mainStream</tt:Name>
+<trt:Profiles token="P101" fixed="true"><tt:Name>mainStream</tt:Name>
  <tt:VideoSourceConfiguration token="V"><tt:Name>V</tt:Name><tt:SourceToken>VideoSource_1</tt:SourceToken></tt:VideoSourceConfiguration>
  <tt:VideoEncoderConfiguration token="E1"><tt:Encoding>H264</tt:Encoding><tt:Resolution><tt:Width>2560</tt:Width><tt:Height>1440</tt:Height></tt:Resolution></tt:VideoEncoderConfiguration>PTZ</trt:Profiles>
-<trt:Profiles token="P2" fixed="true"><tt:Name>subStream</tt:Name>
+<trt:Profiles token="P102" fixed="true"><tt:Name>subStream</tt:Name>
  <tt:VideoSourceConfiguration token="V"><tt:Name>V</tt:Name><tt:SourceToken>VideoSource_1</tt:SourceToken></tt:VideoSourceConfiguration>
  <tt:VideoEncoderConfiguration token="E2"><tt:Encoding>H264</tt:Encoding><tt:Resolution><tt:Width>640</tt:Width><tt:Height>360</tt:Height></tt:Resolution></tt:VideoEncoderConfiguration></trt:Profiles>
-<trt:Profiles token="P3" fixed="true"><tt:Name>thirdStream</tt:Name>
+<trt:Profiles token="P103" fixed="true"><tt:Name>thirdStream</tt:Name>
  <tt:VideoSourceConfiguration token="V"><tt:Name>V</tt:Name><tt:SourceToken>VideoSource_1</tt:SourceToken></tt:VideoSourceConfiguration>
  <tt:VideoEncoderConfiguration token="E3"><tt:Encoding>JPEG</tt:Encoding><tt:Resolution><tt:Width>1280</tt:Width><tt:Height>720</tt:Height></tt:Resolution></tt:VideoEncoderConfiguration></trt:Profiles>"#;
 
@@ -686,9 +796,17 @@ mod tests {
                 let ptz = if self.moves { "<tt:PTZ><tt:XAddr>http://10.9.8.7/onvif/ptz</tt:XAddr></tt:PTZ>" } else { "" };
                 format!("<tt:Media><tt:XAddr>http://10.9.8.7/onvif/media</tt:XAddr></tt:Media>{ptz}")
             } else if body.contains("GetProfiles") {
-                PROFILES.replace("PTZ</", if self.moves { r#"<tt:PTZConfiguration token="Z"><tt:NodeToken>N</tt:NodeToken></tt:PTZConfiguration></"# } else { "</" })
+                let of = |n: usize| {
+                    let ptz =
+                        if self.moves && !self.still.contains(&n) { r#"<tt:PTZConfiguration token="Z"><tt:NodeToken>N</tt:NodeToken></tt:PTZConfiguration></"# } else { "</" };
+                    PROFILES.replace("PTZ</", ptz).replace("P10", &format!("P{n}0")).replace("VideoSource_1", &format!("VideoSource_{n}"))
+                };
+                (1..=self.more + 1).map(of).collect()
             } else if body.contains("GetStreamUri") {
-                format!("<tt:Uri>rtsp://default:OEM@192.168.7.7:{port}/Streaming/Channels/10{}?transportmode=unicast&amp;profile=Profile_{}</tt:Uri>", &token[1..], &token[1..])
+                format!("<tt:Uri>rtsp://default:OEM@192.168.7.7:{port}/Streaming/Channels/{}?transportmode=unicast&amp;profile=Profile_{}</tt:Uri>", &token[1..], &token[1..])
+            } else if body.contains("<ContinuousMove") {
+                self.asked.locked().push(token);
+                String::new()
             } else if body.contains("GetNodes") {
                 let space = |name: &str| format!("<tt:{name}><tt:URI>x</tt:URI><tt:XRange><tt:Min>-1</tt:Min><tt:Max>1</tt:Max></tt:XRange></tt:{name}>");
                 format!(
@@ -735,7 +853,7 @@ mod tests {
             assert_eq!((r.main.as_str(), r.sub.as_str()), (url.as_str(), url.replace("101", "102").as_str()), "{what}");
             // (The MJPEG one is left out.)
             assert_eq!(r.streams.iter().map(|s| (s.width, s.height)).collect::<Vec<_>>(), [(2560, 1440), (640, 360)], "{what}");
-            assert_eq!((r.talk, r.talk_url.as_str(), r.talk_codec.as_str()), (true, "", "PCMU"), "{what}");
+            assert_eq!((r.talk, r.talk_url.as_str(), r.talk_codec.as_str()), (true, url.as_str(), "PCMU"), "{what}");
             // At most two logins were refused on the way.
             assert!(*cam.wrong.locked() <= 2, "{what}: {} wrong logins", *cam.wrong.locked());
         }
@@ -747,8 +865,36 @@ mod tests {
         let r = check(&typed(&format!("rtsp://127.0.0.1:{port}/Streaming/Channels/101"), port), 1).await;
         assert!(!r.pan && !r.zoom && !r.talk && r.control_error.is_none(), "{r:?}");
         assert!(r.talk_error.as_deref().is_some_and(|e| e.contains("two-way audio")), "{r:?}");
+        // The same when the address typed isn't one of its own (which says nothing about a speaker).
+        let r = check(&typed(&format!("rtsp://127.0.0.1:{port}/stream1"), port), 1).await;
+        assert!(r.talk_error.as_deref().is_some_and(|e| e.contains("two-way audio")), "{r:?}");
         // (No login was typed: the camera's own one stays out of it.)
         assert_eq!(r.main, format!("rtsp://127.0.0.1:{port}/Streaming/Channels/101"));
+    }
+
+    #[tokio::test]
+    async fn moves_the_camera_that_is_watched() {
+        let (cam, port) = Cam { more: 3, still: vec![2], ..whole() }.on().await;
+        let watched = |path: &str| typed(&format!("rtsp://admin:p%40ss%20word@127.0.0.1:{port}{path}"), port);
+        let go = async |path: &str| {
+            let c = watched(path);
+            Onvif::default().move_continuous(&Target::from(&c, &c.ptz).unwrap(), 0.5, 0.0, 0.0).await.map(|_| cam.asked.locked().pop().unwrap())
+        };
+        // Found by the stream's address, by the number in one the recorder writes in another way, or else the first.
+        for (path, moved) in [("/Streaming/Channels/302", "P301"), ("/Streaming/Channels/101", "P101"), ("/h264/ch4/main/av_stream", "P401"), ("/stream1", "P101")] {
+            assert_eq!(go(path).await.unwrap(), moved, "{path}");
+        }
+        // One that can't move says so, instead of moving another.
+        assert!(go("/Streaming/Channels/201").await.unwrap_err().to_string().contains("doesn't pan"));
+        let r = check(&watched("/Streaming/Channels/401"), 4).await;
+        assert_eq!((r.channels, r.pan, r.main.ends_with("/401"), r.sub.ends_with("/402")), (4, true, true, true), "{r:?}");
+        assert!(!check(&watched("/Streaming/Channels/201"), 2).await.pan);
+        // Two lenses on one motor, which only one of them names: both can move.
+        let (cam, port) = Cam { more: 1, still: vec![2], ..whole() }.on().await;
+        let c = typed(&format!("rtsp://admin:p%40ss%20word@127.0.0.1:{port}/Streaming/Channels/201"), port);
+        assert!(check(&c, 2).await.pan);
+        Onvif::default().move_continuous(&Target::from(&c, &c.ptz).unwrap(), 0.5, 0.0, 0.0).await.unwrap();
+        assert_eq!(cam.asked.locked().pop().unwrap(), "P101");
     }
 
     #[tokio::test]
@@ -783,12 +929,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn finds_streams_at_an_unusual_port() {
+        let (cam, port) = Cam { login: None, streams: vec![("/live/ch00_0", "H264"), ("/live/ch00_1", "H264")], ..whole() }.on().await;
+        // Something else on the network that isn't a camera's video.
+        let web = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let web_port = web.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = web.accept().await {
+                let _ = s.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n").await;
+            }
+        });
+        assert_eq!(video_ports("127.0.0.1", &[web_port, port]).await, [port]);
+        assert!(video_ports("127.0.0.1", &[web_port]).await.is_empty());
+        // The usual addresses are for port 554: the camera's own port is tried instead, each address once.
+        let at = |path: &str| format!("rtsp://127.0.0.1:554{path}");
+        let tries = vec![vec![at("/11"), at("/12")], vec![at("/11").replace("554", "8554")], vec![at("/live/ch00_0"), at("/live/ch00_1")]];
+        let f = find(&FindReq { tries, ports: vec![port] }).await;
+        assert_eq!((f.main, f.sub), (format!("rtsp://127.0.0.1:{port}/live/ch00_0"), format!("rtsp://127.0.0.1:{port}/live/ch00_1")));
+        assert_eq!(cam.asked.locked().iter().filter(|a| *a == "/11").count(), 1);
+    }
+
+    #[tokio::test]
     async fn says_why_no_stream_was_found() {
         // Only MJPEG, which can't be recorded.
         let (_cam, port) = Cam { login: None, streams: vec![("/snap", "JPEG")], ..whole() }.on().await;
         let at = |path: &str| vec![format!("rtsp://127.0.0.1:{port}{path}")];
         let f = find(&FindReq { tries: vec![at("/11"), at("/snap")], ports: vec![port] }).await;
-        assert!(f.main.is_empty() && f.tried == 2 && f.error.as_deref().is_some_and(|e| e.contains("MJPEG")), "{f:?}");
+        assert!(f.main.is_empty() && f.tried == 2 && f.jpeg && f.error.is_none(), "{f:?}");
         // A stream whatever is asked for: the first address will do, and the page can say so.
         let (_cam, port) = Cam { login: None, any: true, ..whole() }.on().await;
         let at = |path: &str| format!("rtsp://127.0.0.1:{port}{path}");

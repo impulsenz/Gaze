@@ -1567,9 +1567,6 @@ dialog.wn-dlg ul { margin: 0; padding-left: 20px; display: grid; gap: 8px; line-
 .fspov.tl-panel.away { transform: translateY(calc(100% - 4px)); opacity: 0; transition: none; }
 .fspov.tl-panel .fs-tlslot #tl { max-height: 42vh; overflow-y: auto; margin: 0 0 6px; }
 .fspov.tl-panel .controls { margin-top: 0; }
-.eye-btn { flex: none; margin-left: -1px; padding: 0 9px; min-width: 36px; font-size: 14px; line-height: 1; opacity: .7; }
-.eye-btn.on { opacity: 1; background: var(--accent); border-color: var(--accent); }
-#c-url, #c-live, #c-talk-url { width: calc(100% - 44px); }
 .fspov.tl-panel .fs-tlslot #cam-tl { margin: 0 0 6px; background: transparent; border: 0; padding: 0; box-shadow: none; }
 .fspov.tl-panel .fs-tlslot #cam-tl .hint { display: none; }
 .fspov .p-golive { color: #fca5a5; }
@@ -1749,6 +1746,8 @@ dialog.copy-dlg .checks { display: grid; gap: 8px; }
 #cam-dialog { width: min(1000px, calc(100vw - 16px)); height: min(860px, calc(100vh - 16px)); }
 #cam-dialog[open] #f-cam { display: flex; flex-direction: column; height: 100%; }
 #cam-dialog .body { flex: 1; min-height: 0; max-height: none; padding-top: 0; scrollbar-gutter: stable; }
+/* (Scrolled to, the result of a test stays clear of the tabs.) */
+#c-probe { scroll-margin: 64px 0 14px; }
 #cam-dialog #c-tabs { position: sticky; top: 0; z-index: 5; background: var(--panel); margin: 0 0 16px; padding-top: 8px; }
 /* A second part under the same tab (On-screen display under Picture …): a heading above it. */
 #cam-dialog .ct-sub { margin: 22px 0 12px; padding-top: 14px; border-top: 1px solid var(--border); font-size: 15px; }

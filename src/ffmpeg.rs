@@ -45,8 +45,20 @@ pub fn input_args(url: &str, transport: &str) -> Vec<String> {
         args.extend(["-re", "-stream_loop", "-1"].map(String::from));
     }
     args.push("-i".into());
-    args.push(url.into());
+    args.push(signing_in(url));
     args
+}
+
+/// The address with a colon after a user name on its own. (An empty password, as no-name cameras often have: without
+/// the colon ffmpeg doesn't sign in at all.)
+fn signing_in(url: &str) -> String {
+    match crate::address::parts(url) {
+        Some(p) if matches!(p.scheme, "rtsp" | "rtsps" | "http" | "https") && p.login.is_some_and(|l| !l.is_empty() && !l.contains(':')) => {
+            let login = format!("{}:", p.login.unwrap_or(""));
+            crate::address::Parts { login: Some(&login), ..p }.url()
+        }
+        _ => url.to_string(),
+    }
 }
 
 /// Hardware decoding options (placed before `-i`).
@@ -1330,6 +1342,15 @@ mod web_tests {
 
 #[cfg(test)]
 mod gaze_tests {
+    #[test]
+    fn signs_in_with_an_empty_password() {
+        let at = |url: &str| super::input_args(url, "tcp").pop().unwrap();
+        assert_eq!(at("rtsp://admin@10.0.0.5:554/a?x=1@2"), "rtsp://admin:@10.0.0.5:554/a?x=1@2");
+        for as_it_is in ["rtsp://admin:pw@10.0.0.5/a", "rtsp://admin:@10.0.0.5/a", "rtsp://10.0.0.5/user@home", "rtmp://key@10.0.0.5/live", "http://10.0.0.5/v", "clip.mp4"] {
+            assert_eq!(at(as_it_is), as_it_is);
+        }
+    }
+
     #[test]
     fn gaze_addresses() {
         let (u, t) = super::gaze_url("gaze://gaze:abc%2Bdef@192.168.1.9:8080/front?q=sub").unwrap();

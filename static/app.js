@@ -440,7 +440,8 @@ function streamErrors(c) {
 function explainError(e) {
   if (/453|Not Enough Bandwidth/i.test(e)) return e + ' — the camera has too many connections open. Close other apps/NVRs viewing it, or restart the camera.';
   if (/401|Unauthorized/i.test(e) && !/wrong username/i.test(e)) return e + ' — wrong username or password.';
-  if (/404|Not Found/i.test(e)) return e + ' — wrong stream path; try another URL format.';
+  if (/404|Not Found/i.test(e)) return e + ' — it has no stream at this address: press Find the streams in the camera’s settings.';
+  if (/461|Unsupported Transport/i.test(e)) return e + ' — choose the other connection type (TCP or UDP) in the camera’s settings.';
   if (/Connection refused|timed out|No route/i.test(e)) return e + ' — camera not reachable; check the IP address and that RTSP is turned on.';
   return e;
 }
@@ -602,23 +603,27 @@ paintOpenApp();
   }
 }
 
-// Password fields: an eye to see what was typed.
+// An eye in a box to see the password that was typed. `flip()` shows or hides it → is it shown?
+function addEye(i, flip) {
+  const wrap = document.createElement('span'); wrap.className = 'pw-wrap';
+  // The box keeps its place and size in the row (its width / flex move to the wrapper).
+  for (const k of ['flex', 'width', 'minWidth', 'maxWidth', 'marginTop']) if (i.style[k]) { wrap.style[k] = i.style[k]; i.style[k] = ''; }
+  if (wrap.style.width || wrap.style.flex) wrap.style.display = 'inline-flex';
+  // (Moving the box loses the typing cursor: a password question that
+  // just opened keeps it.)
+  const typing = document.activeElement === i;
+  i.replaceWith(wrap); wrap.appendChild(i);
+  if (typing) i.focus();
+  const b = document.createElement('button');
+  b.type = 'button'; b.className = 'pw-eye'; b.tabIndex = -1; b.title = 'Show the password'; b.textContent = '👁';
+  b.onclick = () => { const show = flip(); b.textContent = show ? '🙈' : '👁'; b.title = show ? 'Hide the password' : 'Show the password'; i.focus(); };
+  wrap.appendChild(b);
+}
+// Password fields: every one gets an eye.
 function addPasswordEyes(root = document) {
   root.querySelectorAll('input[type=password]:not([data-eye])').forEach(i => {
     i.dataset.eye = '1';
-    const wrap = document.createElement('span'); wrap.className = 'pw-wrap';
-    // The box keeps its place and size in the row (its width / flex move to the wrapper).
-    for (const k of ['flex', 'width', 'minWidth', 'maxWidth', 'marginTop']) if (i.style[k]) { wrap.style[k] = i.style[k]; i.style[k] = ''; }
-    if (wrap.style.width || wrap.style.flex) wrap.style.display = 'inline-flex';
-    // (Moving the box loses the typing cursor: a password question that
-    // just opened keeps it.)
-    const typing = document.activeElement === i;
-    i.replaceWith(wrap); wrap.appendChild(i);
-    if (typing) i.focus();
-    const b = document.createElement('button');
-    b.type = 'button'; b.className = 'pw-eye'; b.tabIndex = -1; b.title = 'Show the password'; b.textContent = '👁';
-    b.onclick = () => { const show = i.type === 'password'; i.type = show ? 'text' : 'password'; b.textContent = show ? '🙈' : '👁'; b.title = show ? 'Hide the password' : 'Show the password'; i.focus(); };
-    wrap.appendChild(b);
+    addEye(i, () => { const show = i.type === 'password'; i.type = show ? 'text' : 'password'; return show; });
   });
 }
 addPasswordEyes();
@@ -11258,13 +11263,22 @@ async function deleteCamera(id) {
 }
 
 // ---------- network scan ----------
+// The control port that only one kind of camera has.
+const PORT_BRANDS = {888: 'foscam', 2020: 'tapo', 5000: 'onvif', 8000: 'reolink', 8080: 'camhi', 8899: 'xmeye', 10080: 'vstarcam'};
+// The brand a camera says it is (its entry in camera-brands.json), or '' if that can't be told.
 function guessBrand(f) {
-  const t = `${f.manufacturer} ${f.hardware} ${f.name}`.toLowerCase();
-  const map = [['hikvision', 'hikvision'], ['hilook', 'hikvision'], ['annke', 'hikvision'], ['dahua', 'dahua'], ['amcrest', 'dahua'], ['lorex', 'dahua'],
-    ['reolink', 'reolink'], ['tp-link', 'tapo'], ['tapo', 'tapo'], ['vigi', 'tapo'], ['uniview', 'uniview'], ['unv', 'uniview'], ['axis', 'axis'],
-    ['hanwha', 'hanwha'], ['wisenet', 'hanwha'], ['samsung', 'hanwha'], ['foscam', 'foscam'], ['swann', 'swann'], ['ezviz', 'ezviz']];
-  const m = map.find(([k]) => t.includes(k));
-  return m ? m[1] : (f.onvif_port ? 'onvif' : 'generic');
+  const said = [f.manufacturer, f.hardware, f.name].filter(Boolean).join(' ').toLowerCase();
+  const has = (w, whole) => new RegExp(`(^|[^a-z0-9])${reText(w)}${whole ? '($|[^a-z0-9])' : ''}`).test(said);
+  let best = null, most = 0;
+  for (const b of brandList) {
+    if (b.id === 'generic' || b.id === 'cloud') continue;
+    const names = b.name.toLowerCase().replace(/\(.*?\)/g, '').split('/').map(n => n.trim()).filter(Boolean);
+    // (Two brands share a word: the usual control port decides.)
+    const score = names.some(n => has(n, true)) ? 4 : b.words.some(w => has(w)) ? 2 : 0;
+    const sure = score && score + (f.onvif_port === (b.onvif ?? 80) ? 1 : 0);
+    if (sure > most) [best, most] = [b, sure];
+  }
+  return best ? best.id : PORT_BRANDS[f.onvif_port] || '';
 }
 // Look for cameras (Settings → Cameras, or the Live page before the first
 // camera); `ids`: the button, the results box and the extra-networks box.
@@ -11277,7 +11291,7 @@ async function scanNetwork(ids = {btn: 'scan-cams', out: 'scan-out', nets: 'scan
   store.set('scan-nets', nets);
   try { found = await api('api/discover', {method: 'POST', json: {networks: nets}}); } catch (e) { btn.disabled = false; btn.textContent = label; out.innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
   btn.disabled = false; btn.textContent = label;
-  if (out.id === 'scan-out') lastScan = found;
+  lastScan = found;
   renderScan(out, found);
 }
 let lastScan = null;
@@ -11298,10 +11312,8 @@ function renderScan(out, found) {
     await openCameraDialog();
     // Fill in the quick setup: brand, address and a name; the login is up to you.
     $('c-name').value = scanName(f);
-    $('q-ip').value = f.ip;
-    $('q-brand').value = guessBrand(f);
-    $('q-brand').onchange(); tapoDefaults();
-    if (f.onvif_port && $('p-port')) $('p-port').value = f.onvif_port;
+    $('q-ip').value = f.ip; $('q-ip').oninput();
+    $('q-brand').value = guessBrand(f) || 'generic'; $('q-brand').onchange();
     $('q-user').focus();
     toast('Enter the camera’s login, then Test connection');
   });
@@ -11341,72 +11353,108 @@ function fillIpList(list) {
     .map(f => `<option value="${esc(f.ip)}" label="${esc([f.manufacturer, f.hardware, f.name].filter(Boolean).join(' · ') || (f.rtsp ? 'Video stream (RTSP)' : 'Device'))}"></option>`).join('');
 }
 
-function tapoDefaults() {
-  if (val('q-brand') !== 'tapo') return;
-  $('c-transport').value = 'udp';
-  if ($('p-port')) $('p-port').value = 2020;
+// ---------- camera brands ----------
+// camera-brands.json, read once: every brand and type of camera, in the order shown, with its known stream addresses,
+// control port and speaker address. (`as`: the same as that entry, but for what it has of its own.)
+let brandList = [], brandsLoading = null;
+function loadBrands() {
+  if (!brandsLoading) brandsLoading = fetch('camera-brands.json').then(r => { if (!r.ok) throw new Error(r.statusText); return r.json(); }).then(t => {
+    const all = t.groups.flatMap(g => g.brands.map(b => ({...b, group: g.name})));
+    brandList = all.map(b => ({...(b.as && all.find(x => x.id === b.as)), words: [], was: [], ...b}));
+  }).catch(() => { brandsLoading = null; });
+  return brandsLoading;
 }
-// Common RTSP URL formats. {auth} = user:password@
-const BRANDS = [
-  ['hikvision', 'Hikvision / Annke / HiLook / HiWatch', 554, '/Streaming/Channels/{ch}01', '/Streaming/Channels/{ch}02'],
-  ['hikold', 'Hikvision (older firmware)', 554, '/h264/ch{ch}/main/av_stream', '/h264/ch{ch}/sub/av_stream'],
-  ['dahua', 'Dahua', 554, '/cam/realmonitor?channel={ch}&subtype=0', '/cam/realmonitor?channel={ch}&subtype=1'],
-  ['amcrest', 'Amcrest', 554, '/cam/realmonitor?channel={ch}&subtype=0', '/cam/realmonitor?channel={ch}&subtype=1'],
-  ['lorex', 'Lorex (Dahua-based)', 554, '/cam/realmonitor?channel={ch}&subtype=0', '/cam/realmonitor?channel={ch}&subtype=1'],
-  ['imou', 'Imou', 554, '/cam/realmonitor?channel={ch}&subtype=0', '/cam/realmonitor?channel={ch}&subtype=1'],
-  ['reolink', 'Reolink (H.264)', 554, '/h264Preview_0{ch}_main', '/h264Preview_0{ch}_sub'],
-  ['reolink265', 'Reolink (H.265 / 4K)', 554, '/Preview_0{ch}_main', '/Preview_0{ch}_sub'],
-  ['tapo', 'TP-Link Tapo / VIGI', 554, '/stream1', '/stream2'],
-  ['uniview', 'Uniview (UNV)', 554, '/media/video1', '/media/video2'],
-  ['axis', 'Axis', 554, '/axis-media/media.amp', '/axis-media/media.amp?resolution=640x360'],
-  ['hanwha', 'Hanwha / Wisenet / Samsung', 554, '/profile2/media.smp', '/profile3/media.smp'],
-  ['foscam', 'Foscam', 88, '/videoMain', '/videoSub'],
-  ['swann', 'Swann', 554, '/ch0{ch}/0', '/ch0{ch}/1'],
-  ['ezviz', 'EZVIZ (password = verification code)', 554, '/h264/ch{ch}/main/av_stream', '/h264/ch{ch}/sub/av_stream'],
-  ['eufy', 'Eufy (RTSP turned on)', 554, '/live0', ''],
-  ['wyze', 'Wyze (RTSP firmware)', 554, '/live', ''],
-  ['milesight', 'Milesight', 554, '/main', '/sub'],
-  ['bosch', 'Bosch', 554, '/video?inst=1', '/video?inst=2'],
-  ['vivotek', 'Vivotek', 554, '/live.sdp', '/live2.sdp'],
-  ['panasonic', 'Panasonic / i-PRO', 554, '/MediaInput/h264/stream_1', '/MediaInput/h264/stream_2'],
-  ['instar', 'INSTAR', 554, '/11', '/12'],
-  ['dlink', 'D-Link', 554, '/live1.sdp', '/live2.sdp'],
-  ['onvif', 'Generic ONVIF (Vstarcam, Sricam …)', 554, '/onvif1', '/onvif2'],
-  ['generic', 'Other (stream1 / stream2)', 554, '/stream1', '/stream2'],
-];
-// The brand whose usual main-stream address (channel 1) this one ends with.
-function brandOfUrl(url) {
-  const path = (String(url || '').match(/^rtsps?:\/\/[^/]+(\/.*)$/i) || [])[1];
-  if (!path) return '';
-  const b = BRANDS.find(x => x[0] !== 'generic' && x[3] && path.toLowerCase() === x[3].replaceAll('{ch}', '1').toLowerCase());
-  return b ? b[0] : '';
+const brandOf = (id) => brandList.find(b => b.id === id || b.was.includes(id));
+const reText = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// One of a brand's addresses, for the camera typed in the camera window.
+function brandUrl(b, template) {
+  if (!template) return '';
+  const {ip, user, pass} = typedLogin(), ch = Math.max(1, Math.round(num('q-ch')) || 1), host = urlHost(ip || '192.168.1.100');
+  const is = {ch, ch2: String(ch).padStart(2, '0'), ch0: ch - 1, ip: host, user: enc(user), pass: enc(pass)};
+  const t = template.replace(/\{(\w+)\}/g, (m, k) => is[k]);
+  return /^[:/]/.test(t) ? `rtsp://${urlLogin(user, pass)}${host}${t[0] === ':' ? '' : ':' + (b.port || 554)}${t}` : t;
 }
-function brandUrl(brand, which) {
-  const b = BRANDS.find(x => x[0] === brand); if (!b) return '';
-  const path = which === 'main' ? b[3] : b[4]; if (!path) return '';
-  // The brand's usual port and channel 1 (change them in the stream addresses).
-  const ip = val('q-ip').trim() || '192.168.1.100', port = b[2], ch = '1';
-  const user = val('q-user').trim(), pass = $('q-pass').value;
-  const auth = user ? `${enc(user)}${pass ? ':' + enc(pass) : ''}@` : '';
-  return `rtsp://${auth}${ip}:${port}${path.replaceAll('{ch}', ch)}`;
+// Is an address this one of a brand's? → the camera's number in it (1 where it has none), or 0.
+function brandFits(b, template, url) {
+  if (!template || !url) return template || url ? 0 : 1;
+  const p = urlParts(url); if (!p) return 0;
+  const have = `${p.scheme}://{ip}:${p.port || (/^rtsps?$/i.test(p.scheme) ? 554 : '')}${p.path}`;
+  const want = /^[:/]/.test(template) ? `rtsp://{ip}${template[0] === ':' ? '' : ':' + (b.port || 554)}${template}` : template.replace('{ip}', '{ip}:');
+  const kinds = [];
+  const re = want.split(/(\{(?:ch|ch2|ch0|user|pass)\})/).map(x => {
+    const k = (x.match(/^\{(ch|ch2|ch0|user|pass)\}$/) || [])[1];
+    if (!k) return reText(x);
+    if (k === 'user' || k === 'pass') return '[^&/]*?';
+    kinds.push(k); return {ch: '([1-9]\\d*)', ch2: '(0[1-9]|[1-9]\\d+)', ch0: '(\\d+)'}[k];
+  }).join('');
+  const m = have.match(new RegExp(`^${re}$`, 'i')); if (!m) return 0;
+  const chs = kinds.map((k, i) => +m[i + 1] + (k === 'ch0' ? 1 : 0));
+  return chs.every(c => c === chs[0]) ? (chs.length ? chs[0] : 1) : 0;
 }
-// Put the quick-setup IP and login into an existing stream URL,
-// keeping its path (e.g. /Streaming/Channels/102).
-function rewriteUrl(u) {
-  const m = u.trim().match(/^(rtsps?:\/\/)(?:([^@\/]*)@)?([^:\/?#]+)(?::(\d+))?(.*)$/i);
-  if (!m) return u;
-  const ip = val('q-ip').trim() || m[3], port = m[4];
-  const user = val('q-user').trim(), pass = $('q-pass').value;
-  // Keep the URL's own login unless a new one is typed.
-  const auth = user ? `${enc(user)}${pass ? ':' + enc(pass) : ''}@` : (m[2] ? m[2] + '@' : '');
-  return `${m[1]}${auth}${ip}${port ? ':' + port : ''}${m[5]}`;
+// Which of a brand's addresses these two are → {i, ch}, or null. (Two may share the main one.)
+function brandMatch(b, main, sub) {
+  if (!main) return null;
+  const fits = b.streams.map((x, i) => ({i, ch: brandFits(b, x[0], main)})).filter(x => x.ch);
+  return fits.find(x => brandFits(b, b.streams[x.i][1], sub)) || fits[0] || null;
 }
+// The brand these addresses belong to: the first whose usual ones they are, else one with some such type.
+function brandOfUrl(main, sub) {
+  const has = brandList.map(b => ({id: b.id, m: b.id !== 'generic' && brandMatch(b, main, sub)})).filter(x => x.m);
+  return (has.find(x => !x.m.i) || has[0] || {id: ''}).id;
+}
+
+// ---------- camera addresses, taken apart (as address.rs does) ----------
+// {scheme, login, host, port, path, at: where the login or host begins}. (A password typed in as it is may hold @ or / itself.)
+function urlParts(u) {
+  const m = String(u || '').match(/^(\s*([a-z][a-z0-9+.-]*):\/\/)(.*?)\s*$/i); if (!m) return null;
+  const rest = m[3], slash = rest.search(/[/?]/), cut = slash < 0 ? rest.length : slash;
+  let at = rest.slice(0, cut).lastIndexOf('@');
+  if (at < 0) {
+    const [name, port] = rest.slice(0, cut).split(/:(.*)/);
+    if (port !== undefined && !name.startsWith('[') && !(/^\d*$/.test(port) && name.includes('.'))) at = rest.indexOf('@', cut);
+  }
+  const h = rest.slice(at + 1).match(/^(\[[^\]]*\]|[^:/?#]*)(?::(\d+))?(.*)$/);
+  return {scheme: m[2], login: at < 0 ? '' : rest.slice(0, at), host: h[1].replace(/^\[|\]$/g, ''), port: h[2] || '', path: h[3], at: m[1].length};
+}
+const urlText = (t) => { try { return decodeURIComponent(t); } catch (_) { return t; } };
+const urlHost = (h) => h.includes(':') ? `[${h.replace(/^\[|\]$/g, '')}]` : h;
+const urlLogin = (user, pass) => user ? `${enc(user)}${pass ? ':' + enc(pass) : ''}@` : '';
 // Fill the quick-setup fields from an existing URL.
 function parseUrl(u) {
-  try {
-    const x = new URL(u.replace(/^rtsps?:/, 'http:'));
-    return {ip: x.hostname, port: x.port, user: decodeURIComponent(x.username), pass: decodeURIComponent(x.password)};
-  } catch (e) { return null; }
+  const p = urlParts(u); if (!p || !p.host) return null;
+  const i = p.login.indexOf(':');
+  return {ip: p.host, port: p.port, user: urlText(i < 0 ? p.login : p.login.slice(0, i)), pass: i < 0 ? '' : urlText(p.login.slice(i + 1))};
+}
+// Some addresses have the login in their path too: "/user=admin_password=…_channel=1", "?user=…&password=…", "/0/admin:…/main".
+const PATH_USER = /((?:^|[^a-z0-9])(?:user|username|usr)=)(.*?)(?=[&?#/]|_password=|_channel=|_stream=|_subtype=|$)/gi;
+const PATH_PASS = /((?:^|[^a-z0-9])(?:password|passwd|pass|pwd|psw)=)(.*?)(?=[&?#/]|_channel=|_stream=|_subtype=|$)/gi;
+const PATH_KEY = /((?:^|[^a-z0-9])(?:token|auth|authbasic)=)(.*?)(?=[&?#/]|$)/gi;
+const PATH_LOGIN = /(\/)([^/:=?&]*):([^/:=?&]*)(?=[/?]|$)/g;
+// Where the passwords in an address are: [[from, to], …].
+function urlPasswords(u) {
+  const p = urlParts(u); if (!p) return [];
+  const colon = p.login.indexOf(':'), from = colon >= 0 ? colon + 1 : /^tapo$/i.test(p.scheme) ? 0 : p.login.length;
+  const path = u.trimEnd().length - p.path.length;
+  return [[p.at + from, p.at + p.login.length],
+    ...[...p.path.matchAll(PATH_PASS), ...p.path.matchAll(PATH_KEY)].map(m => [path + m.index + m[1].length, path + m.index + m[0].length]),
+    ...[...p.path.matchAll(PATH_LOGIN)].map(m => [path + m.index + m[0].length - m[3].length, path + m.index + m[0].length])]
+    .filter(([a, b]) => b > a).sort((a, b) => a[0] - b[0]);
+}
+// The address and login typed in the camera window. (The address may have been copied from a browser: http://192.168.1.50:80/)
+const typedLogin = () => ({ip: val('q-ip').trim().replace(/^\w+:\/\/|\/.*$/g, '').replace(/^([^:]*):\d*$/, '$1'), user: val('q-user').trim(), pass: $('q-pass').value});
+// Put them into an address that is there already, keeping the rest of it. `was`: what they were before.
+function rewriteUrl(u, was) {
+  const p = urlParts(u); if (!p) return u;
+  const now = typedLogin();
+  let login = p.login && p.login + '@', path = p.path;
+  // (A Tapo camera's speaker has a login of its own. An emptied box: a login that came from elsewhere stays.)
+  const own = parseUrl(u) || {user: '', pass: ''};
+  if (!/^tapo$/i.test(p.scheme) && (now.user !== was.user || now.pass !== was.pass) && (now.user || (own.user === was.user && own.pass === was.pass))) {
+    login = urlLogin(now.user, now.pass);
+    path = path.replace(PATH_USER, (m, a) => a + enc(now.user)).replace(PATH_PASS, (m, a) => a + enc(now.pass))
+      .replace(PATH_LOGIN, (m, a, x) => x && urlText(x) !== own.user ? m : `${a}${enc(now.user)}:${enc(now.pass)}`);
+  }
+  return `${p.scheme}://${login}${urlHost(now.ip || p.host)}${p.port && ':' + p.port}${path}`;
 }
 
 let editingId = null, cloneMode = false;
@@ -11419,8 +11467,7 @@ function stopPreviews() { previewImgs.splice(0).forEach(i => i.removeAttribute('
 let camDlgGen = 0;
 async function openCameraDialog(id, clone) {
   camDlgGen++;
-  if (!settings) await loadSettings().catch(() => {});
-  if (!sysinfo) sysinfo = await api('api/system').catch(() => null);
+  await Promise.all([loadBrands(), !settings && loadSettings().catch(() => {}), !sysinfo && api('api/system').then(r => { sysinfo = r; }, () => {})]);
   editingId = clone ? null : (id || null); cloneMode = !!clone;
   const base = id ? cameraCfgs.find(c => c.id === id) : null;
   const c = base ? JSON.parse(JSON.stringify(base)) : {
@@ -11445,7 +11492,10 @@ async function openCameraDialog(id, clone) {
   const objs = [...new Set([...((sysinfo && sysinfo.ai_objects) || ['person','vehicle']), ...canonKinds(c.detect.objects)])];
   const more = ((sysinfo && sysinfo.ai_more) || []).filter(o => !objs.includes(o));
   const aiOn = settings && settings.ai.provider !== 'none';
-  const brandOpts = '<option value="">Choose brand…</option>' + BRANDS.map(b => `<option value="${b[0]}">${esc(b[1])}</option>`).join('');
+  // (A brand the table doesn't have, or a table that couldn't be loaded: what was saved stays.)
+  const brandOpt = (id, name) => `<option value="${esc(id)}">${esc(name)}</option>`;
+  const brandOpts = '<option value="">Choose brand…</option>' + (c.brand && !brandOf(c.brand) ? brandOpt(c.brand, c.brand) : '')
+    + [...new Set(brandList.map(b => b.group))].map(g => `<optgroup label="${esc(g)}">${brandList.filter(b => b.group === g).map(b => brandOpt(b.id, b.name)).join('')}</optgroup>`).join('');
   const segOpts = [[0, 'Default (' + fmtDur(settings ? settings.storage.segment_seconds : 300) + ')'], [1, '1 second'], [5, '5 seconds'], [10, '10 seconds'], [15, '15 seconds'], [300, '5 minutes'], [900, '15 minutes'], [1800, '30 minutes'], [3600, '1 hour'], [7200, '2 hours'], [21600, '6 hours'], [86400, 'One long file per day']];
   $('f-cam').innerHTML = `
     <div class="head"><h2 id="c-title">${clone ? 'Clone camera' : id ? esc(c.name) : 'Add camera'}</h2>
@@ -11460,11 +11510,14 @@ async function openCameraDialog(id, clone) {
         <h3>Camera address and login</h3>
         <label for="q-brand">Camera brand</label>
         <div><div class="row"><select id="q-brand">${brandOpts}</select></div>
-          <div class="hint">Pick the brand and fill in the address and login: the stream addresses below are filled in for you. The brand is remembered.</div></div>
+          <div class="hint" id="q-set">Fills in the stream addresses, and what pan / tilt / zoom and talking need. Not in the list? Choose “Other, or I don’t know”.</div></div>
         <label for="q-ip">IP address</label><div class="row"><input type="text" id="q-ip" value="${esc(q.ip || '')}" placeholder="192.168.1.100" style="flex:2"${id && !clone ? '' : ' list="q-ip-found" autocomplete="off"'}>${id && !clone ? '' : '<datalist id="q-ip-found"></datalist>'}<button type="button" id="q-web" title="Open the camera's own web page (its settings) in a new tab">🌐 Camera's page</button></div>
         <label for="q-user">Camera login</label><div><div class="row"><input type="text" id="q-user" value="${esc(q.user || '')}" placeholder="username" style="flex:1" autocomplete="off"><input type="password" id="q-pass" value="${esc(q.pass || '')}" placeholder="password" style="flex:1" autocomplete="new-password"></div>
-          ${sameLogin ? `<div class="hint" id="q-same">The same login as ${esc(sameLogin)} — change it if this camera's is different.</div>` : ''}</div>
+          ${sameLogin ? `<div class="hint" id="q-same">The same login as ${esc(sameLogin)} — change it if this camera's is different.</div>` : ''}
+          <div class="hint" id="q-note" hidden></div></div>
         <h3>Video streams</h3>
+        <label for="q-type" class="q-type" hidden>Model or type</label>
+        <div class="row q-type" hidden><select id="q-type" style="flex:1"></select><label for="q-ch" class="muted q-ch" hidden>Channel${tip('For a camera connected to a recorder (NVR or DVR), or one with several lenses: which one. 1 for any other camera.')}</label><input type="number" id="q-ch" class="q-ch" min="1" max="256" value="1" style="width:76px" hidden></div>
         <label for="c-url">Main stream (HD)${tip('The camera’s full-quality video address, usually starting rtsp://. Example: rtsp://admin:password@192.168.1.50:554/stream1 — the brand list fills it in for you.')}</label>
         <div><input type="text" id="c-url" required value="${esc(c.url)}" placeholder="rtsp://user:password@192.168.1.50:554/stream1"></div>
         <label for="c-live">Sub-stream (low resolution)${tip('A second, smaller video most cameras also send (often …/stream2 or subtype=1). GAZE uses it for the camera grid, motion detection and AI, so the computer works much less. Optional, but recommended.')}</label>
@@ -11472,7 +11525,7 @@ async function openCameraDialog(id, clone) {
           <div class="hint">Used for the live grid, motion detection and AI. Saves a lot of CPU.</div></div>
         <label for="c-transport">Connection type${tip('How the video travels from the camera. TCP is reliable and right for most cameras. Tapo cameras are much smoother with UDP (chosen for you when you pick the Tapo brand). Try the other one if a camera stutters or won’t connect.')}</label>
         <div><select id="c-transport"><option value="tcp">TCP — reliable (recommended)</option><option value="udp">UDP</option></select></div>
-        <span></span><div><button type="button" id="c-test">▶ Test connection</button><div id="c-probe"></div></div>
+        <span></span><div><div class="row"><button type="button" id="c-test">▶ Test connection</button><button type="button" id="c-find">🔍 Find the streams</button>${tip('Test connection shows a picture of each stream and asks the camera whether it can pan, tilt, zoom and talk. Find the streams is for a camera whose stream addresses you don’t know: GAZE asks the camera for them, then tries every address it knows.')}</div><div id="c-probe"></div></div>
         <h3>Broadcast live</h3>
         <label for="c-rtmp">Stream live${tip('Broadcast this camera live on YouTube, Facebook, Twitch or any RTMP server \u2014 a bird feeder, the view, the weather. In YouTube Studio: Create \u2192 Go live \u2192 Stream, and copy the stream key into the box here. The camera\u2019s own video is passed through, so it costs almost nothing (H.265 cameras are converted).')}</label>
         <div><label class="check"><input type="checkbox" id="c-rtmp-on" ${c.stream_live ? 'checked' : ''}> Stream this camera live</label>
@@ -11664,8 +11717,8 @@ async function openCameraDialog(id, clone) {
         <span></span><div><label class="check"><input type="checkbox" id="p-on" ${c.ptz.enabled ? 'checked' : ''}> This camera can pan, tilt or zoom</label>
           <div class="hint">Turns on the joystick on the camera's picture.</div>${tip('Moves the camera using ONVIF, a standard most moving cameras support. You may need to turn ONVIF on in the camera’s own app or web page; some brands (e.g. Tapo, Reolink) need a separate ONVIF user made there.')}</div>
         <label for="p-host">Camera address</label><div><input type="text" id="p-host" value="${esc(c.ptz.host)}" placeholder="Same as the stream (${esc((parseUrl(c.url) || {}).ip || 'from the URL')})"></div>
-        <label for="p-port">Control port${tip('The network port the camera listens on for control (ONVIF). Usually 80; Reolink uses 8000, Tapo 2020. Check the camera’s manual or app if it doesn’t connect.')}</label><div class="row"><input type="number" id="p-port" min="1" max="65535" value="${c.ptz.port}" style="width:110px">
-          <span class="muted">80 for most cameras, 8000 Reolink, 2020 Tapo</span></div>
+        <label for="p-port">Control port${tip('The network port the camera listens on for control (ONVIF). Usually 80; Reolink uses 8000, Tapo 2020, many no-name cameras 8899, 8080 or 5000. Choosing the brand sets it, and Test connection finds it.')}</label><div class="row"><input type="number" id="p-port" min="1" max="65535" value="${c.ptz.port}" style="width:110px">
+          <span class="muted">Set by the brand, or found by Test connection</span></div>
         <label for="p-user">Control login${tip('Usually the same user name and password as the video. Leave empty to use those. Tapo cameras: the camera account made in the Tapo app (Advanced settings → Camera account).')}</label><div class="row"><input type="text" id="p-user" value="${esc(c.ptz.username)}" placeholder="Same as stream" style="flex:1" autocomplete="off"><input type="password" id="p-pass" value="${esc(c.ptz.password)}" placeholder="Same as stream" style="flex:1" autocomplete="new-password"></div>
         <label for="p-speed">Speed</label><div class="row"><input type="range" id="p-speed" min="10" max="100" value="${Math.round(c.ptz.speed * 100)}" style="flex:1"><span class="muted" id="p-speed-v" style="width:44px">${Math.round(c.ptz.speed * 100)}%</span></div>
         <span></span><div class="row"><label class="check"><input type="checkbox" id="p-inv-pan" ${c.ptz.invert_pan ? 'checked' : ''}> Reverse left/right</label><label class="check"><input type="checkbox" id="p-inv-tilt" ${c.ptz.invert_tilt ? 'checked' : ''}> Reverse up/down</label></div>
@@ -11704,7 +11757,7 @@ async function openCameraDialog(id, clone) {
   f.dataset.gridq = (c.view && c.view.grid_quality) || 'auto';
   // The brand stays shown: the one chosen before, or (cameras added before
   // it was kept) the one whose usual stream address this camera's matches.
-  $('q-brand').value = BRANDS.some(b => b[0] === c.brand) ? c.brand : brandOfUrl(c.url);
+  $('q-brand').value = (brandOf(c.brand) || {id: c.brand}).id || brandOfUrl(c.url, c.live_url);
   f.querySelectorAll('[data-close]').forEach(b => b.onclick = tryCloseCamera);
   if ($('c-copy')) $('c-copy').onclick = () => copyCameraDialog(id);
   // The title is the camera's name, as it's typed.
@@ -11757,7 +11810,6 @@ async function openCameraDialog(id, clone) {
   camPkgKeep = {packages: !!c.detect.packages, package_mask: c.detect.package_mask || ''};
   // Passwords hidden: in the stream addresses too, with an eye to show them.
   for (const x of ['c-url', 'c-live', 'c-talk-url']) if ($(x)) maskUrlInput($(x));
-  for (const x of ['q-pass', 'p-pass', 'c-rtmp']) if ($(x)) eyeFor($(x));
   if ($('c-rtmp-to')) {
     const keys = rtmpKeys(c); let shown = val('c-rtmp-to');
     $('c-rtmp').oninput = () => { keys[shown] = $('c-rtmp').value; };
@@ -11778,14 +11830,14 @@ async function openCameraDialog(id, clone) {
     else if (!$('d-parked-objs').querySelector(`input[value="${CSS.escape(o)}"]`)) $('d-parked-objs').insertAdjacentHTML('beforeend', `<label><input type="checkbox" value="${esc(o)}">${esc(o)}</label>`);
   };
   // Tapo: the account password makes the speaker address.
-  const tapoLike = () => /tapo|vigi/i.test(val('q-brand') || '') || /^tapo:\/\//i.test(val('c-talk-url').trim()) || /:554\/stream[12]\s*$/.test(val('c-url').trim());
+  const tapoLike = () => (brandOf(val('q-brand')) || {}).talk === 'tapo' || tapoTalk();
   const paintTapo = () => { $('c-tapo-row').hidden = !tapoLike(); };
   paintTapo();
   for (const x of ['q-brand', 'c-url', 'c-talk-url']) if ($(x)) $(x).addEventListener('change', paintTapo);
   $('c-tapo-use').onclick = () => {
     const pw = val('c-tapo-pw'), host = cameraHost();
     if (!pw) return toast('Enter the TP-Link account password', true);
-    if (!host) return toast('Enter the camera’s IP address first (General tab)', true);
+    if (!host) return toast('Enter the camera’s IP address first (Connection tab)', true);
     const el = $('c-talk-url'); el.value = `tapo://admin:${encodeURIComponent(pw)}@${host}`;
     el.dispatchEvent(new Event('input', {bubbles: true})); el.dispatchEvent(new Event('change', {bubbles: true}));
     $('c-tapo-pw').value = '';
@@ -11830,25 +11882,7 @@ async function openCameraDialog(id, clone) {
     $('p-result').innerHTML = r.ok ? `<span class="ok">✓ PTZ works.</span> ${r.presets.length} preset(s)${r.presets.length ? ': ' + r.presets.map(p => esc(p.name)).join(', ') : ''}.` : `<span class="err">✗ ${esc(r.error)}</span>`;
   };
   $('d-conf').oninput = () => $('d-conf-v').textContent = val('d-conf') + '%';
-  $('q-brand').onchange = () => {
-    const b = val('q-brand'); if (!b) return;
-    $('c-url').value = brandUrl(b, 'main'); $('c-live').value = brandUrl(b, 'sub');
-  };
-  // Choosing Tapo: UDP video (much smoother from these Wi-Fi cameras) and
-  // Tapo's control port for pan / tilt / zoom. Nothing else changes.
-  $('q-brand').addEventListener('change', tapoDefaults);
-  // Changing the address or login updates the stream URLs: from the brand
-  // template if one is chosen, otherwise by editing the existing URLs (e.g.
-  // after cloning a camera, just type the new IP).
-  let prevIp = val('q-ip').trim() || q.ip || '';
-  for (const k of ['q-ip', 'q-user', 'q-pass']) $(k).oninput = () => {
-    // A pan / tilt / zoom address copied from the old IP follows the new one.
-    const ip = val('q-ip').trim();
-    if (prevIp && ip && val('p-host').trim() === prevIp) $('p-host').value = ip;
-    prevIp = ip;
-    if (val('q-brand')) return $('q-brand').onchange();
-    for (const id of ['c-url', 'c-live']) $(id).value = rewriteUrl(val(id));
-  };
+  setupBrand(!id || !!clone);
   // A new camera: the cameras found on the network (not yet added) to pick
   // the address from. Picking one when adding fills in the brand and name.
   if (!id || clone) {
@@ -11857,11 +11891,11 @@ async function openCameraDialog(id, clone) {
       const f = (lastScan || []).find(x => x.ip === val('q-ip').trim());
       if (!f || clone) return;
       if (!val('c-name').trim()) $('c-name').value = scanName(f);
-      if (!val('q-brand')) { $('q-brand').value = guessBrand(f); $('q-brand').onchange(); tapoDefaults(); }
-      if (f.onvif_port && $('p-port')) $('p-port').value = f.onvif_port;
+      if (!val('q-brand')) { $('q-brand').value = guessBrand(f) || 'generic'; $('q-brand').onchange(); }
     });
   }
-  $('c-test').onclick = testCamera;
+  $('c-test').onclick = () => testCamera();
+  $('c-find').onclick = findStreams;
   $('q-web').onclick = () => openCameraPage(cameraHost());
   $('c-rotate').addEventListener('change', testRotate);
   const origDir = c.storage_dir;
@@ -11876,8 +11910,8 @@ async function openCameraDialog(id, clone) {
     const m = (f.querySelector('input[name=c-mode]:checked') || {}).value;
     const live = val('c-live').trim(), st = id && !clone ? cam(id) : null;
     const t = m !== 'continuous_sub' && m !== 'sub_plus_events' ? ''
-      : !live ? 'No sub-stream address is set, so the 24/7 recording would be the main stream (HD). Add the sub-stream under General.'
-      : live === val('c-url').trim() ? 'The sub-stream address is the same as the main stream\u2019s, so the 24/7 recording would be HD. Use the camera\u2019s second stream under General.'
+      : !live ? 'No sub-stream address is set, so the 24/7 recording would be the main stream (HD). Add the sub-stream under Connection.'
+      : live === val('c-url').trim() ? 'The sub-stream address is the same as the main stream\u2019s, so the 24/7 recording would be HD. Use the camera\u2019s second stream under Connection.'
       : (st && st.record_mode === m && st.record_check) || '';
     $('c-mode-warn').textContent = t ? '⚠ ' + t : ''; $('c-mode-warn').hidden = !t;
   };
@@ -12168,15 +12202,6 @@ function startCamLog(id) {
 // Package delivery: kept by the camera dialog untouched (it is set up under Settings → Learned states).
 let camPkgKeep = {packages: false, package_mask: ''};
 let pkgCells = [], pkgUnbind = null;
-// A password box with an eye button that shows or hides what's typed.
-// (Every password box has its eye now — see addPasswordEyes.)
-function eyeFor(input) {
-  return;
-  const b = input._eye = document.createElement('button');
-  b.type = 'button'; b.className = 'eye-btn'; b.title = 'Show the password'; b.textContent = '👁';
-  b.onclick = () => { const show = input.type === 'password'; input.type = show ? 'text' : 'password'; b.classList.toggle('on', show); b.title = show ? 'Hide the password' : 'Show the password'; };
-  input.after(b);
-}
 // A stream address box: the password in it shows as dots (the eye shows
 // it). Reading the box (.value) still gives the real address; editing the
 // rest of it keeps the password; typing over the dots replaces it.
@@ -12184,24 +12209,21 @@ function maskUrlInput(input) {
   if (input._masked) return;
   input._masked = true;
   const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
-  const re = /^([a-z][a-z0-9+.-]*:\/\/[^:\/@\s]*):([^@\s]*)@/i;
   let real = desc.get.call(input), shown = false;
   const dots = (p) => '•'.repeat(Math.min(10, Math.max(6, p.length)));
-  const paint = () => desc.set.call(input, shown ? real : real.replace(re, (m, a, pw) => pw ? `${a}:${dots(pw)}@` : m));
+  // The address with each password in it replaced: f(password, which one).
+  const each = (u, f) => { let out = '', at = 0; urlPasswords(u).forEach(([a, b], i) => { out += u.slice(at, a) + f(u.slice(a, b), i); at = b; }); return out + u.slice(at); };
+  const paint = () => desc.set.call(input, shown ? real : each(real, dots));
   Object.defineProperty(input, 'value', {configurable: true, get: () => real, set: (v) => { real = String(v ?? ''); paint(); }});
   input.addEventListener('input', () => {
     const typed = desc.get.call(input);
     if (shown) { real = typed; return; }
-    const m = typed.match(re), r = real.match(re);
-    if (m && r && /^•+$/.test(m[2])) real = typed.replace(re, `${m[1]}:${r[2]}@`);     // password untouched
-    else if (m && m[2].includes('•')) real = typed.replace(re, `${m[1]}:${m[2].replace(/•/g, '')}@`);  // typed over the dots
-    else real = typed;
+    // Only dots: that password wasn't touched. Typed over the dots: what was typed.
+    const old = urlPasswords(real).map(([a, b]) => real.slice(a, b));
+    real = each(typed, (t, i) => !t.includes('•') ? t : /^•+$/.test(t) && old[i] ? old[i] : t.replace(/•/g, ''));
   });
   input.addEventListener('blur', paint);
-  const b = document.createElement('button');
-  b.type = 'button'; b.className = 'eye-btn'; b.title = 'Show the password in the address'; b.textContent = '👁';
-  b.onclick = () => { shown = !shown; b.classList.toggle('on', shown); b.title = shown ? 'Hide the password' : 'Show the password in the address'; paint(); };
-  input.after(b);
+  addEye(input, () => { shown = !shown; paint(); return shown; });
   paint();
 }
 
@@ -12314,48 +12336,284 @@ function setupOsdTab(c, camId) {
   redraw();
 }
 
-async function testCamera() {
+// The brand in the camera window. Choosing one fills in the stream addresses, the control port, the connection type and
+// the speaker address; the address and login typed go into all of them. What was typed by hand is left alone.
+const tapoTalk = () => /^tapo:/i.test(val('c-talk-url').trim());
+let camHand = new Set();                          // Boxes changed by hand in this window.
+let brandUi = {paint() {}, is() {}};
+function setupBrand(isNew) {
+  camHand = new Set();
+  for (const k of ['p-port', 'p-on', 'c-transport', 'c-talk', 'c-talk-url']) $(k).addEventListener('input', (e) => { if (e.isTrusted) camHand.add(k); });
+  // What goes with a brand besides its streams. (The port the camera announced on the network counts more than the usual one.)
+  const usual = (b) => {
+    const f = (lastScan || []).find(x => x.ip === typedLogin().ip);
+    return {'p-port': String((f && f.onvif_port) || (b && b.onvif) || 80), 'c-transport': b && b.udp ? 'udp' : 'tcp', 'c-talk-url': b && b.talk && b.talk !== 'tapo' ? brandUrl(b, b.talk) : ''};
+  };
+  let now = brandOf(val('q-brand')), had = usual(now), typed = typedLogin(), chosen = false, noted = isNew, naming = false;
+  // `all`: another brand was chosen; else only the address or login changed.
+  const put = (all) => {
+    const next = usual(now);
+    for (const k in next) {
+      if (camHand.has(k)) continue;
+      const tapo = k === 'c-talk-url' && tapoTalk();
+      // (In a camera set up before, only what is still as usual for the brand it had. A Tapo speaker goes with the brand.)
+      if (tapo ? all && now.talk !== 'tapo' : (all && isNew) || val(k).trim() === had[k]) $(k).value = next[k];
+    }
+    had = next;
+  };
+  const match = () => now && brandMatch(now, val('c-url').trim(), val('c-live').trim());
+  let filled = false;                             // The addresses are a brand's usual ones: not saved, found or typed.
+  const fill = (x) => { $('c-url').value = brandUrl(now, x[0]); $('c-live').value = brandUrl(now, x[1]); filled = true; };
+  const hint = $('q-set').textContent;
+  const paint = () => {
+    const b = now, m = match(), many = !!m && /\{ch/.test(b.streams[m.i][0]), any = b && b.id === 'generic';
+    document.querySelectorAll('#f-cam .q-type').forEach(e => { e.hidden = !b || !b.streams.length || (b.streams.length === 1 && !!m && !many); });
+    document.querySelectorAll('#f-cam .q-ch').forEach(e => { e.hidden = !many; });
+    if (b) {
+      const name = ([main, sub, label]) => label || (any ? [main, sub].filter(Boolean).join('  and  ') : b.streams.length > 1 ? 'Most models' : 'Its usual address');
+      $('q-type').innerHTML = (m ? '' : `<option value="">${any && !val('c-url').trim() ? 'Press Find the streams, or choose an address to try…' : 'As typed below'}</option>`) + b.streams.map((x, i) => `<option value="${i}">${esc(name(x))}</option>`).join('');
+      $('q-type').value = m ? m.i : '';
+      if (many) $('q-ch').value = m.ch;
+    }
+    $('q-note').textContent = (b && b.note) || ''; $('q-note').hidden = !b || !b.note || !noted;
+    // (In the place of the hint, so the boxes below don't move.)
+    const also = b && !any && chosen && b.streams.length;
+    $('q-set').classList.toggle('okc', !!also);
+    $('q-set').textContent = also ? whatIsSet(b) : hint;
+  };
+  // What choosing the brand set besides the streams, and what this camera has otherwise (typed, saved or found out).
+  const whatIsSet = (b) => {
+    const is = usual(b), set = [], own = [];
+    const say = (k, name, more = '') => val(k).trim() === is[k] ? set.push(name(is[k]) + more) : own.push(`${name(val(k).trim())} instead of the usual ${is[k].toUpperCase()}`);
+    if (b.onvif !== 0) say('p-port', v => `control port ${v}`, ' (pan / tilt / zoom)');
+    say('c-transport', v => `video over ${v.toUpperCase()}`);
+    if (is['c-talk-url'] && val('c-talk-url').trim() === is['c-talk-url']) set.push('its speaker address');
+    return [set.length && `✓ Also set: ${set.join(', ')}.`, own.length && `This camera has ${own.join(' and ')}.`, b.talk === 'tapo' && !tapoTalk() && 'Talking: see Recording › Two-way audio.'].filter(Boolean).join(' ');
+  };
+  // The brand the camera itself named: only the name, what's filled in stays.
+  brandUi = {paint: (note) => { noted = noted || !!note; paint(); }, is: (id) => { $('q-brand').value = id; naming = true; $('q-brand').dispatchEvent(new Event('change', {bubbles: true})); naming = false; had = usual(now); }};
+  $('q-brand').onchange = () => {
+    const before = now;
+    now = brandOf(val('q-brand'));
+    if (now && !naming) {
+      chosen = noted = true;
+      if (now.id !== 'generic' && now.streams.length) { if (now !== before && (filled || !match())) fill(now.streams[0]); }
+      else if (filled) { $('c-url').value = $('c-live').value = ''; filled = false; }
+      put(true);
+    }
+    paint();
+  };
+  $('q-type').onchange = () => { const x = now && now.streams[val('q-type')]; if (x) { fill(x); put(); } paint(); };
+  $('q-ch').oninput = () => { const m = match(); if (m && num('q-ch') >= 1) { fill(now.streams[m.i]); put(); } };
+  for (const k of ['q-ip', 'q-user', 'q-pass']) $(k).oninput = () => {
+    const was = typed; typed = typedLogin();
+    // A pan / tilt / zoom address copied from the old IP follows the new one.
+    if (was.ip && typed.ip && val('p-host').trim() === was.ip) $('p-host').value = typed.ip;
+    for (const x of ['c-url', 'c-live', 'c-talk-url']) if (val(x).trim()) $(x).value = rewriteUrl(val(x), was);
+    if (now && now.id !== 'generic' && now.streams.length && !val('c-url').trim()) fill(now.streams[0]);
+    put(); paint();
+  };
+  // A stream address pasted in: its address and login go in the boxes above.
+  $('c-url').addEventListener('change', () => {
+    const u = parseUrl(val('c-url'));
+    if (!u || typedLogin().ip) return;
+    $('q-ip').value = u.ip; if (u.user) { $('q-user').value = u.user; $('q-pass').value = u.pass; }
+    typed = typedLogin();
+  });
+  for (const k of ['c-url', 'c-live']) for (const what of ['input', 'change']) $(k).addEventListener(what, () => { filled = false; });
+  for (const k of ['c-url', 'c-live', 'p-port', 'c-transport', 'c-talk-url']) $(k).addEventListener('change', paint);
+  paint();
+}
+
+// Each press of Test connection or Find the streams. `over()`: another one was pressed since, it was stopped, or the
+// window shows something else.
+let camRuns = 0;
+function camRun() {
+  const n = ++camRuns, gen = camDlgGen, asked = new AbortController();
+  const run = {stopped: false, signal: asked.signal, stop() { run.stopped = true; asked.abort(); }, over: () => run.stopped || n !== camRuns || gen !== camDlgGen || !$('cam-dialog').open};
+  return run;
+}
+// Scroll the window so that the result of a test shows. (Once it's done, only if it's still being looked at.)
+function showProbe(done) {
+  const out = $('c-probe'), a = out.getBoundingClientRect(), b = out.closest('.body').getBoundingClientRect();
+  if (!done || (a.top < b.bottom && a.bottom > b.top)) out.scrollIntoView({block: 'nearest', behavior: 'smooth'});
+}
+// Test connection: a picture of each stream, then what the camera itself says it can do (`said`: when it was asked
+// already). → does the main stream work?
+async function testCamera(said, run = camRun()) {
   const btn = $('c-test'), out = $('c-probe');
   stopPreviews();
   const urls = [['Main stream', val('c-url').trim()], ['Sub-stream', val('c-live').trim()]].filter(x => x[1]);
-  if (!urls.length) { out.innerHTML = '<div class="err" style="margin-top:8px">Enter a stream URL first.</div>'; return; }
-  btn.disabled = true; btn.textContent = 'Connecting…';
-  out.innerHTML = `<div class="probe-grid">${urls.map((u, i) => `<div><div class="surface"><img id="pv-${i}" alt="" data-rot="${+val('c-rotate') || 0}"><div class="msg" id="pv-msg-${i}">Connecting…</div></div><div id="pv-info-${i}" class="hint"><b>${u[0]}</b></div></div>`).join('')}</div>`;
+  if (!val('c-url').trim()) { out.innerHTML = '<div class="err" style="margin-top:8px">Enter the main stream’s address first, or press Find the streams.</div>'; return false; }
+  btn.disabled = true; btn.textContent = 'Connecting…'; btn._run = run;
+  out.innerHTML = `<div class="probe-grid">${urls.map((u, i) => `<div><div class="surface"><img id="pv-${i}" alt="" data-rot="${+val('c-rotate') || 0}"><div class="msg" id="pv-msg-${i}">Connecting…</div></div><div id="pv-info-${i}" class="hint"><b>${u[0]}</b></div></div>`).join('')}</div><div id="c-can"></div>`;
+  showProbe();
   // One at a time: many cameras allow only two or three connections at once
   // (Tapo, Reolink …), and refuse more ("SETUP failed: 500"). Each stream
   // is checked first, then the live pictures start.
   const transport = val('c-transport');
   const busy = (e) => /SETUP failed|\b(500|503|453|454)\b|Server returned 5|too many|session/i.test(e || '');
-  const results = [];
-  for (const [i, [label, url]] of urls.entries()) {
-    let r;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try { r = await api('api/probe', {method: 'POST', json: {url, rtsp_transport: transport}}); } catch (e) { r = {ok: false, error: e.message}; }
-      if (r.ok || !busy(r.error)) break;
-      $('pv-msg-' + i).textContent = 'The camera is busy — trying again…';
-      await new Promise(res => setTimeout(res, 1500 * (attempt + 1)));
-    }
-    results.push(r);
-  }
-  for (const [i, [label, url]] of urls.entries()) {
-    const r = results[i];
+  const video = (r) => (r && r.ok && r.streams.find(s => s.kind === 'video')) || null;
+  const live = async (i) => {
     try {
-      const info = $('pv-info-' + i), msg = $('pv-msg-' + i);
-      if (!r.ok) { msg.innerHTML = `<span class="err">✗ ${esc(explainError(r.error || 'Could not connect'))}</span>` + (busy(r.error) ? '<div class="hint">The camera refused another connection — it may allow only a few at once. Once saved, GAZE uses one connection per stream.</div>' : ''); info.innerHTML = `<b>${label}</b>`; continue; }
-      const pv = await api('api/preview', {method: 'POST', json: {url, rtsp_transport: transport}});
-      const img = $('pv-' + i);
-      img.onload = () => msg.hidden = true;
-      // A busy camera may refuse the picture at first: once more.
-      img.onerror = () => { if (!img._again) { img._again = true; setTimeout(() => { img.src = pv.url + (pv.url.includes('?') ? '&' : '?') + 'r=' + Date.now(); }, 2000); } };
+      const pv = await api('api/preview', {method: 'POST', json: {url: urls[i][1], rtsp_transport: transport}});
+      if (run.over()) return;
+      const img = $('pv-' + i), snap = results[i].snapshot;
+      img.onload = () => { $('pv-msg-' + i).hidden = true; };
+      // A busy camera may refuse the picture at first: once more. (Then the one from the test stays.)
+      img.onerror = () => {
+        if (!img._again) { img._again = true; setTimeout(() => { if (!run.over()) img.src = pv.url + (pv.url.includes('?') ? '&' : '?') + 'r=' + Date.now(); }, 2000); }
+        else if (snap) { img.onerror = null; img.src = snap; }
+      };
       img.src = pv.url; previewImgs.push(img);
-      const v = r.streams.find(s => s.kind === 'video'), a = r.streams.find(s => s.kind === 'audio');
-      const hevc = v && /hevc|h265/i.test(v.codec);
+    } catch (e) { if (!run.over() && !results[i].snapshot) $('pv-msg-' + i).innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+  };
+  const results = [];
+  try {
+    for (const [i, [label, url]] of urls.entries()) {
+      let r;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try { r = await api('api/probe', {method: 'POST', json: {url, rtsp_transport: transport}, signal: run.signal}); } catch (e) { r = {ok: false, error: e.message}; }
+        if (run.over()) return false;
+        if (r.ok || !busy(r.error)) break;
+        $('pv-msg-' + i).textContent = 'The camera is busy — trying again…';
+        await new Promise(res => setTimeout(res, 1500 * (attempt + 1)));
+        if (run.over()) return false;
+      }
+      results.push(r);
+      const info = $('pv-info-' + i), msg = $('pv-msg-' + i);
+      if (!r.ok) { msg.innerHTML = `<span class="err">✗ ${esc(explainError(r.error || 'Could not connect'))}</span>` + (busy(r.error) ? '<div class="hint">The camera refused another connection — it may allow only a few at once. Once saved, GAZE uses one connection per stream.</div>' : ''); if (!i) brandUi.paint(true); continue; }
+      const v = video(r), a = r.streams.find(s => s.kind === 'audio');
       info.innerHTML = `<b>${label}</b> <span class="ok">✓ connected</span><br>${v ? `${esc(String(v.codec).toUpperCase())} ${+v.width || 0}×${+v.height || 0}${v.fps ? ' @ ' + v.fps + ' fps' : ''}` : ''}${a ? ' · audio ' + esc(a.codec) : ' · no audio'}`
-        + (hevc && i === 0 ? '<br><span class="warnc">H.265: many browsers cannot play it. Consider “Convert recordings to H.264” or setting the camera to H.264.</span>' : '');
-    } catch (e) { $('pv-msg-' + i).innerHTML = `<span class="err">${esc(e.message)}</span>`; }
-  }
-  btn.disabled = false; btn.textContent = '▶ Test connection';
-  testRotate();
+        + (v && /jpe?g/i.test(v.codec) ? '<br><span class="errc">GAZE can’t record MJPEG: choose H.264 or H.265 in the camera’s own settings.</span>' : '')
+        + (v && /hevc|h265/i.test(v.codec) && i === 0 ? '<br><span class="warnc">H.265: many browsers cannot play it. Consider “Convert recordings to H.264” or setting the camera to H.264.</span>' : '');
+      if (r.snapshot) { $('pv-' + i).src = r.snapshot; msg.hidden = true; } else live(i);
+    }
+    const [main, sub] = results.map(video);
+    if (main && sub && sub.width > main.width) {
+      $('pv-info-1').insertAdjacentHTML('beforeend', '<br><span class="warnc">This is the larger picture of the two.</span> <button type="button" class="small" id="c-swap">⇅ Swap them</button>');
+      $('c-swap').onclick = () => { useStreams(val('c-live'), val('c-url')); testCamera(said); };
+    }
+    // What else it can do: asked before the live pictures start, as they take up connections.
+    if (said === undefined && /^rtsps?:/i.test(urls[0][1])) {
+      $('c-can').innerHTML = '<div class="hint"><span class="spinner small"></span> Asking the camera what else it can do…</div>';
+      said = await askCamera(run);
+      if (run.over()) return false;
+    }
+    paintCan(said, results);
+    showProbe(true);
+    // (A camera GAZE is connected to already shows its picture.)
+    for (const [i, r] of results.entries()) if (r.ok && r.snapshot) { await live(i); if (run.over()) return false; }
+    testRotate();
+    return results[0].ok;
+  } finally { if (btn._run === run) { btn.disabled = false; btn.textContent = '▶ Test connection'; } }
+}
+// Ask the camera itself what it can do (camcheck.rs); nothing is changed on it. `channel`: which lens, or recorder
+// input (else the one shown under Channel). → null when that failed.
+function askCamera(run, channel) {
+  const cam = {...collectCamera(), id: editingId || ''}, t = typedLogin();
+  // (No stream address yet: with the address and login typed above it.)
+  if (!cam.url) cam.ptz = {...cam.ptz, host: cam.ptz.host || t.ip, ...(cam.ptz.username ? {} : {username: t.user, password: t.pass})};
+  const ch = channel || ($('q-ch').hidden ? 0 : Math.max(0, Math.round(num('q-ch'))));
+  return api('api/camera-check', {method: 'POST', json: {camera: cam, channel: ch || 1}, signal: run.signal}).then(r => ({...r, channel: ch}), () => null);
+}
+// What the camera said, under the test pictures. A new camera is set up with it at once; for one set up before there is
+// a button.
+function paintCan(r, results) {
+  const el = $('c-can'); if (!el) return;
+  el.innerHTML = ''; if (!r) return;
+  const isNew = !editingId, main = results[0], one = r.channels < 2 || r.channel;
+  if (isNew && (!val('q-brand') || val('q-brand') === 'generic') && main.ok && r.maker) { const b = guessBrand({manufacturer: r.maker, hardware: r.model, onvif_port: r.control_port}); if (b) brandUi.is(b); }
+  const b = brandOf(val('q-brand')) || {}, tapo = b.talk === 'tapo' || tapoTalk();
+  const set = (k, v) => { $(k)[typeof v === 'boolean' ? 'checked' : 'value'] = v; $(k).dispatchEvent(new Event('change', {bubbles: true})); };
+  const moves = r.pan ? (r.zoom ? 'pan, tilt and zoom' : 'pan and tilt') : r.zoom ? 'zoom' : '';
+  const want = [];
+  if (r.control_port && r.control_port !== num('p-port')) want.push([`control port ${r.control_port}`, 'p-port', String(r.control_port)]);
+  if (moves && !chk('p-on') && !camHand.has('p-on')) want.push(['pan / tilt / zoom', 'p-on', true]);
+  // (An empty speaker address: the main stream's.)
+  if (r.talk && !tapo && (val('c-talk-url').trim() || val('c-url').trim()) !== r.talk_url) want.push(['its speaker address', 'c-talk-url', r.talk_url === val('c-url').trim() ? '' : r.talk_url]);
+  if (r.talk && !tapo && !chk('c-talk') && !camHand.has('c-talk')) want.push(['talking through its speaker', 'c-talk', true]);
+  if (r.sub && one && main.ok && !val('c-live').trim()) want.push(['its sub-stream', 'c-live', r.sub]);
+  // Its own addresses: offered when the ones above don't work, or when it has a larger picture.
+  const shown = main.ok && main.streams.find(s => s.kind === 'video'), top = r.streams[0];
+  const own = r.main && one && r.main !== val('c-url').trim() && (!main.ok || (shown && shown.width && top.width > shown.width));
+  const yes = (t) => `<div><span class="okc">✓</span> ${t}</div>`, no = (t) => `<div class="muted">– ${t}</div>`;
+  const names = esc(want.map(w => w[0]).join(', '));
+  el.innerHTML = `<div class="scan-res" style="margin-bottom:0">
+    <div><b>${esc([r.maker, r.model].filter(Boolean).join(' ') || 'What the camera says')}</b>${r.control_port ? ` <span class="muted">control port ${+r.control_port}</span>` : ''}</div>
+    ${r.control_error ? no(`Pan / tilt / zoom and the camera’s own alerts: ${esc(r.control_error)}`) : moves ? yes(`It can ${moves}`) : no('It doesn’t pan, tilt or zoom')}
+    ${r.talk ? yes('GAZE can talk through its speaker') : tapo ? (tapoTalk() ? '' : no('To talk through it, enter the TP-Link account password under Recording › Two-way audio')) : r.talk_error ? no(`Talking through it: ${esc(r.talk_error)}`) : ''}
+    ${r.channels > 1 ? `<div class="row" style="margin-top:6px"><label for="c-lens">It has ${+r.channels} cameras or channels; this is number</label><select id="c-lens" style="width:auto">${r.channel ? '' : '<option value="">…</option>'}${Array.from({length: Math.min(r.channels, 256)}, (_, i) => `<option${i + 1 === r.channel ? ' selected' : ''}>${i + 1}</option>`).join('')}</select></div>` : ''}
+    ${own ? `<div class="row" style="margin-top:6px"><span>${main.ok ? `It has a larger picture (${+top.width}×${+top.height}) at another address.` : 'It says its streams are at other addresses.'}</span><button type="button" class="small primary" id="c-own">Use its own addresses</button></div>` : ''}
+    ${!want.length ? '' : isNew ? `<div class="okc" style="margin-top:6px">Set for this camera: ${names}.</div>` : `<div class="row" style="margin-top:6px" id="c-use-row"><button type="button" class="small" id="c-use">Use for this camera: ${names}</button></div>`}</div>`;
+  const use = () => want.forEach(([, k, v]) => set(k, v));
+  if (isNew) use(); else if (want.length) $('c-use').onclick = () => { use(); $('c-use-row').innerHTML = '<span class="okc">✓ Set. Save to keep it.</span>'; };
+  if (own) $('c-own').onclick = () => { useStreams(r.main, r.sub); testCamera(r); };
+  if ($('c-lens')) $('c-lens').onchange = async () => {
+    const run = camRun(), lens = +val('c-lens') || 1;
+    el.innerHTML = '<div class="hint"><span class="spinner small"></span> Asking the camera…</div>';
+    const n = await askCamera(run, lens);
+    if (run.over()) return;
+    if (n && n.main) { useStreams(n.main, n.sub); testCamera(n); } else paintCan(n || r, results);
+  };
+}
+function useStreams(main, sub) {
+  $('c-url').value = main; $('c-live').value = sub || '';
+  for (const k of ['c-url', 'c-live']) $(k).dispatchEvent(new Event('change', {bubbles: true}));
+}
+// Every address known for the camera typed in, the likeliest first: those of these brands, then the ones most brands
+// share. → [[main, its sub-streams …], …]
+function knownStreams(...ids) {
+  const all = new Map(), first = ids.map(brandOf).filter(b => b && b.id !== 'generic');
+  const add = (b, weight) => { for (const [m, s] of b.streams) {
+    const main = brandUrl(b, m); if (!/^rtsp:/.test(main)) continue;
+    const e = all.get(main) || {n: 0, subs: new Set()}; all.set(main, e);
+    e.n += weight; if (s && e.subs.size < 5) e.subs.add(brandUrl(b, s));
+  } };
+  first.forEach((b, i) => add(b, 2000 - 1000 * i));
+  brandList.forEach(b => add(b, b.group === 'Popular' ? 3 : 1));
+  return [...all].sort((a, b) => b[1].n - a[1].n).map(([main, e]) => [main, ...e.subs]);
+}
+// Find the streams: what the camera itself says, then every address known, tried on the camera until it has one.
+let finding = null;
+async function findStreams() {
+  const btn = $('c-find'), out = $('c-probe');
+  if (finding && !finding.over()) return finding.stop();
+  const say = (kind, t) => { out.innerHTML = `<div class="${kind}" style="margin-top:8px">${kind === 'hint' ? '<span class="spinner small"></span> ' : ''}${esc(t)}</div>`; };
+  stopPreviews();
+  if (!typedLogin().ip) return say('err', 'Enter the camera’s IP address and login first.');
+  const run = finding = camRun();
+  btn.textContent = '■ Stop';
+  try {
+    say('hint', 'Asking the camera for its streams…');
+    showProbe();
+    const r = await askCamera(run, $('q-ch').hidden ? 1 : 0);
+    if (run.over()) return;
+    if (r && r.main) {
+      useStreams(r.main, r.sub);
+      if (await testCamera(r, run) || run.over()) return;
+      stopPreviews();
+    }
+    const known = knownStreams(val('q-brand'), r ? guessBrand({manufacturer: r.maker, hardware: r.model, onvif_port: r.control_port}) : '');
+    let at = 0, ports = [], jpeg = false, f = {};
+    while (at < known.length) {
+      say('hint', `Trying the addresses GAZE knows: ${at} of ${known.length}…`);
+      f = await api('api/camera-find', {method: 'POST', json: {tries: known.slice(at, at + 40), ports}, signal: run.signal});
+      if (run.over()) return;
+      if (f.main || f.error) break;
+      at += Math.max(1, f.tried); ports = f.ports; jpeg = jpeg || f.jpeg;
+    }
+    if (f.main) {
+      useStreams(f.main, f.sub);
+      await testCamera(undefined, run);
+      if (f.any && !run.over()) $('c-can').insertAdjacentHTML('afterbegin', '<div class="hint warnc">This camera answers at any address whatever, so GAZE can’t tell whether this is the best one: check that the main stream is the large picture.</div>');
+      return;
+    }
+    brandUi.paint(true);
+    say('err', f.error || (jpeg ? 'This camera only sends MJPEG, which GAZE can’t record: choose H.264 or H.265 in the camera’s own settings.'
+      : `The camera answers, but none of the ${known.length} addresses GAZE knows is one of its streams. Check that RTSP is switched on in its app or web page; its manual or web page may name the address.`));
+  } catch (e) { if (!run.over()) say('err', e.message); }
+  finally { btn.textContent = '🔍 Find the streams'; if (run.stopped) out.innerHTML = ''; }
 }
 // The test pictures turned as chosen under "Rotate picture".
 function testRotate() {
@@ -12465,7 +12723,7 @@ async function loadDeviceTab() {
     <button type="button" class="small" id="dv-reload" style="margin-left:6px">↻ Reload</button></div>`;
   if (er.connection) {
     box.innerHTML = intro + `<div class="err">Could not reach the camera: ${esc(er.connection)}</div>
-      <div class="hint">Check that ONVIF is turned on in the camera (some brands need a separate ONVIF user) and the port under Camera control › Pan / tilt / zoom (80 for most, 2020 for Tapo, 8000 for Reolink).</div>`;
+      <div class="hint">Check that ONVIF is turned on in the camera (some brands need a separate ONVIF user) and the port under Camera control › Pan / tilt / zoom. <b>Test connection</b> under Connection looks for the port.</div>`;
     $('dv-reload').onclick = loadDeviceTab; deviceLoaded = false; return;
   }
   const i = r.info || {}, n = r.network, t = r.time, im = r.imaging;
@@ -12645,10 +12903,7 @@ function openCameraPage(host) {
 }
 // The camera's address, from the quick setup or the stream address.
 function cameraHost() {
-  const ip = ($('q-ip') && val('q-ip').trim()) || '';
-  if (ip) return ip;
-  const m = (val('c-url') || '').match(/^[a-z]+:\/\/(?:[^@\/]*@)?([^:\/?]+)/i);
-  return m ? m[1] : '';
+  return typedLogin().ip || (urlParts(val('c-url')) || {}).host || '';
 }
 
 // ---------- zones ----------
@@ -13781,7 +14036,6 @@ function renderBackup(body) {
     <input type="file" id="bk-file" accept=".zip,.toml,application/zip,text/plain">
     <label class="check"><input type="checkbox" id="bk-keep" checked> Keep this NVR's login and web address</label>
     <div class="actions"><button id="bk-import" class="danger">Import</button></div><div id="bk-result"></div></div>`;
-  eyeFor($('bk-pass'));
   // The Evidence Locker: every case with its notes, videos and pictures (can be large, so it starts unticked).
   api('api/config/locker').then(l => {
     const t = $('bk-lck-t'); if (!t) return;

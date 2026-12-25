@@ -36,7 +36,9 @@ the page. Findings and history: `AUDIT-2026-11.md` (section E).
 ## Anything that reaches ffmpeg, go2rtc or a URL
 
 - [ ] Stream addresses: `config::stream_url_ok` (streaming schemes only); the talk address may also be a Tapo speaker, `config::talk_url_ok` (`tapo://…`, only ever opened by `talk::Talk::open`, never given to ffmpeg or go2rtc).
-- [ ] Addresses from discovery or from another device are *untrusted input*.
+- [ ] Addresses from discovery or from another device are *untrusted input*. Of a stream address a camera gives over ONVIF only the path is used, at the host and with the login the administrator typed (`camcheck::own_address`; some cameras put an account of their own in it, CVE-2025-65857: never kept or shown).
+- [ ] `POST /api/camera-check` and `/api/camera-find` connect to the camera address that was typed: administrators only (not in `allowed()`), streaming schemes only, at most 200 addresses a call, all at the first one's host, and they stop at a refused login.
+- [ ] A login can also stand in an address's path (`/user=…_password=…`, `?token=…`, `/0/admin:…/main`): hide it with `address::mask_url` and, in what a program says, `address::redact`; on the page with `maskUrlInput`. A test in `address.rs` lists the forms.
 - [ ] Outbound requests to user-set URLs (webhooks, ntfy, remote GAZE) are
       admin-set; don't add one an operator can set.
 

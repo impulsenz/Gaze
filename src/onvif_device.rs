@@ -10,7 +10,8 @@
 //! Also what a camera offers by itself, for `camcheck.rs`: the addresses of
 //! its streams, and whether it can move.
 
-use crate::onvif::{Onvif, Target, attr_values, capability_xaddr, tag_text, xml_escape, xml_unescape};
+use crate::address;
+use crate::onvif::{Onvif, Target, attr_values, capability_xaddr, ptz_profile, tag_text, xml_escape, xml_unescape};
 use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -302,6 +303,25 @@ fn profiles(xml: &str) -> Vec<Profile> {
         .collect()
 }
 
+/// The lenses, or a recorder's channels, that these streams show, in the camera's order.
+fn lenses<'a>(streams: impl Iterator<Item = &'a Profile>) -> Vec<&'a str> {
+    let mut out: Vec<&str> = Vec::new();
+    for p in streams {
+        if !out.contains(&p.source.as_str()) {
+            out.push(&p.source);
+        }
+    }
+    out
+}
+
+/// The stream whose pan / tilt / zoom moves this lens (or channel). (A camera with two or three lenses may name it at
+/// one of them only.)
+fn mover<'a>(all: &'a [Profile], lens: &str) -> Option<&'a Profile> {
+    let can = lenses(all.iter().filter(|p| p.moves));
+    let at = if can.len() == 1 && lenses(all.iter()).len() <= 3 { can[0] } else { lens };
+    all.iter().find(|p| p.moves && p.source == at)
+}
+
 impl Onvif {
     async fn dev(&self, t: &Target, op: &str, inner: &str) -> Result<String> {
         self.call(t, &t.device_url(), &format!("{DEVICE}/{op}"), &format!(r#"<{op} xmlns="{DEVICE}">{inner}</{op}>"#)).await
@@ -345,30 +365,54 @@ impl Onvif {
     async fn streams_of(&self, t: &Target, ns: &str, url: &str, channel: usize) -> Result<(Vec<Profile>, usize)> {
         let what = if ns == MEDIA2 { "<Type>VideoSource</Type><Type>VideoEncoder</Type><Type>PTZ</Type>" } else { "" };
         let all = profiles(&self.call(t, url, &format!("{ns}/GetProfiles"), &format!(r#"<GetProfiles xmlns="{ns}">{what}</GetProfiles>"#)).await?);
-        let mut sources: Vec<&str> = Vec::new();
-        for p in &all {
-            if !sources.contains(&p.source.as_str()) {
-                sources.push(&p.source);
+        let lenses = lenses(all.iter());
+        let Some(lens) = lenses.get(channel.saturating_sub(1)) else {
+            bail!("the camera has only {} channel(s)", lenses.len());
+        };
+        let moves = mover(&all, lens).is_some();
+        let mut out = Vec::new();
+        for p in all.iter().filter(|p| p.source == *lens).take(6) {
+            let address = self.stream_address(t, ns, url, &p.token).await?;
+            if !address.is_empty() {
+                out.push(Profile { address, moves, ..p.clone() });
             }
         }
-        let Some(source) = sources.get(channel.saturating_sub(1)) else {
-            bail!("the camera has only {} channel(s)", sources.len());
-        };
+        Ok((out, lenses.len()))
+    }
+
+    async fn stream_address(&self, t: &Target, ns: &str, url: &str, profile: &str) -> Result<String> {
         let how = if ns == MEDIA2 {
             "<Protocol>RTSP</Protocol>"
         } else {
             "<StreamSetup><tt:Stream>RTP-Unicast</tt:Stream><tt:Transport><tt:Protocol>RTSP</tt:Protocol></tt:Transport></StreamSetup>"
         };
-        let mut out = Vec::new();
-        for p in all.iter().filter(|p| p.source == *source).take(6) {
-            let body = format!(r#"<GetStreamUri xmlns="{ns}">{how}<ProfileToken>{}</ProfileToken></GetStreamUri>"#, xml_escape(&p.token));
-            let x = self.call(t, url, &format!("{ns}/GetStreamUri"), &body).await?;
-            let address = xml_unescape(&text(&x, "Uri"));
-            if !address.is_empty() {
-                out.push(Profile { address, ..p.clone() });
+        let body = format!(r#"<GetStreamUri xmlns="{ns}">{how}<ProfileToken>{}</ProfileToken></GetStreamUri>"#, xml_escape(profile));
+        let x = self.call(t, url, &format!("{ns}/GetStreamUri"), &body).await?;
+        Ok(xml_unescape(&text(&x, "Uri")))
+    }
+
+    /// The profile to move the camera with. Where more than one lens (or channel of a recorder) can move, it's that of
+    /// the one this camera's stream shows.
+    pub(crate) async fn moving_profile(&self, t: &Target, media: &str) -> Result<String> {
+        let xml = self.call(t, media, &format!("{MEDIA1}/GetProfiles"), &format!(r#"<GetProfiles xmlns="{MEDIA1}"/>"#)).await?;
+        let all = profiles(&xml);
+        let first = || ptz_profile(&xml).ok_or_else(|| anyhow!("the camera has no media profiles"));
+        if lenses(all.iter().filter(|p| p.moves)).len() < 2 {
+            return first();
+        }
+        // The address mostly has the channel's number: that one is looked at first, and taken if no address is the same.
+        let mut lens = crate::camcheck::channel(&t.stream).and_then(|n| lenses(all.iter()).get(n - 1).copied());
+        let mut order: Vec<&Profile> = all.iter().collect();
+        order.sort_by_key(|p| lens != Some(p.source.as_str()));
+        for p in order.into_iter().take(64) {
+            let Ok(address) = self.stream_address(t, MEDIA1, media, &p.token).await else { break };
+            if address::same_stream(&address, &t.stream) {
+                lens = Some(&p.source);
+                break;
             }
         }
-        Ok((out, sources.len()))
+        let Some(lens) = lens else { return first() };
+        mover(&all, lens).map(|p| p.token.clone()).ok_or_else(|| anyhow!("this channel of the recorder doesn't pan, tilt or zoom"))
     }
 
     /// What the camera can move: (pan and tilt, zoom).
