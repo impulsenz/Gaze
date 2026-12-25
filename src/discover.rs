@@ -43,25 +43,6 @@ fn rand_id() -> u128 {
     u128::from_le_bytes(b)
 }
 
-fn pct_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%'
-            && i + 2 < b.len()
-            && let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16)
-        {
-            out.push(v);
-            i += 3;
-            continue;
-        }
-        out.push(if b[i] == b'+' { b' ' } else { b[i] });
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
 /// Read one ProbeMatch reply.
 pub fn parse_match(xml: &str) -> Option<Found> {
     let xaddrs = crate::onvif::tag_text(xml, "XAddrs")?;
@@ -73,7 +54,13 @@ pub fn parse_match(xml: &str) -> Option<Found> {
     };
     ip.parse::<Ipv4Addr>().ok()?;
     let scopes = crate::onvif::tag_text(xml, "Scopes").unwrap_or_default();
-    let scope = |key: &str| scopes.split_whitespace().find_map(|s| s.strip_prefix(&format!("onvif://www.onvif.org/{key}/"))).map(pct_decode).unwrap_or_default();
+    let scope = |key: &str| {
+        scopes
+            .split_whitespace()
+            .find_map(|s| s.strip_prefix(&format!("onvif://www.onvif.org/{key}/")))
+            .map(|v| crate::address::pct_decode(&v.replace('+', " ")))
+            .unwrap_or_default()
+    };
     Some(Found { ip, onvif_port: port, name: scope("name"), hardware: scope("hardware"), manufacturer: scope("mfr"), ..Default::default() })
 }
 
@@ -117,6 +104,20 @@ async fn ws_discovery_from(ip: Ipv4Addr, wait: Duration) -> Vec<Found> {
     out
 }
 
+/// The port one camera says its ONVIF service is on (asked at the camera itself).
+pub async fn announced_port(host: &str) -> Option<u16> {
+    let sock = UdpSocket::bind(("0.0.0.0", 0)).await.ok()?;
+    let msg = probe_message();
+    let mut buf = vec![0u8; 65536];
+    for _ in 0..2 {
+        sock.send_to(msg.as_bytes(), (host, 3702)).await.ok()?;
+        if let Ok(Ok((n, _))) = tokio::time::timeout(Duration::from_millis(700), sock.recv_from(&mut buf)).await {
+            return parse_match(&String::from_utf8_lossy(&buf[..n])).map(|f| f.onvif_port).filter(|p| *p > 0);
+        }
+    }
+    None
+}
+
 /// Networks typed by the user ("192.168.5.0/24", "192.168.5.x",
 /// "192.168.5.1" …, separated by commas or spaces): each as a /24.
 pub fn parse_networks(s: &str) -> Vec<[u8; 3]> {
@@ -150,12 +151,8 @@ fn camera_hosts(mgr: &Manager) -> HashSet<String> {
     mgr.config()
         .cameras
         .iter()
-        .flat_map(|c| [c.url.clone(), c.live_url.clone(), c.ptz.host.clone()])
-        .filter_map(|u| {
-            let rest = u.split_once("://").map(|x| x.1).unwrap_or(&u).to_string();
-            let host = rest.rsplit('@').next().unwrap_or(&rest).split(['/', ':', '?']).next().unwrap_or("").to_string();
-            (!host.is_empty()).then_some(host)
-        })
+        .flat_map(|c| [crate::address::host(&c.url), crate::address::host(&c.live_url), c.ptz.host.trim()].map(String::from))
+        .filter(|h| !h.is_empty())
         .collect()
 }
 

@@ -2,11 +2,13 @@
 // Windows: no console window (GAZE lives in the system tray instead).
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod address;
 mod ai;
 mod archive;
 mod awake;
 mod boxes;
 mod buffer;
+mod camcheck;
 mod camlog;
 mod cases;
 mod clip;
@@ -72,6 +74,7 @@ mod relay;
 mod remote;
 mod removed;
 mod rtmp;
+mod rtsp;
 mod scrub;
 mod secrets;
 mod seen;

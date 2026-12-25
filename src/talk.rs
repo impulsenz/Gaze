@@ -9,235 +9,21 @@
 //! encoded to G.711 (μ-law or A-law, whichever the camera asks for) and sent
 //! in 20 ms RTP packets, interleaved on the RTSP connection.
 
+use crate::rtsp::{Rtsp, Target, param};
 use crate::sync::MutexExt;
 use anyhow::{Context, Result, anyhow, bail};
-use md5::{Digest, Md5};
 use std::collections::HashSet;
 use std::sync::Mutex;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::TcpStream;
-use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
 const BACKCHANNEL: &str = "www.onvif.org/ver20/backchannel";
+const NO_SPEAKER: &str = "this camera doesn't offer two-way audio (no ONVIF audio backchannel)";
 /// Samples per RTP packet (20 ms at 8 kHz).
 const PACKET: usize = 160;
 
 /// Cameras someone is talking through right now (one at a time each).
 static BUSY: Mutex<Option<HashSet<String>>> = Mutex::new(None);
-
-struct Target {
-    host: String,
-    port: u16,
-    user: String,
-    pass: String,
-    /// The address without user name and password.
-    url: String,
-}
-
-fn pct_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%'
-            && i + 2 < b.len()
-            && let Ok(v) = u8::from_str_radix(std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("x"), 16)
-        {
-            out.push(v);
-            i += 3;
-            continue;
-        }
-        out.push(b[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn parse_url(url: &str) -> Result<Target> {
-    let rest = url.strip_prefix("rtsp://").ok_or_else(|| anyhow!("two-way audio needs the camera's rtsp:// address"))?;
-    let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
-    let (cred, hostport) = match authority.rfind('@') {
-        Some(i) => (&authority[..i], &authority[i + 1..]),
-        None => ("", authority),
-    };
-    let (user, pass) = cred.split_once(':').unwrap_or((cred, ""));
-    let (host, port) = match hostport.rsplit_once(':') {
-        Some((h, p)) if !h.ends_with(']') || h.starts_with('[') => (h.to_string(), p.parse().unwrap_or(554)),
-        _ => (hostport.to_string(), 554),
-    };
-    Ok(Target { host: host.clone(), port, user: pct_decode(user), pass: pct_decode(pass), url: format!("rtsp://{hostport}{}", if path.is_empty() { "/" } else { path }) })
-}
-
-struct Response {
-    status: u16,
-    headers: Vec<(String, String)>,
-    body: String,
-}
-
-impl Response {
-    fn header(&self, name: &str) -> Option<&str> {
-        self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
-    }
-    fn headers<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a str> + 'a {
-        self.headers.iter().filter(move |(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
-    }
-}
-
-fn md5_hex(s: &str) -> String {
-    Md5::digest(s.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn param(h: &str, name: &str) -> Option<String> {
-    let i = h.to_ascii_lowercase().find(&format!("{name}="))?;
-    let v = &h[i + name.len() + 1..];
-    Some(match v.strip_prefix('"') {
-        Some(q) => q[..q.find('"').unwrap_or(q.len())].to_string(),
-        None => v[..v.find(',').unwrap_or(v.len())].trim().to_string(),
-    })
-}
-
-enum Auth {
-    None,
-    Basic,
-    Digest { realm: String, nonce: String, qop: bool, opaque: Option<String> },
-}
-
-struct Rtsp {
-    rd: BufReader<OwnedReadHalf>,
-    wr: OwnedWriteHalf,
-    t: Target,
-    cseq: u32,
-    nc: u32,
-    auth: Auth,
-    session: Option<String>,
-}
-
-impl Rtsp {
-    async fn connect(t: Target) -> Result<Self> {
-        let s = tokio::time::timeout(Duration::from_secs(6), TcpStream::connect((t.host.as_str(), t.port)))
-            .await
-            .map_err(|_| anyhow!("the camera did not answer"))?
-            .with_context(|| format!("can't reach the camera at {}:{}", t.host, t.port))?;
-        s.set_nodelay(true).ok();
-        let (rd, wr) = s.into_split();
-        Ok(Self { rd: BufReader::new(rd), wr, t, cseq: 0, nc: 0, auth: Auth::None, session: None })
-    }
-
-    fn authorization(&mut self, method: &str, uri: &str) -> Option<String> {
-        use base64::Engine;
-        match &self.auth {
-            Auth::None => None,
-            Auth::Basic => Some(format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("{}:{}", self.t.user, self.t.pass)))),
-            Auth::Digest { realm, nonce, qop, opaque } => {
-                let ha1 = md5_hex(&format!("{}:{realm}:{}", self.t.user, self.t.pass));
-                let ha2 = md5_hex(&format!("{method}:{uri}"));
-                let mut h = format!(r#"Digest username="{}", realm="{realm}", nonce="{nonce}", uri="{uri}""#, self.t.user);
-                if *qop {
-                    self.nc += 1;
-                    let cnonce = format!("{:016x}", rand_core::RngCore::next_u64(&mut rand_core::OsRng));
-                    let nc = format!("{:08x}", self.nc);
-                    let r = md5_hex(&format!("{ha1}:{nonce}:{nc}:{cnonce}:auth:{ha2}"));
-                    h += &format!(r#", response="{r}", qop=auth, nc={nc}, cnonce="{cnonce}""#);
-                } else {
-                    h += &format!(r#", response="{}""#, md5_hex(&format!("{ha1}:{nonce}:{ha2}")));
-                }
-                if let Some(o) = opaque {
-                    h += &format!(r#", opaque="{o}""#);
-                }
-                Some(h)
-            }
-        }
-    }
-
-    async fn send(&mut self, method: &str, uri: &str, extra: &[(&str, &str)]) -> Result<()> {
-        self.cseq += 1;
-        let mut req = format!("{method} {uri} RTSP/1.0\r\nCSeq: {}\r\nUser-Agent: GAZE\r\nRequire: {BACKCHANNEL}\r\n", self.cseq);
-        if let Some(a) = self.authorization(method, uri) {
-            req += &format!("Authorization: {a}\r\n");
-        }
-        if let Some(s) = &self.session {
-            req += &format!("Session: {s}\r\n");
-        }
-        for (k, v) in extra {
-            req += &format!("{k}: {v}\r\n");
-        }
-        req += "\r\n";
-        self.wr.write_all(req.as_bytes()).await?;
-        Ok(())
-    }
-
-    /// The next RTSP response (skipping any interleaved data).
-    async fn read_response(&mut self) -> Result<Response> {
-        loop {
-            let first = self.rd.fill_buf().await?;
-            if first.is_empty() {
-                bail!("the camera closed the connection");
-            }
-            if first[0] == b'$' {
-                let mut h = [0u8; 4];
-                self.rd.read_exact(&mut h).await?;
-                let mut skip = vec![0u8; u16::from_be_bytes([h[2], h[3]]) as usize];
-                self.rd.read_exact(&mut skip).await?;
-                continue;
-            }
-            let mut line = String::new();
-            self.rd.read_line(&mut line).await?;
-            if !line.starts_with("RTSP/") {
-                continue; // a request from the camera, or noise
-            }
-            let status = line.split_whitespace().nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
-            let mut headers = Vec::new();
-            loop {
-                let mut l = String::new();
-                if self.rd.read_line(&mut l).await? == 0 {
-                    bail!("the camera closed the connection");
-                }
-                let l = l.trim_end();
-                if l.is_empty() {
-                    break;
-                }
-                if let Some((k, v)) = l.split_once(':') {
-                    headers.push((k.trim().to_string(), v.trim().to_string()));
-                }
-            }
-            let len: usize = headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("content-length")).and_then(|(_, v)| v.parse().ok()).unwrap_or(0);
-            let mut body = vec![0u8; len];
-            self.rd.read_exact(&mut body).await?;
-            return Ok(Response { status, headers, body: String::from_utf8_lossy(&body).into_owned() });
-        }
-    }
-
-    /// Send a request and wait for its answer, signing in if asked to.
-    async fn request(&mut self, method: &str, uri: &str, extra: &[(&str, &str)]) -> Result<Response> {
-        for attempt in 0..2 {
-            self.send(method, uri, extra).await?;
-            let r = tokio::time::timeout(Duration::from_secs(8), self.read_response()).await.map_err(|_| anyhow!("the camera did not answer {method}"))??;
-            if r.status == 401 && attempt == 0 {
-                if self.t.user.is_empty() {
-                    bail!("the camera wants a user name and password (add them to its address)");
-                }
-                let chal: Vec<&str> = r.headers("www-authenticate").collect();
-                self.auth = if let Some(d) = chal.iter().find(|h| h.to_ascii_lowercase().starts_with("digest")) {
-                    Auth::Digest {
-                        realm: param(d, "realm").unwrap_or_default(),
-                        nonce: param(d, "nonce").unwrap_or_default(),
-                        qop: param(d, "qop").is_some_and(|q| q.split(',').any(|x| x.trim() == "auth")),
-                        opaque: param(d, "opaque"),
-                    }
-                } else {
-                    Auth::Basic
-                };
-                continue;
-            }
-            if r.status == 401 {
-                bail!("the camera refused the user name or password");
-            }
-            return Ok(r);
-        }
-        unreachable!()
-    }
-}
 
 /// The camera's speaker track, from the DESCRIBE answer.
 #[derive(Debug, PartialEq)]
@@ -283,8 +69,30 @@ fn find_speaker(sdp: &str, base: &str) -> Result<Speaker> {
         Some(c) => {
             bail!("the camera's speaker wants {c} audio, which GAZE can't send yet (G.711 only)")
         }
-        None => bail!("this camera doesn't offer two-way audio (no ONVIF audio backchannel)"),
+        None => bail!("{NO_SPEAKER}"),
     }
+}
+
+/// Connect and ask for the speaker: the connection, the stream's own address and its speaker track.
+async fn connect(url: &str) -> Result<(Rtsp, String, Speaker)> {
+    let t = Target::parse(url).ok_or_else(|| anyhow!("two-way audio needs the camera's rtsp:// address"))?;
+    let uri = t.url.clone();
+    let mut rtsp = Rtsp::connect(t, Some(BACKCHANNEL)).await?;
+    let r = rtsp.describe(&uri).await?;
+    match r.status {
+        200 => {}
+        551 => bail!("{NO_SPEAKER}"),
+        404 => bail!("the camera doesn't know this address (404)"),
+        s => bail!("the camera answered {s} to DESCRIBE"),
+    }
+    let base = r.header("content-base").or(r.header("content-location")).unwrap_or(&uri).to_string();
+    let speaker = find_speaker(&r.body, &base)?;
+    Ok((rtsp, base, speaker))
+}
+
+/// The sound the camera's speaker takes ("PCMU" or "PCMA"), without playing anything.
+pub async fn speaker_of(url: &str) -> Result<String> {
+    connect(url).await.map(|(_, _, s)| s.codec)
 }
 
 /// G.711 μ-law.
@@ -378,18 +186,7 @@ impl Talk {
                 uri: String::new(),
             });
         }
-        let t = parse_url(url)?;
-        let uri = t.url.clone();
-        let mut rtsp = Rtsp::connect(t).await?;
-        let r = rtsp.request("DESCRIBE", &uri, &[("Accept", "application/sdp")]).await?;
-        if r.status == 551 {
-            bail!("this camera doesn't offer two-way audio (no ONVIF audio backchannel)");
-        }
-        if r.status != 200 {
-            bail!("the camera answered {} to DESCRIBE", r.status);
-        }
-        let base = r.header("content-base").or(r.header("content-location")).unwrap_or(&uri).to_string();
-        let speaker = find_speaker(&r.body, &base)?;
+        let (mut rtsp, base, speaker) = connect(url).await?;
         let r = rtsp.request("SETUP", &speaker.control, &[("Transport", "RTP/AVP/TCP;unicast;interleaved=0-1")]).await?;
         if r.status != 200 {
             bail!("the camera answered {} when setting up its speaker", r.status);
@@ -533,11 +330,5 @@ mod tests {
         let s = find_speaker(sdp, "rtsp://cam/stream/").unwrap();
         assert_eq!(s, Speaker { control: "rtsp://cam/stream/trackID=5".into(), payload: 0, codec: "PCMU".into() });
         assert!(find_speaker(&sdp.replace("a=sendonly", "a=recvonly"), "rtsp://cam").is_err());
-        let t = parse_url("rtsp://ad%40min:p%3Ass@192.168.1.5:8554/cam/main").unwrap();
-        assert_eq!((t.user.as_str(), t.pass.as_str(), t.host.as_str(), t.port), ("ad@min", "p:ss", "192.168.1.5", 8554));
-        assert_eq!(t.url, "rtsp://192.168.1.5:8554/cam/main");
-        let d = r#"Digest realm="Login to 123", nonce="abc", qop="auth", opaque="o""#;
-        assert_eq!(param(d, "nonce").as_deref(), Some("abc"));
-        assert_eq!(param(d, "qop").as_deref(), Some("auth"));
     }
 }

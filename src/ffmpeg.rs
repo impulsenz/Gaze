@@ -1,6 +1,7 @@
 //! Building ffmpeg command lines, GPU acceleration, and capability detection.
 
-use crate::config::{HardwareConfig, redact};
+use crate::address::redact;
+use crate::config::HardwareConfig;
 use crate::load::SpawnTied;
 use crate::sync::MutexExt;
 use anyhow::{Context, Result, bail};
@@ -8,6 +9,7 @@ use base64::Engine;
 use serde::Serialize;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
 /// A camera of another GAZE: `gaze://gaze:TOKEN@host:port/CAMERA?q=main`
@@ -16,30 +18,11 @@ pub fn gaze_url(url: &str) -> Option<(String, String)> {
     let (tls, rest) = if let Some(r) = url.strip_prefix("gazes://") { (true, r) } else { (false, url.strip_prefix("gaze://")?) };
     let (auth, hostpath) = rest.rsplit_once('@').unwrap_or(("", rest));
     let token = auth.split_once(':').map(|(_, t)| t).unwrap_or(auth);
-    let token = percent_decode(token);
+    let token = crate::address::pct_decode(token);
     let (hostport, path) = hostpath.split_once('/')?;
     let (cam, query) = path.split_once('?').unwrap_or((path, ""));
     let q = if query.contains("q=sub") { "sub" } else { "main" };
     Some((format!("{}://{hostport}/live/{cam}/stream.mp4?q={q}", if tls { "https" } else { "http" }), token))
-}
-
-fn percent_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%'
-            && i + 2 < b.len()
-            && let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16)
-        {
-            out.push(v);
-            i += 3;
-            continue;
-        }
-        out.push(b[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Input options for a camera URL.
@@ -167,16 +150,57 @@ fn context(line: &str) -> Option<(&str, &str)> {
     (!hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit())).then(|| (name, l[end + 2..].trim()))
 }
 
+/// All of them ("[vist#0:0/h264 @ 0x5…] [dec:h264 @ 0x5…] message"): (the last name, message).
+fn contexts(line: &str) -> (&str, &str) {
+    let (mut name, mut msg) = ("", line.trim());
+    while let Some((n, m)) = context(msg) {
+        (name, msg) = (n, m);
+    }
+    (name, msg)
+}
+
 /// Strip ffmpeg's `[h264_nvenc @ 0x55...] ` context prefix.
 pub fn clean_line(line: &str) -> String {
-    match context(line) {
-        Some((_, rest)) => rest.to_string(),
-        None => line.trim().to_string(),
+    contexts(line).1.to_string()
+}
+
+/// A line written under `-loglevel level+…`: its level, and the line without it. (The level stands behind what the
+/// line is about: "[rtsp @ 0x5…] [error] method DESCRIBE failed: 404 Not Found".)
+pub fn level_of(line: &str) -> (&str, String) {
+    let mut rest = line.trim();
+    let mut about = String::new();
+    while let Some((tag, after)) = rest.strip_prefix('[').and_then(|r| r.split_once("] ")) {
+        if ["panic", "fatal", "error", "warning", "info", "verbose", "debug"].contains(&tag) {
+            return (tag, format!("{about}{}", after.trim_start()));
+        }
+        about += &format!("[{tag}] ");
+        rest = after;
+    }
+    ("info", line.trim().to_string())
+}
+
+/// Of the error lines of one attempt, keep the most telling: the camera's own answer ("method DESCRIBE failed: 453
+/// Not Enough Bandwidth") over ffmpeg's summary ("Error opening input files: Server returned 4XX Client Error …"),
+/// and that over the lines that only say where ("Error opening input file rtsp://…").
+pub fn keep_error(kept: &mut Option<String>, line: String) {
+    let weak = |l: &str| l.starts_with("Error opening input file ") || l.starts_with("Connection to ");
+    let answer = line.strip_prefix("method ").and_then(|l| l.split_once(" failed: "));
+    if let Some((method, answer)) = answer {
+        if kept.as_deref().is_none_or(weak) {
+            *kept = Some(format!("the camera answered {} to {method}", answer.trim()));
+        }
+    } else if let Some(reason) = line.strip_prefix("Error opening input files: ").or(line.strip_prefix("Error opening input: ")) {
+        if kept.as_deref().is_none_or(weak) {
+            *kept = Some(reason.to_string());
+        }
+    } else if kept.is_none() {
+        *kept = Some(line);
     }
 }
 
 /// Decoders whose complaints are about individual damaged/missing frames.
-const DECODERS: &[&str] = &["h264", "hevc", "h265", "mpeg4", "mjpeg", "h263", "aac", "pcm_alaw", "pcm_mulaw", "adpcm_g726", "adpcm_g726le", "opus"];
+/// ("NULL": a stream still being looked at when ffmpeg joins it.)
+const DECODERS: &[&str] = &["h264", "hevc", "h265", "mpeg4", "mjpeg", "h263", "aac", "pcm_alaw", "pcm_mulaw", "adpcm_g726", "adpcm_g726le", "opus", "NULL"];
 
 /// Separates useful ffmpeg messages from per-frame noise.
 ///
@@ -208,15 +232,13 @@ impl StderrFilter {
         if line.starts_with("Last message repeated") {
             return None;
         }
-        let Some((name, msg)) = context(line) else {
-            return Some(line.to_string());
-        };
+        let (name, msg) = contexts(line);
         if let Some(rest) = msg.strip_prefix("RTP: missed ") {
             let n: u64 = rest.split_whitespace().next().and_then(|n| n.parse().ok()).unwrap_or(1);
             self.lost_packets += n;
             return None;
         }
-        if DECODERS.contains(&name) {
+        if DECODERS.contains(&name.strip_prefix("dec:").unwrap_or(name)) {
             self.decode_warnings += 1;
             return None;
         }
@@ -524,75 +546,58 @@ pub struct ProbeResult {
     pub snapshot: Option<String>,
 }
 
-/// Connect to a stream, report its codecs and grab a preview frame.
-/// Codec, size and frame rate of each stream.
-pub async fn probe_streams(ffmpeg: &str, url: &str, transport: &str) -> Result<Vec<StreamInfo>> {
-    let mut cmd = crate::load::cmd(ffprobe_path(ffmpeg));
-    cmd.args(["-v", "error", "-show_entries", "stream=codec_type,codec_name,width,height,avg_frame_rate", "-of", "json"]);
-    let mut input = input_args(url, transport);
-    input.retain(|a| a != "-re" && a != "-stream_loop" && a != "-1");
-    let url_arg = input.pop().unwrap();
-    input.pop(); // "-i"
-    cmd.args(input).arg(url_arg);
-    let o = run(&mut cmd, 20).await?;
-    if !o.status.success() {
-        bail!("{}", first_error(&o.stderr));
-    }
-    let v: serde_json::Value = serde_json::from_slice(&o.stdout).context("bad ffprobe output")?;
-    let streams = v["streams"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .map(|s| StreamInfo {
-                    kind: s["codec_type"].as_str().unwrap_or("").into(),
-                    codec: s["codec_name"].as_str().unwrap_or("").into(),
-                    width: s["width"].as_u64().map(|x| x as u32),
-                    height: s["height"].as_u64().map(|x| x as u32),
-                    fps: s["avg_frame_rate"].as_str().and_then(parse_rate),
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    Ok(streams)
-}
-
+/// Connect to a stream and grab a preview picture; what ffmpeg says on the way tells what the stream holds. (One
+/// connection: many cameras allow only two or three, and count every login.)
 pub async fn probe(ffmpeg: &str, url: &str, transport: &str) -> ProbeResult {
-    let info = probe_streams(ffmpeg, url, transport);
-    let snap = async {
-        let o = run(
-            crate::load::cmd(ffmpeg).args(["-hide_banner", "-loglevel", "error"]).args(input_args(url, transport)).args([
-                "-frames:v",
-                "1",
-                "-vf",
-                "scale='min(640,iw)':-2",
-                "-q:v",
-                "4",
-                "-f",
-                "image2pipe",
-                "-c:v",
-                "mjpeg",
-                "pipe:1",
-            ]),
-            20,
-        )
-        .await?;
-        if o.stdout.is_empty() {
-            bail!("{}", first_error(&o.stderr));
-        }
-        Ok::<_, anyhow::Error>(format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(&o.stdout)))
-    };
-    let (info, snap) = tokio::join!(info, snap);
     let mut res = ProbeResult::default();
-    match snap {
-        Ok(s) => res.snapshot = Some(s),
-        Err(e) => res.error = Some(redact(&format!("{e:#}"), url)),
+    let mut cmd = crate::load::cmd(ffmpeg);
+    cmd.args(["-hide_banner", "-nostdin", "-nostats", "-loglevel", "level+info"])
+        .args(input_args(url, transport))
+        .args(["-frames:v", "1", "-an", "-vf", "scale='min(640,iw)':-2", "-q:v", "4", "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = match cmd.spawn_tied() {
+        Ok(c) => c,
+        Err(e) => return ProbeResult { error: Some(format!("cannot start ffmpeg: {e}")), ..res },
+    };
+    let (Some(mut out), Some(mut err)) = (child.stdout.take(), child.stderr.take()) else { return res };
+    let (mut picture, mut said) = (Vec::new(), Vec::new());
+    let in_time = tokio::time::timeout(Duration::from_secs(20), async { tokio::join!(out.read_to_end(&mut picture), err.read_to_end(&mut said)) }).await.is_ok();
+    let mut why = None;
+    let mut filter = StderrFilter::default();
+    for line in String::from_utf8_lossy(&said).lines() {
+        let (level, msg) = level_of(line);
+        match level {
+            // (What follows is the preview picture's own stream.)
+            "info" if msg.contains("Output #0") => break,
+            "info" => {
+                let sound =
+                    crate::relay::parse_audio_line(&msg).map(|a| StreamInfo { kind: "audio".into(), codec: a.split(',').next().unwrap_or("").into(), ..Default::default() });
+                res.streams.extend(crate::relay::parse_stream_line(&msg).or(sound));
+            }
+            "error" | "fatal" | "panic" => {
+                if let Some(m) = filter.filter(&msg) {
+                    keep_error(&mut why, redact(&m, url));
+                }
+            }
+            _ => {}
+        }
     }
-    match info {
-        Ok(s) => res.streams = s,
-        Err(e) if res.error.is_none() && res.snapshot.is_none() => res.error = Some(redact(&format!("{e:#}"), url)),
-        Err(_) => {}
+    if picture.is_empty() {
+        let seen = res.streams.iter().find(|s| s.kind == "video").map(|v| format!("{} {}×{}", v.codec, v.width.unwrap_or(0), v.height.unwrap_or(0)));
+        res.error = Some(match (why, seen) {
+            (Some(e), None) => e,
+            (Some(e), Some(v)) => format!("connected ({v}), but no picture came: {e}"),
+            (None, Some(v)) => format!("connected ({v}), but no picture came within 20 seconds"),
+            (None, None) if in_time => "there is no picture in this stream".into(),
+            (None, None) => "the camera did not answer within 20 seconds (timed out)".into(),
+        });
+    } else {
+        res.ok = true;
+        res.snapshot = Some(format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(&picture)));
     }
-    res.ok = res.snapshot.is_some();
     res
 }
 
@@ -1427,10 +1432,50 @@ mod tests {
     }
 
     #[test]
+    fn reads_the_level_of_a_line() {
+        let of = |l: &str| level_of(l).0.to_string() + ": " + &level_of(l).1;
+        assert_eq!(of("[error] Error opening input files: Input/output error"), "error: Error opening input files: Input/output error");
+        // (Behind what the line is about. Taken for "info", the camera's own answer never reached the log.)
+        assert_eq!(of("[rtsp @ 0x55d0] [error] method DESCRIBE failed: 404 Not Found"), "error: [rtsp @ 0x55d0] method DESCRIBE failed: 404 Not Found");
+        assert_eq!(of("[in#0 @ 000001ae7039be00] [fatal] x"), "fatal: [in#0 @ 000001ae7039be00] x");
+        assert_eq!(of("[info]   Stream #0:0: Video: h264 (High), yuv420p"), "info: Stream #0:0: Video: h264 (High), yuv420p");
+        assert_eq!(of("Last message repeated 2 times"), "info: Last message repeated 2 times");
+        assert_eq!(of("[Parsed_x @ 0x1] no level"), "info: [Parsed_x @ 0x1] no level");
+    }
+
+    /// Test connection on a file (needs ffmpeg with libx264: skipped without): what is in it, and a picture, from one run.
+    #[tokio::test]
+    async fn tests_a_stream_in_one_go() {
+        let clip = std::env::temp_dir().join(format!("nvr-probe-{}.mp4", std::process::id()));
+        let c = clip.to_str().unwrap();
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=10", "-f", "lavfi", "-i", "sine=sample_rate=8000", "-t", "1"])
+            .args(["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", c])
+            .output();
+        if !made.is_ok_and(|o| o.status.success()) {
+            eprintln!("skipped: ffmpeg with libx264 isn't installed");
+            return;
+        }
+        let r = probe("ffmpeg", c, "tcp").await;
+        assert!(r.ok && r.error.is_none(), "{:?}", r.error);
+        assert_eq!(
+            r.streams.iter().map(|s| format!("{} {} {:?} {:?}", s.kind, s.codec, s.width, s.fps)).collect::<Vec<_>>(),
+            ["video h264 Some(1280) Some(10.0)", "audio aac None None"]
+        );
+        assert!(r.snapshot.unwrap().len() > 5_000);
+        let _ = std::fs::remove_file(&clip);
+        // And why there is nothing.
+        let r = probe("ffmpeg", c, "tcp").await;
+        assert!(!r.ok && r.error.as_deref().is_some_and(|e| e.contains("No such file")), "{:?}", r.error);
+    }
+
+    #[test]
     fn filters_decoder_noise() {
         let mut f = StderrFilter::default();
         assert_eq!(f.filter("[hevc @ 000001ae7039be00] Could not find ref with POC 23"), None);
         assert_eq!(f.filter("[h264 @ 0x55d1c2a0] error while decoding MB 3 4"), None);
+        // (Newer ones name the stream first.)
+        assert_eq!(f.filter("[vist#0:0/h264 @ 0x55d1c2a0] [dec:h264 @ 0x55d1c3b0] Error submitting packet to decoder"), None);
         assert_eq!(f.filter("Last message repeated 2 times"), None);
         assert_eq!(f.filter("[rtsp @ 0x5512] RTP: missed 7 packets"), None);
         assert_eq!(
@@ -1440,7 +1485,7 @@ mod tests {
         assert_eq!(f.filter("Error opening input file x.").as_deref(), Some("Error opening input file x."));
         assert!(f.summary(false).is_none()); // not a minute yet
         let s = f.summary(true).unwrap();
-        assert!(s.starts_with("2 damaged/incomplete video frames and 7 lost network packets"), "{s}");
+        assert!(s.starts_with("3 damaged/incomplete video frames and 7 lost network packets"), "{s}");
         assert!(f.summary(true).is_none());
     }
 }

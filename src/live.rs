@@ -3,7 +3,8 @@
 //! stream open or poll single frames (used by the multi-camera grid).
 //! The process only runs while somebody is watching.
 
-use crate::config::{CameraConfig, redact};
+use crate::address::redact;
+use crate::config::CameraConfig;
 use crate::ffmpeg;
 use crate::load::SpawnTied;
 use crate::manager::RuntimeEnv;

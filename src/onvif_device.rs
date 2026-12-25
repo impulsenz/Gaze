@@ -6,8 +6,11 @@
 //!
 //! Cameras differ in what they allow; each part is read separately and a
 //! part the camera doesn't support is reported instead of failing the rest.
+//!
+//! Also what a camera offers by itself, for `camcheck.rs`: the addresses of
+//! its streams, and whether it can move.
 
-use crate::onvif::{Onvif, Target, attr_values, capability_xaddr, tag_text, xml_escape};
+use crate::onvif::{Onvif, Target, attr_values, capability_xaddr, tag_text, xml_escape, xml_unescape};
 use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -16,6 +19,7 @@ const DEVICE: &str = "http://www.onvif.org/ver10/device/wsdl";
 const MEDIA1: &str = "http://www.onvif.org/ver10/media/wsdl";
 const MEDIA2: &str = "http://www.onvif.org/ver20/media/wsdl";
 const IMAGING: &str = "http://www.onvif.org/ver20/imaging/wsdl";
+const PTZ: &str = "http://www.onvif.org/ver20/ptz/wsdl";
 
 // ---------------------------------------------------------------- XML helpers
 
@@ -54,7 +58,7 @@ fn num(xml: &str, name: &str) -> Option<f64> {
     tag_text(xml, name).and_then(|v| v.trim().parse().ok())
 }
 
-fn attr(tag: &str, a: &str) -> Option<String> {
+pub fn attr(tag: &str, a: &str) -> Option<String> {
     let key = format!("{a}=\"");
     let i = tag.find(&key)? + key.len();
     Some(tag[i..].split('"').next()?.to_string())
@@ -102,14 +106,6 @@ fn namespaces(xml: &str) -> String {
         rest = r;
     }
     seen.iter().map(|(p, u)| format!(r#" xmlns:{p}="{u}""#)).collect()
-}
-
-fn fix_xaddr(t: &Target, u: &str) -> String {
-    // Cameras sometimes report an internal address: keep the path, use ours.
-    match u.split_once("://").and_then(|(_, r)| r.find('/').map(|i| r[i..].to_string())) {
-        Some(path) => format!("http://{}:{}{}", t.host, t.port, path),
-        None => u.to_string(),
-    }
 }
 
 // ---------------------------------------------------------------- data
@@ -259,10 +255,51 @@ fn part_options(options: &str, part: &str) -> (Vec<String>, Option<(f64, f64)>) 
 
 // ---------------------------------------------------------------- requests
 
-struct Services {
+pub(crate) struct Services {
     media1: Option<String>,
     media2: Option<String>,
     imaging: Option<String>,
+    ptz: Option<String>,
+}
+
+/// One of the camera's own video streams.
+#[derive(Debug, Clone, Serialize, Default, PartialEq)]
+pub struct Profile {
+    #[serde(skip)]
+    token: String,
+    /// The lens, or the recorder's channel, it shows.
+    #[serde(skip)]
+    source: String,
+    /// It comes with pan / tilt / zoom.
+    #[serde(skip)]
+    moves: bool,
+    /// Its address as the camera gives it (perhaps with a login of the camera's own in it: see `camcheck::own_address`).
+    #[serde(skip)]
+    pub address: String,
+    pub codec: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// The streams in a GetProfiles answer (of either media service). MJPEG ones, which GAZE can't record, are left out.
+fn profiles(xml: &str) -> Vec<Profile> {
+    let first = |x: &str, names: [&str; 2]| names.iter().find_map(|n| elements(x, n).first().map(|e| e.1.to_string()));
+    elements(xml, "Profiles")
+        .into_iter()
+        .filter_map(|(tag, p)| {
+            let video = first(p, ["VideoEncoder", "VideoEncoderConfiguration"])?;
+            Some(Profile {
+                token: attr(tag, "token")?,
+                source: first(p, ["VideoSource", "VideoSourceConfiguration"]).map(|v| text(&v, "SourceToken")).unwrap_or_default(),
+                moves: first(p, ["PTZ", "PTZConfiguration"]).is_some(),
+                codec: text(&video, "Encoding").to_uppercase(),
+                width: num(&video, "Width").unwrap_or(0.0) as u32,
+                height: num(&video, "Height").unwrap_or(0.0) as u32,
+                ..Default::default()
+            })
+        })
+        .filter(|p| p.codec != "JPEG")
+        .collect()
 }
 
 impl Onvif {
@@ -270,24 +307,82 @@ impl Onvif {
         self.call(t, &t.device_url(), &format!("{DEVICE}/{op}"), &format!(r#"<{op} xmlns="{DEVICE}">{inner}</{op}>"#)).await
     }
 
-    async fn services(&self, t: &Target) -> Result<Services> {
+    pub(crate) async fn services(&self, t: &Target) -> Result<Services> {
         let caps = self.dev(t, "GetCapabilities", "<Category>All</Category>").await?;
-        let mut s =
-            Services { media1: capability_xaddr(&caps, "Media").map(|u| fix_xaddr(t, &u)), media2: None, imaging: capability_xaddr(&caps, "Imaging").map(|u| fix_xaddr(t, &u)) };
+        let at = |part: &str| capability_xaddr(&caps, part).filter(|u| !u.is_empty()).map(|u| t.service(&u));
+        let mut s = Services { media1: at("Media"), media2: None, imaging: at("Imaging"), ptz: at("PTZ") };
         // Media 2 (needed for H.265 settings) is only listed by GetServices.
         if let Ok(sv) = self.dev(t, "GetServices", "<IncludeCapability>false</IncludeCapability>").await {
             for (_, inner) in elements(&sv, "Service") {
                 let ns = text(inner, "Namespace");
                 let x = text(inner, "XAddr");
                 if ns == MEDIA2 && !x.is_empty() {
-                    s.media2 = Some(fix_xaddr(t, &x));
+                    s.media2 = Some(t.service(&x));
                 }
                 if ns == IMAGING && s.imaging.is_none() && !x.is_empty() {
-                    s.imaging = Some(fix_xaddr(t, &x));
+                    s.imaging = Some(t.service(&x));
                 }
             }
         }
         Ok(s)
+    }
+
+    /// The camera's own streams of one channel (from 1; most cameras have only that one), each with its address,
+    /// and how many channels there are.
+    pub(crate) async fn own_streams(&self, t: &Target, sv: &Services, channel: usize) -> Result<(Vec<Profile>, usize)> {
+        let media = |ns: &'static str, url: &Option<String>| url.clone().map(|u| (ns, u));
+        let mut last = anyhow!("the camera has no ONVIF media service");
+        for (ns, url) in [media(MEDIA2, &sv.media2), media(MEDIA1, &sv.media1)].into_iter().flatten() {
+            match self.streams_of(t, ns, &url, channel).await {
+                Ok((list, channels)) if !list.is_empty() => return Ok((list, channels)),
+                Ok(_) => last = anyhow!("the camera offers no video stream over ONVIF"),
+                Err(e) => last = e,
+            }
+        }
+        Err(last)
+    }
+
+    async fn streams_of(&self, t: &Target, ns: &str, url: &str, channel: usize) -> Result<(Vec<Profile>, usize)> {
+        let what = if ns == MEDIA2 { "<Type>VideoSource</Type><Type>VideoEncoder</Type><Type>PTZ</Type>" } else { "" };
+        let all = profiles(&self.call(t, url, &format!("{ns}/GetProfiles"), &format!(r#"<GetProfiles xmlns="{ns}">{what}</GetProfiles>"#)).await?);
+        let mut sources: Vec<&str> = Vec::new();
+        for p in &all {
+            if !sources.contains(&p.source.as_str()) {
+                sources.push(&p.source);
+            }
+        }
+        let Some(source) = sources.get(channel.saturating_sub(1)) else {
+            bail!("the camera has only {} channel(s)", sources.len());
+        };
+        let how = if ns == MEDIA2 {
+            "<Protocol>RTSP</Protocol>"
+        } else {
+            "<StreamSetup><tt:Stream>RTP-Unicast</tt:Stream><tt:Transport><tt:Protocol>RTSP</tt:Protocol></tt:Transport></StreamSetup>"
+        };
+        let mut out = Vec::new();
+        for p in all.iter().filter(|p| p.source == *source).take(6) {
+            let body = format!(r#"<GetStreamUri xmlns="{ns}">{how}<ProfileToken>{}</ProfileToken></GetStreamUri>"#, xml_escape(&p.token));
+            let x = self.call(t, url, &format!("{ns}/GetStreamUri"), &body).await?;
+            let address = xml_unescape(&text(&x, "Uri"));
+            if !address.is_empty() {
+                out.push(Profile { address, ..p.clone() });
+            }
+        }
+        Ok((out, sources.len()))
+    }
+
+    /// What the camera can move: (pan and tilt, zoom).
+    pub(crate) async fn moves(&self, t: &Target, sv: &Services, streams: &[Profile]) -> (bool, bool) {
+        let Some(url) = &sv.ptz else { return (false, false) };
+        // (A camera with nothing to move may list the service all the same.)
+        if !streams.is_empty() && !streams.iter().any(|p| p.moves) {
+            return (false, false);
+        }
+        let Ok(x) = self.call(t, url, &format!("{PTZ}/GetNodes"), &format!(r#"<GetNodes xmlns="{PTZ}"/>"#)).await else {
+            return (!streams.is_empty(), !streams.is_empty());
+        };
+        let can = |space: &str| elements(&x, space).iter().any(|(_, s)| elements(s, "XRange").first().is_none_or(|(_, r)| num(r, "Max") > num(r, "Min")));
+        (can("ContinuousPanTiltVelocitySpace"), can("ContinuousZoomVelocitySpace"))
     }
 
     /// Read everything the camera lets us see.
@@ -417,10 +512,7 @@ impl Onvif {
     async fn time(&self, t: &Target) -> Result<TimeSettings> {
         let x = self.dev(t, "GetSystemDateAndTime", "").await?;
         let mut s = TimeSettings { mode: text(&x, "DateTimeType"), tz: elements(&x, "TimeZone").first().map(|e| text(e.1, "TZ")).unwrap_or_default(), ..Default::default() };
-        if let Some((_, u)) = elements(&x, "UTCDateTime").first() {
-            let n = |k: &str| num(u, k).unwrap_or(0.0) as u32;
-            s.utc = Some(format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", n("Year"), n("Month"), n("Day"), n("Hour"), n("Minute"), n("Second")));
-        }
+        s.utc = crate::onvif::camera_clock(&x).map(|d| d.format("%Y-%m-%dT%H:%M:%SZ").to_string());
         if let Ok(n) = self.dev(t, "GetNTP", "").await {
             s.ntp_dhcp = text(&n, "FromDHCP") == "true";
             let sec = if s.ntp_dhcp { "NTPFromDHCP" } else { "NTPManual" };
@@ -809,6 +901,19 @@ mod tests {
         assert_eq!(part_options(opts, "WideDynamicRange").1, None);
         let set = r#"<tt:WideDynamicRange><tt:Mode>ON</tt:Mode><tt:Level>60</tt:Level></tt:WideDynamicRange>"#;
         assert_eq!(mode_level(set, "WideDynamicRange"), (Some("ON".into()), Some(60.0)));
+    }
+
+    #[test]
+    fn own_streams_of_both_media_services() {
+        // Media 1 (as Hikvision writes it) and Media 2 (as Reolink and newer ones do), the third in MJPEG.
+        let one = r#"<trt:Profiles token="Profile_1" fixed="true"><tt:Name>mainStream</tt:Name><tt:VideoSourceConfiguration token="V1"><tt:SourceToken>VideoSource_1</tt:SourceToken></tt:VideoSourceConfiguration><tt:VideoEncoderConfiguration token="E1"><tt:Encoding>H264</tt:Encoding><tt:Resolution><tt:Width>1920</tt:Width><tt:Height>1080</tt:Height></tt:Resolution></tt:VideoEncoderConfiguration><tt:PTZConfiguration token="Z"/></trt:Profiles><trt:Profiles token="Profile_2"><tt:VideoEncoderConfiguration token="E2"><tt:Encoding>JPEG</tt:Encoding><tt:Resolution><tt:Width>640</tt:Width><tt:Height>360</tt:Height></tt:Resolution></tt:VideoEncoderConfiguration></trt:Profiles>"#;
+        let p = profiles(one);
+        assert_eq!(p.len(), 1);
+        assert_eq!((p[0].token.as_str(), p[0].source.as_str(), p[0].moves, p[0].codec.as_str(), p[0].width), ("Profile_1", "VideoSource_1", true, "H264", 1920));
+        let two = r#"<tr2:Profiles token="000" fixed="true"><tr2:Name>MainStream</tr2:Name><tr2:Configurations><tr2:VideoSource token="000"><tt:SourceToken>000</tt:SourceToken></tr2:VideoSource><tr2:VideoEncoder token="000" GovLength="50"><tt:Encoding>H265</tt:Encoding><tt:Resolution><tt:Width>3840</tt:Width><tt:Height>2160</tt:Height></tt:Resolution></tr2:VideoEncoder></tr2:Configurations></tr2:Profiles>"#;
+        let p = profiles(two);
+        assert_eq!((p[0].token.as_str(), p[0].moves, p[0].codec.as_str(), p[0].width, p[0].height), ("000", false, "H265", 3840, 2160));
+        assert!(profiles("<trt:GetProfilesResponse/>").is_empty());
     }
 
     #[test]

@@ -2,8 +2,9 @@
 //! process that writes fixed-length MP4 files, restarting it if it dies or
 //! stalls, and falling back from GPU to CPU if hardware encoding fails.
 
+use crate::address::{mask_url, redact};
 use crate::clock::{DateTime, Local};
-use crate::config::{CameraConfig, mask_url, redact};
+use crate::config::CameraConfig;
 use crate::ffmpeg;
 use crate::load::SpawnTied;
 use crate::manager::RuntimeEnv;

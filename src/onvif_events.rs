@@ -7,9 +7,9 @@
 
 use crate::config::CameraConfig;
 use crate::manager::Manager;
-use crate::onvif::{Target, attr_values, capability_xaddr, security_header, tag_text};
+use crate::onvif::{Message, Target, attr_values, capability_xaddr, soap, tag_text};
 use crate::sync::MutexExt;
-use anyhow::{Result, bail};
+use anyhow::Result;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -82,33 +82,9 @@ struct Client {
 impl Client {
     /// A SOAP call with WS-Addressing (pull points need it).
     async fn call(&self, url: &str, action: &str, body: &str) -> Result<String> {
-        let created = crate::clock::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
-        let mut nonce = [0u8; 16];
-        use rand_core::RngCore;
-        rand_core::OsRng.fill_bytes(&mut nonce);
-        let sec = security_header(&self.t.user, &self.t.pass, &nonce, &created);
-        // The security header element, with WS-Addressing next to it.
-        let wsa = format!("<wsa:Action>{action}</wsa:Action><wsa:To>{url}</wsa:To>");
-        let sec = if sec.is_empty() { format!("<s:Header>{wsa}</s:Header>") } else { sec.replacen("<s:Header>", &format!("<s:Header>{wsa}"), 1) };
-        let env = format!(
-            r#"<?xml version="1.0" encoding="UTF-8"?><s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:wsa="http://www.w3.org/2005/08/addressing" xmlns:tt="http://www.onvif.org/ver10/schema" xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2" xmlns:tev="http://www.onvif.org/ver10/events/wsdl">{sec}<s:Body>{body}</s:Body></s:Envelope>"#
-        );
-        let r = self.http.post(url).header("Content-Type", format!("application/soap+xml; charset=utf-8; action=\"{action}\"")).body(env).send().await?;
-        let status = r.status();
-        let text = r.text().await.unwrap_or_default();
-        if !status.is_success() {
-            bail!("{}", tag_text(&text, "Text").unwrap_or_else(|| status.to_string()));
-        }
-        Ok(text)
-    }
-
-    /// Our address for the camera's event service and subscription
-    /// (cameras sometimes report an internal address: keep its path).
-    fn fix(&self, u: &str) -> String {
-        match u.split_once("://").and_then(|(_, r)| r.find('/').map(|i| r[i..].to_string())) {
-            Some(path) => format!("http://{}:{}{}", self.t.host, self.t.port, path),
-            None => u.to_string(),
-        }
+        let head = format!("<wsa:Action>{action}</wsa:Action><wsa:To>{url}</wsa:To>");
+        let ns = r#" xmlns:wsa="http://www.w3.org/2005/08/addressing" xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2" xmlns:tev="http://www.onvif.org/ver10/events/wsdl""#;
+        soap(&self.http, &self.t, url, Message { action, body, head: &head, ns }).await
     }
 }
 
@@ -125,7 +101,7 @@ async fn watch(mgr: &Arc<Manager>, cam: &CameraConfig) -> Result<()> {
         )
         .await?;
     let events = capability_xaddr(&caps, "Events").ok_or_else(|| anyhow::anyhow!("this camera doesn't offer ONVIF events"))?;
-    let events = c.fix(&events);
+    let events = c.t.service(&events);
     let sub = c
         .call(
             &events,
@@ -133,7 +109,7 @@ async fn watch(mgr: &Arc<Manager>, cam: &CameraConfig) -> Result<()> {
             "<tev:CreatePullPointSubscription><tev:InitialTerminationTime>PT120S</tev:InitialTerminationTime></tev:CreatePullPointSubscription>",
         )
         .await?;
-    let addr = tag_text(&sub, "Address").map(|a| c.fix(&a)).ok_or_else(|| anyhow::anyhow!("the camera didn't give a subscription address"))?;
+    let addr = tag_text(&sub, "Address").map(|a| c.t.service(&a)).ok_or_else(|| anyhow::anyhow!("the camera didn't give a subscription address"))?;
     set(&cam.id, |s| {
         s.connected = true;
         s.error = None;

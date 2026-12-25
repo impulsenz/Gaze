@@ -4,16 +4,20 @@
 //! (Hikvision, Dahua, Reolink, Tapo, Amcrest, Uniview, Axis, …). We use:
 //! GetCapabilities (find the Media and PTZ services), GetProfiles (the
 //! profile token), ContinuousMove / Stop, and presets.
-//! Authentication is WS-Security UsernameToken with a password digest.
+//! Authentication is WS-Security UsernameToken with a password digest; a
+//! camera whose clock is wrong, or that wants HTTP Digest instead, is signed
+//! in to the way it takes (see `soap`).
 
 use crate::config::{CameraConfig, PtzConfig};
+use crate::rtsp::{Auth, Refused};
 use crate::sync::MutexExt;
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
 use serde::Serialize;
 use sha1::{Digest, Sha1};
+use std::collections::BTreeMap;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Preset {
@@ -33,86 +37,62 @@ pub struct Target {
 impl Target {
     /// From the PTZ settings, filling blanks from the camera's stream URL.
     pub fn from(cam: &CameraConfig, ptz: &PtzConfig) -> Result<Self> {
-        let parsed = parse_url(&cam.url);
-        let host = if ptz.host.trim().is_empty() { parsed.as_ref().map(|p| p.0.clone()).unwrap_or_default() } else { ptz.host.trim().to_string() };
+        let url = crate::address::parts(&cam.url);
+        let host = if ptz.host.trim().is_empty() { url.map_or("", |p| p.host) } else { ptz.host.trim() };
         if host.is_empty() {
             bail!("enter the camera's address for PTZ");
         }
-        let user = if ptz.username.is_empty() { parsed.as_ref().map(|p| p.1.clone()).unwrap_or_default() } else { ptz.username.clone() };
-        let pass = if ptz.password.is_empty() { parsed.as_ref().map(|p| p.2.clone()).unwrap_or_default() } else { ptz.password.clone() };
-        Ok(Self { host, port: ptz.port, user, pass })
+        let (user, pass) = url.map(|p| p.login()).unwrap_or_default();
+        let user = if ptz.username.is_empty() { user } else { ptz.username.clone() };
+        let pass = if ptz.password.is_empty() { pass } else { ptz.password.clone() };
+        Ok(Self { host: host.to_string(), port: ptz.port, user, pass })
     }
 
     pub(crate) fn device_url(&self) -> String {
-        format!("http://{}:{}/onvif/device_service", self.host, self.port)
+        self.url("/onvif/device_service")
     }
-}
 
-/// (host, user, password) from `rtsp://user:pass@host:port/path`.
-fn parse_url(url: &str) -> Option<(String, String, String)> {
-    let rest = url.split_once("://")?.1;
-    let authority = rest.split(['/', '?', '#']).next()?;
-    let (auth, hostport) = match authority.rsplit_once('@') {
-        Some((a, h)) => (Some(a), h),
-        None => (None, authority),
-    };
-    let host = if hostport.starts_with('[') { hostport.split(']').next()?.trim_start_matches('[').to_string() } else { hostport.split(':').next()?.to_string() };
-    let (user, pass) = match auth {
-        Some(a) => {
-            let (u, p) = a.split_once(':').unwrap_or((a, ""));
-            (pct_decode(u), pct_decode(p))
-        }
-        None => (String::new(), String::new()),
-    };
-    Some((host, user, pass))
-}
-
-fn pct_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%'
-            && i + 2 < b.len()
-            && let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16)
-        {
-            out.push(v);
-            i += 3;
-            continue;
-        }
-        out.push(b[i]);
-        i += 1;
+    fn url(&self, path: &str) -> String {
+        if self.host.contains(':') { format!("http://[{}]:{}{path}", self.host, self.port) } else { format!("http://{}:{}{path}", self.host, self.port) }
     }
-    String::from_utf8_lossy(&out).into_owned()
+
+    /// The address of one of the camera's services. (Cameras sometimes report an internal address: its path counts,
+    /// at the address GAZE reaches the camera on.)
+    pub(crate) fn service(&self, reported: &str) -> String {
+        match reported.split_once("://").and_then(|(_, r)| r.find('/').map(|i| &r[i..])) {
+            Some(path) => self.url(path),
+            None => reported.to_string(),
+        }
+    }
 }
 
 pub(crate) fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;")
 }
 
-/// WS-Security header: PasswordDigest = Base64(SHA1(nonce + created + password)).
-pub fn security_header(user: &str, pass: &str, nonce: &[u8], created: &str) -> String {
-    if user.is_empty() {
-        return String::new();
-    }
+/// "a&amp;b" → "a&b".
+pub(crate) fn xml_unescape(s: &str) -> String {
+    s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&#38;", "&").replace("&amp;", "&")
+}
+
+/// Base64(SHA1(nonce + created + password)).
+pub(crate) fn password_digest(nonce: &[u8], created: &str, pass: &str) -> String {
     let mut h = Sha1::new();
     h.update(nonce);
     h.update(created.as_bytes());
     h.update(pass.as_bytes());
-    let b64 = base64::engine::general_purpose::STANDARD;
-    format!(
-        r#"<s:Header><Security s:mustUnderstand="1" xmlns="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd"><UsernameToken><Username>{}</Username><Password Type="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-username-token-profile-1.0#PasswordDigest">{}</Password><Nonce EncodingType="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-soap-message-security-1.0#Base64Binary">{}</Nonce><Created xmlns="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd">{}</Created></UsernameToken></Security></s:Header>"#,
-        xml_escape(user),
-        b64.encode(h.finalize()),
-        b64.encode(nonce),
-        created
-    )
+    base64::engine::general_purpose::STANDARD.encode(h.finalize())
 }
 
-fn new_nonce() -> Vec<u8> {
-    let mut b = vec![0u8; 16];
-    rand_core::RngCore::fill_bytes(&mut rand_core::OsRng, &mut b);
-    b
+/// The login in a message (WS-Security).
+fn security(user: &str, pass: &str, nonce: &[u8], created: &str) -> String {
+    format!(
+        r#"<Security s:mustUnderstand="1" xmlns="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd"><UsernameToken><Username>{}</Username><Password Type="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-username-token-profile-1.0#PasswordDigest">{}</Password><Nonce EncodingType="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-soap-message-security-1.0#Base64Binary">{}</Nonce><Created xmlns="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd">{}</Created></UsernameToken></Security>"#,
+        xml_escape(user),
+        password_digest(nonce, created, pass),
+        base64::engine::general_purpose::STANDARD.encode(nonce),
+        created
+    )
 }
 
 /// Text of the first element whose local name is `name` (any namespace prefix).
@@ -177,6 +157,160 @@ pub fn capability_xaddr(xml: &str, section: &str) -> Option<String> {
     None
 }
 
+/// How a camera takes the login: most take one in the message, with this computer's time.
+#[derive(Debug, Clone, Default)]
+struct Way {
+    /// The camera's clock minus this computer's, in seconds: such a login only counts near the camera's own time.
+    clock: i64,
+    /// HTTP Digest instead.
+    http: Option<Auth>,
+    /// This user name and password were refused every way, then.
+    refused: Option<(String, String, Instant)>,
+}
+
+impl Way {
+    /// A login refused every way is tried only one way for a while (a camera locks the account after a few wrong ones).
+    fn given_up(&self, t: &Target) -> bool {
+        self.refused.as_ref().is_some_and(|(u, p, at)| *u == t.user && *p == t.pass && at.elapsed() < Duration::from_secs(60))
+    }
+}
+
+/// What was learnt about cameras that don't take the usual way, by host and port.
+static WAYS: Mutex<BTreeMap<(String, u16), Way>> = Mutex::new(BTreeMap::new());
+
+/// A message for a camera.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Message<'a> {
+    pub action: &'a str,
+    pub body: &'a str,
+    /// More for its header, and the namespaces that and the body use.
+    pub head: &'a str,
+    pub ns: &'a str,
+}
+
+enum Answer {
+    Fine(String),
+    /// The camera's words, and the HTTP Digest it asks for.
+    Refused(String, Option<Auth>),
+    Failed(String),
+}
+
+/// Send a message once. `login`: signed in this way, or without a login.
+async fn ask(client: &reqwest::Client, t: &Target, url: &str, m: &Message<'_>, login: Option<&mut Way>) -> Result<Answer> {
+    let mut head = m.head.to_string();
+    let mut request = client.post(url).header("Content-Type", format!("application/soap+xml; charset=utf-8; action=\"{}\"", m.action));
+    if let Some(way) = login.filter(|_| !t.user.is_empty()) {
+        if let Some(auth) = &mut way.http {
+            let path = crate::address::parts(url).map_or("/", |p| p.path);
+            request = request.header("Authorization", auth.header(&t.user, &t.pass, "POST", path).unwrap_or_default());
+        } else {
+            let mut nonce = [0u8; 16];
+            rand_core::RngCore::fill_bytes(&mut rand_core::OsRng, &mut nonce);
+            let created = (crate::clock::Utc::now() + crate::clock::Duration::seconds(way.clock)).format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
+            head += &security(&t.user, &t.pass, &nonce, &created);
+        }
+    }
+    let head = if head.is_empty() { head } else { format!("<s:Header>{head}</s:Header>") };
+    let env = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:tt="http://www.onvif.org/ver10/schema"{}>{head}<s:Body>{}</s:Body></s:Envelope>"#,
+        m.ns, m.body
+    );
+    let resp = request.body(env).send().await.with_context(|| format!("cannot reach the camera's ONVIF service at {url}"))?;
+    let status = resp.status();
+    let digest = Auth::asked(resp.headers().get_all("www-authenticate").iter().filter_map(|v| v.to_str().ok()));
+    let text = resp.text().await.unwrap_or_default();
+    // (Some answer "200 OK" with a fault inside.)
+    if status.is_success() && !text.contains("Fault>") {
+        return Ok(Answer::Fine(text));
+    }
+    let reason = tag_text(&text, "Text").or_else(|| tag_text(&text, "Reason")).filter(|r| !r.is_empty()).unwrap_or_else(|| status.to_string());
+    let low = text.to_lowercase();
+    if status.as_u16() == 401 || ["notauthorized", "not authorized", "failedauthentication", "failed authentication", "unauthorized"].iter().any(|w| low.contains(w)) {
+        return Ok(Answer::Refused(reason, Some(digest).filter(|d| matches!(d, Auth::Digest { .. }))));
+    }
+    Ok(Answer::Failed(reason))
+}
+
+/// The camera's clock, from its GetSystemDateAndTime answer.
+pub(crate) fn camera_clock(xml: &str) -> Option<crate::clock::DateTime<crate::clock::Utc>> {
+    let (_, utc) = crate::onvif_device::elements(xml, "UTCDateTime").into_iter().next()?;
+    let n = |k: &str| tag_text(utc, k).and_then(|v| v.parse::<u32>().ok());
+    Some(crate::clock::NaiveDate::from_ymd_opt(n("Year")? as i32, n("Month")?, n("Day")?)?.and_hms_opt(n("Hour")?, n("Minute")?, n("Second")?)?.and_utc())
+}
+
+const GET_TIME: Message = Message {
+    action: "http://www.onvif.org/ver10/device/wsdl/GetSystemDateAndTime",
+    body: r#"<GetSystemDateAndTime xmlns="http://www.onvif.org/ver10/device/wsdl"/>"#,
+    head: "",
+    ns: "",
+};
+
+/// Send a message to a camera, signed in the way it takes.
+///
+/// A login in the message only counts near the camera's own time, and many
+/// cameras have the wrong one; some want HTTP Digest instead. So when the
+/// login is refused, these are tried too, and what worked is remembered.
+pub(crate) async fn soap(client: &reqwest::Client, t: &Target, url: &str, m: Message<'_>) -> Result<String> {
+    let key = (t.host.clone(), t.port);
+    let mut way = WAYS.locked().get(&key).cloned().unwrap_or_default();
+    let mut answer = ask(client, t, url, &m, Some(&mut way)).await?;
+    // (The ticket of an earlier HTTP Digest ran out: here is a new one.)
+    if way.http.is_some()
+        && let Answer::Refused(_, Some(new)) = &answer
+    {
+        way.http = Some(new.clone());
+        answer = ask(client, t, url, &m, Some(&mut way)).await?;
+    }
+    if let Answer::Refused(_, digest) = &answer
+        && !t.user.is_empty()
+        && !way.given_up(t)
+    {
+        match other_ways(client, t, url, &m, &way, digest.clone()).await {
+            Some((text, new)) => (answer, way) = (Answer::Fine(text), new),
+            None => way.refused = Some((t.user.clone(), t.pass.clone(), Instant::now())),
+        }
+    }
+    if way.http.is_some() || way.clock != 0 || way.refused.is_some() {
+        WAYS.locked().insert(key, way);
+    }
+    match answer {
+        Answer::Fine(text) => Ok(text),
+        Answer::Refused(why, _) => {
+            let hint = if t.user.is_empty() { String::new() } else { format!("({why}). Some cameras need ONVIF switched on first, or have a separate ONVIF user") };
+            Err(Refused { missing: t.user.is_empty(), hint }.into())
+        }
+        Answer::Failed(why) => bail!("camera replied: {why}"),
+    }
+}
+
+/// The login was refused `way`: sign in the other ways (at most two more times).
+async fn other_ways(client: &reqwest::Client, t: &Target, url: &str, m: &Message<'_>, way: &Way, digest: Option<Auth>) -> Option<(String, Way)> {
+    let signed = async |mut new: Way| match ask(client, t, url, m, Some(&mut new)).await {
+        Ok(Answer::Fine(text)) => Some((text, new)),
+        _ => None,
+    };
+    let mut http = way.http.is_some();
+    if !http && digest.is_some() {
+        http = true;
+        if let Some(done) = signed(Way { http: digest, ..Default::default() }).await {
+            return Some(done);
+        }
+    }
+    // (Every camera tells the time without a login.)
+    if let Ok(Answer::Fine(x)) = ask(client, t, &t.device_url(), &GET_TIME, None).await
+        && let Some(clock) = camera_clock(&x).map(|c| c.timestamp() - crate::clock::Utc::now().timestamp())
+        && (way.http.is_some() || (clock - way.clock).abs() > 2)
+        && let Some(done) = signed(Way { clock, ..Default::default() }).await
+    {
+        return Some(done);
+    }
+    // Asked without a login, a camera that wants HTTP Digest says so.
+    if !http && let Ok(Answer::Refused(_, digest @ Some(_))) = ask(client, t, url, m, None).await {
+        return signed(Way { http: digest, ..Default::default() }).await;
+    }
+    None
+}
+
 #[derive(Default, Clone)]
 struct Discovered {
     target: Option<Target>,
@@ -197,29 +331,12 @@ impl Default for Onvif {
 
 impl Onvif {
     pub(crate) async fn call(&self, t: &Target, url: &str, action: &str, body: &str) -> Result<String> {
-        let created = crate::clock::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
-        let header = security_header(&t.user, &t.pass, &new_nonce(), &created);
-        let env = format!(
-            r#"<?xml version="1.0" encoding="UTF-8"?><s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:tt="http://www.onvif.org/ver10/schema">{header}<s:Body>{body}</s:Body></s:Envelope>"#
-        );
-        let resp = self
-            .client
-            .post(url)
-            .header("Content-Type", format!("application/soap+xml; charset=utf-8; action=\"{action}\""))
-            .body(env)
-            .send()
-            .await
-            .with_context(|| format!("cannot reach the camera's ONVIF service at {url}"))?;
-        let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
-        if !status.is_success() {
-            let reason = tag_text(&text, "Text").or_else(|| tag_text(&text, "Reason")).unwrap_or_else(|| status.to_string());
-            if status.as_u16() == 401 || reason.to_lowercase().contains("not authorized") || reason.to_lowercase().contains("sender not authorized") {
-                bail!("the camera refused the login ({reason}). Check the user name and password, and that the camera's clock is correct");
-            }
-            bail!("camera replied: {reason}");
-        }
-        Ok(text)
+        soap(&self.client, t, url, Message { action, body, ..Default::default() }).await
+    }
+
+    /// Does an ONVIF service answer at this address? (Asked without a login.)
+    pub async fn answers(&self, t: &Target) -> bool {
+        matches!(ask(&self.client, t, &t.device_url(), &GET_TIME, None).await, Ok(Answer::Fine(x)) if x.contains("Envelope"))
     }
 
     /// Find the services and a PTZ-capable profile (cached).
@@ -238,19 +355,11 @@ impl Onvif {
                 r#"<GetCapabilities xmlns="http://www.onvif.org/ver10/device/wsdl"><Category>All</Category></GetCapabilities>"#,
             )
             .await?;
-        let media = capability_xaddr(&caps, "Media").unwrap_or_else(|| t.device_url());
+        let media = capability_xaddr(&caps, "Media").map_or_else(|| t.device_url(), |u| t.service(&u));
         let ptz = capability_xaddr(&caps, "PTZ").ok_or_else(|| anyhow!("this camera does not report PTZ support over ONVIF"))?;
-        // Cameras sometimes report their internal address; keep their path but use the address we reach them on.
-        let fix = |u: &str| -> String {
-            match u.split_once("://").and_then(|(_, r)| r.find('/').map(|i| r[i..].to_string())) {
-                Some(path) => format!("http://{}:{}{}", t.host, t.port, path),
-                None => u.to_string(),
-            }
-        };
-        let (media, ptz) = (fix(&media), fix(&ptz));
+        let ptz = t.service(&ptz);
         let profiles = self.call(t, &media, "http://www.onvif.org/ver10/media/wsdl/GetProfiles", r#"<GetProfiles xmlns="http://www.onvif.org/ver10/media/wsdl"/>"#).await?;
-        let tokens = attr_values(&profiles, "Profiles", "token");
-        let profile = tokens.first().cloned().ok_or_else(|| anyhow!("the camera has no media profiles"))?;
+        let profile = ptz_profile(&profiles).ok_or_else(|| anyhow!("the camera has no media profiles"))?;
         let d = Discovered { target: Some(t.clone()), ptz, profile };
         *self.cache.locked() = d.clone();
         Ok(d)
@@ -346,6 +455,13 @@ impl Onvif {
     }
 }
 
+/// The profile to move the camera with: the first one with pan / tilt / zoom, or else the first.
+fn ptz_profile(xml: &str) -> Option<String> {
+    let all = crate::onvif_device::elements(xml, "Profiles");
+    let with = all.iter().find(|(_, p)| !crate::onvif_device::elements(p, "PTZConfiguration").is_empty());
+    crate::onvif_device::attr(with.or(all.first())?.0, "token")
+}
+
 /// Presets from a GetPresetsResponse.
 pub fn parse_presets(xml: &str) -> Vec<Preset> {
     let mut out = Vec::new();
@@ -379,7 +495,7 @@ mod tests {
     fn digest_matches_onvif_example() {
         // Same computation as the WS-Security spec: SHA1(nonce + created + password).
         let nonce = b"0123456789abcdef";
-        let h = security_header("admin", "secret", nonce, "2026-01-01T00:00:00.000Z");
+        let h = security("admin", "secret", nonce, "2026-01-01T00:00:00.000Z");
         let mut s = Sha1::new();
         s.update(nonce);
         s.update(b"2026-01-01T00:00:00.000Z");
@@ -387,7 +503,6 @@ mod tests {
         let want = base64::engine::general_purpose::STANDARD.encode(s.finalize());
         assert!(h.contains(&format!("PasswordDigest\">{want}</Password>")));
         assert!(h.contains("<Username>admin</Username>"));
-        assert!(security_header("", "", nonce, "x").is_empty());
     }
 
     #[test]
@@ -400,6 +515,9 @@ mod tests {
         assert_eq!(capability_xaddr(caps, "Media").as_deref(), Some("http://10.0.0.5/onvif/Media"));
         let profiles = r#"<trt:GetProfilesResponse><trt:Profiles fixed="true" token="Profile_1"><tt:Name>main</tt:Name></trt:Profiles><trt:Profiles token="Profile_2"/></trt:GetProfilesResponse>"#;
         assert_eq!(attr_values(profiles, "Profiles", "token"), ["Profile_1", "Profile_2"]);
+        assert_eq!(ptz_profile(profiles).as_deref(), Some("Profile_1"));
+        let profiles = r#"<trt:Profiles token="a"><tt:Name>x</tt:Name></trt:Profiles><trt:Profiles token="b"><tt:PTZConfiguration token="p"><tt:Name>y</tt:Name></tt:PTZConfiguration></trt:Profiles>"#;
+        assert_eq!(ptz_profile(profiles).as_deref(), Some("b"), "the one that can move");
         let presets = r#"<tptz:GetPresetsResponse><tptz:Preset token="1"><tt:Name>Gate</tt:Name><tt:PTZPosition/></tptz:Preset><tptz:Preset token="2"><tt:Name>Drive</tt:Name></tptz:Preset></tptz:GetPresetsResponse>"#;
         assert_eq!(parse_presets(presets), vec![Preset { token: "1".into(), name: "Gate".into() }, Preset { token: "2".into(), name: "Drive".into() }]);
         let fault = r#"<s:Fault><s:Reason><s:Text xml:lang="en">Sender not Authorized</s:Text></s:Reason></s:Fault>"#;
@@ -413,5 +531,7 @@ mod tests {
         assert_eq!(t, Target { host: "192.168.1.64".into(), port: 80, user: "admin".into(), pass: "p@ss".into() });
         let t = Target::from(&cam, &PtzConfig { host: "10.0.0.9".into(), port: 2020, username: "u".into(), password: "p".into(), ..Default::default() }).unwrap();
         assert_eq!((t.host.as_str(), t.port, t.user.as_str()), ("10.0.0.9", 2020, "u"));
+        // The camera's own idea of its address doesn't count, only the path.
+        assert_eq!(t.service("http://192.168.0.2/onvif/PTZ"), "http://10.0.0.9:2020/onvif/PTZ");
     }
 }

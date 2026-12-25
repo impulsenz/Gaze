@@ -229,7 +229,7 @@ pub async fn check(repo: &str) -> Result<Status> {
         let Some(tag) = location.rsplit_once("/releases/tag/").map(|(_, t)| t.split(['?', '#']).next().unwrap_or(t).to_string()).filter(|t| !t.is_empty()) else {
             bail!("no releases yet");
         };
-        let tag = urlencoding_decode(&tag);
+        let tag = crate::address::pct_decode(&tag);
         let version = tag.trim_start_matches('v').to_string();
         let newer = matches!((parse_version(&tag), parse_version(VERSION)), (Some(l), Some(c)) if l > c);
         if asset_names().is_empty() && newer {
@@ -296,26 +296,6 @@ fn moved_repo(location: &str) -> Option<String> {
     let (name, owner) = (parts.next()?, parts.next()?);
     let ok = |p: &str| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) && p != "." && p != "..";
     (ok(owner) && ok(name)).then(|| format!("{owner}/{name}"))
-}
-
-/// "%2B" → "+" in a tag taken from an address.
-fn urlencoding_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%'
-            && i + 2 < b.len()
-            && let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16)
-        {
-            out.push(v);
-            i += 3;
-            continue;
-        }
-        out.push(b[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// The same file, of two in GAZE's folder? (By name: Windows can write the path of one folder in several ways.)
@@ -874,12 +854,6 @@ mod tests {
         assert_eq!(super::moved_repo("https://github.com/impulsenz/Gaze/releases/tag/v1.0.1"), None);
         assert_eq!(super::moved_repo("https://github.com/impulsenz/Gaze/releases"), None);
         assert_eq!(super::moved_repo("https://github.com/../releases/latest"), None);
-    }
-
-    #[test]
-    fn decodes_tags() {
-        assert_eq!(super::urlencoding_decode("v1.0.0%2Bbuild"), "v1.0.0+build");
-        assert_eq!(super::urlencoding_decode("v0.5.6"), "v0.5.6");
     }
 
     #[test]

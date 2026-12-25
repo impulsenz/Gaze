@@ -1,7 +1,8 @@
 //! HTTP interface: the web UI, JSON API, live video and file playback.
 
+use crate::address::mask_url;
 use crate::clock::{DateTime, Local, NaiveTime};
-use crate::config::{CameraConfig, Config, DashboardConfig, mask_url};
+use crate::config::{CameraConfig, Config, DashboardConfig};
 use crate::ffmpeg;
 use crate::library::{self, Query as LibQuery};
 use crate::live::Quality;
@@ -43,6 +44,7 @@ pub fn router(mgr: Arc<Manager>) -> Router {
         // plays the recordings as one continuous stream.
         .route("/hls.min.js", get(|h: axum::http::HeaderMap| async move { static_text(&h, &HLS_JS, "text/javascript; charset=utf-8", "public, max-age=86400") }))
         .route("/settings-index.json", get(|h: axum::http::HeaderMap| async move { static_text(&h, &SETTINGS_INDEX, "application/json", "no-cache") }))
+        .route("/camera-brands.json", get(|h: axum::http::HeaderMap| async move { static_text(&h, &CAMERA_BRANDS, "application/json", "no-cache") }))
         .route("/app.css", get(|h: axum::http::HeaderMap| async move { static_text(&h, &APP_CSS, "text/css; charset=utf-8", "no-cache") }))
         .route("/logo.png", get(|| async { ([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "max-age=86400")], include_bytes!("../static/logo.png").as_slice()) }))
         .route("/icon.png", get(|| async { ([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "max-age=86400")], include_bytes!("../static/icon.png").as_slice()) }))
@@ -245,6 +247,8 @@ pub fn router(mgr: Arc<Manager>) -> Router {
         .route("/api/scrub/{id}", get(scrub_hours))
         .route("/api/whatsnew", get(whats_new))
         .route("/api/probe", post(probe))
+        .route("/api/camera-check", post(camera_check))
+        .route("/api/camera-find", post(camera_find))
         .route("/api/fs", get(fs_list))
         .route("/api/fs/mkdir", post(fs_mkdir))
         .route("/api/preview", post(start_preview))
@@ -342,6 +346,8 @@ static SCENE_JS: std::sync::LazyLock<Packed> = std::sync::LazyLock::new(|| pack(
 static APP_CSS: std::sync::LazyLock<Packed> = std::sync::LazyLock::new(|| pack(include_str!("../static/app.css")));
 /// Settings search: every setting with the words that find it (made by tools/e2e/settings-index.js).
 static SETTINGS_INDEX: std::sync::LazyLock<Packed> = std::sync::LazyLock::new(|| pack(include_str!("../static/settings-index.json")));
+/// Every brand and type of camera the camera window can fill in (checked by the tests in camcheck.rs).
+static CAMERA_BRANDS: std::sync::LazyLock<Packed> = std::sync::LazyLock::new(|| pack(include_str!("../static/camera-brands.json")));
 static HLS_JS: std::sync::LazyLock<Packed> = std::sync::LazyLock::new(|| pack(include_str!("../static/vendor/hls.min.js")));
 
 /// Send a packed text: 304 when the browser already has this version, gzip
@@ -2766,6 +2772,22 @@ async fn probe(State(m): App, Json(req): Json<StreamReq>) -> Response {
     Json(ffmpeg::probe(&ffmpeg, req.url.trim(), &req.rtsp_transport).await).into_response()
 }
 
+/// What the camera can do, asked at the camera itself (camera window, after Test connection).
+async fn camera_check(Json(r): Json<crate::camcheck::CheckReq>) -> Response {
+    match r.camera.check_urls() {
+        Ok(()) => Json(crate::camcheck::check(&r.camera, r.channel).await).into_response(),
+        Err(e) => bad(e),
+    }
+}
+
+/// Try stream addresses until the camera has one (camera window, Find the streams).
+async fn camera_find(Json(r): Json<crate::camcheck::FindReq>) -> Response {
+    if r.tries.len() > 200 {
+        return err(StatusCode::BAD_REQUEST, "too many addresses at once");
+    }
+    Json(crate::camcheck::find(&r).await).into_response()
+}
+
 /// Register a temporary live preview for a stream that is not saved yet.
 async fn start_preview(State(m): App, Json(req): Json<StreamReq>) -> Response {
     if req.url.trim().is_empty() {
@@ -3610,22 +3632,7 @@ async fn remote_footage(State(m): App, req: Request, next: Next) -> Response {
 }
 
 fn percent_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%'
-            && i + 2 < b.len()
-            && let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16)
-        {
-            out.push(v);
-            i += 3;
-            continue;
-        }
-        out.push(if b[i] == b'+' { b' ' } else { b[i] });
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
+    crate::address::pct_decode(&s.replace('+', " "))
 }
 
 /// Space taken by each kind of footage, per camera (counted every few
@@ -7409,6 +7416,7 @@ fn faces_path(method: &axum::http::Method, path: &str) -> bool {
 /// anything below it. (The page's own files and the sign-in are open.)
 const READS: &[&str] = &[
     "/settings-index.json",
+    "/camera-brands.json",
     // The account itself, its tokens and GAZE Windows Notifier.
     "/api/auth/**",
     "/api/desktop/**",
@@ -7493,6 +7501,8 @@ fn admin_path(path: &str) -> bool {
         "/api/users",
         "/api/fs",
         "/api/probe",
+        "/api/camera-check",
+        "/api/camera-find",
         "/api/preview",
         "/api/hw-test",
         "/api/ai/",

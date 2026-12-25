@@ -12,7 +12,7 @@
 //! The relay keeps the packets since the last keyframe, so a new consumer
 //! starts with a complete picture immediately.
 
-use crate::config::{mask_url, redact};
+use crate::address::{self, mask_url, redact};
 use crate::ffmpeg::{self, StreamInfo};
 use crate::load::SpawnTied;
 use crate::sync::MutexExt;
@@ -25,7 +25,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin};
 use tokio::sync::{Notify, mpsc, watch};
 use tokio_util::sync::CancellationToken;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 const TS: usize = 188;
 /// Data queued for a slow consumer before it is dropped (it then restarts).
@@ -46,6 +46,10 @@ pub const WORKED: Duration = Duration::from_secs(10);
 /// A connected camera that sends nothing for this long is tried again; a new connection gets longer to begin.
 const SILENT: Duration = Duration::from_secs(20);
 const SILENT_AT_FIRST: Duration = Duration::from_secs(45);
+/// The error ffmpeg gave last, and when.
+type Why = Arc<Mutex<Option<(String, Instant)>>>;
+/// An older one isn't why the connection ends now.
+const JUST_NOW: Duration = Duration::from_secs(15);
 /// Between attempts after the camera refused the username or password.
 const LOGIN_BACKOFF: Duration = Duration::from_secs(300);
 
@@ -304,7 +308,7 @@ impl Relay {
                     // A refused login: said plainly, and tried again only every few minutes (cameras lock
                     // the account after several wrong passwords, and quick retries keep it locked).
                     if login_refused(&e) {
-                        e = format!("wrong username or password: the camera at {} refused the login", host_of(&self.url));
+                        e = format!("wrong username or password: the camera at {} refused the login", address::host(&self.url));
                         backoff = LOGIN_BACKOFF;
                     }
                     warn!("{tag}: {e}; retrying in {}s", backoff.as_secs());
@@ -343,10 +347,8 @@ impl Relay {
             Err(e) => return (false, Some(format!("cannot start ffmpeg: {e}"))),
         };
         let mut stdout = child.stdout.take().unwrap();
-        let first_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-        if let Some(stderr) = child.stderr.take() {
-            tokio::spawn(self.clone().read_stderr(stderr, first_error.clone()));
-        }
+        let why = Why::default();
+        let mut reader = child.stderr.take().map(|stderr| tokio::spawn(self.clone().read_stderr(stderr, why.clone())));
 
         let mut parser = TsParser::default();
         let mut buf = BytesMut::with_capacity(256 * 1024);
@@ -361,7 +363,14 @@ impl Relay {
                 r = stdout.read(&mut chunk) => {
                     let n = match r {
                         Err(e) => break Some(e.to_string()),
-                        Ok(0) => break Some(first_error.locked().clone().unwrap_or_else(|| "camera closed the stream".into())),
+                        Ok(0) => {
+                            // (ffmpeg's last words may still be on their way.)
+                            if let Some(r) = reader.take() {
+                                let _ = tokio::time::timeout(Duration::from_secs(1), r).await;
+                            }
+                            let last = why.locked().take().filter(|(_, at)| at.elapsed() <= JUST_NOW);
+                            break Some(last.map_or_else(|| "camera closed the stream".into(), |(e, _)| e));
+                        }
                         Ok(n) => n,
                     };
                     last = Instant::now();
@@ -440,17 +449,14 @@ impl Relay {
         s.subs.retain(|tx| tx.try_send(data.clone()).is_ok());
     }
 
-    async fn read_stderr(self: Arc<Self>, stderr: tokio::process::ChildStderr, first_error: Arc<Mutex<Option<String>>>) {
+    async fn read_stderr(self: Arc<Self>, stderr: tokio::process::ChildStderr, why: Why) {
         let mut lines = BufReader::new(stderr).lines();
         let mut filter = ffmpeg::StderrFilter::default();
         let mut in_input = true;
         let mut audio = String::new();
+        let mut said: Vec<String> = Vec::new();
         while let Ok(Some(line)) = lines.next_line().await {
-            // "-loglevel level+info" prefixes each line with its level.
-            let (level, msg) = match line.trim_start().strip_prefix('[').and_then(|r| r.split_once("] ")) {
-                Some((l, m)) if ["info", "warning", "error", "fatal", "panic", "verbose"].contains(&l) => (l, m),
-                _ => ("info", line.as_str()),
-            };
+            let (level, msg) = ffmpeg::level_of(&line);
             if level == "info" || level == "verbose" {
                 if msg.contains("Output #0") {
                     if in_input {
@@ -462,23 +468,39 @@ impl Relay {
                     in_input = false;
                 } else if in_input
                     && audio.is_empty()
-                    && let Some(a) = parse_audio_line(msg)
+                    && let Some(a) = parse_audio_line(&msg)
                 {
                     info!("[{}] {}: sound {a}", self.name, self.label);
                     audio = a;
                 } else if in_input
                     && self.info.borrow().is_none()
-                    && let Some(i) = parse_stream_line(msg)
+                    && let Some(i) = parse_stream_line(&msg)
                 {
                     info!("[{}] {}: {} {}×{} {} fps", self.name, self.label, i.codec, i.width.unwrap_or(0), i.height.unwrap_or(0), i.fps.unwrap_or(0.0));
                     self.info.send_replace(Some(i));
                 }
                 continue;
             }
-            if let Some(m) = filter.filter(msg) {
+            if let Some(m) = filter.filter(&msg) {
                 let m = redact(&m, &self.url);
-                warn!("[{}] {} ffmpeg: {m}", self.name, self.label);
-                keep_error(&mut first_error.locked(), m);
+                // Each kind of line once per connection (some come with every packet), a warning about one part of the
+                // stream ("[rtsp @ 0x5…] max delay reached") only in the detail.
+                let kind: String = m.chars().filter(|c| !c.is_ascii_digit()).collect();
+                if level == "warning" && msg.starts_with('[') {
+                    debug!("[{}] {} ffmpeg: {m}", self.name, self.label);
+                } else if said.len() < 20 && !said.contains(&kind) {
+                    warn!("[{}] {} ffmpeg: {m}", self.name, self.label);
+                    said.push(kind);
+                }
+                if level != "warning" {
+                    let mut e = why.locked();
+                    if e.as_ref().is_some_and(|(_, at)| at.elapsed() > JUST_NOW) {
+                        *e = None;
+                    }
+                    let mut kept = e.take().map(|(e, _)| e);
+                    ffmpeg::keep_error(&mut kept, m);
+                    *e = kept.map(|e| (e, Instant::now()));
+                }
             }
             if let Some(sm) = filter.summary(false) {
                 info!("[{}] {}: {sm}", self.name, self.label);
@@ -576,32 +598,9 @@ impl TsParser {
     }
 }
 
-/// Keep the most telling of ffmpeg's error lines: the camera's own answer
-/// ("Error opening input files: Server returned 401 Unauthorized …") over
-/// the generic line before it ("Error opening input file rtsp://…").
-fn keep_error(kept: &mut Option<String>, line: String) {
-    let generic = |l: &str| l.starts_with("Error opening input file ");
-    if let Some(reason) = line.strip_prefix("Error opening input files: ") {
-        if kept.as_deref().is_none_or(generic) {
-            *kept = Some(reason.to_string());
-        }
-    } else if kept.is_none() {
-        *kept = Some(line);
-    }
-}
-
 /// Did the camera refuse the username or password?
 fn login_refused(e: &str) -> bool {
     e.contains("401") || e.contains("Unauthorized")
-}
-
-/// The camera's address in a stream address, without the login.
-fn host_of(url: &str) -> &str {
-    let rest = url.split_once("://").map_or(url, |(_, r)| r);
-    let rest = rest.rsplit_once('@').map_or(rest, |(_, r)| r);
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let host = &rest[..end];
-    host.rsplit_once(':').filter(|(_, p)| p.chars().all(|c| c.is_ascii_digit())).map_or(host, |(h, _)| h)
 }
 
 /// PMT PID of the first program.
@@ -808,17 +807,20 @@ mod tests {
     #[test]
     fn a_refused_login_is_said_plainly() {
         let mut kept = None;
-        super::keep_error(&mut kept, "Error opening input file rtsp://admin:****@192.168.1.51:554/Streaming/Channels/101.".into());
-        super::keep_error(&mut kept, "Error opening input files: Server returned 401 Unauthorized (authorization failed)".into());
+        ffmpeg::keep_error(&mut kept, "Error opening input file rtsp://admin:****@192.168.1.51:554/Streaming/Channels/101.".into());
+        ffmpeg::keep_error(&mut kept, "Error opening input files: Server returned 401 Unauthorized (authorization failed)".into());
         assert_eq!(kept.as_deref(), Some("Server returned 401 Unauthorized (authorization failed)"));
         assert!(super::login_refused(kept.as_deref().unwrap()));
-        // A real first error stays.
+        // The camera's own answer counts most, and a real first error stays.
+        let mut kept = None;
+        ffmpeg::keep_error(&mut kept, "Connection to tcp://192.168.1.51:554?timeout=0 failed: Connection refused".into());
+        ffmpeg::keep_error(&mut kept, "method DESCRIBE failed: 401 Unauthorized".into());
+        ffmpeg::keep_error(&mut kept, "Error opening input files: Server returned 401 Unauthorized (authorization failed)".into());
+        assert_eq!(kept.as_deref(), Some("the camera answered 401 Unauthorized to DESCRIBE"));
+        assert!(super::login_refused(kept.as_deref().unwrap()));
         let mut kept = Some("Connection timed out".to_string());
-        super::keep_error(&mut kept, "Error opening input files: End of file".into());
+        ffmpeg::keep_error(&mut kept, "Error opening input files: End of file".into());
         assert_eq!(kept.as_deref(), Some("Connection timed out"));
-        assert_eq!(super::host_of("rtsp://admin:p@ss#1@192.168.1.51:554/Streaming/Channels/101"), "192.168.1.51");
-        assert_eq!(super::host_of("rtsp://cam.local/live"), "cam.local");
-        assert_eq!(super::host_of("rtsp://u:p@[fe80::1]:554/x"), "[fe80::1]");
     }
 
     use super::*;

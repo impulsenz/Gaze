@@ -112,7 +112,7 @@ pub async fn stream_report(camera: &str, sub: bool, secrets: &[&str]) -> Option<
     let v: serde_json::Value = c.get(format!("http://127.0.0.1:{API_PORT}/api/streams?src={name}")).send().await.ok()?.json().await.ok()?;
     let mut text = v.to_string();
     for s in secrets {
-        text = crate::config::redact(&text, s);
+        text = crate::address::redact(&text, s);
     }
     Some(text.chars().take(1500).collect())
 }
@@ -219,7 +219,7 @@ async fn serve(mgr: &Arc<crate::manager::Manager>) -> Result<()> {
             use tokio::io::AsyncBufReadExt;
             let mut lines = tokio::io::BufReader::new(err).lines();
             while let Ok(Some(l)) = lines.next_line().await {
-                let l = cams.iter().fold(l, |l, c| crate::config::redact(&crate::config::redact(&l, &c.url), &c.live_url));
+                let l = cams.iter().fold(l, |l, c| crate::address::redact(&crate::address::redact(&l, &c.url), &c.live_url));
                 warn!("go2rtc: {l}");
             }
         });

@@ -19,8 +19,9 @@ const SEALED: &str = "gaze-sealed:1:";
 
 /// Settings holding a secret whatever their value.
 const SECRET_KEYS: [&str; 2] = ["password", "token"];
-/// Addresses that may hold a login (`rtsp://user:password@…`) or a key
-/// (a live-streaming address ends with its stream key).
+/// Addresses that may hold a login (`rtsp://user:password@…`, or a password
+/// in the path: see `address.rs`) or a key (a live-streaming address ends
+/// with its stream key).
 const ADDRESS_KEYS: [&str; 5] = ["url", "live_url", "talk_url", "stream_url", "remote"];
 
 fn holds_secret(key: &str, value: &str, in_webhooks: bool) -> bool {
@@ -37,8 +38,7 @@ fn holds_secret(key: &str, value: &str, in_webhooks: bool) -> bool {
     if key == "stream_url" || in_webhooks {
         return true;
     }
-    // A login in the address: "scheme://user:password@host/…".
-    value.split_once("://").is_some_and(|(_, rest)| rest.split('/').next().is_some_and(|auth| auth.contains('@')))
+    crate::address::has_login(value)
 }
 
 /// Settings text with every secret sealed. Text that can't be read as

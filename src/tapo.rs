@@ -37,25 +37,6 @@ struct Addr {
     cloud: Option<String>,
 }
 
-fn pct_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%'
-            && i + 2 < b.len()
-            && let Ok(v) = u8::from_str_radix(std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("x"), 16)
-        {
-            out.push(v);
-            i += 3;
-            continue;
-        }
-        out.push(b[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
 fn hex_upper(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02X}")).collect()
 }
@@ -69,19 +50,9 @@ fn is_hash(s: &str) -> bool {
 }
 
 fn parse(url: &str) -> Result<Addr> {
-    let rest = url.trim();
-    let rest = rest.get(7..).filter(|_| is_tapo(rest)).ok_or_else(|| anyhow!("a Tapo speaker address starts with tapo://"))?;
-    let authority = &rest[..rest.find(['/', '?']).unwrap_or(rest.len())];
-    let (cred, hostport) = match authority.rfind('@') {
-        Some(i) => (&authority[..i], &authority[i + 1..]),
-        None => bail!("add the TP-Link account password: tapo://admin:PASSWORD@{authority}"),
-    };
-    let (user, pass) = cred.split_once(':').unwrap_or((cred, ""));
-    let (user, pass) = (pct_decode(user), pct_decode(pass));
-    let (host, port) = match hostport.rsplit_once(':') {
-        Some((h, p)) if p.chars().all(|c| c.is_ascii_digit()) && !p.is_empty() => (h.to_string(), p.parse().unwrap_or(8800)),
-        _ => (hostport.to_string(), 8800),
-    };
+    let p = crate::address::parts(url.trim()).filter(|_| is_tapo(url.trim())).ok_or_else(|| anyhow!("a Tapo speaker address starts with tapo://"))?;
+    let (host, port) = (p.host.to_string(), p.port.unwrap_or(8800));
+    let (user, pass) = p.login();
     // tapo://PASSWORD@ip: the account password in the user's place.
     let (user, pass) = if pass.is_empty() { ("admin".to_string(), user) } else { (user, pass) };
     if pass.is_empty() {

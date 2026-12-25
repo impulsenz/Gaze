@@ -6,10 +6,11 @@
 //! `ai_interval` seconds). Activity is grouped into events, saved with a
 //! thumbnail, and (in event-recording modes) turned into full-quality clips.
 
+use crate::address::redact;
 use crate::ai::{AiError, AiHandle, Detection};
 use crate::buffer::EventBuffer;
 use crate::clock::{DateTime, Duration as CDuration, Local};
-use crate::config::{CameraConfig, redact};
+use crate::config::CameraConfig;
 use crate::events::{Event, EventStore, Label, SeenBox};
 use crate::ffmpeg;
 use crate::imgutil::Frame;

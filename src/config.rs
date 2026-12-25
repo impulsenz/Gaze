@@ -1,6 +1,7 @@
 //! Configuration stored in a TOML file (default: `nvr.toml`).
 //! The web UI edits it, so it is rewritten whenever settings are saved.
 
+use crate::address;
 use crate::clock::{NaiveDateTime, NaiveTime};
 use crate::sync::MutexExt;
 use anyhow::{Context, Result, bail};
@@ -2415,27 +2416,6 @@ const PW_HOLE: &str = "PASSWORD";
 /// … and for a live-streaming key (the end of the RTMP address).
 const KEY_HOLE: &str = "STREAM-KEY";
 
-/// The password in `scheme://user:password@host/…`, if any.
-fn url_password(url: &str) -> Option<&str> {
-    let rest = &url[url.find("://")? + 3..];
-    let auth = &rest[..rest.find('/').unwrap_or(rest.len())];
-    let at = auth.rfind('@')?;
-    auth[..at].split_once(':').map(|(_, p)| p)
-}
-
-/// `url` with its password replaced by `pw`.
-fn with_password(url: &str, pw: &str) -> String {
-    match (url.find("://"), url_password(url)) {
-        (Some(s), Some(old)) => {
-            let rest = &url[s + 3..];
-            let at = rest[..rest.find('/').unwrap_or(rest.len())].rfind('@').unwrap_or(0);
-            let user = &rest[..at - old.len() - 1];
-            format!("{}://{user}:{pw}@{}", &url[..s], &rest[at + 1..])
-        }
-        _ => url.to_string(),
-    }
-}
-
 impl Config {
     /// For a backup without passwords: every stored secret is taken out
     /// (camera passwords become "PASSWORD", a streaming key "STREAM-KEY").
@@ -2451,9 +2431,7 @@ impl Config {
         }
         for c in &mut self.cameras {
             for u in [&mut c.url, &mut c.live_url, &mut c.talk_url] {
-                if url_password(u).is_some_and(|p| !p.is_empty()) {
-                    *u = with_password(u, PW_HOLE);
-                }
+                *u = address::with_passwords(u, |_, _| PW_HOLE.into());
             }
             c.ptz.password.clear();
             let hide = |u: &mut String| {
@@ -2493,11 +2471,8 @@ impl Config {
         for c in &mut self.cameras {
             let Some(o) = old.cameras.iter().find(|o| o.id == c.id) else { continue };
             for (u, ou) in [(&mut c.url, &o.url), (&mut c.live_url, &o.live_url), (&mut c.talk_url, &o.talk_url)] {
-                if url_password(u) == Some(PW_HOLE)
-                    && let Some(pw) = url_password(ou)
-                {
-                    *u = with_password(u, pw);
-                }
+                let known: Vec<&str> = address::passwords(ou).into_iter().map(|r| &ou[r]).collect();
+                *u = address::with_passwords(u, |i, pw| if pw == PW_HOLE { known.get(i).or(known.first()).copied().unwrap_or(pw) } else { pw }.to_string());
             }
             keep(&mut c.ptz.password, &o.ptz.password);
             if c.stream_url.ends_with(&format!("/{KEY_HOLE}")) {
@@ -2512,23 +2487,6 @@ impl Config {
             }
         }
     }
-}
-
-pub fn mask_url(url: &str) -> String {
-    if let Some(scheme_end) = url.find("://") {
-        let rest = &url[scheme_end + 3..];
-        let auth_end = rest.find('/').unwrap_or(rest.len());
-        if let Some(at) = rest[..auth_end].rfind('@') {
-            let user = rest[..at].split(':').next().unwrap_or("");
-            return format!("{}://{}:****@{}", &url[..scheme_end], user, &rest[at + 1..]);
-        }
-    }
-    url.to_string()
-}
-
-/// Replace any occurrence of `url` in `text` with its masked form.
-pub fn redact(text: &str, url: &str) -> String {
-    if url.is_empty() { text.to_string() } else { text.replace(url, &mask_url(url)) }
 }
 
 #[cfg(test)]
@@ -2699,6 +2657,7 @@ mod tests {
         let mut cam = CameraConfig { id: "front".into(), ..Default::default() };
         cam.url = "rtsp://admin:s3cr:et@10.0.0.5:554/Streaming/101".into();
         cam.live_url = "rtsp://10.0.0.5/sub".into();
+        cam.talk_url = "rtsp://admin:s3cr%20@10.0.0.5/user=admin_password=s3cret_channel=1_stream=0.sdp".into();
         cam.stream_url = "rtmp://a.rtmp.youtube.com/live2/abcd-efgh".into();
         cam.stream_saved = vec![SavedStream { service: "twitch".into(), stream_url: "rtmp://live.twitch.tv/app/live_tw1tch".into() }];
         cam.ptz.password = "p".into();
@@ -2713,18 +2672,14 @@ mod tests {
         }
         assert_eq!(b.cameras[0].url, "rtsp://admin:PASSWORD@10.0.0.5:554/Streaming/101");
         assert_eq!(b.cameras[0].live_url, "rtsp://10.0.0.5/sub");
+        assert_eq!(b.cameras[0].talk_url, "rtsp://admin:PASSWORD@10.0.0.5/user=admin_password=PASSWORD_channel=1_stream=0.sdp", "also a password in the path");
         b.keep_secrets_from(&old);
         assert_eq!(b.cameras[0].url, old.cameras[0].url);
+        assert_eq!(b.cameras[0].talk_url, old.cameras[0].talk_url);
         assert_eq!(b.cameras[0].stream_url, old.cameras[0].stream_url);
         assert_eq!(b.cameras[0].stream_saved, old.cameras[0].stream_saved);
         assert_eq!(b.cameras[0].ptz.password, "p");
         assert_eq!(b.mqtt.password, "m");
-    }
-
-    #[test]
-    fn masks_password() {
-        assert_eq!(mask_url("rtsp://admin:secret@10.0.0.5:554/s1"), "rtsp://admin:****@10.0.0.5:554/s1");
-        assert_eq!(mask_url("rtsp://10.0.0.5/s1"), "rtsp://10.0.0.5/s1");
     }
 
     #[test]
