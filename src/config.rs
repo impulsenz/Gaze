@@ -2035,7 +2035,7 @@ impl Config {
         Ok((cfg, migrated))
     }
 
-    fn migrate(&mut self) -> bool {
+    pub fn migrate(&mut self) -> bool {
         let mut changed = false;
         // 0.5.9: object detection is off or built in (the AI servers and
         // cloud services are gone).

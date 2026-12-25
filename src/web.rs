@@ -767,7 +767,10 @@ async fn camera_log(State(m): App, Path(id): Path<String>, Query(q): Query<Camer
         });
         for e in sys {
             let message = e.message.split_once("] ").map(|x| x.1.to_string()).unwrap_or(e.message.clone());
-            out.push((e.time, json!({ "time": e.time, "kind": if e.kind == "event" { "alert" } else { "system" }, "level": e.level, "message": message })));
+            out.push((
+                e.time,
+                json!({ "id": e.id, "more": e.more, "time": e.time, "kind": if e.kind == "event" { "alert" } else { "system" }, "level": e.level, "message": message }),
+            ));
         }
     }
     out.sort_by_key(|x| x.0);
@@ -3622,24 +3625,27 @@ async fn slow_requests(req: Request, next: Next) -> Response {
     let t = Instant::now();
     let res = next.run(req).await;
     let took = t.elapsed();
-    if took > Duration::from_millis(1500) && !path.ends_with("/video") && !path.contains("/live/") && path != "/api/live/ws" && now_and_then("slow", &path) {
+    // (What failed is noted with the time it took, `note_failure`.)
+    let failed = res.status().is_client_error() || res.status().is_server_error();
+    if took > Duration::from_millis(1500) && !failed && !path.ends_with("/video") && !path.contains("/live/") && path != "/api/live/ws" && now_and_then("slow", &path) {
         tracing::warn!("slow to answer: {path} took {:.1} s (the disk or network drive may be busy)", took.as_secs_f64());
     }
     res
 }
 
 /// What a request asked for that failed, and why (detail level; a fault of GAZE itself is a warning).
-fn note_failure(asked: &str, from: Option<std::net::IpAddr>, res: &Response) {
+fn note_failure(asked: &str, from: Option<std::net::IpAddr>, took: Duration, res: &Response) {
     let code = res.status();
     if !(code.is_client_error() || code.is_server_error()) || !now_and_then(code.as_str(), asked.split(' ').next_back().unwrap_or_default()) {
         return;
     }
-    let why = res.extensions().get::<Reason>().map_or("", |r| r.0.as_str());
+    let why = res.extensions().get::<Reason>().map_or(String::new(), |r| format!(": {}", r.0));
     let from = from.map(|ip| format!(" from {ip}")).unwrap_or_default();
+    let after = if took > Duration::from_millis(1500) { format!(" after {:.1} s", took.as_secs_f64()) } else { String::new() };
     if code.is_server_error() {
-        tracing::warn!("{asked}{from} failed ({}): {why}", code.as_u16());
+        tracing::warn!("{asked}{from} failed{after} ({}){why}", code.as_u16());
     } else {
-        tracing::debug!("{asked}{from} was refused ({}): {why}", code.as_u16());
+        tracing::debug!("{asked}{from} was refused{after} ({}){why}", code.as_u16());
     }
 }
 
@@ -7854,10 +7860,11 @@ fn https_location(host: Option<&str>, port: u16, uri: &axum::http::Uri) -> Optio
 }
 
 async fn auth(State(m): App, req: Request, next: Next) -> Response {
+    let t = Instant::now();
     let asked = format!("{} {}", req.method(), req.uri().path());
     let from = req.extensions().get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|a| client_ip(a.0, req.headers()));
     let res = if foreign_origin(&req) { err(StatusCode::FORBIDDEN, "requests from other websites are not allowed") } else { check_access(m, req, next).await };
-    note_failure(&asked, from, &res);
+    note_failure(&asked, from, t.elapsed(), &res);
     harden(res)
 }
 

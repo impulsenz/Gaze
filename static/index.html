@@ -15,6 +15,17 @@
 // Day or night colours (👤 menu), before anything is drawn: no flash.
 (function () { var t = 'auto'; try { t = JSON.parse(localStorage.getItem('nvr-theme')) || 'auto'; } catch (e) {}
   document.documentElement.dataset.theme = t; })();
+// Faults until app.js takes care of them (it then empties this). If it never does, the browser couldn't run it: say so.
+var gazeFaults = [];
+addEventListener('error', function (e) { if (gazeFaults && e.message) gazeFaults.push(e); });
+addEventListener('load', function () {
+  if (!gazeFaults) return;
+  var p = document.createElement('p');
+  p.className = 'no-start';
+  p.textContent = gazeFaults.length ? 'GAZE can’t run in this browser. It is probably too old: update it, or use another one. (' + gazeFaults[0].message + ')'
+    : 'GAZE didn’t load completely. Load this page again.';
+  document.body.appendChild(p);
+});
 </script>
 <link rel="stylesheet" href="app.css">
 </head>
@@ -352,7 +363,7 @@
   <section id="page-logs" hidden><div id="logs-box">
     <div class="card"><h2 style="margin-bottom:8px">Logs</h2>
     <div class="filters">
-      <select id="lg-level"><option value="info">All levels</option><option value="warn">Warnings &amp; errors</option><option value="error">Errors only</option></select>
+      <select id="lg-level"><option value="info">All lines</option><option value="detail">All lines and technical details</option><option value="warn">Warnings &amp; errors</option><option value="error">Errors only</option></select>
       <select id="lg-kind"><option value="">Everything</option><option value="event">Alerts &amp; events</option><option value="notify">Notifications sent</option><option value="access">Sign-ins &amp; accounts</option><option value="system">System</option></select>
       <select id="lg-when" title="How far back"><option value="">Any time</option><option value="60">Last hour</option><option value="1440">Last 24 hours</option><option value="10080">Last 7 days</option></select>
       <select id="lg-cam"><option value="">All cameras</option></select>
@@ -362,7 +373,9 @@
       <span class="spacer"></span>
       <button id="lg-dismiss" title="Clear the error count at the top">✓ Dismiss all errors</button>
       <a class="btn" href="api/logs/download">Download log file</a>
+      <button type="button" id="lg-report" class="primary">Download report</button>
     </div>
+    <p class="hint">Click a line to see what else is known about it. <b>Something doesn’t work?</b> The report is one file with everything that helps to find out why: this log, the computer, your settings and cameras, and what Windows noticed. Passwords, recordings and pictures aren’t in it; names and home-network addresses are.</p>
     <div class="card" style="padding:6px">
       <div class="logs" id="lg-list"></div>
     </div></div>

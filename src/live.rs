@@ -220,6 +220,10 @@ impl Live {
     /// camera's next full picture (keyframe), not the last one it sent
     /// (that could be seconds old). Only that one frame is decoded.
     pub async fn snapshot(&self) -> Result<Bytes> {
+        // (A camera that can't be reached: said at once.)
+        if self.relay.offline().is_some() {
+            return Err(self.relay.no_picture(None));
+        }
         // Uses the shared camera connection (no extra session on the camera).
         let mut cmd = crate::load::cmd(&self.env.ffmpeg_path);
         cmd.args(["-hide_banner", "-loglevel", "error"])
@@ -240,12 +244,18 @@ impl Live {
         stop.cancel();
         let why = if out.is_empty() { said.over(&mut child).await } else { None };
         let _ = child.kill().await;
-        r.context("timed out waiting for a picture from the camera")??;
         if out.is_empty() {
-            let err = self.relay.status().error.or(why).unwrap_or_else(|| "no picture".into());
-            bail!("no image from camera: {}", redact(&err, &self.cam.url));
+            return Err(self.relay.no_picture(why.or(r.is_err().then(|| "it sent none in 25 seconds".into()))));
         }
+        r.context("only a part of the picture came")??;
         Ok(Bytes::from(out))
+    }
+
+    /// Until nobody wants to see it any more.
+    async fn unwanted(&self) {
+        while self.wanted() {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
     }
 
     fn wanted(&self) -> bool {
@@ -264,6 +274,20 @@ impl Live {
         let mut failures = 0;
         let mut own_decoder_until = Instant::now();
         loop {
+            // (Nothing to show while the camera is offline.)
+            tokio::select! {
+                _ = self.relay.video() => {}
+                () = self.unwanted() => {}
+            }
+            {
+                let mut running = self.running.locked();
+                if !self.wanted() {
+                    *running = false;
+                    info!("[{}] live ({}): no viewers, stopping", self.cam.name, self.q());
+                    return;
+                }
+            }
+            let connection = self.relay.status().connects;
             let use_gpu = self.use_gpu.load(Ordering::SeqCst);
             // Prefer the detector's frames; if it has none (camera starting,
             // detection restarting), decode ourselves for a minute.
@@ -281,8 +305,10 @@ impl Live {
                 _ => self.run_once(use_gpu).await,
             };
             match res {
-                Ok(got_frames) if got_frames => failures = 0,
-                Ok(_) => failures += 1,
+                Ok(true) => failures = 0,
+                // (The camera went away, as its connection says: no fault of the graphics card.)
+                _ if self.relay.dropped(connection) => {}
+                Ok(false) => failures += 1,
                 Err(e) => {
                     warn!("[{}] live ({}): {e:#}", self.cam.name, self.q());
                     failures += 1;
@@ -291,14 +317,6 @@ impl Live {
             if use_gpu && failures >= 2 {
                 warn!("[{}] live: GPU decoding failed, switching to CPU", self.cam.name);
                 self.use_gpu.store(false, Ordering::SeqCst);
-            }
-            {
-                let mut running = self.running.locked();
-                if !self.wanted() {
-                    *running = false;
-                    info!("[{}] live ({}): no viewers, stopping", self.cam.name, self.q());
-                    return;
-                }
             }
             tokio::select! {
                 _ = tokio::time::sleep(Duration::from_secs(2)) => {}

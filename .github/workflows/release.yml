@@ -110,6 +110,14 @@ jobs:
         with:
           name: GAZE-windows
           path: dist/*
+      # With them "nvr.exe+0x1a2b3c" in a report becomes a line of the code (docs/LOGS.md). Not part of the release.
+      - name: Keep the symbols
+        uses: actions/upload-artifact@v7
+        with:
+          name: symbols
+          path: target/release/nvr.pdb
+          retention-days: 90
+          if-no-files-found: error
 
   release:
     needs: [version, quality, build]
@@ -119,8 +127,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
+          name: GAZE-windows
           path: dist
-          merge-multiple: true
       - name: Release notes from the changelog
         shell: bash
         run: |

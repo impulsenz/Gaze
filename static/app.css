@@ -524,7 +524,27 @@ dialog .foot { padding: 12px 18px; border-top: 1px solid var(--border); display:
 .logs .l:has(.lv-error) .msg { color: var(--red); }
 .logs .l.event .msg { color: var(--purple); }
 .logs .l.access .msg { color: var(--accent); }
+.logs .l:has(.lv-detail) { --lvc: var(--muted); }
 .logs .lg-open { font-family: system-ui, sans-serif; font-size: 12px; margin-left: 6px; white-space: nowrap; }
+/* A line opened: its details, then what happened around it (also in the camera window's log). */
+.logs .l[data-id], .cl-row[data-id] { cursor: pointer; }
+:is(.logs .l, .cl-row).open { background: var(--panel2); }
+.lg-more-mark { font-style: normal; color: var(--muted); display: inline-block; }
+.open .lg-more-mark { transform: rotate(90deg); }
+.lg-more { padding: 8px 12px; background: var(--panel2); border-bottom: 1px solid var(--border); border-left: 3px solid var(--accent); font-size: 12px; }
+.lg-more p { margin: 6px 0; }
+.lg-more pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; }
+.lg-around { max-height: 340px; overflow-y: auto; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); padding: 4px 8px; font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; }
+.lg-around > div { padding: 2px 4px; overflow-wrap: anywhere; }
+.lg-around > .this { background: var(--accent2); border-radius: 4px; }
+.lg-around pre { padding: 4px 0 6px 14px; color: var(--muted); }
+.lg-around summary { cursor: pointer; }
+.lg-around .lv { font-weight: 700; }
+.lg-around .lv-detail { color: var(--muted); }
+.lg-around .lv-warn { color: var(--amber); }
+.lg-around .lv-error { color: var(--red); }
+/* The browser can't run the page (index.html). */
+.no-start { position: fixed; inset: 30% 10% auto; padding: 24px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); color: var(--text); text-align: center; z-index: 9999; }
 @media (max-width: 760px) { .logs .l { grid-template-columns: 1fr; gap: 0; } }
 
 #toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--panel2);

@@ -203,6 +203,44 @@ impl Relay {
         self.subscribe_with(true)
     }
 
+    /// Wait for the camera to send video, before starting a program that has nothing to do until then. (While a camera is
+    /// offline each of them would fail in turn, and say so as if that were the fault.) The connection stays as long as
+    /// what is returned is kept. None: this connection is closed for good (the camera's settings changed, GAZE closes).
+    pub async fn video(&self) -> Option<mpsc::Receiver<Bytes>> {
+        while !self.closing() {
+            let mut rx = self.subscribe();
+            tokio::select! {
+                piece = rx.recv() => {
+                    if piece.is_some() {
+                        return Some(rx);
+                    }
+                }
+                () = self.cancel.cancelled() => break,
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        None
+    }
+
+    /// The camera can't be reached just now, and why.
+    pub fn offline(&self) -> Option<String> {
+        let s = self.status();
+        if s.state == RelayState::Retrying { s.hint.or(s.error) } else { None }
+    }
+
+    /// Whether the camera itself went away since (`connection`: `status().connects` from before). Then what was fed with
+    /// its video ended without a fault of its own, such as a graphics card that can't do it.
+    pub fn dropped(&self, connection: u32) -> bool {
+        let s = self.status();
+        s.state != RelayState::Connected || s.connects != connection
+    }
+
+    /// For somebody who wanted one picture and got none: why. (`said`: what the program said that was to make it.)
+    pub fn no_picture(&self, said: Option<String>) -> anyhow::Error {
+        let why = self.offline().or(self.status().error).or(said).map(|w| format!(": {}", address::redact(&w, &self.url)));
+        anyhow::anyhow!("no picture from the camera{}", why.unwrap_or_default())
+    }
+
     /// Like `subscribe`, but from this moment on: without the last few
     /// seconds kept for a quick picture (live sound would start that far
     /// behind and stay there).
@@ -814,7 +852,7 @@ pub async fn grab_rgb_live(relay: &Relay, ffmpeg: &str, w: u32, h: u32) -> anyho
                     got = true;
                 }
                 Ok(Err(e)) => return if got { Ok(()) } else { Err(e.into()) },
-                Err(_) => return if got { Ok(()) } else { anyhow::bail!("no picture from the camera (timed out)") },
+                Err(_) => return if got { Ok(()) } else { anyhow::bail!("it sent none in 8 seconds") },
             }
             if started.elapsed() > Duration::from_secs(8) {
                 return Ok(());
@@ -823,11 +861,9 @@ pub async fn grab_rgb_live(relay: &Relay, ffmpeg: &str, w: u32, h: u32) -> anyho
     }
     .await;
     stop.cancel();
-    if r.is_err() {
-        said.over(&mut child).await;
-    }
+    let why = if r.is_err() { said.over(&mut child).await } else { None };
     let _ = child.kill().await;
-    r?;
+    r.map_err(|e| relay.no_picture(why.or(Some(format!("{e:#}")))))?;
     Ok(frame)
 }
 
@@ -856,13 +892,10 @@ pub async fn grab_rgb(relay: &Relay, ffmpeg: &str, w: u32, h: u32) -> anyhow::Re
     let r = tokio::time::timeout(Duration::from_secs(25), stdout.read_to_end(&mut out)).await;
     stop.cancel();
     let whole = out.len() >= (w * h * 3) as usize;
-    if !whole {
-        said.over(&mut child).await;
-    }
+    let why = if whole { None } else { said.over(&mut child).await };
     let _ = child.kill().await;
-    r.map_err(|_| anyhow::anyhow!("no picture from the camera (timed out)"))??;
     if !whole {
-        anyhow::bail!("no picture from the camera");
+        return Err(relay.no_picture(why.or(r.is_err().then(|| "it sent none in 25 seconds".into()))));
     }
     out.truncate((w * h * 3) as usize);
     Ok(out)

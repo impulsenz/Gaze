@@ -18,7 +18,14 @@
   - *The computer.* Every start notes the Windows version, processor, graphics card and driver, drives, network, antivirus, and which settings aren't the usual ones. Every change of a setting is noted too, old and new.
   - *How GAZE ended.* If it wasn't closed, the next start says what is known: a power cut, ended by force, or a crash, with the part of the program it happened in. The log also says when GAZE hung, the computer slept, or its clock was put right.
   - *What Windows noticed.* A power cut or blue screen, a graphics driver that was started again, a drive with errors or an antivirus that stopped GAZE is taken over from Windows' own log.
+  - *The page.* A fault in the page itself, or video that a browser can't play, is now noted with the browser it happened in. A browser that is too old for GAZE says so instead of staying empty.
   - *Passwords, tokens and keys* are taken out of every line. The log is kept in several files, 60 MB at most.
+- **Settings → Logs: click a line** to see its details and everything that happened in the minute before and after. **Download report** puts all that helps to find a fault into one file to send: the log, the computer, the settings, the state of the cameras and drives, and what Windows noted. No passwords are in it.
+- **A camera that was offline for a while comes back fully.**
+  - *Live view* stayed on still pictures afterwards, until the page was loaded again.
+  - *The graphics card* was blamed for the missing video: live view, and detection where it uses the graphics card, could then stay on the processor until the next start.
+  - *A camera that doesn't tell the size of its picture* was looked at in 16 × 8 dots, so nothing was ever detected.
+  - A picture of an offline camera is refused at once and with the reason, instead of after 25 seconds.
 - **Shutting down Windows closes GAZE properly.** When GAZE ran as a normal program, Windows simply ended it at every shutdown, and the last recordings were cut off. Now it finishes them first.
 
 ## 1.0.55 — December 2026

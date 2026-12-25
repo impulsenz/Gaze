@@ -405,7 +405,12 @@ fn value(key: &str, v: &toml::Value, place: &str, hooks: bool, out: &mut Places)
 
 /// The settings that aren't what they are when nobody changes them, without what is secret in them.
 pub fn settings(cfg: &Config) -> Vec<String> {
-    let usual = places(&Config::default(), "");
+    // (With what GAZE itself fills in for these cameras.)
+    let cameras = cfg.cameras.iter().map(|c| CameraConfig { id: c.id.clone(), ..Default::default() }).collect();
+    let mut usual = Config { cameras, ..Default::default() };
+    usual.migrate();
+    usual.settings_version = cfg.settings_version;
+    let usual = places(&usual, "");
     let usual_camera = places(&CameraConfig::default(), "");
     let differs = |(place, (value, _)): &(String, (String, String))| {
         let of_camera = place.strip_prefix("cameras[").and_then(|p| p.split_once("].")).and_then(|(_, p)| usual_camera.get(p));
@@ -447,7 +452,9 @@ mod tests {
         cfg.notify.known = vec!["Alice".into(), "Bob".into()];
         cfg.webhooks = vec![crate::config::Webhook { name: "home".into(), url: "https://ha.local:8123/api/webhook/abcdef123456".into(), ..Default::default() }];
         cfg.cameras = vec![CameraConfig { id: "g".into(), name: "Garage".into(), url: "rtsp://admin:hunter22@10.0.0.5:554/live".into(), ..Default::default() }];
+        cfg.migrate();
         let all = settings(&cfg).join("\n");
+        assert!(!all.contains("per_camera"), "what GAZE fills in for every camera: {all}");
         assert!(all.contains(&format!("storage.retention_days = {}", cfg.storage.retention_days)), "{all}");
         assert!(all.contains("cameras[Garage].url = rtsp://admin:****@10.0.0.5:554/live"), "{all}");
         assert!(all.contains("webhooks[home].url = https://ha.local:8123/****"), "{all}");

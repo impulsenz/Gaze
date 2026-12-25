@@ -14,7 +14,7 @@
 //! can't keep up (a slow phone connection) is dropped and reconnects, rather
 //! than holding video in memory or slowing the others down.
 
-use crate::relay::Relay;
+use crate::relay::{Relay, RelayState};
 use crate::sync::MutexExt;
 use bytes::{Bytes, BytesMut};
 use std::sync::{Arc, Mutex};
@@ -22,7 +22,7 @@ use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::sync::{Notify, mpsc};
 use tokio_util::sync::CancellationToken;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 /// Fragments queued for one viewer before it's dropped (~100 ms each: about
 /// 25 s of video, far more than a viewer that's keeping up ever holds).
@@ -112,11 +112,11 @@ impl LiveMux {
 
     async fn run(self: Arc<Self>) {
         let name = format!("[{}] {}", self.relay.name, self.relay.label);
-        let res = self.serve().await;
-        if let Err(e) = &res
-            && !self.relay.closing()
-        {
-            warn!("{name}: live video (browser) stopped: {e:#}");
+        match self.serve().await {
+            // (The camera went away, as its connection says, or GAZE closes.)
+            Err(e) if self.relay.closing() || self.relay.status().state != RelayState::Connected => debug!("{name}: live video (browser) stopped: {e:#}"),
+            Err(e) => warn!("{name}: live video (browser) stopped: {e:#}"),
+            Ok(()) => {}
         }
         let mut s = self.shared.locked();
         s.init = None;
@@ -127,8 +127,22 @@ impl LiveMux {
         s.running = false;
     }
 
+    /// Until nobody is watching any more.
+    async fn alone(&self) {
+        while self.viewers() > 0 {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+
     async fn serve(self: &Arc<Self>) -> anyhow::Result<()> {
-        // The codec decides the MP4 tag: wait (briefly) for the camera.
+        // While the camera is offline the viewers wait: its video comes by itself once it is back.
+        let video = tokio::select! {
+            v = self.relay.video() => v,
+            () = self.alone() => None,
+        };
+        // (Nobody watches any more, or the camera's settings changed: the viewers ask again and find its new connection.)
+        let Some(video) = video else { return Ok(()) };
+        // The codec decides the MP4 tag.
         let _ = self.relay.wait_info(Duration::from_secs(8)).await;
         let mut cmd = crate::load::cmd(&self.ffmpeg);
         cmd.args(["-hide_banner", "-loglevel", "error", "-fflags", "+genpts"])
@@ -144,6 +158,7 @@ impl LiveMux {
         let stop = CancellationToken::new();
         let _feed = crate::relay::feed(self.relay.subscribe(), child.stdin.take().expect("stdin"), stop.clone());
         let _stop = stop.drop_guard();
+        drop(video);
         let mut out = child.stdout.take().expect("stdout");
         let mut boxes = BoxReader::default();
         let mut buf = vec![0u8; 256 * 1024];
@@ -367,6 +382,21 @@ fn moof_starts_with_keyframe(moof: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// A page that watches a camera that is offline waits for it, and is let go when the camera's settings change (it
+    /// then asks for the new connection; before, it would have waited for the old one for ever).
+    #[tokio::test]
+    async fn viewers_of_an_offline_camera_wait_until_it_is_set_up_anew() {
+        let cancel = CancellationToken::new();
+        let relay = crate::relay::Relay::new("t", ("t", false), "main stream", "rtsp://127.0.0.1:1/x", "tcp", "no-such-ffmpeg", cancel.clone(), 0);
+        let mux = LiveMux::new(relay, "no-such-ffmpeg");
+        let mut viewer = mux.subscribe();
+        assert!(tokio::time::timeout(Duration::from_millis(2500), viewer.recv()).await.is_err(), "it waits");
+        cancel.cancel();
+        assert!(tokio::time::timeout(Duration::from_secs(3), viewer.recv()).await.expect("it is let go").is_none());
+        // Nobody watching: it doesn't wait on.
+        assert!(!mux.shared.locked().running);
+    }
+
     use super::*;
 
     fn bx(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {

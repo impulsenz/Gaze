@@ -397,12 +397,15 @@ impl Recorder {
             };
             // It recorded, or it was the camera that dropped out (its connection does the waiting then, however short it
             // was): it goes on as soon as the camera sends again.
-            let relay = self.spec.relay.status();
-            let dropped = relay.state != crate::relay::RelayState::Connected || relay.connects != connection;
+            let dropped = self.spec.relay.dropped(connection);
             if dropped || self.status().recorded_seconds >= crate::relay::WORKED.as_secs_f64() {
                 backoff = FIRST_BACKOFF;
             }
-            warn!(detail = said.report(), "{tag}: {reason}; retrying in {}s", backoff.as_secs());
+            if dropped && !stalled {
+                info!("{tag}: the camera's video ended; it goes on when that is back");
+            } else {
+                warn!(detail = said.report(), "{tag}: {reason}; retrying in {}s", backoff.as_secs());
+            }
             // The file it was writing may end mid-way: make it playable (during the wait; before anything writes there again).
             let repair = {
                 let (dir, prefix) = (self.spec.dir.clone(), self.spec.prefix.clone());

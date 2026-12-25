@@ -1,0 +1,49 @@
+# Reading GAZE's log
+
+For whoever has to find out why GAZE has trouble on a computer, with a camera or in a network that nobody else has. How the log works inside: [ARCHITECTURE.md](ARCHITECTURE.md), "The log".
+
+## Get the report
+
+**Settings → Logs → Download report** makes one ZIP: the log, the computer, the settings that aren't the usual ones, how every camera is doing, the health of the drives, and what Windows noted itself. Passwords and keys are not in it (`****`). It does hold camera names, addresses in the home network and folder names, so look into it before passing it on.
+
+Does the page not open at all? The log is `nvr-data\nvr.log` in GAZE's folder, with the older ones beside it (`nvr.log.1` … `.5`).
+
+## Where to begin
+
+1. **Look for `ERROR` and `WARN`.** A line that starts with a camera's name in brackets is about that camera. The lines under it that start with spaces are its details.
+2. **On the Logs page, click the line.** It shows its details and *What happened around it*: everything GAZE noted in the minute before and after, also what it otherwise leaves out.
+3. **What was different before?** `settings changed: …` says what somebody changed, old and new. The first lines after each start say which computer and which version it is.
+
+| The line says | What it means |
+| --- | --- |
+| `… main stream: a closer look: …` | After three failures GAZE looked for the reason itself. This is what it found, its details say everything it tried. |
+| `… main stream: …; retrying in 4s` | One connection ended. The details have the whole command, all that ffmpeg said, and how long the video had been coming. |
+| `… recording: ffmpeg ended with code …` | The recording program failed although the camera was there: its code and its last words say why (a full drive, a graphics card that can't do it). |
+| `GAZE crashed the last time (…): … at nvwgf2umx.dll+0x1a2b` | The whole program ended, in this part. A name such as `nvwgf2umx.dll`, `atidxx64.dll` or `igd…` is a graphics driver: update it, or choose the processor (CPU) for video under Settings → GPU acceleration. For `nvr.exe+0x…` see below. |
+| `GAZE wasn't closed the last time (…)` | There was no crash that left a trace: a power cut, or something ended it. A line from Windows' own log may say more. |
+| `a fault in GAZE at src/…` | A fault in GAZE's own code. The job it hit started again by itself. The details say how it got there. |
+| `GAZE hangs: none of its jobs has had a turn for …` | Something held everything up, mostly a drive or network folder that doesn't answer. |
+| `this computer was asleep for …`, `this computer stood still for …` | GAZE could do nothing in that time. That explains a gap in the recordings. |
+| `this computer's clock was put back by …` | Recordings and alerts have their times from it. |
+| `Windows' own log: …` | Taken over from there: a power cut, a graphics driver that was started again, a drive with errors, an antivirus. |
+| `GET /api/… from … failed (500): …` | The page asked for something and got an error. |
+| `the page in Chrome 143 on Windows: …` | A fault in the page itself, or a video this browser couldn't play. |
+
+## Which line of the code is `nvr.exe+0x1a2b3c`?
+
+Every release build keeps its symbols for 90 days: in GitHub → Actions → Release → the run of that version, as **symbols**. Put `nvr.pdb` beside that version's `GAZE.exe`, then:
+
+```bash
+llvm-symbolizer --obj=GAZE.exe --relative-address 0x1a2b3c
+```
+
+It prints the function and `src\….rs:line`. (In the list of calls every address but the first is where the program goes on *after* the call: the line may be the next one.)
+
+## When you add a line
+
+* **Say what failed, for whom, and why:** `warn!("[{camera}] recording: {reason}")`, not "error in recorder". Never `let _ =` for something the owner would miss.
+* **Which level?** `error!`: something stopped working. `warn!`: it goes wrong, but GAZE goes on. `info!`: what the owner may want to know. `debug!`: only of interest once something is wrong; it is kept in the file and in the report, the page leaves it out until asked.
+* **Everything else goes into the details:** `warn!(detail = text, "…")`.
+* **Other programs** are started with `ran::start` or `ran::run`, which note the command, the output and the meaning of the code.
+* **What is asked again and again** (a drive that is away, a device that doesn't answer) goes through `logs::changed`: one line when it begins, one when it is over.
+* **A new password or key in the settings** has to be known to `hide.rs` (`secrets::found`), so that it is taken out of every line.

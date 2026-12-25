@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 /// Events longer than this are split.
 const MAX_EVENT_SECONDS: i64 = 600;
@@ -665,12 +665,8 @@ impl Detector {
     /// Analysis size: 640 px wide, keeping the sub-stream's shape. Comes once the camera sends video (a decoder started
     /// before that only says that nothing comes).
     async fn frame_size(&self) -> (u32, u32) {
-        // Holding a subscription makes the relay connect.
-        let mut video = self.relay.subscribe();
-        while video.recv().await.is_none() {
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            video = self.relay.subscribe();
-        }
+        // (Kept until the size is known.)
+        let _video = self.relay.video().await;
         let info = self.relay.wait_info(Duration::from_secs(30)).await;
         let size = info.as_ref().and_then(|i| Some((i.width?, i.height?))).map(|(w, h)| self.relay.rotated(w, h));
         // (The camera doesn't say how large its picture is: wide, as nearly all are, rather than a picture of 16×8.)
@@ -691,7 +687,12 @@ impl Detector {
         let mut failures = 0;
         let mut active: Option<Active> = None;
         loop {
-            let started = Instant::now();
+            // (While the camera is offline there is nothing to do.)
+            tokio::select! {
+                _ = self.relay.video() => {}
+                _ = cancel.cancelled() => {}
+            }
+            let (started, connection) = (Instant::now(), self.relay.status().connects);
             let res = self.clone().run_once(&mut use_gpu, gpu_failed, &cancel, &mut active).await;
             if cancel.is_cancelled() {
                 if let Some(a) = active.take() {
@@ -700,13 +701,19 @@ impl Detector {
                 self.status.locked().running = false;
                 return;
             }
+            // (Did the camera go away? Its connection says why, and looks for it again.)
+            let dropped = self.relay.dropped(connection);
             if let Err(e) = res {
                 let msg = redact(&format!("{e:#}"), self.cam.live_url());
-                warn!("[{}] detection: {msg}", self.cam.name);
+                if dropped {
+                    debug!("[{}] detection: {msg}", self.cam.name);
+                } else {
+                    warn!("[{}] detection: {msg}", self.cam.name);
+                }
                 self.status.locked().error = Some(msg);
             }
             self.status.locked().running = false;
-            if started.elapsed() < Duration::from_secs(15) {
+            if !dropped && started.elapsed() < Duration::from_secs(15) {
                 failures += 1;
                 if use_gpu && failures >= 2 {
                     warn!("[{}] detection: GPU decoding failed, using CPU", self.cam.name);

@@ -130,6 +130,7 @@ pub fn calls() -> String {
     #[cfg(windows)]
     {
         let mut out = String::from("the calls that led to it, the last one first:");
+        win::know_own_place();
         win::for_each_call(|place| {
             let _ = write!(out, "\n  {place}");
         });
@@ -175,12 +176,16 @@ mod win {
     pub fn be_ready(file: &Path) -> std::io::Result<()> {
         let f = File::create(file)?;
         let _ = FILE.set(f);
-        // SAFETY: plain Win32 calls; `crashed` lives as long as the program.
-        unsafe {
-            OWN.store(GetModuleHandleW(std::ptr::null()), Ordering::Relaxed);
-            SetUnhandledExceptionFilter(Some(crashed));
-        }
+        know_own_place();
+        // SAFETY: a plain Win32 call; `crashed` lives as long as the program.
+        unsafe { SetUnhandledExceptionFilter(Some(crashed)) };
         Ok(())
+    }
+
+    /// (Asked beforehand: in a crash it could wait for a lock.)
+    pub fn know_own_place() {
+        // SAFETY: a plain Win32 call: no name stands for this program itself.
+        OWN.store(unsafe { GetModuleHandleW(std::ptr::null()) }, Ordering::Relaxed);
     }
 
     unsafe extern "system" fn crashed(info: *const EXCEPTION_POINTERS) -> i32 {

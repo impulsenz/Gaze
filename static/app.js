@@ -1,5 +1,56 @@
 'use strict';
 // ======================================================================
+// Faults of this page go in GAZE's log
+// ======================================================================
+// A fault of this script, or live video that can't play in this browser: nobody else sees them (web.rs,
+// `note_page_faults`; Settings → Logs). The same one at most every 10 minutes, all of them together.
+const pageFaults = {seen: new Map(), list: [], timer: 0};
+// `known`: nothing is wrong, this browser can't do it and GAZE does it another way.
+function pageFault(what, detail = '', camera = '', known = false) {
+  const key = camera + what, now = Date.now();
+  if (now - (pageFaults.seen.get(key) || 0) < 600000 || pageFaults.list.length >= 20) return;
+  pageFaults.seen.set(key, now);
+  pageFaults.list.push({what: String(what).slice(0, 300), detail: String(detail || '').slice(0, 4000), camera, known});
+  clearTimeout(pageFaults.timer); pageFaults.timer = setTimeout(sendPageFaults, 2000);
+}
+async function sendPageFaults() {
+  const faults = pageFaults.list.splice(0);
+  const r = await fetch('api/playback-report', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({faults})}).catch(() => null);
+  // GAZE isn't there, or nobody is signed in: later.
+  if (!r || r.status === 401) { pageFaults.list.unshift(...faults); clearTimeout(pageFaults.timer); pageFaults.timer = setTimeout(sendPageFaults, 60000); }
+}
+function scriptFault(e) {
+  // (Not those of the browser's extensions, and not the browser's note about sizes that changed while it measured.)
+  if (!e.message || e.message === 'Script error.' || e.message.includes('ResizeObserver loop') || (e.filename && !e.filename.startsWith(location.origin))) return;
+  const at = e.filename ? ` (${e.filename.replace(/^.*\//, '')}:${e.lineno}:${e.colno})` : '';
+  pageFault(e.message + at, e.error && e.error.stack);
+}
+(window.gazeFaults || []).forEach(scriptFault); window.gazeFaults = null;  // (those before this script ran: index.html)
+window.addEventListener('error', scriptFault);
+window.addEventListener('unhandledrejection', (e) => {
+  const r = e.reason || {};
+  // What GAZE refused is in its log already. The rest: GAZE is closed, the page is being left, a video was started or stopped meanwhile.
+  if (r.api || ['AbortError', 'NotAllowedError'].includes(r.name) || /failed to fetch|load failed|networkerror/i.test(r.message)) return;
+  pageFault(`${r.name || 'fault'}: ${r.message || r}`, r.stack);
+});
+// What this browser is and can play (once when the page opens): why a picture stutters or doesn't show is often there.
+async function tellBrowser() {
+  const plays = async (name, codec, width, height) => {
+    try {
+      const r = await navigator.mediaCapabilities.decodingInfo({type: 'media-source', video: {contentType: `video/mp4; codecs="${codec}"`, width, height, bitrate: 4000000, framerate: 25}});
+      return `${name} ${width}×${height}: ${!r.supported ? 'no' : (r.smooth ? 'yes' : 'yes, but not smoothly') + (r.powerEfficient ? ', by the graphics card' : ', by the processor')}`;
+    } catch (_) { return `${name}: ${MSE && MSE.isTypeSupported(`video/mp4; codecs="${codec}"`) ? 'yes' : 'no'}`; }
+  };
+  const facts = [
+    `screen ${screen.width}×${screen.height}, ${window.devicePixelRatio || 1}× dense`, `${navigator.hardwareConcurrency || '?'} processor threads`,
+    `live video: ${MSE ? 'yes' : 'no (still pictures instead)'}`,
+    await plays('H.264', 'avc1.640028', 1920, 1080), await plays('H.265', 'hvc1.1.6.L150.90', 2560, 1440), await plays('H.265', 'hvc1.1.6.L153.90', 3840, 2160),
+    `microphone: ${navigator.mediaDevices ? 'can be asked for' : 'not on this address (it needs https)'}`,
+  ];
+  if (matchMedia('(display-mode: standalone)').matches) facts.push('installed as an app');
+  api('api/playback-report', {method: 'POST', json: {browser: facts.join('\n')}}).catch(() => {});
+}
+// ======================================================================
 // After an update: a complete wipe of what this browser kept for GAZE
 // ======================================================================
 // The page carries the build it is (`data-build`, set by the server). A browser that last ran another build (or
@@ -248,15 +299,25 @@ async function apiCall(path, opts = {}) {
     opts.headers = {'Content-Type': 'application/json'};
   }
   const r = await fetch(path, opts);
-  if (r.status === 401 && !path.startsWith('api/auth')) { showAuth('login'); throw new Error('Please sign in'); }
+  if (r.status === 401 && !path.startsWith('api/auth')) { showAuth('login'); throw Object.assign(new Error('Please sign in'), {api: 401}); }
   if (!r.ok) {
     let msg = r.statusText;
     try { msg = (await r.json()).error || msg; } catch (e) {}
-    throw new Error(msg);
+    throw Object.assign(new Error(msg), {api: r.status});
   }
   if (r.status === 204) return null;
   const ct = r.headers.get('content-type') || '';
   return ct.includes('json') ? r.json() : r.text();
+}
+
+// Save what a request (fetch) answered as a file, under the name GAZE gives it.
+async function saveAnswer(r, name) {
+  if (!r.ok) { const t = await r.text(); let m = ''; try { m = JSON.parse(t).error; } catch (_) {} throw new Error(m || t || r.statusText); }
+  const blob = await r.blob(), a = document.createElement('a');
+  const given = (r.headers.get('content-disposition') || '').match(/filename="([^"]+)"/);
+  a.href = URL.createObjectURL(blob); a.download = given ? given[1] : name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
 }
 
 let toastTimer;
@@ -762,26 +823,35 @@ class LiveVideo {
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const ws = this.ws = new WebSocket(`${proto}//${location.host}${location.pathname.replace(/[^/]*$/, '')}live/${enc(this.id)}/video?q=${this.q}`);
     ws.binaryType = 'arraybuffer';
-    this.queue = []; this.sb = null; this.head = new Uint8Array(0);
+    this.queue = []; this.sb = null; this.head = new Uint8Array(0); this.opened = Date.now();
     ws.onmessage = (e) => {
-      if (typeof e.data === 'string') { this.giveUp(); return; }
+      if (typeof e.data === 'string') { this.giveUp(); return; }  // (a turned picture, or one with private areas: stills)
       const b = new Uint8Array(e.data);
       if (!this.sb) { this.head = concatBytes(this.head, b); if (!this.ms) this.setup(); return; }
       this.queue.push(b); this.pump();
     };
-    ws.onclose = () => { if (this.dead) return; this.stopPlaying(); if (++this.fails > 3) return this.giveUp(); setTimeout(() => this.open(), 2000 * this.fails); };
+    ws.onclose = (e) => {
+      if (this.dead) return;
+      const how = this.playing ? 'after it had played' : this.sb ? 'after its first pieces' : this.head.length ? 'before its format was known' : 'before anything came';
+      this.stopPlaying();
+      // (Open for minutes without a picture: the camera is offline, not this browser unable to show it.)
+      if (Date.now() - this.opened > 60000) this.fails = 0;
+      if (++this.fails > 3) return this.giveUp(`the connection ended ${this.fails} times in a row, ${how} (code ${e.code})`);
+      setTimeout(() => this.open(), 2000 * this.fails);
+    };
   }
   setup() {
     // The codec, from the MP4 header (avcC / hvcC box).
     const codec = mp4Codec(this.head);
-    if (!codec) { if (this.head.length > 200000) this.giveUp(); this.ms = null; return; }
+    if (!codec) { if (this.head.length > 200000) this.giveUp('neither H.264 nor H.265 video was found in it'); this.ms = null; return; }
+    this.codec = codec;
     const mime = `video/mp4; codecs="${codec}"`;
-    if (!MSE.isTypeSupported(mime)) { this.giveUp(); return; }
+    if (!MSE.isTypeSupported(mime)) { this.giveUp(`this browser doesn’t play ${codec}${/^h/.test(codec) ? ' (H.265)' : ''}`, true); return; }
     const ms = this.ms = new MSE();
     this.video.disableRemotePlayback = true;
     this.video.src = URL.createObjectURL(ms);
     ms.addEventListener('sourceopen', () => {
-      try { this.sb = ms.addSourceBuffer(mime); } catch (_) { this.giveUp(); return; }
+      try { this.sb = ms.addSourceBuffer(mime); } catch (e) { this.giveUp(`${e.name}: ${e.message}`); return; }
       this.sb.addEventListener('updateend', () => this.pump());
       this.queue.unshift(this.head); this.pump();
     }, {once: true});
@@ -868,7 +938,8 @@ class LiveVideo {
   restart() {
     const now = Date.now();
     this.restarts = (this.restarts || []).filter(t => now - t < 120000); this.restarts.push(now);
-    if (this.restarts.length > 6) return this.giveUp();
+    const err = this.video.error;
+    if (this.restarts.length > 6) return this.giveUp(`it froze ${this.restarts.length} times in 2 minutes${err ? ` (${err.message || 'code ' + err.code})` : ''}`);
     if (this.ws) { this.ws.onclose = null; this.ws.close(); }
     this.stopPlaying();
     // A fresh video element: the old one may be what's stuck.
@@ -877,7 +948,11 @@ class LiveVideo {
     if (old.isConnected) old.replaceWith(v);
     this.open();
   }
-  giveUp() { Live.noMse.add(this.key); this.close(); }
+  // Still pictures from now on. `why` goes in GAZE's log.
+  giveUp(why, known = false) {
+    if (why) pageFault(`live video (${this.q === 'main' ? 'HD' : 'sub-stream'}) shows as still pictures here: ${why}`, `format: ${this.codec || 'not known'}, ${this.head.length} bytes at the start`, this.id, known);
+    Live.noMse.add(this.key); this.close();
+  }
   close() { this.dead = true; liveVideos.delete(this); if (this.ws) { this.ws.onclose = null; this.ws.close(); } this.stopPlaying(); this.video.remove(); }
 }
 function concatBytes(...parts) {
@@ -3200,6 +3275,7 @@ class Player {
     on('ended', () => this.next());
     on('error', () => {
       if (!video.getAttribute('src') || !this.item) return;
+      playbackRefused(this.item, video.error);
       // (Converted only when the browser can't decode it; a network error
       // is just reported.)
       if (!this.tc && convertedUrl(this.item.url) && formatError(video)) {
@@ -5316,7 +5392,7 @@ async function startTalk(camId, latch) {
   t.ws.onclose = () => { if (talk === t) { if (t.ready) toast('Talking stopped'); else toast('Could not connect to the camera speaker', true); stopTalk(); } };
   try {
     t.stream = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1}});
-  } catch (e) { toast('No microphone: ' + e.message, true); if (talk === t) stopTalk(); return; }
+  } catch (e) { toast('No microphone: ' + e.message, true); pageFault(`no microphone for talking: ${e.name}: ${e.message}`, '', camId); if (talk === t) stopTalk(); return; }
   if (talk !== t) { t.stream.getTracks().forEach(tr => tr.stop()); return; }
   t.ctx = new AudioContext();
   await t.ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([TALK_WORKLET], {type: 'text/javascript'})));
@@ -7666,6 +7742,12 @@ function playbackNote(cam, what, hls) {
   if (!n) { n = {counts: {}, codecs: ''}; playbackNotes.set(cam, n); }
   n.counts[what] = (n.counts[what] || 0) + 1;
   try { const l = hls && hls.levels && hls.levels[0]; if (l) n.codecs = [l.videoCodec, l.audioCodec].filter(Boolean).join(' + '); } catch (_) {}
+}
+// A video of a camera that the browser gave up on: what it said, and which one (GAZE looks at what's in it).
+function playbackRefused(item, err) {
+  playbackNote(item.camera, `a video didn’t play: ${(err && (err.message || 'code ' + err.code)) || 'no reason given'}`.slice(0, 160), null);
+  const at = (item.url || '').match(/media\/[^?]*/);
+  if (at) playbackNotes.get(item.camera).file = at[0];
 }
 setInterval(() => {
   if (!playbackNotes.size) return;
@@ -10826,11 +10908,48 @@ async function loadLogs(incremental) {
   for (const r of rows) {
     if (box.querySelector('.empty')) box.innerHTML = '';
     logLast = Math.max(logLast, r.id);
-    box.insertAdjacentHTML('beforeend', `<div class="l ${r.kind}"><span class="muted">${fmtDate(r.time)}</span><span class="lv lv-${r.level}">${r.level.toUpperCase()}</span><span>${esc(r.camera || LOG_WHO[r.kind] || '')}</span><span class="msg">${esc(r.message.replace(/^\[[^\]]*\]\s*/, ''))}${r.alert ? ` <a class="lg-open" href="#alerts?open=${esc(r.alert)}" title="Open the alert">Open alert ›</a>` : ''}</span></div>`);
+    box.insertAdjacentHTML('beforeend', `<div class="l ${r.kind}" data-id="${r.id}" tabindex="0" title="${r.more ? 'Show the details' : 'Show what else is known about it'}"><span class="muted">${fmtDate(r.time)}</span><span class="lv lv-${r.level}">${r.level.toUpperCase()}</span><span>${esc(r.camera || LOG_WHO[r.kind] || '')}</span><span class="msg">${r.more ? '<i class="lg-more-mark">▸</i> ' : ''}${esc(r.message.replace(/^\[[^\]]*\]\s*/, ''))}${r.alert ? ` <a class="lg-open" href="#alerts?open=${esc(r.alert)}" title="Open the alert">Open alert ›</a>` : ''}</span></div>`);
   }
   while (box.children.length > 3000) box.firstChild.remove();
   if (atBottom || !incremental) box.scrollTop = box.scrollHeight;
 }
+// A line that is clicked shows its details under it, and from there everything that was logged around it: of all
+// cameras, with the technical details. (`list`: the box with the lines, `data-id` on each.)
+function linesOpen(list) {
+  const line = (e) => { const l = e.target.closest('[data-id]'); return l && list.contains(l) && !e.target.closest('a, button, .lg-more') ? l : null; };
+  // (Marking text with the mouse isn't a click.)
+  list.onclick = (e) => { const l = line(e); if (l && !String(getSelection())) openLine(l); };
+  list.onkeydown = (e) => { const l = e.key === 'Enter' && line(e); if (l) openLine(l); };
+}
+const logTime = (t) => fmtDate(t, 'HH:mm:ss') + '.' + String(new Date(t).getMilliseconds()).padStart(3, '0');
+async function openLine(line) {
+  const under = line.nextElementSibling;
+  if (under && under.matches('.lg-more')) { under.remove(); line.classList.remove('open'); return; }
+  const box = document.createElement('div'); box.className = 'lg-more'; box.textContent = 'Loading…';
+  line.after(box); line.classList.add('open');
+  const id = line.dataset.id, ask = (seconds) => api(`api/logs?around=${id}&seconds=${seconds}`);
+  try {
+    const it = (await ask(1)).find(e => String(e.id) === id);
+    if (!it) { box.textContent = 'This line is too old: it is in the log file only.'; return; }
+    box.innerHTML = `${it.detail ? `<pre>${esc(it.detail)}</pre>` : '<p class="muted">No more details of its own.</p>'}
+      <p><button type="button" class="small">What happened around it</button> <span class="muted">${logTime(it.time)} · ${esc(it.at)}</span></p>`;
+    box.querySelector('button').onclick = async (e) => {
+      e.target.disabled = true;
+      const list = await ask(60).catch(() => []);
+      e.target.parentElement.outerHTML = `<p class="muted">Everything in the minute before and after it:</p><div class="lg-around">${list.map(a => {
+        const text = `<span class="muted">${logTime(a.time)}</span> <span class="lv lv-${a.level}">${a.level.toUpperCase()}</span> ${esc(a.message)}`;
+        return `<div class="${String(a.id) === id ? 'this' : ''}">${a.detail ? `<details><summary>${text}</summary><pre>${esc(a.detail)}</pre></details>` : text}</div>`;
+      }).join('')}</div>`;
+      const me = box.querySelector('.this'); if (me) me.parentElement.scrollTop = me.offsetTop - me.parentElement.offsetTop - 80;
+    };
+  } catch (e) { box.textContent = e.message; }
+}
+linesOpen($('lg-list'));
+$('lg-report').onclick = async (e) => {
+  const b = e.currentTarget; b.disabled = true; b.textContent = 'Collecting…';
+  try { await saveAnswer(await fetch('api/logs/report'), 'GAZE-report.zip'); toast('Report downloaded'); }
+  catch (err) { toast(err.message, true); } finally { b.disabled = false; b.textContent = 'Download report'; }
+};
 for (const id of ['lg-level', 'lg-kind', 'lg-cam', 'lg-when', 'lg-alerts']) $(id).onchange = reloadLogs;
 let lgDeb; $('lg-q').oninput = () => { clearTimeout(lgDeb); lgDeb = setTimeout(reloadLogs, 300); };
 
@@ -12188,7 +12307,7 @@ async function loadCamLog() {
   $('cl-hint').innerHTML = r.own_detection ? '' : 'The camera’s own detection is off, so nothing from the camera is logged. Turn on <b>Use what the camera itself detects</b> on the AI tab to log its person, vehicle, line crossing, doorbell press and tampering events here.';
   const tag = {camera: ['📷', 'cl-cam', 'Camera'], alert: ['🔔', 'cl-alert', 'Alert'], connection: ['🔌', 'cl-sys', 'Connection'], system: ['⚙', 'cl-sys', 'System']};
   box.innerHTML = r.entries.length ? r.entries.map(e => { const t = tag[e.kind] || tag.system;
-    return `<div class="cl-row ${e.level === 'error' ? 'err' : e.level === 'warn' ? 'warn' : ''}"><span class="cl-t">${esc(fmtDate(e.time, 'DD/MM HH:mm:ss'))}</span><span class="cl-k ${t[1]}" title="${t[2]}">${t[0]}</span><span class="cl-m">${esc(e.message)}${e.topic ? `<small title="${esc(e.topic)}"> · ${esc(e.topic.split('/').pop())}</small>` : ''}</span></div>`; }).join('')
+    return `<div class="cl-row ${e.level === 'error' ? 'err' : e.level === 'warn' ? 'warn' : ''}"${e.id ? ` data-id="${e.id}" tabindex="0" title="Show what else is known about it"` : ''}><span class="cl-t">${esc(fmtDate(e.time, 'DD/MM HH:mm:ss'))}</span><span class="cl-k ${t[1]}" title="${t[2]}">${t[0]}</span><span class="cl-m">${e.more ? '<i class="lg-more-mark">▸</i> ' : ''}${esc(e.message)}${e.topic ? `<small title="${esc(e.topic)}"> · ${esc(e.topic.split('/').pop())}</small>` : ''}</span></div>`; }).join('')
     : '<span class="muted">Nothing logged for this yet.</span>';
   if (near) box.scrollTop = box.scrollHeight;
 }
@@ -12198,7 +12317,9 @@ function startCamLog(id) {
   $('cl-q').oninput = () => { clearTimeout($('cl-q')._t); $('cl-q')._t = setTimeout(loadCamLog, 250); };
   $('cl-refresh').onclick = loadCamLog;
   loadCamLog().then(() => { const b = $('cl-list'); if (b) b.scrollTop = b.scrollHeight; });
-  camLogTimer = setInterval(() => { if ($('cl-auto') && $('cl-auto').checked) loadCamLog(); }, 4000);
+  linesOpen($('cl-list'));
+  // (Not while a line is open: drawing them again would close it.)
+  camLogTimer = setInterval(() => { if ($('cl-auto') && $('cl-auto').checked && !$('cl-list').querySelector('.lg-more')) loadCamLog(); }, 4000);
 }
 // Package delivery: kept by the camera dialog untouched (it is set up under Settings → Learned states).
 let camPkgKeep = {packages: false, package_mask: ''};
@@ -14062,12 +14183,7 @@ function renderBackup(body) {
     try {
       const r = await fetch('api/config/export', {method: 'POST', headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({password: pw, passwords: chk('bk-pw'), settings: chk('bk-set'), people: chk('bk-ppl'), users: chk('bk-usr'), learned: chk('bk-lrn'), states: chk('bk-st'), locker: chk('bk-lck')})});
-      if (!r.ok) { const t = await r.text(); let m = ''; try { m = JSON.parse(t).error; } catch (_) {} throw new Error(m || t || r.statusText); }
-      const blob = await r.blob(), a = document.createElement('a');
-      const name = (r.headers.get('content-disposition') || '').match(/filename="([^"]+)"/);
-      a.href = URL.createObjectURL(blob); a.download = name ? name[1] : 'gaze-backup.zip';
-      document.body.appendChild(a); a.click(); a.remove();
-      setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+      await saveAnswer(r, 'gaze-backup.zip');
       $('bk-pass').value = '';
       toast('Backup downloaded');
     } catch (e) { toast(e.message, true); } finally { b.disabled = false; }
@@ -14471,6 +14587,7 @@ async function boot() {
   if (!started) {
     started = true;
     Live.connect();
+    setTimeout(tellBrowser, 5000);
     // Asked for only while the live socket isn't bringing it.
     setInterval(() => { if (!Live.statusFresh()) refreshStatus(); }, 2000);
     pollTaskBar();
