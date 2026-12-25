@@ -53,6 +53,12 @@ node tools/e2e/program.js          # about a minute; needs ffmpeg and cargo buil
 `GAZE_BIN` is the program to try, `GAZE_TEST_FFMPEG` the ffmpeg to use. It
 leaves a computer that has a GAZE service already alone.
 
+With `GAZE_RELEASED` (the program of the newest release) it tries the step
+every installation takes instead: that one, as a program and as a service,
+updates itself to `GAZE_BIN`, which must record on with the account, sign-in,
+camera, alerts and recordings of before. In CI (Quality) too, so before each
+release. (Not on Windows: the new program is put in place by hand.)
+
 ## Tests that need something (skipped unless asked for)
 
 | Variable | Test | Needs |

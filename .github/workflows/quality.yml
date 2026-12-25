@@ -23,7 +23,8 @@
 #   (tools/e2e/settings-index.js --check);
 # - in a job of its own, the program as it is released goes on recording when
 #   another program has its port, when it is started twice or ended by force,
-#   as a Windows service, and after an update that keeps crashing
+#   as a Windows service, and after an update that keeps crashing; and the
+#   newest release updates itself to it, with everything still there
 #   (tools/e2e/program.js).
 # (Dependency advisories: security.yml.)
 name: Quality
@@ -146,3 +147,11 @@ jobs:
         env:
           GAZE_BIN: target/release/nvr.exe
         run: node tools/e2e/program.js
+      # The step that every installation takes, with the program that people have now.
+      - name: The newest release updates itself to this version (as a program, as a service), and everything is still there
+        env:
+          GAZE_BIN: target/release/nvr.exe
+          GAZE_RELEASED: ${{ runner.temp }}/released.exe
+        run: |
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/released.exe" "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/GAZE.exe"
+          node tools/e2e/program.js

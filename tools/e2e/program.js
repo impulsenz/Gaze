@@ -10,10 +10,15 @@
 //   force three times just after that (Windows starts it again each time), the version before is back, and records.
 //   ("The version before" is GAZE under a lower number, its bytes changed; the update is GAZE as it was built.)
 //
+// With GAZE_RELEASED (the program of the newest release) it tries the step that every installation takes instead: that
+// one updates itself to this one, as a program and as a service. It records on, and the account, the sign-in, the
+// camera, the alerts and the recordings are still there.
+//
 //   cargo build && GAZE_TEST_FFMPEG=<ffmpeg.exe> node tools/e2e/program.js      (as administrator; 4 minutes)
 //
-// Only Windows has the service, the updates and the sleep; elsewhere those parts are left out. A computer that has a GAZE
-// service already is left alone. Options (environment): GAZE_BIN (default target/debug/nvr).
+// Only Windows has the service, the updates and the sleep; elsewhere those parts are left out (with GAZE_RELEASED, the
+// new program is put in place by hand). A computer that has a GAZE service already is left alone. Options
+// (environment): GAZE_BIN (default target/debug/nvr).
 const { spawn, spawnSync } = require('child_process');
 const crypto = require('crypto');
 const fs = require('fs');
@@ -24,6 +29,7 @@ const path = require('path');
 
 const WIN = process.platform === 'win32';
 const BIN = process.env.GAZE_BIN || path.join(__dirname, '..', '..', 'target', 'debug', WIN ? 'nvr.exe' : 'nvr');
+const RELEASED = process.env.GAZE_RELEASED;
 const FFMPEG = process.env.GAZE_TEST_FFMPEG || 'ffmpeg';
 const [PORT, SECURE, CAMERA, GITHUB] = [18200, 18201, 18202, 18203];
 const PAGE = `http://127.0.0.1:${PORT}`;
@@ -68,6 +74,8 @@ function camera(video) {
 }
 
 const offer = { version: '', program: Buffer.alloc(0) };
+/** Where GAZE looks for updates in this test. */
+const FROM_HERE = { GAZE_UPDATE_WEB: `http://127.0.0.1:${GITHUB}`, GAZE_UPDATE_API: `http://127.0.0.1:${GITHUB}` };
 function github() {
   http.createServer((q, r) => {
     if (q.url.endsWith('/releases/latest')) return r.writeHead(302, { Location: `http://127.0.0.1:${GITHUB}/impulsenz/Gaze/releases/tag/v${offer.version}` }).end();
@@ -137,9 +145,37 @@ function numbered(program, from, to) {
 let gaze = null;
 let installed = false;
 function start() {
-  const p = spawn(EXE, ['--dir', dir], { stdio: 'ignore', windowsHide: true });
+  const p = spawn(EXE, ['--dir', dir], { stdio: 'ignore', windowsHide: true, env: { ...process.env, ...FROM_HERE } });
   p.done = new Promise((r) => p.on('exit', (code) => r(code)));
   return p;
+}
+const setup = () => ask(PAGE, '/api/auth/setup', { username: 'admin', password: 'program-test-password-1' });
+/** An update is found and installed, from GAZE's page. */
+async function update(number, program) {
+  Object.assign(offer, { version: number, program });
+  must((await ask(PAGE, '/api/update/check', {})).available, `the update to ${number} is not offered`);
+  await ask(PAGE, '/api/update/install', {});
+}
+async function installService() {
+  must(run('sc.exe', ['query', 'GAZE']).code === 1060, 'this computer has a GAZE service: the rest is not tried here');
+  installed = true;
+  const r = run(EXE, ['--install-service', config, '--dir', dir], 120);
+  must(r.code === 0, `--install-service: ${r.code} ${r.out}`);
+  await until('the service', 30, service);
+  const key = 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\GAZE';
+  const env = Object.entries(FROM_HERE).map(([k, v]) => `'${k}=${v}'`).join(', ');
+  powershell(`Set-ItemProperty '${key}' Environment ([string[]](@((Get-ItemProperty '${key}').Environment) + ${env})) -Type MultiString`);
+}
+function restartService() {
+  const r = run(EXE, ['--restart-service'], 120);
+  must(r.code === 0, `--restart-service: ${r.code} ${r.out}`);
+}
+async function uninstallService() {
+  const r = run(EXE, ['--uninstall-service'], 120);
+  must(r.code === 0 && run('sc.exe', ['query', 'GAZE']).code === 1060, `--uninstall-service: ${r.code} ${r.out}`);
+  installed = false;
+  await until('its ffmpeg programs ending with it', 15, () => ffmpegs().length === 0);
+  say('the service is stopped and gone');
 }
 
 async function asAProgram() {
@@ -190,28 +226,14 @@ function awake() {
 }
 
 async function asAService() {
-  must(run('sc.exe', ['query', 'GAZE']).code === 1060, 'this computer has a GAZE service: the rest is not tried here');
-  installed = true;
-  let r = run(EXE, ['--install-service', config, '--dir', dir], 120);
-  must(r.code === 0, `--install-service: ${r.code} ${r.out}`);
-  await until('the service', 30, service);
-  // Its updates come from this test.
-  const key = 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\GAZE';
-  const env = ['GAZE_UPDATE_WEB', 'GAZE_UPDATE_API'].map((n) => `'${n}=http://127.0.0.1:${GITHUB}'`).join(', ');
-  powershell(`Set-ItemProperty '${key}' Environment ([string[]](@((Get-ItemProperty '${key}').Environment) + ${env})) -Type MultiString`);
-  await closes('started again as a service', async () => { r = run(EXE, ['--restart-service'], 120); });
-  must(r.code === 0, `--restart-service: ${r.code} ${r.out}`);
+  await installService();
+  await closes('started again as a service', async () => restartService());
   await answers(PAGE, 60);
   await records('as a Windows service');
   awake();
 
   const here = version();
-  await ask(PAGE, '/api/auth/setup', { username: 'admin', password: 'program-test-password-1' });
-  const update = async (number, program) => {
-    Object.assign(offer, { version: number, program });
-    must((await ask(PAGE, '/api/update/check', {})).available, `the update to ${number} is not offered`);
-    await ask(PAGE, '/api/update/install', {});
-  };
+  await setup();
   // One that can't start.
   const pid = service();
   await update(`9${here.slice(1)}`, Buffer.alloc(2_000_000, 'not a program '));
@@ -237,12 +259,77 @@ async function asAService() {
   await until('the version before', 90, () => version() === here && service());
   await until('its page', 60, async () => (await ask(PAGE, '/api/auth/state')) && noted().back);
   await records(`${offer.version} ended badly three times: ${here} is back`);
+  await uninstallService();
+}
 
-  r = run(EXE, ['--uninstall-service'], 120);
-  must(r.code === 0 && run('sc.exe', ['query', 'GAZE']).code === 1060, `--uninstall-service: ${r.code} ${r.out}`);
-  installed = false;
+// ---- the newest release updates itself to this version ----
+
+/** What an update must leave as it was: the sign-in, the cameras, the alerts, the recordings (but for the newest one, still being written). */
+async function kept() {
+  const { user } = await ask(PAGE, '/api/auth/state');
+  const { cameras } = await ask(PAGE, '/api/status');
+  const list = await ask(PAGE, '/api/recordings?limit=5000');
+  const alerts = list.filter((i) => i.kind === 'event').map((i) => `alert ${i.event.id}`);
+  const recordings = list.filter((i) => i.kind === 'recording').map((i) => `recording ${i.name}`).slice(1);
+  must(user && cameras.length && alerts.length && recordings.length, `there is not much to keep: ${JSON.stringify({ user, cameras: cameras.length, alerts, recordings })}`);
+  return [`the sign-in of ${user.username}`, ...cameras.map((c) => `camera ${c.name}`), ...alerts, ...recordings];
+}
+
+/** The released GAZE runs and records: it takes the step. `replaced`: resolves once its successor has its place. */
+async function takesTheStep(as, replaced) {
+  const from = (await ask(PAGE, '/api/status')).version;
+  await until('a second recording', 60, async () => (await ask(PAGE, '/api/recordings?types=recording')).length > 1);
+  const before = await kept();
+  const built = version(BIN);
+  if (WIN) {
+    // (This version may have the same number still, until it is raised for the next release.)
+    const [number, program] = built === from ? [`9${built.slice(1)}`, numbered(fs.readFileSync(BIN), built, `9${built.slice(1)}`)] : [built, fs.readFileSync(BIN)];
+    await update(number, program);
+  }
+  await replaced();
+  await answers(PAGE, 90);
+  if (WIN) must(version() === offer.version, `it is ${version()} now, not ${offer.version}`);
+  await records(`${from} ${as} updated itself to ${WIN ? offer.version : built}`);
+  const now = await kept();
+  const lost = before.filter((x) => !now.includes(x));
+  must(!lost.length, `gone after the update: ${lost.join(', ')}`);
+  say(`still there: ${before.length} things (${before.slice(0, 4).join(', ')} …)`);
+  await until('the program of before being tidied away', 90, () => !fs.existsSync(path.join(dir, 'GAZE.old.exe')));
+}
+
+async function fromTheRelease() {
+  gaze = start();
+  await answers(PAGE, 60);
+  await records('the newest release');
+  await setup();
+  const old = gaze;
+  await takesTheStep('as a program', async () => {
+    if (!WIN) {
+      old.kill('SIGINT');
+      await old.done;
+      fs.copyFileSync(BIN, EXE);
+      gaze = start();
+    }
+    must((await Promise.race([old.done, sleep(90).then(() => 'none')])) !== 'none', 'the released GAZE did not end for its update');
+  });
+  if (!WIN) return;
+
+  // (It was started by the one before.)
+  const pid = Number(powershell(`(Get-CimInstance Win32_Process -Filter "Name='GAZE.exe'" | Where-Object ExecutablePath -like '*${path.basename(dir)}*').ProcessId`).out);
+  must(pid > 0 && pid !== old.pid, `the new GAZE's process: ${pid}`);
+  kill(pid);
   await until('its ffmpeg programs ending with it', 15, () => ffmpegs().length === 0);
-  say('the service is stopped and gone');
+
+  // The same as a service (the released one finds what the new one has written: people can go back to it by hand).
+  await until('putting the released GAZE back', 30, () => fs.copyFileSync(RELEASED, EXE) || true);
+  await installService();
+  restartService();
+  await answers(PAGE, 60);
+  await records('the newest release as a Windows service');
+  const was = service();
+  await takesTheStep('as a service', () => until('the new version', 90, () => service() && service() !== was));
+  awake();
+  await uninstallService();
 }
 
 (async () => {
@@ -254,7 +341,8 @@ async function asAService() {
     github();
     const built = version(BIN);
     must(/^[1-8]\.\d+\.\d+$/.test(built), `${BIN} --check: ${built}`);
-    WIN ? fs.writeFileSync(EXE, numbered(fs.readFileSync(BIN), built, `0${built.slice(1)}`)) : fs.copyFileSync(BIN, EXE);
+    if (RELEASED || !WIN) fs.copyFileSync(RELEASED || BIN, EXE);
+    else fs.writeFileSync(EXE, numbered(fs.readFileSync(BIN), built, `0${built.slice(1)}`));
     fs.mkdirSync(data);
     const ffmpeg = FFMPEG.includes('/') || FFMPEG.includes('\\') ? path.resolve(FFMPEG) : FFMPEG;
     fs.writeFileSync(config, [
@@ -262,9 +350,16 @@ async function asAService() {
       '[storage]', `dir = '${footage}'`, 'segment_seconds = 10', 'min_free_gb = 0.0',
       '[[cameras]]', 'id = "front"', 'name = "Front Door"', `url = "http://127.0.0.1:${CAMERA}/video"`, '',
     ].join('\n'));
-    say(`GAZE ${version()}, ${(made.stdout.length * 8 / LENGTH / 1000).toFixed(0)} kbit/s of video`);
-    await asAProgram();
-    if (WIN) await asAService();
+    say(`GAZE ${RELEASED ? 'of the newest release' : version()}, ${(made.stdout.length * 8 / LENGTH / 1000).toFixed(0)} kbit/s of video`);
+    if (RELEASED) {
+      const at = (min) => new Date(Date.now() - min * 60000).toISOString();
+      fs.mkdirSync(path.join(footage, 'front', 'events'), { recursive: true });
+      fs.writeFileSync(path.join(footage, 'front', 'events', 'events.jsonl'), `${JSON.stringify({ id: 'before-the-update', camera: 'front', start: at(30), end: at(29), labels: [{ label: 'person', score: 0.9 }] })}\n`);
+      await fromTheRelease();
+    } else {
+      await asAProgram();
+      if (WIN) await asAService();
+    }
     say('all right');
   } catch (e) {
     failed = e;
