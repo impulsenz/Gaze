@@ -197,11 +197,12 @@ const p2 = (n) => String(n).padStart(2, '0');
 const utc = (d) => `${d.getUTCFullYear()}-${p2(d.getUTCMonth() + 1)}-${p2(d.getUTCDate())}_${p2(d.getUTCHours())}-${p2(d.getUTCMinutes())}-${p2(d.getUTCSeconds())}Z`;
 const DAYS10 = 14400; // minutes
 const eventId = (d) => `ev-${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}-000`;
-const [OLD, BY_HAND] = [new Date(Date.now() - DAYS10 * 60000), new Date(Date.now() - (DAYS10 + 60) * 60000)].map(eventId);
-const OLD_REC = `yard/yard_${utc(new Date(Date.now() - DAYS10 * 60000))}.mp4`;
+const START = Date.now(); // (once: names worked out twice are the same, also when a second passes in between)
+const ago = (min, s = 0) => new Date(START - min * 60000 + s * 1000);
+const [OLD, BY_HAND] = [ago(DAYS10), ago(DAYS10 + 60)].map(eventId);
+const OLD_REC = `yard/yard_${utc(ago(DAYS10))}.mp4`;
 /** What was there before the backup was turned on: a camera that records around the clock, and one with clips. */
 function before() {
-  const ago = (min, s = 0) => new Date(Date.now() - min * 60000 + s * 1000);
   const video = (f, size, end) => { fs.mkdirSync(path.dirname(f), { recursive: true }); ffmpeg(['-f', 'lavfi', '-i', `testsrc2=size=${size}:rate=5:duration=60`, ...'-c:v libx264 -preset ultrafast -g 5 -pix_fmt yuv420p'.split(' '), f]); fs.utimesSync(f, end, end); };
   for (const m of [DAYS10, 62, 61, 60]) {
     video(path.join(rec, 'yard', `yard_${utc(ago(m))}.mp4`), '1280x720', ago(m - 1));
