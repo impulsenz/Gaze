@@ -368,7 +368,7 @@ fn check_name(name: &str) -> Result<String> {
     Ok(n.to_string())
 }
 
-fn check_password(p: &str) -> Result<()> {
+pub fn check_password(p: &str) -> Result<()> {
     if p.chars().count() < 8 {
         bail!("passwords need at least 8 characters");
     }
@@ -633,6 +633,28 @@ impl Users {
             self.save_sessions();
         }
         self.save()
+    }
+
+    /// A new password chosen by the user: signed out everywhere, and the new session (its token) for the browser it was
+    /// chosen in. What is slow, the disk, comes first: that browser finds its old sign-in gone only when the answer with
+    /// the new one is on its way (with a slow disk in between, its page went to the sign-in screen).
+    pub fn new_password(&self, username: &str, password: &str) -> Result<String> {
+        check_password(password)?;
+        let h = hash(password)?;
+        self.users.writer().iter_mut().find(|u| u.username == username).ok_or_else(|| anyhow!("no such user"))?.hash = h;
+        let saved = self.save();
+        let t = token();
+        {
+            let mut s = self.sessions.locked();
+            s.retain(|_, x| x.user != username);
+            s.insert(digest(&t), Session { user: username.to_string(), expires: Utc::now() + Duration::days(remember_days() as i64), last_seen: Utc::now() });
+            // (Written before anyone else can look: they wait for `sessions`.)
+            if let Ok(b) = serde_json::to_vec(&*s) {
+                let _ = crate::sync::write_atomic(&self.sessions_file, &b);
+            }
+        }
+        self.look_again();
+        saved.map(|()| t)
     }
 
     /// When `username`'s access ends (None: never). Refused for the last
@@ -1104,6 +1126,26 @@ mod tests {
         // Kept across a restart.
         assert!(Users::open(&dir).token_user(&a).is_none());
         assert!(u.remove_all_tokens("nobody").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_new_password_swaps_the_sign_in_after_the_slow_part() {
+        let dir = std::env::temp_dir().join(format!("nvr-newpw-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let u = Users::open(&dir);
+        u.create("vera", "the first one", Role::Admin, vec![]).unwrap();
+        let (here, elsewhere) = (u.new_session("vera", true), u.new_session("vera", true));
+        // Too short: nothing changes, nobody is signed out.
+        assert!(u.new_password("vera", "short").is_err());
+        assert!(u.session_user(&here).is_some() && u.check("vera", "the first one", "1.2.3.4").is_ok());
+        let new = u.new_password("vera", "the second one").unwrap();
+        assert!(u.session_user(&here).is_none() && u.session_user(&elsewhere).is_none());
+        assert_eq!(u.session_user(&new).unwrap().username, "vera");
+        assert!(u.check("vera", "the first one", "1.2.3.4").is_err() && u.check("vera", "the second one", "1.2.3.4").is_ok());
+        // The same after a restart.
+        let u = Users::open(&dir);
+        assert!(u.session_user(&here).is_none() && u.session_user(&new).is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

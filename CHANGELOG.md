@@ -38,6 +38,7 @@
 - **Short messages show in front of an open window, and in full screen.** Until now they were behind it: for example *settings filled in* in a camera's window was never seen.
 - **Saving a camera's window no longer resets what the window doesn't show.** Each time it was saved, that camera's own rule for deep storage (**Settings → Recording & storage**, e.g. *Stay on the local disk*) went back to the common one, and its two times under **Settings → Parcels** to 60 seconds. If you had set any of these, please look at them once: GAZE doesn't know what they were. A cloned camera takes them along too.
 - **Cameras on a second screen no longer sign an administrator out.** A popped-out window counted only its own mouse and keyboard, so after 5 minutes it signed the whole browser out even while the main window was in use. Now all windows of a browser count together.
+- **Changing your own password keeps you signed in, also with a slow drive.** If the drive took longer than a second to save it, the page went to the sign-in screen and stayed there.
 - **The log no longer blames the drive when a camera takes its time.** Test connection, moving a camera or making a video often take a few seconds; each time the log warned that the disk may be busy. That warning now only comes for what GAZE reads from the drive itself.
 
 ## 1.0.56 — December 2026

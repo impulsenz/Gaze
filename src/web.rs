@@ -8562,18 +8562,23 @@ async fn auth_password(
         return res;
     }
     let (m3, n3, new) = (m.clone(), name.clone(), r.new.clone());
-    let res = check_password_blocking(move || m3.users.update(&n3, None, None, Some(&new), None)).await;
+    let remove_tokens = r.remove_tokens;
+    let res = check_password_blocking(move || {
+        // (The tokens first: `new_password` ends with the new sign-in, to be answered at once.)
+        crate::users::check_password(&new)?;
+        let removed = remove_tokens.then(|| m3.users.remove_all_tokens(&n3));
+        m3.users.new_password(&n3, &new).map(|t| (t, removed))
+    })
+    .await;
     match res.unwrap_or_else(|| Err(anyhow::anyhow!("busy, try again"))) {
-        Ok(()) => {
-            let removed = r.remove_tokens.then(|| m.users.remove_all_tokens(&name));
+        // Signed out everywhere; stay signed in on this browser.
+        Ok((t, removed)) => {
             let tokens = match &removed {
                 Some(Ok(n)) => format!("; {n} API token(s) removed"),
                 Some(Err(e)) => format!("; its API tokens couldn't be removed: {e:#}"),
                 None => String::new(),
             };
             tracing::info!(target: "access", "{name:?} changed their password (signed out everywhere else{tokens})");
-            // Signed out everywhere; stay signed in on this browser.
-            let t = m.users.new_session(&name, true);
             let removed = match removed {
                 Some(Ok(n)) => json!(n),
                 Some(Err(e)) => json!(format!("{e:#}")),

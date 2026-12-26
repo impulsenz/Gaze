@@ -152,10 +152,16 @@ function open(url, as = {}) {
   must(!flashed, 'a new password chosen in the page brought up the sign-in screen');
   must(await until(4000, async () => await carriesOn(main) && await carriesOn(second)), 'after a new password a window did not connect again');
 
+  // The same, on so slow a line that the windows are at the sign-in screen when the new sign-in arrives.
+  for (const p of [main, second]) await p.evaluate(() => showAuth('login'));
+  must(await signedOut(main) && await signedOut(second), 'the sign-in screen did not come up');
+  await main.evaluate(([a, b]) => api('api/auth/password', { method: 'POST', json: { current: a, new: b } }), [PW + '4', PW + '5']);
+  must(await until(8000, async () => await carriesOn(main) && await carriesOn(second)), 'after a new password a window stayed at the sign-in screen');
+
   // Signed out from elsewhere, with a window open in front and a picture in full screen.
   await main.evaluate(() => { const d = document.createElement('dialog'); d.id = 'in-front'; d.textContent = 'Something open'; document.body.append(d); d.showModal(); });
   await second.evaluate(() => document.querySelector('main').requestFullscreen().catch(() => {}));
-  await good('PUT', 'api/users/admin', { cookie: (await signIn('admin', PW + '4')).cookie }, { password: PW });
+  await good('PUT', 'api/users/admin', { cookie: (await signIn('admin', PW + '5')).cookie }, { password: PW });
   must(await until(8000, async () => await signedOut(main) && await signedOut(second)), 'the sign-in screen did not come up in every window');
   must(await main.evaluate(() => !document.getElementById('in-front').open && document.elementFromPoint(innerWidth / 2, innerHeight / 2).closest('#auth') !== null), 'a window stayed in front of the sign-in screen');
   must(await until(2000, () => second.evaluate(() => !document.fullscreenElement)), 'a full-screen picture stayed in front of the sign-in screen');

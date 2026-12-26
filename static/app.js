@@ -317,6 +317,8 @@ async function apiCall(path, opts = {}) {
     try { msg = (await r.json()).error || msg; } catch (e) {}
     throw Object.assign(new Error(msg), {api: r.status});
   }
+  // This browser has its new sign-in: a window that went to the sign-in screen meanwhile (a slow line) carries on.
+  if (path === 'api/auth/password') { store.set('signed-in', Date.now()); if (signedOut()) boot(); }
   if (r.status === 204) return null;
   const ct = r.headers.get('content-type') || '';
   return ct.includes('json') ? r.json() : r.text();
