@@ -3633,16 +3633,39 @@ async fn playback_report(State(m): App, user: Option<axum::Extension<CurrentUser
 /// and how long), to find out what's slow on a particular computer: the
 /// disk, a NAS, or GAZE itself. At most one line every 10 s per kind.
 async fn slow_requests(req: Request, next: Next) -> Response {
-    let path = req.uri().path().to_string();
+    let (method, path) = (req.method().clone(), req.uri().path().to_string());
     let t = Instant::now();
     let res = next.run(req).await;
     let took = t.elapsed();
     // (What failed is noted with the time it took, `note_failure`.)
     let failed = res.status().is_client_error() || res.status().is_server_error();
-    if took > Duration::from_millis(1500) && !failed && !path.ends_with("/video") && !path.contains("/live/") && path != "/api/live/ws" && now_and_then("slow", &path) {
-        tracing::warn!("slow to answer: {path} took {:.1} s (the disk or network drive may be busy)", took.as_secs_f64());
+    if took > Duration::from_millis(1500) && !failed && !path.ends_with("/video") && !path.contains("/live/") && path != "/api/live/ws" {
+        let secs = took.as_secs_f64();
+        if !takes_its_time(&method, &path) {
+            if now_and_then("slow", &path) {
+                tracing::warn!("slow to answer: {path} took {secs:.1} s (the disk or network drive may be busy)");
+            }
+        } else if now_and_then("work", &path) {
+            tracing::debug!("{method} {path} took {secs:.1} s");
+        }
     }
     res
+}
+
+/// It says nothing about the drives when this takes a while: a camera, another GAZE, Windows or the internet is asked,
+/// or it is a piece of work that somebody started (Test connection, an export …).
+fn takes_its_time(method: &axum::http::Method, path: &str) -> bool {
+    let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    method != axum::http::Method::GET
+        || matches!(
+            parts[..],
+            ["remote" | "snapshot", ..]
+                | ["media", _, "play", ..]
+                | ["api", "export" | "timelapse-export" | "update", ..]
+                | ["api", "cases", .., "export"]
+                | ["api", "cameras", _, "device" | "ptz", ..]
+                | ["api", "logs", "report"]
+        )
 }
 
 /// What a request asked for that failed, and why (detail level; a fault of GAZE itself is a warning).
@@ -8473,6 +8496,34 @@ async fn users_delete(State(m): App, Path(name): Path<String>, user: axum::Exten
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_camera_that_takes_its_time_is_no_slow_drive() {
+        use axum::http::Method;
+        // Testing a camera (each new one), its own settings, moving it, another GAZE, making a video …
+        for (method, path) in [
+            (Method::POST, "/api/probe"),
+            (Method::POST, "/api/camera-find"),
+            (Method::GET, "/api/cameras/front/device"),
+            (Method::GET, "/api/cameras/front/ptz/presets"),
+            (Method::GET, "/remote/0/yard/frame.jpg"),
+            (Method::GET, "/snapshot/front"),
+            (Method::GET, "/media/front/play/rec/front_2026-12-26_04-52-25Z.mp4"),
+            (Method::GET, "/api/export"),
+            (Method::GET, "/api/cases/7/export"),
+            (Method::GET, "/api/cases/export"),
+            (Method::GET, "/api/logs/report"),
+            (Method::GET, "/api/update/releases"),
+        ] {
+            assert!(super::takes_its_time(&method, path), "{method} {path}");
+        }
+        // … but what GAZE reads itself should be quick, whatever the camera is called.
+        for path in
+            ["/api/timeline", "/api/recordings", "/api/status", "/api/cameras", "/api/storage", "/media/device/rec/a.mp4", "/media/export/events/a.jpg", "/api/logs", "/api/cases"]
+        {
+            assert!(!super::takes_its_time(&Method::GET, path), "{path}");
+        }
+    }
+
     #[test]
     fn statistics_camera_choice() {
         // None (or only commas and spaces): every camera the account may see; else just those named.

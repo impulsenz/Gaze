@@ -1,5 +1,8 @@
 # What's new in GAZE
 
+## Unreleased
+- **The log no longer blames the drive when a camera takes its time.** Test connection, moving a camera or making a video often take a few seconds; each time the log warned that the disk may be busy. That warning now only comes for what GAZE reads from the drive itself.
+
 ## 1.0.56 — December 2026
 - **Adding a camera: 184 brands and types instead of 25, and the brand sets all that goes with it.**
   - *Streams.* GAZE knows 303 different stream addresses (it was 37), also of less usual cameras: no-name ones, listed by the app they come with (XMeye / iCSee, CamHi, V380, Yoosee, VStarcam, Tuya …), doorbells and intercoms, recorders, and a phone used as a camera. A brand whose models differ has a **Model or type** to choose from; recorders and cameras with several lenses have a **Channel**. The addresses were compared with the makers' own pages and published lists, and those filled in for Reolink, EZVIZ, Eufy, Bosch, Panasonic / i-PRO and INSTAR were changed to what their current models use (the earlier ones are still there to choose).
