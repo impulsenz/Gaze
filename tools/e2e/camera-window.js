@@ -1,6 +1,8 @@
 // The camera window keeps what it is given: a camera with an unusual value in every setting is opened and saved, and
 // nothing about it changes, also not what the window doesn't show (its rule for deep storage, the times for parcels).
-// A clone has all of it, and the pages that change one thing leave the rest. No camera is needed.
+// A clone has all of it, and the pages that change one thing leave the rest. "Copy from another camera" fills in the
+// same settings as "Copy to other cameras" copies on the server, and changes nothing before the camera is saved.
+// No camera is needed.
 //
 //   cargo build && node tools/e2e/camera-window.js        # GAZE_BIN, GAZE_PORT (18198)
 const { chromium } = require('playwright');
@@ -45,7 +47,7 @@ const UNUSUAL = {
   fs.mkdirSync(path.join(dir, 'nvr-data'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'nvr-data', 'watchdog-dont-ask'), '');
   const cam = (id) => `\n[[cameras]]\nid = "${id}"\nname = "${id}"\nenabled = false\nurl = "rtsp://127.0.0.1:1/${id}"\n`;
-  fs.writeFileSync(path.join(dir, 'nvr.toml'), `[server]\nlisten = "127.0.0.1:${PORT}"\nhttps_port = 0\n[hardware]\nauto = false\nencoder = "libx264"\nhwaccel = "none"\n` + cam('plain') + cam('special'));
+  fs.writeFileSync(path.join(dir, 'nvr.toml'), `[server]\nlisten = "127.0.0.1:${PORT}"\nhttps_port = 0\n[hardware]\nauto = false\nencoder = "libx264"\nhwaccel = "none"\n` + ['plain', 'special', 'by-server', 'by-page'].map(cam).join(''));
   const server = spawn(BIN, ['--dir', dir], { stdio: 'ignore' });
   // (On Windows the ffmpeg programs GAZE started are ended with it: left running, they keep its folder in use.
   // Only while it runs: a finished program's number can be given to another.)
@@ -81,7 +83,8 @@ const UNUSUAL = {
   await page.goto(`${BASE}/#settings/cameras`);
   await page.waitForSelector('#scan-cams');
   const open = async (id, clone) => {
-    await page.evaluate(([i, c]) => { camDirty = false; closeCameraDialog(); return openCameraDialog(i, c); }, [id, clone]);
+    // (With the settings as they are now: this test also changes them outside the page.)
+    await page.evaluate(async ([i, c]) => { camDirty = false; closeCameraDialog(); await loadSettings(); return openCameraDialog(i, c); }, [id, clone]);
     await page.waitForSelector('#q-brand option:nth-child(20)', { state: 'attached' });
   };
   const save = async () => { await page.click('#c-save-stay'); await page.waitForFunction(() => $('c-save-stay').textContent === 'Save' && !$('c-save-stay').disabled); };
@@ -126,6 +129,46 @@ const UNUSUAL = {
   const clone = await camera('special-copy');
   if (!clone) problems.push('the clone was not saved: ' + JSON.stringify((await (await req.get(`${BASE}/api/cameras`)).json()).map((c) => c.id)));
   else check('a clone', { ...now, id: clone.id, name: clone.name, folder: clone.folder, ptz: { ...special.ptz, patrol: [] } }, clone);
+
+  // Copying from another camera, group by group: here filled in and saved, there copied by the server.
+  await put('special', { ...UNUSUAL, ptz: { ...UNUSUAL.ptz, patrol: [] } });
+  const own = ({ id, name, url, live_url, folder, ...rest }) => rest;
+  const fill = async (parts) => {
+    await page.click('#c-copy-from');
+    await page.check('.copy-dlg .cp-cams input[value="special"]');
+    for (const box of await page.$$('.copy-dlg .cp-parts input')) await box.setChecked(parts.includes(await box.getAttribute('value')));
+    await page.click('.copy-dlg [data-k=go]');
+    await page.waitForSelector('.copy-dlg', { state: 'detached' });
+  };
+  const groups = await page.evaluate(() => COPY_PARTS.map(([k]) => k));
+  const by_server = async (parts) => { const r = await req.post(`${BASE}/api/cameras/special/copy`, { data: { to: ['by-server'], parts } }); if (!r.ok()) throw new Error(await r.text()); return camera('by-server'); };
+  const reset = async () => { for (const id of ['by-server', 'by-page']) await put(id, { ...plain, id, name: id, url: `rtsp://127.0.0.1:1/${id}` }); };
+  for (const what of [...groups, 'osd not in use']) {
+    // (The display settings of a camera that follows the common ones are kept, for when it no longer does.)
+    if (what === 'osd not in use') await put('special', { osd: { ...UNUSUAL.osd, custom: false } });
+    await reset();
+    const parts = [what.split(' ')[0]], before = await camera('by-page');
+    await open('by-page');
+    await fill(parts);
+    check(`${what}: filled in from another camera, not saved yet`, before, await camera('by-page'));
+    await save();
+    const there = await by_server(parts);
+    if (!differ(own(before), own(there)).length) problems.push(`${what}: the server copied nothing`);
+    check(`${what}: filled in from another camera (page) is not what is copied to one (server)`, own(there), own(await camera('by-page')));
+  }
+  // A new camera begins with everything ticked.
+  await open(null);
+  await page.fill('#c-name', 'brand new');
+  await page.fill('#c-url', 'rtsp://127.0.0.1:1/new');
+  await page.click('#c-copy-from');
+  if (await page.locator('.copy-dlg .cp-parts input:not(:checked)').count()) problems.push('a new camera: not everything is ticked at first');
+  await page.click('.copy-dlg [data-k=cancel]');
+  await fill(groups);
+  await save();
+  await reset();
+  const { brand, enabled, ...copied } = own(await by_server(groups)), fresh = await camera('brand-new');
+  if (!fresh) problems.push('the new camera was not saved');
+  else { const { brand: b, enabled: e, ...rest } = own(fresh); check('a new camera with all of another one\'s settings', copied, rest); }
 
   for (const p of problems) console.error('FAIL: ' + p);
   await browser.close();

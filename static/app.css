@@ -548,9 +548,11 @@ dialog .foot { padding: 12px 18px; border-top: 1px solid var(--border); display:
 .no-start { position: fixed; inset: 30% 10% auto; padding: 24px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); color: var(--text); text-align: center; z-index: 9999; }
 @media (max-width: 760px) { .logs .l { grid-template-columns: 1fr; gap: 0; } }
 
-#toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--panel2);
-  border: 1px solid var(--border); padding: 10px 16px; border-radius: 8px; z-index: 100; max-width: 90vw;
+#toast { position: fixed; inset: auto auto 20px 50%; margin: 0; transform: translateX(-50%); background: var(--panel2); color: var(--text);
+  border: 1px solid var(--border); padding: 10px 16px; border-radius: 8px; z-index: 100; width: max-content; max-width: 90vw;
   box-shadow: 0 6px 24px rgba(0,0,0,.4); }
+/* Over a window: above the row with its buttons. */
+body:has(dialog[open]) #toast { bottom: 84px; }
 #toast.error { border-color: var(--red); }
 #toast.ok { border-color: var(--green, #2ecc71); }
 .saved-tick { display: inline-block; margin-left: 6px; color: var(--green, #2ecc71); font-weight: 700; animation: tickpop .25s ease-out; }
@@ -1759,9 +1761,11 @@ label .pw-wrap, .form .pw-wrap { display: flex; }
 }
 
 #cam-dialog .foot .c-err { flex: 1; margin: 0 8px 0 0; font-size: 13px; text-align: left; }
-#cam-dialog .foot .c-copy { margin-right: auto; }
-/* Copy to other cameras: the two lists of ticks. */
+#cam-dialog .foot .c-copy { margin-right: auto; display: flex; flex-wrap: wrap; gap: 8px; }
+/* Copying settings between cameras: the cameras, and what to copy. */
 dialog.copy-dlg .checks { display: grid; gap: 8px; }
+dialog.copy-dlg .body > h3:first-child { margin-top: 0; }
+dialog.copy-dlg .hint { margin-top: 12px; }
 /* The camera window is one size, whichever camera (◀ ▶) and whichever tab:
    it doesn't jump about. The tabs stay at the top; only the settings scroll. */
 #cam-dialog { width: min(1000px, calc(100vw - 16px)); height: min(860px, calc(100vh - 16px)); }

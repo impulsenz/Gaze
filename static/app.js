@@ -362,6 +362,9 @@ function toast(msg, isError) {
   if (recent && recent.save && isError) { saveDone(recent.el.isConnected ? recent.el : null, false); lastButton = null; }
   const t = $('toast'), ok = !isError && (/^saved|\bsaved\b/i.test(msg) || !!(recent && recent.save));
   t.textContent = (ok ? '✓ ' : '') + msg; t.className = isError ? 'error' : ok ? 'ok' : ''; t.hidden = false;
+  // Over a window that is open, and in full screen too: put on top again each time (a popover; `hidden` is for
+  // browsers without them).
+  if (t.showPopover) { if (t.matches(':popover-open')) t.hidePopover(); t.showPopover(); }
   // A green tick on the button that saved it, so it's clear it worked.
   const lb = ok && lastButton && Date.now() - lastButton.at < 15000 ? lastButton : null;
   if (lb) {
@@ -377,7 +380,7 @@ function toast(msg, isError) {
     };
     tick(); setTimeout(tick, 400); setTimeout(tick, 1200);
   }
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.hidden = true, isError ? Math.max(7000, msg.length * 60) : 3500);
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; if (t.hidePopover) t.hidePopover(); }, isError ? Math.max(7000, msg.length * 60) : 3500);
 }
 
 function fullscreen(el) {
@@ -11879,7 +11882,7 @@ async function openCameraDialog(id, clone) {
         <div id="z-list"></div>
       </div>
     </div>
-    <div class="foot">${id && !clone && cameraCfgs.length > 1 ? '<button type="button" id="c-copy" class="c-copy" title="Use this camera\u2019s motion, AI, recording … settings on other cameras too">Copy to other cameras…</button>' : ''}<div class="err c-err" id="c-err" hidden></div><button type="button" data-close>Cancel</button><button id="c-save-stay" title="Save and keep this window open">Save</button><button class="primary" id="c-save">Save and close</button></div>`;
+    <div class="foot"><span class="c-copy">${id && !clone && cameraCfgs.length > 1 ? '<button type="button" id="c-copy" title="Use this camera\u2019s motion, AI, recording … settings on other cameras too">Copy to other cameras…</button>' : ''}${cameraCfgs.some(x => !x.remote && (clone || x.id !== id)) ? '<button type="button" id="c-copy-from" title="Fill in the motion, AI, recording … settings of another camera here">Copy from another camera…</button>' : ''}</span><div class="err c-err" id="c-err" hidden></div><button type="button" data-close>Cancel</button><button id="c-save-stay" title="Save and keep this window open">Save</button><button class="primary" id="c-save">Save and close</button></div>`;
   $('c-transport').value = c.rtsp_transport;
   $('d-trig').value = c.detect.trigger;
   const f = $('f-cam');
@@ -11888,7 +11891,8 @@ async function openCameraDialog(id, clone) {
   // it was kept) the one whose usual stream address this camera's matches.
   $('q-brand').value = (brandOf(c.brand) || {id: c.brand}).id || brandOfUrl(c.url, c.live_url);
   f.querySelectorAll('[data-close]').forEach(b => b.onclick = tryCloseCamera);
-  if ($('c-copy')) $('c-copy').onclick = () => copyCameraDialog(id);
+  if ($('c-copy')) $('c-copy').onclick = () => copyToCameras(id);
+  if ($('c-copy-from')) $('c-copy-from').onclick = () => copyFromCamera(clone ? null : id);
   // The title is the camera's name, as it's typed.
   if (id && !clone) $('c-name').addEventListener('input', () => { $('c-title').textContent = val('c-name').trim() || c.name; });
   wireSoundDetect(c.id);
@@ -12083,45 +12087,115 @@ async function tryCloseCamera() {
   else if (a === 'save') saveCamera({preventDefault() {}, submitter: $('c-save')});
 }
 $('cam-dialog').addEventListener('cancel', (e) => { if (camDirty) { e.preventDefault(); tryCloseCamera(); } });
-// A small question in the middle of the screen, over everything: resolves
-// with the key of the button chosen ([key, label, primary]), or null when
-// dismissed. `html` is trusted markup (escape what goes into it).
-// "Copy to other cameras" (camera window): parts of this camera's saved
-// settings onto the cameras ticked, on the server (api/cameras/{id}/copy:
-// never its address, login, folder or anything drawn on its picture).
+// Copying settings between cameras (camera window), a group of them at a time; never a camera's address, login, folder
+// or anything drawn on its picture. The groups are the server's too (`COPY_PARTS` in config.rs).
 const COPY_PARTS = [['motion', 'Motion detection', 'sensitivity, smallest movement, timings (not the ignore areas)'], ['ai', 'AI', 'what to alert on, how sure, double-check, the camera\u2019s own detection'],
   ['recording', 'Recording', 'mode, schedule, frame rate, how long to keep (not the folder)'], ['sound', 'Sound', 'sound detection and live sound'],
   ['osd', 'On-screen display', 'date and time on the picture'], ['view', 'Live view smoothness', 'in the grid and when opened']];
-async function copyCameraDialog(id) {
+// The window that asks what to copy (`all`: everything ticked at first) and which cameras (`many`, or one of them).
+// `run(cameras, groups)` does it: the window closes once it's done, and stays with the reason when it can't.
+function copyDialog({title, cams, cameras, many, all, hint, go, run}) {
+  const dlg = document.createElement('dialog'); dlg.className = 'wn-dlg copy-dlg';
+  const list = `<h3>${cams}</h3><div class="checks cp-cams">${cameras.map(c => `<label class="check"><input type="${many ? 'checkbox' : 'radio'}" name="cp-cam" value="${esc(c.id)}" ${!many && cameras.length === 1 ? 'checked' : ''}> ${esc(c.name)}</label>`).join('')}</div>
+    ${many ? '<div class="row" style="margin-top:6px"><button type="button" class="small" id="cp-all">All cameras</button></div>' : ''}`;
+  const what = `<h3>What to copy</h3><div class="checks cp-parts">${COPY_PARTS.map(([k, t, d]) => `<label class="check"><input type="checkbox" value="${k}" ${all ? 'checked' : ''}> <span><b>${t}</b> <span class="muted small">— ${d}</span></span></label>`).join('')}</div>`;
+  dlg.innerHTML = `<form method="dialog"><div class="head"><h2>${esc(title)}</h2></div><div class="body">${many ? what + list : list + what}
+    <div class="hint">${hint}</div>
+    <div class="actions"><button type="button" data-k="cancel">Cancel</button><button type="button" class="primary" data-k="go">${go}</button></div></div></form>`;
+  document.body.appendChild(dlg); dlg.showModal();
+  const ticked = (sel) => [...dlg.querySelectorAll(sel + ' input:checked')].map(i => i.value), b = dlg.querySelector('[data-k=go]');
+  const sync = () => { b.disabled = !ticked('.cp-parts').length || !ticked('.cp-cams').length; };
+  dlg.addEventListener('change', sync); sync();
+  if (many) dlg.querySelector('#cp-all').onclick = () => { dlg.querySelectorAll('.cp-cams input').forEach(i => { i.checked = true; }); sync(); };
+  const close = () => { dlg.close(); dlg.remove(); };
+  dlg.addEventListener('cancel', close);
+  dlg.querySelector('[data-k=cancel]').onclick = close;
+  b.onclick = async () => {
+    b.disabled = true; b.textContent = 'Copying…';
+    try { await run(ticked('.cp-cams'), ticked('.cp-parts')); close(); } catch (e) { toast(e.message, true); b.disabled = false; b.textContent = go; }
+  };
+}
+// "Copy to other cameras": this camera's saved settings onto the cameras ticked, on the server
+// (api/cameras/{id}/copy).
+async function copyToCameras(id) {
   if (camDirty) {
     const k = await askChoice('Save this camera first?', 'What is copied is this camera\u2019s <b>saved</b> settings, and some were changed here.', [['cancel', 'Cancel'], ['save', 'Save, then copy', true]]);
     if (k !== 'save' || !(await saveCamera({preventDefault() {}, submitter: $('c-save-stay'), background: true}))) return;
   }
-  const src = cameraCfgs.find(c => c.id === id), others = cameraCfgs.filter(c => c.id !== id && !c.remote);
-  const dlg = document.createElement('dialog'); dlg.className = 'wn-dlg copy-dlg';
-  dlg.innerHTML = `<form method="dialog"><div class="head"><h2>Copy ${esc(src ? src.name : '')}\u2019s settings</h2></div><div class="body">
-    <h3 style="margin-top:0">What to copy</h3><div class="checks cp-parts">${COPY_PARTS.map(([k, t, d]) => `<label class="check"><input type="checkbox" value="${k}"> <span><b>${t}</b> <span class="muted small">— ${d}</span></span></label>`).join('')}</div>
-    <h3>To these cameras</h3><div class="checks cp-cams">${others.map(c => `<label class="check"><input type="checkbox" value="${esc(c.id)}"> ${esc(c.name)}</label>`).join('')}</div>
-    <div class="row" style="margin-top:6px"><button type="button" class="small" id="cp-all">All cameras</button></div>
-    <div class="hint">Each camera ticked is saved as if its own window had been saved; recording restarts on those whose recording settings change.</div>
-    <div class="actions"><button type="button" data-k="cancel">Cancel</button><button type="button" class="primary" data-k="go" disabled>Copy</button></div></div></form>`;
-  document.body.appendChild(dlg); dlg.showModal();
-  const ticked = (sel) => [...dlg.querySelectorAll(sel + ' input:checked')].map(i => i.value);
-  const sync = () => { dlg.querySelector('[data-k=go]').disabled = !ticked('.cp-parts').length || !ticked('.cp-cams').length; };
-  dlg.addEventListener('change', sync);
-  dlg.querySelector('#cp-all').onclick = () => { dlg.querySelectorAll('.cp-cams input').forEach(i => { i.checked = true; }); sync(); };
-  const close = () => { dlg.close(); dlg.remove(); };
-  dlg.addEventListener('cancel', close);
-  dlg.querySelector('[data-k=cancel]').onclick = close;
-  dlg.querySelector('[data-k=go]').onclick = async (e) => {
-    const b = e.currentTarget; b.disabled = true; b.textContent = 'Copying…';
-    try {
-      const r = await api(`api/cameras/${enc(id)}/copy`, {method: 'POST', json: {to: ticked('.cp-cams'), parts: ticked('.cp-parts')}});
-      close(); toast(`Copied to ${r.copied.join(', ')}`);
+  const src = cameraCfgs.find(c => c.id === id);
+  copyDialog({title: `Copy ${src ? src.name : ''}\u2019s settings`, cams: 'To these cameras', cameras: cameraCfgs.filter(c => c.id !== id && !c.remote), many: true, go: 'Copy',
+    hint: 'Each camera ticked is saved as if its own window had been saved; recording restarts on those whose recording settings change.',
+    run: async (to, parts) => {
+      const r = await api(`api/cameras/${enc(id)}/copy`, {method: 'POST', json: {to, parts}});
+      toast(`Copied to ${r.copied.join(', ')}`);
       await loadSettings().catch(() => {});
-    } catch (err) { toast(err.message, true); b.disabled = false; b.textContent = 'Copy'; }
-  };
+    }});
 }
+// "Copy from another camera": another camera's saved settings filled in here (`fillCamera`), to look at and change;
+// they are this camera's once it's saved. All of them to begin with for a new camera (`id` is null).
+function copyFromCamera(id) {
+  copyDialog({title: 'Copy from another camera', cams: 'From this camera', cameras: cameraCfgs.filter(c => c.id !== id && !c.remote), all: !id, go: 'Fill in',
+    hint: 'The settings are filled in here; nothing changes until you save. This camera\u2019s name, address, login, folder and what is drawn on its picture stay as they are.',
+    run: ([from], parts) => {
+      const src = cameraCfgs.find(c => c.id === from);
+      fillCamera(src, parts);
+      toast(`${COPY_PARTS.filter(([k]) => parts.includes(k)).map(([, t]) => t).join(', ')}: filled in from ${src.name} — save the camera to keep them`);
+    }});
+}
+// Fills in groups of another camera's settings, each box as if it had been changed by hand. The same settings as the
+// server's `CameraConfig::copy_parts_from` (tools/e2e/camera-window.js compares the two).
+function fillCamera(from, parts) {
+  const f = $('f-cam'), d = from.detect;
+  const said = (e) => { e.dispatchEvent(new Event('input', {bubbles: true})); e.dispatchEvent(new Event('change', {bubbles: true})); };
+  const put = (id, v) => {
+    const e = $(id);
+    if (e.type === 'checkbox') e.checked = !!v;
+    else {
+      // (A value that isn't in the list: one set some other way.)
+      if (e.tagName === 'SELECT' && ![...e.options].some(o => o.value === String(v))) e.add(new Option(v, v));
+      e.value = v;
+    }
+    said(e);
+  };
+  // Exactly these ticked, in one or more lists of ticks; one that isn't there is added to `add`.
+  const tick = (lists, want, add) => {
+    if (add) for (const v of want) if (!f.querySelector(lists.map(l => `${l} input[value="${CSS.escape(v)}"]`).join(','))) $(add).insertAdjacentHTML('beforeend', `<label><input type="checkbox" value="${esc(v)}">${esc(v)}</label>`);
+    for (const i of f.querySelectorAll(lists.map(l => l + ' input').join(','))) if (i.checked !== want.includes(i.value)) { i.checked = !i.checked; said(i); }
+  };
+  const fill = {
+    motion() {
+      put('d-motion', d.motion); put('d-contrast', d.min_contrast); put('d-objpx', d.min_object_px); put('d-make', d.make_time_ms / 1000); put('d-travel', d.min_travel_px);
+      put('d-pre', d.pre_seconds); put('d-post', d.post_seconds); put('d-join', d.join_seconds); put('d-fps', d.fps);
+    },
+    ai() {
+      put('d-ai', d.ai); put('d-conf', Math.round(d.min_confidence * 100)); put('d-trig', d.trigger); put('d-int', d.ai_interval); put('d-animals', d.ignore_animals);
+      // (Ignoring pets goes with neither alerting on dogs and cats nor following them: off while the list changes.)
+      put('d-pets', false); tick(['#d-objs', '#d-more'], canonKinds(d.objects), 'd-objs'); put('d-pets', d.ignore_pets);
+      put('d-hdcheck', d.hd_check); put('d-hdframes', d.hd_frames); put('d-mask-ai', d.ai_ignores_mask);
+      put('d-parked', d.ignore_parked); put('d-parked-s', d.parked_seconds); tick(['#d-parked-objs', '#d-parked-more'], canonKinds(d.parked_objects), 'd-parked-more');
+      put('c-onvif-ev', from.onvif_events); put('c-onvif-mo', from.onvif_motion);
+    },
+    recording() {
+      const mode = f.querySelector(`input[name=c-mode][value="${CSS.escape(from.record_mode)}"]`);
+      if (mode) { mode.checked = true; said(mode); }
+      put('c-sched-on', from.schedule_enabled); tick(['#c-days'], from.schedule.days.map(String)); put('c-start', from.schedule.start); put('c-end', from.schedule.end);
+      put('c-fps', from.record_fps); put('c-seg', from.segment_seconds); put('c-ret', from.retention_days); put('c-max', from.max_storage_gb);
+      put('c-tlcopy', from.timeline_copy); put('c-transcode', from.transcode); put('c-audio', from.record_audio);
+      // Its rule for deep storage has no box here.
+      for (const k of ['archive_mode', 'archive_after_hours', 'archive_retention_days']) camKeep[k] = from[k];
+    },
+    sound() {
+      put('c-snd-on', from.sound.enabled); put('c-snd-sens', from.sound.sensitivity); put('c-sound', from.live_sound);
+      $('c-snd-kinds').dataset.kinds = JSON.stringify(from.sound.kinds); tick(['#c-snd-kinds'], from.sound.kinds);
+    },
+    osd() { put('o-custom', true); putOsd(from.osd); put('o-custom', from.osd.custom); },
+    view() { put('c-vg', from.view.grid_fps); put('c-vh', from.view.hd_fps); },
+  };
+  for (const p of parts) fill[p]();
+}
+// A small question in the middle of the screen, over everything: resolves
+// with the key of the button chosen ([key, label, primary]), or null when
+// dismissed. `html` is trusted markup (escape what goes into it).
 function askChoice(title, html, buttons) {
   return new Promise((resolve) => {
     const dlg = document.createElement('dialog'); dlg.className = 'wn-dlg ask-dlg';
@@ -12424,10 +12498,17 @@ function readOsd(raw) {
     show_status: chk('o-status'), status_corner: val('o-status-c'), show_detections: chk('o-detections'), detections_corner: val('o-detections-c'), show_states: chk('o-states'), states_corner: val('o-states-c'),
     show_fps: chk('o-fps'), fps_corner: val('o-fps-c'), text: val('o-text').trim(), text_corner: val('o-text-c')};
 }
+// Show display settings in the tab's boxes.
+function putOsd(o) {
+  for (const [k] of OSD_ITEMS) { $('o-' + k).checked = !!o['show_' + k]; $('o-' + k + '-c').value = o[k + '_corner'] || 'tl'; }
+  const f = o.clock_format || '', own = !!f && !CLOCK_FORMATS.includes(f);
+  $('o-fmt2').value = own ? 'custom' : f; $('o-fmt2-c').value = f; $('o-fmt2-c').hidden = !own;
+  $('o-text').value = o.text || ''; $('o-text-c').value = o.text_corner || 'br';
+}
 let osdPrevUnbind = null;
 function setupOsdTab(c, camId) {
   const prev = $('o-prev');
-  if (!CLOCK_FORMATS.includes(c.osd.clock_format) && c.osd.clock_format) { $('o-fmt2').value = 'custom'; $('o-fmt2-c').hidden = false; }
+  putOsd(c.osd);
   const live = camId ? cam(camId) : null;
   const ctrls = ['o-name', 'o-name-c', 'o-clock', 'o-clock-c', 'o-status', 'o-status-c', 'o-detections', 'o-detections-c', 'o-states', 'o-states-c', 'o-fps', 'o-fps-c', 'o-fmt2', 'o-fmt2-c', 'o-text', 'o-text-c'];
   osdOwn = null;
@@ -12436,12 +12517,8 @@ function setupOsdTab(c, camId) {
     if (!custom) {
       // Following Settings → Live view & display: show those values, read-only.
       if (osdOwn === null || $('o-name').disabled === false) osdOwn = readOsd(true);
-      const g = osdFor({osd: {custom: false}});
-      for (const k of ['name', 'clock', 'status', 'detections', 'states', 'fps']) { $('o-' + k).checked = !!g['show_' + k]; $('o-' + k + '-c').value = g[k + '_corner'] || 'tl'; }
-      $('o-fmt2').value = ''; $('o-fmt2-c').hidden = true;
-    } else if (osdOwn && $('o-name').disabled) {
-      for (const k of ['name', 'clock', 'status', 'detections', 'states', 'fps']) { $('o-' + k).checked = !!osdOwn['show_' + k]; $('o-' + k + '-c').value = osdOwn[k + '_corner'] || 'tl'; }
-    }
+      putOsd({...osdFor({osd: {custom: false}}), clock_format: ''});
+    } else if (osdOwn && $('o-name').disabled) putOsd(osdOwn);
     ctrls.forEach(id => { if ($(id)) $(id).disabled = !custom; });
     paintCorners();
   };
