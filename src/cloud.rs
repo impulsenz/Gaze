@@ -341,7 +341,10 @@ pub fn folder(cfg: &CloudConfig) -> Option<PathBuf> {
 /// folder, a camera's own, deep storage, or a folder in one of them.
 pub fn check_folder(cfg: &Config, dir: &Path) -> Result<()> {
     let real = |p: &Path| {
-        let p = std::fs::canonicalize(p).or_else(|_| std::path::absolute(p)).unwrap_or_else(|_| p.to_path_buf());
+        // (A folder that isn't there yet: by the nearest one above it that is. Windows writes the path of one that is there
+        // as `\\?\C:\…`, which no plain path begins with.)
+        let p = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+        let p = p.ancestors().find_map(|a| Some(std::fs::canonicalize(a).ok()?.join(p.strip_prefix(a).ok()?))).unwrap_or(p);
         PathBuf::from(if cfg!(windows) { p.to_string_lossy().to_lowercase() } else { p.to_string_lossy().into_owned() })
     };
     let to = real(dir);
@@ -353,7 +356,7 @@ pub fn check_folder(cfg: &Config, dir: &Path) -> Result<()> {
     for (d, what) in &ours {
         let d = real(d);
         // (Copies go in a folder for each camera.)
-        if to.starts_with(&d) || cfg.cameras.iter().any(|c| d.starts_with(to.join(&c.id))) {
+        if to.starts_with(&d) || cfg.cameras.iter().any(|c| d.starts_with(real(&dir.join(&c.id)))) {
             bail!("Backup: {} is {what}, or inside it. GAZE deletes old files there; choose another folder", dir.display());
         }
     }
@@ -690,8 +693,14 @@ mod tests {
         for (dir, what) in [("rec", "recordings folder"), ("rec/copies", "recordings folder"), ("deep/x", "deep storage"), ("own", "camera's")] {
             assert!(into(root.join(dir)).unwrap_err().contains(what), "{dir}");
         }
+        // The same with the recordings there already, and the folder for the copies not yet.
+        std::fs::create_dir_all(root.join("rec")).unwrap();
+        assert!(into(root.join("rec")).unwrap_err().contains("recordings folder"));
+        assert!(into(root.join("rec").join("new").join("copies")).unwrap_err().contains("recordings folder"));
+        assert_eq!(into(root.join("rec-copies")), Ok(()));
         assert_eq!(into(root.clone()), Ok(()), "beside them is fine: the copies go in a folder for each camera");
         assert_eq!(try_it(&|c| (c.service, c.remote) = ("google".into(), cfg.storage.dir.display().to_string())), Ok(()), "an account, with a folder used before");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
