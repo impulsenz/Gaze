@@ -45,7 +45,6 @@ pub fn router(mgr: Arc<Manager>) -> Router {
         .route("/settings-index.json", get(|h: axum::http::HeaderMap| async move { static_text(&h, &SETTINGS_INDEX, "application/json", "no-cache") }))
         .route("/camera-brands.json", get(|h: axum::http::HeaderMap| async move { static_text(&h, &CAMERA_BRANDS, "application/json", "no-cache") }))
         .route("/app.css", get(|h: axum::http::HeaderMap| async move { static_text(&h, &APP_CSS, "text/css; charset=utf-8", "no-cache") }))
-        .route("/logo.png", get(|| async { ([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "max-age=86400")], include_bytes!("../static/logo.png").as_slice()) }))
         .route("/icon.png", get(|| async { ([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "max-age=86400")], include_bytes!("../static/icon.png").as_slice()) }))
         .route(
             "/favicon.png",
@@ -393,7 +392,7 @@ async fn index(h: axum::http::HeaderMap) -> Response {
             .replace("href=\"app.css\"", &format!("href=\"app.css?v={v}\""))
             .replace("src=\"app.js\"", &format!("src=\"app.js?v={v}\""))
             .replace("src=\"scene.js\"", &format!("src=\"scene.js?v={v}\""));
-        for f in ["logo.png", "icon.png", "favicon.png", "icon-192.png"] {
+        for f in ["icon.png", "favicon.png", "icon-192.png"] {
             page = page.replace(&format!("=\"{f}\""), &format!("=\"{f}?v={v}\""));
         }
         // Which build this page is: a browser that last ran another one wipes what it kept (app.js, `wipeAfterUpdate`).
@@ -5475,9 +5474,6 @@ async fn serve_event_file(State(m): App, Path((id, name)): Path<(String, String)
 struct PlayQuery {
     #[serde(default)]
     t: f64,
-    /// Data saver: small, low-bitrate stream for slow or metered connections.
-    #[serde(default)]
-    lite: bool,
     /// The picture plays as it is (H.264): only the sound is made AAC —
     /// for recordings whose sound the browser can't play (light work).
     #[serde(default)]
@@ -5557,7 +5553,7 @@ fn converter(ffmpeg: &str, hw: &crate::config::HardwareConfig, gpu: bool, src: &
     }
     let mut cmd = crate::load::cmd(ffmpeg);
     cmd.args(["-hide_banner", "-loglevel", "error"]);
-    if q.copy && !q.lite {
+    if q.copy {
         // Only the sound changes: picture copied as it is.
         cmd.args(["-ss", &format!("{:.3}", q.t.max(0.0)), "-i"]).arg(src).args(["-map", "0:v:0", "-map", "0:a:0?", "-c:v", "copy", "-c:a", "aac", "-b:a", "64k"]).args([
             "-f",
@@ -5570,13 +5566,17 @@ fn converter(ffmpeg: &str, hw: &crate::config::HardwareConfig, gpu: bool, src: &
         if gpu {
             cmd.args(ffmpeg::decode_args(hw, false));
         }
-        cmd.args(["-ss", &format!("{:.3}", q.t.max(0.0)), "-i"])
-            .arg(src)
-            .args(["-map", "0:v:0", "-map", "0:a:0?", "-vf", if q.lite { "fps='min(15,source_fps)',scale='min(854,iw)':-2" } else { "scale='min(1920,iw)':-2" }])
-            .args(out)
-            // Data saver: about 0.7 Mbit/s instead of several (later options win).
-            .args(if q.lite { vec!["-b:v", "600k", "-maxrate", "700k", "-bufsize", "1400k", "-c:a", "aac", "-b:a", "48k", "-ac", "1"] } else { vec!["-c:a", "aac", "-b:a", "96k"] })
-            .args(["-f", "mp4", "-movflags", "frag_keyframe+empty_moov+default_base_moof", "pipe:1"]);
+        cmd.args(["-ss", &format!("{:.3}", q.t.max(0.0)), "-i"]).arg(src).args(["-map", "0:v:0", "-map", "0:a:0?", "-vf", "scale='min(1920,iw)':-2"]).args(out).args([
+            "-c:a",
+            "aac",
+            "-b:a",
+            "96k",
+            "-f",
+            "mp4",
+            "-movflags",
+            "frag_keyframe+empty_moov+default_base_moof",
+            "pipe:1",
+        ]);
     }
     cmd
 }
@@ -7499,9 +7499,6 @@ struct WsSub {
     camera: String,
     q: Quality,
     fps: f32,
-    /// Data saver: smaller, more compressed pictures.
-    #[serde(default)]
-    lite: bool,
 }
 
 #[derive(Deserialize)]
@@ -7601,16 +7598,6 @@ async fn feed(m: Arc<Manager>, sub: WsSub, tx: tokio::sync::mpsc::Sender<Bytes>)
                 continue;
             }
             last = Instant::now();
-            let jpg = if sub.lite {
-                // Data saver: grid pictures 480 px, full view 960 px, more compressed.
-                let (w, q) = if qb == 1 { (960, 50) } else { (480, 45) };
-                match tokio::task::spawn_blocking(move || crate::imgutil::shrink_jpeg(&jpg, w, q)).await {
-                    Ok(Ok(small)) => Bytes::from(small),
-                    _ => continue,
-                }
-            } else {
-                jpg
-            };
             let mut msg = Vec::with_capacity(jpg.len() + id.len() + 2);
             msg.push(qb);
             msg.push(id.len() as u8);
@@ -8063,7 +8050,6 @@ async fn check_access(m: Arc<Manager>, mut req: Request, next: Next) -> Response
             | "/scene.js"
             | "/hls.min.js"
             | "/app.css"
-            | "/logo.png"
             | "/icon.png"
             | "/favicon.png"
             | "/manifest.webmanifest"
@@ -9032,7 +9018,6 @@ mod tests {
             "/scene.js",
             "/hls.min.js",
             "/app.css",
-            "/logo.png",
             "/icon.png",
             "/favicon.png",
             "/manifest.webmanifest",

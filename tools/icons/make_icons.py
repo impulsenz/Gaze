@@ -8,8 +8,8 @@ e.g. with Playwright: screenshot the SVG at 1024×1024 with a transparent backgr
     python3 tools/icons/make_icons.py [--drawn]
 
 Writes assets/gaze.ico (every exe: shortcut, taskbar, updater, watchdog) and
-static/{icon-512,icon-192,icon,favicon,tray,icon-maskable,logo}.png (browser
-tab, installed app, page header, tray, sign-in page) and
+static/{icon-512,icon-192,icon,favicon,tray,icon-maskable}.png (browser
+tab, installed app, page header, tray) and
 assets/watchdog-tray-{ok,warn,bad,off}.png (the watchdog's tray: the eye with
 a coloured light for its state). Needs Pillow and numpy.
 The eye: an almond body with a bevelled rim, a recess, a ring and a glass lens,
@@ -19,7 +19,7 @@ import os
 import sys
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageDraw, ImageFilter
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 S = 2048  # drawn this big, then scaled down
@@ -129,39 +129,6 @@ def fit(im, size, scale=1.0, bg=None):
     return out
 
 
-def logo(im):
-    """The eye with GAZE under it (sign-in page), 382×298."""
-    W, H = 382, 298
-    out = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    e = im.crop(im.getbbox())
-    w = 330
-    e = e.resize((w, round(e.height * w / e.width)), Image.LANCZOS)
-    out.alpha_composite(e, ((W - w) // 2, 6))
-    font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 200)
-    letters, track = "GAZE", 70
-    widths = [font.getbbox(ch)[2] - font.getbbox(ch)[0] for ch in letters]
-    tw = sum(widths) + track * (len(letters) - 1)
-    big = Image.new("L", (tw + 40, 260), 0)
-    d = ImageDraw.Draw(big)
-    x = 20
-    for ch, cw in zip(letters, widths):
-        d.text((x - font.getbbox(ch)[0], 20), ch, font=font, fill=255)
-        x += cw + track
-    big = big.crop(big.getbbox())
-    tw2 = 250
-    th = round(big.height * tw2 / big.width)
-    mask = big.resize((tw2, th), Image.LANCZOS)
-    t = np.linspace(0, 1, th)[:, None]
-    col = np.array([236, 239, 243]) * (1 - t[..., None]) + np.array([150, 155, 163]) * t[..., None]  # silver
-    rgba = np.dstack([np.broadcast_to(col, (th, tw2, 3)), np.asarray(mask)]).astype(np.uint8)
-    # A thin slate edge, so the silver letters read on a white page (day theme) too.
-    edge = mask.filter(ImageFilter.MaxFilter(3)).filter(ImageFilter.GaussianBlur(0.6))
-    edge_rgba = np.dstack([np.broadcast_to(np.array([104, 110, 122]), (th, tw2, 3)), np.asarray(edge)]).astype(np.uint8)
-    out.alpha_composite(Image.fromarray(edge_rgba, "RGBA"), ((W - tw2) // 2, H - th - 14))
-    out.alpha_composite(Image.fromarray(rgba, "RGBA"), ((W - tw2) // 2, H - th - 14))
-    return out
-
-
 def picture():
     """The eye picture, if there is one (and --drawn wasn't asked for)."""
     path = os.path.join(ROOT, "assets", "gaze-eye.png")
@@ -184,7 +151,6 @@ def main():
     fit(flat, 32, 1.0).save(st("tray.png"))
     # Android masks to a circle: the eye inside the middle 70%, on the page's dark colour.
     fit(big, 512, 0.7, (11, 15, 23, 255)).convert("RGB").save(st("icon-maskable.png"))
-    logo(big).save(st("logo.png"))
     sizes = [16, 20, 24, 32, 40, 48, 64, 128, 256]
     frames = [fit(flat if n <= 48 else big, n, 0.98 if n <= 48 else 0.96) for n in sizes]
     frames[-1].save(os.path.join(ROOT, "assets", "gaze.ico"), sizes=[(n, n) for n in sizes], append_images=frames[:-1])

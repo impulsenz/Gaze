@@ -425,6 +425,21 @@ process.on('exit', stop);
     await arrived('in the folder', path.join(dir, 'copies'));
     await until('everything is there', 40, async () => /everything is there/.test(await status()));
     await cleaned('the folder', under(path.join(dir, 'copies')), [OLD, BY_HAND]);
+    // A copy that can't be deleted (here: a folder has its name) doesn't keep those of the other cameras there.
+    const stuck = path.join(dir, 'copies', 'Front door', 'events', `${OLD}-stuck.jpg`), other = path.join(dir, 'copies', 'shed', 'events', `${OLD}-other.jpg`);
+    fs.mkdirSync(path.join(stuck, 'x'), { recursive: true });
+    fs.writeFileSync(other, 'old');
+    for (const [cam, f] of [['Front door', stuck], ['shed', other]]) fs.appendFileSync(path.join(rec, cam, '.cloud-uploaded'), `@ ${cam}\nevents/${path.basename(f)}\n`);
+    await choose('#cl-keep', '7');
+    await page.click('#sb-save');
+    await page.click('dialog [data-k=yes]');
+    await until("the other camera's old copy gone", 30, () => !fs.existsSync(other));
+    await until('the page says what is wrong', 15, async () => (await status()).includes("couldn't be deleted"));
+    must(fs.existsSync(stuck), 'the stuck one is gone');
+    fs.rmSync(stuck, { recursive: true });
+    await choose('#cl-keep', '0');
+    await save();
+    say("a copy that can't be deleted doesn't hold up the others");
     if (rclone) {
       await open();
       await page.check('input[name=cl-m][value=rclone]');

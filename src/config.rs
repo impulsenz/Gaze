@@ -1478,8 +1478,6 @@ pub struct OsdConfig {
     pub fps_corner: String,
     /// Resolution and video format of the stream shown: no longer offered or shown (removed in 1.0.44 as not
     /// needed); kept so settings files that have it still load.
-    pub show_res: bool,
-    pub res_corner: String,
     /// Extra text, e.g. "Driveway – north".
     pub text: String,
     pub text_corner: String,
@@ -1502,8 +1500,6 @@ impl Default for OsdConfig {
             states_corner: "bc".into(),
             show_fps: false,
             fps_corner: "tl".into(),
-            show_res: false,
-            res_corner: "tl".into(),
             text: String::new(),
             text_corner: "br".into(),
         }
@@ -1511,21 +1507,13 @@ impl Default for OsdConfig {
 }
 
 /// How this camera is shown live (quick options on the Live page).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct ViewConfig {
-    /// Grid picture: "auto" (sub-stream) or "main" (full quality, more GPU/CPU).
-    pub grid_quality: String,
     /// Grid frame rate (0 = default from Live view settings).
     pub grid_fps: u32,
     /// Full-screen/opened frame rate (0 = default).
     pub hd_fps: u32,
-}
-
-impl Default for ViewConfig {
-    fn default() -> Self {
-        Self { grid_quality: "auto".into(), grid_fps: 0, hd_fps: 0 }
-    }
 }
 
 /// Pan / tilt / zoom over ONVIF.
@@ -1930,7 +1918,7 @@ impl CameraConfig {
             bail!("object recognition only runs when motion is seen: turn on motion detection");
         }
         let o = &self.osd;
-        for c in [&o.name_corner, &o.clock_corner, &o.status_corner, &o.detections_corner, &o.fps_corner, &o.res_corner, &o.text_corner] {
+        for c in [&o.name_corner, &o.clock_corner, &o.status_corner, &o.detections_corner, &o.fps_corner, &o.text_corner] {
             if !valid_position(c) {
                 bail!("invalid on-screen display position {c:?}");
             }
@@ -1938,7 +1926,7 @@ impl CameraConfig {
         if o.text.len() > 200 {
             bail!("on-screen text is too long");
         }
-        if !["auto", "main"].contains(&self.view.grid_quality.as_str()) || self.view.grid_fps > 30 || self.view.hd_fps > 30 {
+        if self.view.grid_fps > 30 || self.view.hd_fps > 30 {
             bail!("live view quality must be auto or main, frame rates 0–30");
         }
         if !(0.05..=1.0).contains(&self.ptz.speed) {
@@ -2070,7 +2058,8 @@ impl CameraConfig {
         for b in &self.privacy {
             let x0 = ((b[0].clamp(0.0, 1.0) * w as f32) as u32).min(w);
             let y0 = ((b[1].clamp(0.0, 1.0) * h as f32) as u32).min(h);
-            let x1 = (((b[0] + b[2]).clamp(0.0, 1.0) * w as f32).ceil() as u32).min(w);
+            // (Never left of x0: a width below 0 in the settings must not stop detection.)
+            let x1 = (((b[0] + b[2]).clamp(0.0, 1.0) * w as f32).ceil() as u32).clamp(x0, w);
             let y1 = (((b[1] + b[3]).clamp(0.0, 1.0) * h as f32).ceil() as u32).min(h);
             for y in y0..y1 {
                 let row = (y * w * 3) as usize;
@@ -2353,7 +2342,7 @@ impl Config {
         }
         let d = &self.display;
         let o = &d.osd;
-        for c in [&o.name_corner, &o.clock_corner, &o.status_corner, &o.detections_corner, &o.fps_corner, &o.res_corner, &o.text_corner] {
+        for c in [&o.name_corner, &o.clock_corner, &o.status_corner, &o.detections_corner, &o.fps_corner, &o.text_corner] {
             if !valid_position(c) {
                 bail!("invalid on-screen display position {c:?}");
             }

@@ -1167,7 +1167,7 @@ function overlayHtml(c, q, noFs, opts = {}) {
   const d = status.display, o = osdFor(c), rec = !!opts.rec;
   const parts = Object.fromEntries(SPOTS.map(([k]) => [k, []]));
   // A spot that isn't one of the nine ("p:X,Y") gets its own box.
-  for (const k of ['name_corner', 'text_corner', 'status_corner', 'detections_corner', 'states_corner', 'clock_corner', 'fps_corner', 'res_corner']) if (o[k] && !parts[o[k]]) parts[o[k]] = [];
+  for (const k of ['name_corner', 'text_corner', 'status_corner', 'detections_corner', 'states_corner', 'clock_corner', 'fps_corner']) if (o[k] && !parts[o[k]]) parts[o[k]] = [];
   if (o.show_name) parts[o.name_corner].push(`<span class="ovtext name" data-osd="name">${esc(c.name)}</span>`);
   if (o.text) parts[o.text_corner].push(`<span class="ovtext" data-osd="text">${esc(o.text)}</span>`);
   // Live: ● LIVE (or offline / connecting …); a recording: none.
@@ -1571,7 +1571,7 @@ function planDown(e) {
   st.setPointerCapture?.(e.pointerId);
   if (planUI.ptrs.size === 2) { const [a, b] = [...planUI.ptrs.values()]; planUI.pinch = {d: Math.hypot(a[0] - b[0], a[1] - b[1]) || 1}; planUI.pan = null; planUI.drag = null; return; }
   const onCam = e.target.closest && e.target.closest('.pl-cam'), onHandle = e.target.classList && e.target.classList.contains('pl-handle');
-  const toolOn = planUI.edit && planUI.tool, panBtn = e.button === 1 || e.button === 2 || planUI.space;
+  const panBtn = e.button === 1 || e.button === 2 || planUI.space;
   if (!panBtn && planUI.edit && planUI.tool) return planToolDown(e);
   if (!panBtn && !planUI.edit && onCam) { planUI.cam = onCam.dataset.id; drawPlanSvg(); return; }
   if (!panBtn && planUI.edit && onHandle) { planUI.drag = {kind: 'rotate'}; return; }
@@ -11901,7 +11901,7 @@ async function openCameraDialog(id, clone) {
     segment_seconds: 0, storage_dir: '', retention_days: 0, max_storage_gb: 0,
     osd: {custom: false, show_name: true, name_corner: 'bl', show_clock: true, clock_corner: 'tl', clock_format: '', show_status: true, status_corner: 'tr',
       show_detections: true, detections_corner: 'tc', show_states: true, states_corner: 'bc', show_fps: false, fps_corner: 'tl', text: '', text_corner: 'br'},
-    view: {grid_quality: 'auto', grid_fps: 0, hd_fps: 0},
+    view: {grid_fps: 0, hd_fps: 0},
     ptz: {enabled: false, host: '', port: 80, username: '', password: '', speed: 0.5, invert_pan: false, invert_tilt: false},
     detect: {motion: true, min_contrast: 24, min_object_px: 300, make_time_ms: 500, min_travel_px: 0, mask: '', ai: false, objects: ['person','vehicle'], min_confidence: 0.7, trigger: 'objects', pre_seconds: 3, post_seconds: 15, join_seconds: 120, fps: 5, ai_interval: 0.5, hd_frames: 8, ignore_parked: true, ignore_animals: true, ai_ignores_mask: true, parked_seconds: 60}};
   if (clone) c.name = freeName(c.name + ' (copy)');
@@ -12181,7 +12181,6 @@ async function openCameraDialog(id, clone) {
   $('c-transport').value = c.rtsp_transport;
   $('d-trig').value = c.detect.trigger;
   const f = $('f-cam');
-  f.dataset.gridq = (c.view && c.view.grid_quality) || 'auto';
   // The brand stays shown: the one chosen before, or (cameras added before
   // it was kept) the one whose usual stream address this camera's matches.
   $('q-brand').value = (brandOf(c.brand) || {id: c.brand}).id || brandOfUrl(c.url, c.live_url);
@@ -13218,7 +13217,7 @@ function collectCamera() {
     timeline_copy: $('c-tlcopy') ? chk('c-tlcopy') : true, onvif_events: chk('c-onvif-ev'), onvif_motion: chk('c-onvif-mo'), set_clock: chk('c-clock'), privacy: privacyValue(), privacy_modes: [...document.querySelectorAll('.c-priv-mode')].filter(x => x.checked).map(x => x.value), stream_live: chk('c-rtmp-on'), stream_url: rtmpJoin(val('c-rtmp-to'), val('c-rtmp')), stream_saved: rtmpSaved(), dewarp: {enabled: chk('c-fe'), yaw: num('c-fe-yaw'), pitch: num('c-fe-pitch'), width: num('c-fe-width'), lens: num('c-fe-lens')},
     osd: readOsd(),
     // (Which stream the grid shows is chosen on the Live page; the stored value is kept as it was.)
-    view: {grid_quality: $('f-cam').dataset.gridq || 'auto', grid_fps: +val('c-vg') || 0, hd_fps: +val('c-vh') || 0},
+    view: {grid_fps: +val('c-vg') || 0, hd_fps: +val('c-vh') || 0},
     ptz: {enabled: chk('p-on'), host: val('p-host').trim(), port: Math.round(num('p-port')) || 80, username: val('p-user').trim(), password: $('p-pass').value,
       speed: num('p-speed') / 100, invert_pan: chk('p-inv-pan'), invert_tilt: chk('p-inv-tilt'),
       patrol: $('p-patrol').dataset.loaded ? [...document.querySelectorAll('#p-patrol input:checked')].map(i => i.value) : ((cameraCfgs.find(x => x.id === editingId) || {ptz: {}}).ptz.patrol || []), patrol_seconds: Math.max(0, Math.round(num('p-patrol-s')) || 0), roam: chk('p-roam'),

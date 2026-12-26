@@ -1042,6 +1042,9 @@ async fn copy(mgr: &Manager, cfg: &Config, cam: &CameraConfig, i: &Item, place: 
 
 // ---------- old copies ----------
 
+/// So many deletes (of up to 25 files) that fail one after the other: the place itself is the trouble.
+const GIVE_UP_AFTER: u32 = 3;
+
 static CLEAN_ERROR: Mutex<String> = Mutex::new(String::new());
 
 /// A name of one folder or file. (The list is a file on this computer: nothing in it may lead out of the backup's folder.)
@@ -1136,6 +1139,9 @@ async fn clean(mgr: &Manager, cfg: &Arc<Config>, saved: u64, deleted: &mut usize
         tokio::task::spawn_blocking(move || cloud::check_folder(&cfg, &d)).await??;
     }
     let mut ready = false;
+    // What went wrong first, and how many times on end: one file that can't be deleted doesn't keep the others there, but
+    // a place that can't be reached isn't asked for each.
+    let (mut wrong, mut on_end) = (None, 0);
     for cam in &cfg.cameras {
         let dir = cfg.camera_dir(cam);
         let (d, p, keep) = (dir.clone(), place.clone(), c.keep_days);
@@ -1145,14 +1151,18 @@ async fn clean(mgr: &Manager, cfg: &Arc<Config>, saved: u64, deleted: &mut usize
         }
         // (The list is written anew after some hundred, not after each.)
         for some in old.chunks(500) {
-            let (mut gone, mut res) = (HashSet::new(), Ok(()));
+            let mut gone = HashSet::new();
             for few in some.chunks(25) {
                 // Something else was chosen: not one more.
-                if SAVED.load(Ordering::Relaxed) != saved {
+                if SAVED.load(Ordering::Relaxed) != saved || on_end >= GIVE_UP_AFTER {
                     break;
                 }
+                let mut res = Ok(());
                 let have = there(&dir, &place);
                 let lines: Vec<String> = few.iter().filter(|l| !stays(&cam.id, &have, l)).cloned().collect();
+                if lines.is_empty() {
+                    continue;
+                }
                 let mut files: HashMap<&str, Vec<String>> = HashMap::new();
                 for l in lines.iter().filter(|l| !l.starts_with('+')) {
                     files.entry(have.folder_of(l, &cam.id)).or_default().push(l.clone());
@@ -1164,22 +1174,24 @@ async fn clean(mgr: &Manager, cfg: &Arc<Config>, saved: u64, deleted: &mut usize
                     }
                     *deleted += files.len();
                 }
-                if res.is_err() {
-                    break;
+                match res {
+                    Ok(()) => (on_end, _) = (0, gone.extend(lines)),
+                    Err(e) => (on_end, wrong) = (on_end + 1, wrong.or(Some(e))),
                 }
-                gone.extend(lines);
             }
             if !gone.is_empty() {
                 let (d, p) = (dir.clone(), place.clone());
                 tokio::task::spawn_blocking(move || forget(&d, &p, &gone)).await??;
             }
-            res?;
             if SAVED.load(Ordering::Relaxed) != saved {
                 return Ok(());
             }
+            if on_end >= GIVE_UP_AFTER {
+                return wrong.map_or(Ok(()), Err);
+            }
         }
     }
-    Ok(())
+    wrong.map_or(Ok(()), Err)
 }
 
 // ---------- ☁ on an alert ----------

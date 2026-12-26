@@ -1,5 +1,9 @@
 # What's new in GAZE
 
+## Unreleased
+- **Fixed: one old backup copy that couldn't be deleted kept all the others there.** With **Settings → Backup (cloud / NAS) → Keep copies** set to a number of days, the tidying stopped at the first file that couldn't be deleted (locked, or without permission), for every camera, every hour. Now it goes on with the rest and still tells you about that one.
+- **Unused parts removed.** The data saver for playback and live pictures, and three settings nothing used any more (the resolution readout on the picture with its corner, and the grid picture's quality). Your settings file loads as before; these entries are left out the next time it's saved.
+
 ## 1.0.58 — December 2026
 - **Another GAZE's cameras work like your own.** Add a server under **Settings → Other GAZE servers** (its address and an API token) and all its cameras are here at once: live in both streams, the timeline with its recordings, alerts and the calendar. They stay recorded there; nothing is recorded on this computer.
   - *Adding and removing.* **＋ Add a server** tries the connection first and says what is wrong. Untick a camera you don't want; a camera added there later comes by itself. **Remove** takes the server and its cameras off this GAZE and changes nothing there. A new address, token or name goes for all its cameras.

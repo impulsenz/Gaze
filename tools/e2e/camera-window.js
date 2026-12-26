@@ -36,7 +36,7 @@ const UNUSUAL = {
     parked_seconds: 88, parked_objects: ['vehicle', 'dog'], packages: true, package_mask: '160x90:500,9,13891', package_left_seconds: 44, package_taken_seconds: 55 },
   osd: { custom: true, show_name: false, name_corner: 'tr', show_clock: false, clock_corner: 'bl', clock_format: 'DD/MM/YYYY HH:mm:ss', show_status: false, status_corner: 'br', show_detections: false,
     detections_corner: 'bc', show_states: false, states_corner: 'tc', show_fps: true, fps_corner: 'ml', text: 'North side', text_corner: 'mr' },
-  view: { grid_quality: 'main', grid_fps: 5, hd_fps: 15 },
+  view: { grid_fps: 5, hd_fps: 15 },
   ptz: { enabled: true, host: '10.0.0.99', port: 8123, username: 'mover', password: 'move-pw', speed: 0.7, invert_pan: true, invert_tilt: true, patrol: ['1', '2'], patrol_seconds: 44, roam: false, follow: true,
     follow_objects: ['vehicle'] },
 };
@@ -74,7 +74,7 @@ const UNUSUAL = {
   // Every setting is another one than in a new camera: this test would miss what it doesn't change. (Both are switched
   // off, the AI needs the detection of movement, and the resolution isn't shown any more: PB-1 in docs/TECH-DEBT.md.)
   const usual = (a, b, at = '') => Object.keys(a).flatMap((k) => a[k] && typeof a[k] === 'object' && !Array.isArray(a[k]) ? usual(a[k], b[k] || {}, `${at}${k}.`) : JSON.stringify(a[k]) === JSON.stringify(b[k]) ? [`${at}${k}`] : []);
-  const missed = usual(plain, special).filter((k) => !['enabled', 'detect.motion', 'osd.show_res', 'osd.res_corner'].includes(k));
+  const missed = usual(plain, special).filter((k) => !['enabled', 'detect.motion'].includes(k));
   if (missed.length) problems.push(`this test has to change these too (UNUSUAL): ${missed.join(', ')}`);
 
   const page = await ctx.newPage();
