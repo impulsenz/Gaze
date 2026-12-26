@@ -1680,6 +1680,21 @@ impl Default for CameraConfig {
 pub const COPY_PARTS: [&str; 6] = ["motion", "ai", "recording", "sound", "osd", "view"];
 
 impl CameraConfig {
+    /// These settings with those that the page `sent`. What it didn't mention stays as it is: the camera window doesn't
+    /// show every setting, and a page that was opened before an update doesn't know all of them.
+    pub fn with(&self, sent: serde_json::Value) -> Result<CameraConfig> {
+        use serde_json::Value;
+        fn put(on: &mut Value, sent: Value) {
+            match (on, sent) {
+                (Value::Object(on), Value::Object(sent)) => sent.into_iter().for_each(|(k, v)| put(on.entry(k).or_insert(Value::Null), v)),
+                (on, sent) => *on = sent,
+            }
+        }
+        let mut all = serde_json::to_value(self)?;
+        put(&mut all, sent);
+        Ok(serde_json::from_value(all)?)
+    }
+
     /// Copy the chosen parts of `from`'s settings onto this camera (see
     /// [`COPY_PARTS`]; unknown names are ignored).
     pub fn copy_parts_from(&mut self, from: &CameraConfig, parts: &[String]) {
@@ -2636,6 +2651,23 @@ mod tests {
     fn at(day: u32, h: u32, m: u32) -> NaiveDateTime {
         // 2026-11-02 is a Monday.
         NaiveDate::from_ymd_opt(2026, 11, day).unwrap().and_hms_opt(h, m, 0).unwrap()
+    }
+
+    #[test]
+    fn what_the_page_does_not_send_stays_as_it_is() {
+        let mut saved = CameraConfig { id: "a".into(), name: "Gate".into(), archive_mode: "custom".into(), archive_after_hours: 77, ..Default::default() };
+        saved.detect.package_left_seconds = 44;
+        saved.detect.min_contrast = 31;
+        saved.privacy = vec![[0.1, 0.1, 0.25, 0.25], [0.5, 0.5, 0.1, 0.1]];
+        saved.remote = Some(RemoteSource { server: "https://cabin:8443".into(), camera: "gate".into() });
+        assert_eq!(saved.with(serde_json::json!({})).unwrap(), saved);
+        let sent = serde_json::json!({ "name": "Drive", "retention_days": 9, "privacy": [[0.2, 0.2, 0.3, 0.3]], "detect": { "min_contrast": 20, "objects": [] }, "ptz": { "roam": true }, "of_a_newer_page": 1 });
+        let mut wanted = CameraConfig { name: "Drive".into(), retention_days: 9, privacy: vec![[0.2, 0.2, 0.3, 0.3]], ..saved.clone() };
+        wanted.detect.min_contrast = 20;
+        wanted.detect.objects.clear();
+        wanted.ptz.roam = Some(true);
+        assert_eq!(saved.with(sent).unwrap(), wanted);
+        assert!(saved.with(serde_json::json!({ "retention_days": "nine" })).is_err());
     }
 
     #[test]

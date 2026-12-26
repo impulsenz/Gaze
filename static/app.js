@@ -11935,8 +11935,8 @@ async function openCameraDialog(id, clone) {
     });
   }
   setupZones(c, id && !clone ? id : null);
-  // Package delivery moved to Settings → Learned states: this window keeps what the camera has.
-  camPkgKeep = {packages: !!c.detect.packages, package_mask: c.detect.package_mask || ''};
+  camKeep = clone ? {archive_mode: c.archive_mode, archive_after_hours: c.archive_after_hours, archive_retention_days: c.archive_retention_days,
+    detect: {packages: c.detect.packages, package_mask: c.detect.package_mask, package_left_seconds: c.detect.package_left_seconds, package_taken_seconds: c.detect.package_taken_seconds}} : {};
   // Passwords hidden: in the stream addresses too, with an eye to show them.
   for (const x of ['c-url', 'c-live', 'c-talk-url']) if ($(x)) maskUrlInput($(x));
   if ($('c-rtmp-to')) {
@@ -12330,8 +12330,9 @@ function startCamLog(id) {
   // (Not while a line is open: drawing them again would close it.)
   camLogTimer = setInterval(() => { if ($('cl-auto') && $('cl-auto').checked && !$('cl-list').querySelector('.lg-more')) loadCamLog(); }, 4000);
 }
-// Package delivery: kept by the camera dialog untouched (it is set up under Settings → Learned states).
-let camPkgKeep = {packages: false, package_mask: ''};
+// What the camera window saves without showing it: for a clone, its rule for deep storage (Settings → Recording &
+// storage) and its parcel spot (Settings → Parcels). For a camera that is saved already, what isn't sent stays as it is.
+let camKeep = {};
 let pkgCells = [], pkgUnbind = null;
 // A stream address box: the password in it shows as dots (the eye shows
 // it). Reading the box (.value) still gives the real address; editing the
@@ -12794,7 +12795,7 @@ function collectCamera() {
   const mode = document.querySelector('input[name=c-mode]:checked').value;
   const objects = [...document.querySelectorAll('#d-objs input:checked')].map(i => i.value);
   return {
-    name: val('c-name').trim(), enabled: chk('c-enabled'), url: val('c-url').trim(), live_url: val('c-live').trim(), brand: val('q-brand') || '',
+    ...camKeep, name: val('c-name').trim(), enabled: chk('c-enabled'), url: val('c-url').trim(), live_url: val('c-live').trim(), brand: val('q-brand') || '',
     rtsp_transport: val('c-transport'), record_mode: mode, schedule_enabled: chk('c-sched-on'),
     schedule: {days, start: val('c-start') || '00:00', end: val('c-end') || '00:00'},
     talk: chk('c-talk'), talk_chime: chk('c-chime'), talk_url: val('c-talk-url').trim(), live_sound: chk('c-sound'),
@@ -12811,10 +12812,10 @@ function collectCamera() {
       speed: num('p-speed') / 100, invert_pan: chk('p-inv-pan'), invert_tilt: chk('p-inv-tilt'),
       patrol: $('p-patrol').dataset.loaded ? [...document.querySelectorAll('#p-patrol input:checked')].map(i => i.value) : ((cameraCfgs.find(x => x.id === editingId) || {ptz: {}}).ptz.patrol || []), patrol_seconds: Math.max(0, Math.round(num('p-patrol-s')) || 0), roam: chk('p-roam'),
       follow: chk('p-follow'), follow_objects: [...document.querySelectorAll('#p-follow-objs input:checked')].map(i => i.value)},
-    detect: {motion: chk('d-motion'), min_contrast: num('d-contrast'), min_object_px: Math.round(num('d-objpx')),
+    detect: {...camKeep.detect, motion: chk('d-motion'), min_contrast: num('d-contrast'), min_object_px: Math.round(num('d-objpx')),
       make_time_ms: Math.round(num('d-make') * 1000), min_travel_px: Math.round(num('d-travel')), mask: maskValue(), ai: chk('d-ai'), objects, min_confidence: num('d-conf') / 100,
       trigger: val('d-trig'), pre_seconds: Math.round(num('d-pre')), post_seconds: Math.round(num('d-post')), join_seconds: Math.max(0, Math.round(num('d-join')) || 0), fps: Math.round(num('d-fps')), ai_interval: num('d-int'), ignore_parked: chk('d-parked'), ignore_animals: chk('d-animals'), ignore_pets: chk('d-pets'), hd_check: val('d-hdcheck'), hd_frames: Math.max(1, Math.min(8, Math.round(num('d-hdframes')) || 4)), ai_ignores_mask: chk('d-mask-ai'), parked_seconds: Math.max(10, Math.round(num('d-parked-s')) || 60),
-      parked_objects: [...document.querySelectorAll('#d-parked-objs input:checked, #d-parked-more input:checked')].map(i => i.value), packages: camPkgKeep.packages, package_mask: camPkgKeep.package_mask},
+      parked_objects: [...document.querySelectorAll('#d-parked-objs input:checked, #d-parked-more input:checked')].map(i => i.value)},
   };
 }
 // ---------- restart the camera over ONVIF ----------
@@ -13270,7 +13271,7 @@ async function finishSave(body, stay, background) {
     // window shows for it is updated now, in case it's opened again).
     camDirty = false;
     const i = cameraCfgs.findIndex(x => x.id === id);
-    if (i >= 0) cameraCfgs[i] = {...cameraCfgs[i], ...body};
+    if (i >= 0) cameraCfgs[i] = {...cameraCfgs[i], ...body, detect: {...cameraCfgs[i].detect, ...body.detect}};
     send().then(async () => { toast(`${body.name || 'Camera'} saved`); await loadSettings(); await refreshStatus(); })
       .catch(e => toast(`${body.name || 'Camera'} not saved: ${e.message}`, true));
     return true;
@@ -13479,9 +13480,8 @@ async function renderStorage(body) {
     const id = row.dataset.id, mode = row.querySelector('.sc-mode'), custom = row.querySelector('.sc-custom');
     const save = async () => {
       custom.hidden = mode.value !== 'custom';
-      const c = cameraCfgs.find(x => x.id === id);
       try {
-        await api(`api/cameras/${enc(id)}`, {method: 'PUT', json: {...c, archive_mode: mode.value, archive_after_hours: Math.max(1, Math.round(+row.querySelector('.sc-h-n').value) || 24), archive_retention_days: Math.max(0, Math.round(+row.querySelector('.sc-d-n').value) || 0)}});
+        await api(`api/cameras/${enc(id)}`, {method: 'PUT', json: {archive_mode: mode.value, archive_after_hours: Math.max(1, Math.round(+row.querySelector('.sc-h-n').value) || 24), archive_retention_days: Math.max(0, Math.round(+row.querySelector('.sc-d-n').value) || 0)}});
         await loadSettings(); toast('Saved'); paintArchive(); flow();
       } catch (e) { toast(e.message, true); }
     };
@@ -13536,7 +13536,7 @@ async function renderStorage(body) {
     const move = (await askChoice('Existing recordings', `Move ${esc(c.name)}’s existing recordings to the new folder too? Left where they are, they no longer show in GAZE.`, [['leave', 'Leave them'], ['move', 'Move them', true]])) === 'move';
     toast(move ? 'Moving recordings…' : 'Saving…');
     try {
-      await api(`api/cameras/${enc(id)}?move_recordings=${move}`, {method: 'PUT', json: {...c, storage_dir: dir}});
+      await api(`api/cameras/${enc(id)}?move_recordings=${move}`, {method: 'PUT', json: {storage_dir: dir}});
       toast('Saved'); await loadSettings(); renderStorage(body);
     } catch (err) { toast(err.message, true); }
   };
@@ -15381,7 +15381,7 @@ function packageSection(box) {
       const wanted = chk('pk-on');
       if (wanted && !pkgCells.some(x => x)) return toast('Paint the spot where parcels are left first', true);
       try {
-        await api(`api/cameras/${enc(cur.id)}?move_recordings=false`, {method: 'PUT', json: {...cur, detect: {...cur.detect, packages: wanted, package_mask: encodeCells(pkgCells), package_left_seconds: Math.min(1800, Math.max(5, Math.round(num('pk-left')) || 60)), package_taken_seconds: Math.min(1800, Math.max(5, Math.round(num('pk-taken')) || 60))}}});
+        await api(`api/cameras/${enc(cur.id)}?move_recordings=false`, {method: 'PUT', json: {detect: {packages: wanted, package_mask: encodeCells(pkgCells), package_left_seconds: Math.min(1800, Math.max(5, Math.round(num('pk-left')) || 60)), package_taken_seconds: Math.min(1800, Math.max(5, Math.round(num('pk-taken')) || 60))}}});
         toast(wanted ? 'Watching for parcels on ' + cur.name : 'Package delivery is off for ' + cur.name);
         await loadSettings(); await refreshStatus(); packageSection(box);
       } catch (e) { toast(e.message, true); }

@@ -18,7 +18,8 @@
 #   plays, or says why not: tools/e2e/case-export.js) and the floor plan test
 #   (tools/e2e/plan.js);
 # - the camera window fills in the right addresses, control port and speaker
-#   for every brand in the list (tools/e2e/camera-brands.js);
+#   for every brand in the list (tools/e2e/camera-brands.js), and saving it
+#   changes nothing that wasn't changed there (tools/e2e/camera-window.js);
 # - a browser that last ran another build is wiped and signed out
 #   (tools/e2e/update-wipe.js);
 # - live video, sound and private links that are open end with the access they
@@ -130,6 +131,8 @@ jobs:
         run: node tools/e2e/plan.js
       - name: Camera brands test (every brand fills in its addresses, control port and speaker)
         run: node tools/e2e/camera-brands.js
+      - name: Camera window test (saving it keeps every setting)
+        run: node tools/e2e/camera-window.js
       - name: Browser wiped after an update (storage, cookies, sign-in)
         run: node tools/e2e/update-wipe.js
       - name: Open live video ends with its access (sign-out, password, account, token, link)

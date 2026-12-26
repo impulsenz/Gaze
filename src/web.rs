@@ -2395,19 +2395,27 @@ async fn copy_camera(State(m): App, Path(id): Path<String>, Json(r): Json<CopyRe
     }
     let mut done = Vec::new();
     for to in r.to.iter().filter(|t| **t != id) {
-        let Some(mut cam) = m.config().cameras.iter().find(|c| &c.id == to).cloned() else { continue };
-        cam.copy_parts_from(&from, &parts);
-        if let Err(e) = m.update_camera(to, cam.clone(), false).await {
-            return bad(anyhow::anyhow!("{}: {e}", cam.name));
+        let Some(name) = m.config().cameras.iter().find(|c| &c.id == to).map(|c| c.name.clone()) else { continue };
+        let copy = |cam: &mut CameraConfig| {
+            cam.copy_parts_from(&from, &parts);
+            Ok(())
+        };
+        if let Err(e) = m.update_camera(to, copy, false).await {
+            return bad(anyhow::anyhow!("{name}: {e}"));
         }
-        done.push(cam.name);
+        done.push(name);
     }
     tracing::info!("settings of camera {} ({}) copied to {}", from.name, parts.join(", "), done.join(", "));
     Json(json!({ "copied": done })).into_response()
 }
 
-async fn update_camera(State(m): App, Path(id): Path<String>, Query(q): Query<MoveQuery>, Json(cam): Json<CameraConfig>) -> Response {
-    match m.update_camera(&id, cam, q.move_recordings).await {
+/// Save a camera: what is sent of its settings (`CameraConfig::with`).
+async fn update_camera(State(m): App, Path(id): Path<String>, Query(q): Query<MoveQuery>, Json(sent): Json<serde_json::Value>) -> Response {
+    let change = |cam: &mut CameraConfig| {
+        *cam = cam.with(sent)?;
+        Ok(())
+    };
+    match m.update_camera(&id, change, q.move_recordings).await {
         Ok(c) => Json(c).into_response(),
         Err(e) => bad(e),
     }
@@ -2677,17 +2685,20 @@ async fn ptz_patrol_get(State(m): App, Path(id): Path<String>) -> Response {
 
 /// The preset overlay's "Roam between presets": which, and how long at each.
 async fn ptz_patrol_put(State(m): App, Path(id): Path<String>, Json(r): Json<PatrolReq>) -> Response {
-    let Some(mut cam) = m.config().cameras.iter().find(|c| c.id == id).cloned() else {
+    if !m.config().cameras.iter().any(|c| c.id == id) {
         return err(StatusCode::NOT_FOUND, "no such camera");
-    };
+    }
     if r.roam && r.patrol.len() < 2 {
         return err(StatusCode::BAD_REQUEST, "tick at least two presets to roam between");
     }
-    cam.ptz.patrol = r.patrol.into_iter().take(64).collect();
-    cam.ptz.patrol_seconds = r.patrol_seconds.min(3600);
-    cam.ptz.roam = Some(r.roam);
-    cam.ptz.follow = r.follow;
-    match m.update_camera(&id, cam, false).await {
+    let change = |cam: &mut CameraConfig| {
+        cam.ptz.patrol = r.patrol.into_iter().take(64).collect();
+        cam.ptz.patrol_seconds = r.patrol_seconds.min(3600);
+        cam.ptz.roam = Some(r.roam);
+        cam.ptz.follow = r.follow;
+        Ok(())
+    };
+    match m.update_camera(&id, change, false).await {
         Ok(_) => {
             crate::ptz_auto::reset(&id);
             StatusCode::NO_CONTENT.into_response()
@@ -2702,11 +2713,12 @@ async fn ptz_delete_preset(State(m): App, Path((id, token)): Path<(String, Strin
     if let Err(e) = res {
         return bad(e);
     }
-    if let Some(mut cam) = m.config().cameras.iter().find(|c| c.id == id).cloned()
-        && cam.ptz.patrol.contains(&token)
-    {
-        cam.ptz.patrol.retain(|t| *t != token);
-        let _ = m.update_camera(&id, cam, false).await;
+    if m.config().cameras.iter().any(|c| c.id == id && c.ptz.patrol.contains(&token)) {
+        let without = |cam: &mut CameraConfig| {
+            cam.ptz.patrol.retain(|t| *t != token);
+            Ok(())
+        };
+        let _ = m.update_camera(&id, without, false).await;
         crate::ptz_auto::reset(&id);
     }
     StatusCode::NO_CONTENT.into_response()

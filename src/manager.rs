@@ -488,30 +488,30 @@ impl Manager {
         Ok(cam)
     }
 
-    pub async fn update_camera(self: &Arc<Self>, id: &str, mut cam: CameraConfig, move_recordings: bool) -> Result<CameraConfig> {
+    /// Change a camera's settings: `change` gets them as they are saved now, so that nothing saved a moment ago is lost.
+    pub async fn update_camera(self: &Arc<Self>, id: &str, change: impl FnOnce(&mut CameraConfig) -> Result<()> + Send, move_recordings: bool) -> Result<CameraConfig> {
         let _g = self.edit.lock().await;
         let mut cfg = self.config();
         let old_cfg = cfg.clone();
         let Some(slot) = cfg.cameras.iter_mut().find(|c| c.id == id) else { bail!("camera not found") };
+        let old_cam = slot.clone();
+        let mut cam = slot.clone();
+        change(&mut cam)?;
         cam.id = id.to_string();
         cam.name = cam.name.trim().to_string();
-        // The folder stays (the camera window doesn't send it), and follows
-        // the name when the camera is renamed (if it was named after it).
-        let old_cam = old_cfg.cameras.iter().find(|c| c.id == id).cloned();
+        // The folder isn't for the page to change: it follows the name when the camera is renamed (if it was named after it).
+        cam.folder = old_cam.folder.clone();
+        // (Nor where an imported camera's footage is.)
+        if cam.remote.is_none() {
+            cam.remote = old_cam.remote.clone();
+        }
         let mut folder_moves = false;
-        if let Some(o) = &old_cam {
-            cam.folder = o.folder.clone();
-            // (Nor where an imported camera's footage is.)
-            if cam.remote.is_none() {
-                cam.remote = o.remote.clone();
-            }
-            let auto = o.folder.is_empty() || o.folder == old_cfg.folder_for(&o.name, id, &o.storage_dir);
-            if auto && !o.folder.is_empty() && o.name != cam.name {
-                let f = old_cfg.folder_for(&cam.name, id, &cam.storage_dir);
-                if f != cam.folder && !old_cfg.camera_dir(&CameraConfig { folder: f.clone(), ..cam.clone() }).exists() {
-                    cam.folder = f;
-                    folder_moves = true;
-                }
+        let auto = old_cam.folder.is_empty() || old_cam.folder == old_cfg.folder_for(&old_cam.name, id, &old_cam.storage_dir);
+        if auto && !old_cam.folder.is_empty() && old_cam.name != cam.name {
+            let f = old_cfg.folder_for(&cam.name, id, &cam.storage_dir);
+            if f != cam.folder && !old_cfg.camera_dir(&CameraConfig { folder: f.clone(), ..cam.clone() }).exists() {
+                cam.folder = f;
+                folder_moves = true;
             }
         }
         let move_recordings = move_recordings || folder_moves;
@@ -522,8 +522,7 @@ impl Manager {
         info!("updated camera \"{}\"", cam.name);
         // Renamed: its folder in deep storage follows (older footage stays found).
         if folder_moves
-            && let Some(o) = &old_cam
-            && let (Some(from), Some(to)) = (old_cfg.archive_for(o), cfg.archive_for(&cam))
+            && let (Some(from), Some(to)) = (old_cfg.archive_for(&old_cam), cfg.archive_for(&cam))
             && from.dest != to.dest
             && from.dest.exists()
             && !to.dest.exists()
@@ -534,8 +533,8 @@ impl Manager {
             }
         }
         // Display, live-view and PTZ options apply without interrupting recording.
-        if let (Some(old_cam), Some(rt)) = (&old_cam, self.camera(id))
-            && !cam.needs_restart(old_cam)
+        if let Some(rt) = self.camera(id)
+            && !cam.needs_restart(&old_cam)
             && !move_recordings
         {
             rt.live_sub.set_view(cam.view.clone());
@@ -545,7 +544,7 @@ impl Manager {
         // The camera carries on in its new folder at once; what it recorded
         // before follows in the background (a task with progress), and the
         // two lists of alerts are merged at the end.
-        let move_from = move_recordings.then(|| old_cam.as_ref().map(|p| (old_cfg.camera_dir(p), cfg.camera_dir(&cam)))).flatten().filter(|(f, t)| f != t && f.exists());
+        let move_from = move_recordings.then(|| (old_cfg.camera_dir(&old_cam), cfg.camera_dir(&cam))).filter(|(f, t)| f != t && f.exists());
         if let Some((from, to)) = &move_from
             && to.starts_with(from)
         {
@@ -700,23 +699,26 @@ impl Manager {
     /// The camera moved to a new IP address: change it in its stream URLs and
     /// PTZ address. Returns true if anything changed.
     pub async fn change_camera_host(self: &Arc<Self>, id: &str, old: &str, new: &str) -> Result<bool> {
-        let Some(mut cam) = self.config().cameras.into_iter().find(|c| c.id == id) else { bail!("camera not found") };
-        let before = cam.clone();
-        for url in [&mut cam.url, &mut cam.live_url, &mut cam.talk_url] {
-            *url = crate::address::swap_host(url, old, new);
-        }
-        if cam.ptz.host.trim() == old {
-            cam.ptz.host = new.to_string();
-        }
-        if cam == before {
+        let Some(saved) = self.config().cameras.into_iter().find(|c| c.id == id) else { bail!("camera not found") };
+        let moved = |cam: &mut CameraConfig| {
+            for url in [&mut cam.url, &mut cam.live_url, &mut cam.talk_url] {
+                *url = crate::address::swap_host(url, old, new);
+            }
+            if cam.ptz.host.trim() == old {
+                cam.ptz.host = new.to_string();
+            }
+            Ok(())
+        };
+        let mut cam = saved.clone();
+        moved(&mut cam)?;
+        if cam == saved {
             return Ok(false);
         }
         info!("[{}] camera address changed from {old} to {new}", cam.name);
-        self.update_camera(id, cam, false).await?;
+        self.update_camera(id, moved, false).await?;
         Ok(true)
     }
 
-    /// Change a camera's live-view options without restarting it.
     pub async fn update_dashboard(&self, d: DashboardConfig) -> Result<()> {
         let _g = self.edit.lock().await;
         let mut cfg = self.config();

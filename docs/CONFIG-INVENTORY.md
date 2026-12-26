@@ -21,7 +21,9 @@ video where the browser can play it.)
 `/api/cameras/{id}`) → `manager.rs` (`update_settings`, `update_camera`;
 `validate()`, `check_urls()`) → `Config::to_toml` → file → running parts read
 `mgr.config()` (a cloned snapshot) → anything that needs a restart is in
-`CameraConfig::needs_restart`; the rest applies live.
+`CameraConfig::needs_restart`; the rest applies live. Of a camera only what is
+sent changes (`CameraConfig::with`): a page can send one setting, and what the
+camera window doesn't show stays as it is.
 
 **Compatibility rules.** Unknown keys in a settings file are ignored
 (`#[serde(default)]`), so removing a setting never stops an old file from
