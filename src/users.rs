@@ -187,6 +187,8 @@ pub struct Users {
     /// computer's own address isn't proof enough on its own: a reverse proxy
     /// on the same computer makes every visitor look local.
     reset_code: Mutex<Option<String>>,
+    /// Counts up whenever something that lets someone in may have changed: see `changes`.
+    changed: tokio::sync::watch::Sender<u64>,
 }
 
 /// Where the one-time code for a new admin account is written while the
@@ -411,10 +413,24 @@ impl Users {
             failures: Mutex::default(),
             damaged: std::sync::atomic::AtomicBool::new(damaged),
             reset_code: Mutex::new(reset_code),
+            changed: tokio::sync::watch::Sender::new(0),
         }
     }
 
+    /// Told at every change to an account, a sign-in, an API token or a private link: what is still open
+    /// (live video, the page's status) then looks again whether it may be (`Access` in web.rs).
+    pub fn changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.changed.subscribe()
+    }
+
+    /// Tell everything that is open to look again.
+    pub fn look_again(&self) {
+        self.changed.send_modify(|n| *n += 1);
+    }
+
     fn save(&self) -> Result<()> {
+        // (First: what changed counts from now on, even if it can't be written to disk.)
+        self.look_again();
         let b = serde_json::to_vec_pretty(&*self.users.reader())?;
         crate::sync::write_atomic(&self.file, &b)?;
         // The last good copy, read if this file is ever damaged.
@@ -481,6 +497,7 @@ impl Users {
     }
 
     fn save_sessions(&self) {
+        self.look_again();
         let s = self.sessions.locked();
         if let Ok(b) = serde_json::to_vec(&*s) {
             let _ = crate::sync::write_atomic(&self.sessions_file, &b);
@@ -844,7 +861,6 @@ impl Users {
         self.save_sessions();
     }
 
-    /// The user signed in with this session token.
     /// The user an API token belongs to ("Authorization: Bearer …").
     pub fn token_user(&self, token: &str) -> Option<User> {
         let h = digest(token.trim());
@@ -901,7 +917,18 @@ impl Users {
         Ok(n)
     }
 
+    /// The user signed in with this session token. Being asked is activity: it keeps the sign-in from ending for want of any.
     pub fn session_user(&self, token: &str) -> Option<User> {
+        self.signed_in(token, true)
+    }
+
+    /// The same for something that is open already (live video): no activity, so that a picture left
+    /// running doesn't keep a forgotten sign-in going for ever.
+    pub fn session_still(&self, token: &str) -> Option<User> {
+        self.signed_in(token, false)
+    }
+
+    fn signed_in(&self, token: &str, active: bool) -> Option<User> {
         let name = {
             let mut s = self.sessions.locked();
             let key = digest(token);
@@ -921,8 +948,10 @@ impl Users {
                 return None;
             }
             // (Kept on disk now and then, for a restart.)
-            let save = now - sess.last_seen > Duration::minutes(5);
-            sess.last_seen = now;
+            let save = active && now - sess.last_seen > Duration::minutes(5);
+            if active {
+                sess.last_seen = now;
+            }
             let user = sess.user.clone();
             drop(s);
             if save {
@@ -1075,6 +1104,58 @@ mod tests {
         // Kept across a restart.
         assert!(Users::open(&dir).token_user(&a).is_none());
         assert!(u.remove_all_tokens("nobody").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Whatever may end someone's access is told to what is open, and a look at an open video is no activity.
+    #[test]
+    fn every_change_is_told_and_watching_is_no_activity() {
+        let dir = std::env::temp_dir().join(format!("nvr-users-told-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let u = Users::open(&dir);
+        u.setup("told-admin", "a good password").unwrap();
+        let mut told = u.changes();
+        let mut heard = |what: &str| assert!(std::mem::replace(&mut told, u.changes()).has_changed().unwrap(), "{what} isn't told");
+        u.create("told", "another password", Role::Viewer, vec![]).unwrap();
+        heard("a new account");
+        let t = u.new_session("told", false);
+        heard("a sign-in");
+        let (id, _) = u.new_token("told", "script").unwrap();
+        heard("a token");
+        u.remove_token("told", &id).unwrap();
+        heard("a token removed");
+        u.remove_all_tokens("told").unwrap();
+        heard("all tokens removed");
+        u.update("told", Some(Role::Operator), None, None, None).unwrap();
+        heard("a role");
+        u.set_expiry("told", Some(Utc::now() + Duration::days(1))).unwrap();
+        heard("a last day");
+        u.logout(&t);
+        heard("a sign-out");
+        u.import(&u.export(true)).unwrap();
+        heard("accounts from a backup");
+        // The accounts file can't be written: the change counts, so it is told.
+        std::fs::remove_file(&u.file).unwrap();
+        std::fs::create_dir_all(u.file.join("in the way")).unwrap();
+        assert!(u.update("told", None, Some(vec!["front".into()]), None, None).is_err());
+        heard("a change that couldn't be kept");
+        assert_eq!(u.list().iter().find(|m| m.username == "told").unwrap().cameras, ["front"]);
+
+        // An administrator is signed out after 5 minutes with no activity: looking at what is open isn't any.
+        let t = u.new_session("told-admin", false);
+        let seen = |ago: i64| u.sessions.locked().get_mut(&digest(&t)).map(|s| s.last_seen = Utc::now() - Duration::minutes(ago));
+        let last = || u.sessions.locked().get(&digest(&t)).map(|s| (Utc::now() - s.last_seen).num_minutes());
+        seen(4);
+        assert!(u.session_still(&t).is_some());
+        assert_eq!(last(), Some(4), "watching kept the sign-in going");
+        assert!(u.session_user(&t).is_some());
+        assert_eq!(last(), Some(0));
+        seen(6);
+        heard("the sign-ins above");
+        assert!(u.session_still(&t).is_none(), "forgotten for longer than allowed");
+        heard("a sign-in that ended for want of activity");
+        assert!(last().is_none() && u.session_user(&t).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

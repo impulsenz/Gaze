@@ -35,6 +35,18 @@ automatically. It does **not** check how pages look or what buttons do, and
 the cameras can't be reached (see the expected-failure list in the script). In
 CI (Quality).
 
+## Access test (`tools/e2e/access-ends.js`)
+
+Opens every kind of live connection with a sign-in, an API token and a private
+link, takes the access away in every way there is, and checks that exactly those
+connections end at once while everybody else's go on. Then, in a browser: the
+sign-in screen comes up in every window, nothing asks or connects while it is up,
+and everything carries on after signing in. No camera is needed.
+
+```bash
+node tools/e2e/access-ends.js      # under a minute; needs cargo build
+```
+
 ## Program test (`tools/e2e/program.js`)
 
 Runs GAZE itself against a stand-in camera and checks that it goes on
@@ -75,7 +87,7 @@ release. (Not on Windows: the new program is put in place by hand.)
 |---|---|
 | `release.yml` | Builds `GAZE.exe`, `GAZE-Watchdog.exe` (+ `GAZE-Watchdog.version`) and `GAZE-Windows-Notifier.exe` on Windows and publishes the release (pushes to `main` and `v*` tags) once `quality.yml`, run at the same time, has passed |
 | `security.yml` | `cargo audit` when `main`'s dependencies change, and weekly |
-| `quality.yml` | Pushes to `main`, pull requests, by hand, and before a release is published, **on Windows**: formatting, recordings named in UTC with the ffmpeg GAZE downloads (all that follows uses that ffmpeg: the newest build, which can behave differently from one day to the next), tests, local times in four of Windows' time zones, stand-in cameras recorded (steady, dropping out, falling silent, set to another format, an old one with MPEG-4, with sound that comes late or stops: `src/recording_tests.rs`), the AI engines' answers compared, clippy correctness lints, the page tests in `tools/e2e/` (smoke, timeline scroll, evidence export, floor plan, camera brands, update wipe), the Settings search list and, in a job of its own, the program test |
+| `quality.yml` | Pushes to `main`, pull requests, by hand, and before a release is published, **on Windows**: formatting, recordings named in UTC with the ffmpeg GAZE downloads (all that follows uses that ffmpeg: the newest build, which can behave differently from one day to the next), tests, local times in four of Windows' time zones, stand-in cameras recorded (steady, dropping out, falling silent, set to another format, an old one with MPEG-4, with sound that comes late or stops: `src/recording_tests.rs`), the AI engines' answers compared, clippy correctness lints, the page tests in `tools/e2e/` (smoke, timeline scroll, evidence export, floor plan, camera brands, update wipe, access), the Settings search list and, in a job of its own, the program test |
 
 ## Considered, not installed
 

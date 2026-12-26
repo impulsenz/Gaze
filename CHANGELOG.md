@@ -1,6 +1,11 @@
 # What's new in GAZE
 
 ## Unreleased
+- **Live video that is open stops when the access to it ends.** Until now it was only checked when it was opened: whoever had a camera on the screen could go on watching and listening after they were signed out, their password was changed, or their account was deleted, until they closed the page.
+  - *At once* when someone signs out, a password is changed, an account is deleted or its last day has passed, a role is lowered or cameras are taken away, an API token is removed, or a new private link is made. It holds for live video and sound, talking through a camera, the page's own status, the overview and the private camera links, and for another GAZE that watches with a token. By the clock (an account's last day, no activity for too long) within 20 seconds.
+  - *Nothing else stops:* other people's video, recordings, and downloads that are being made. Another GAZE that records a camera with a token goes on after a change of the password, as long as the token stays.
+  - *The page* then shows the sign-in screen, in front of open windows and full-screen pictures, and says why. After signing in again, all windows of that browser carry on, also cameras popped out onto a second screen.
+- **Cameras on a second screen no longer sign an administrator out.** A popped-out window counted only its own mouse and keyboard, so after 5 minutes it signed the whole browser out even while the main window was in use. Now all windows of a browser count together.
 - **The log no longer blames the drive when a camera takes its time.** Test connection, moving a camera or making a video often take a few seconds; each time the log warned that the disk may be busy. That warning now only comes for what GAZE reads from the drive itself.
 
 ## 1.0.56 — December 2026

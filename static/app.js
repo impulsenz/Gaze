@@ -293,13 +293,25 @@ function liveButton(lb) {
   const box = lb.home && document.getElementById(lb.home);
   return box && [...box.querySelectorAll('button')].find(x => x.textContent.trim().replace(/\s*✓$/, '') === lb.text);
 }
+// The sign-in screen is up: nobody is signed in, so nothing is asked for or connected until someone is.
+const signedOut = () => document.body.classList.contains('signed-out');
+// A request was refused for want of a sign-in: is this browser signed out? Asked a second later, because the password may
+// have been changed here or in another of its windows, and the new sign-in is on its way.
+let goneT = null;
+function signInGone() {
+  goneT ||= setTimeout(async () => {
+    try { const st = await (await fetch('api/auth/state')).json(); if (!st.user) showAuth('login', st.accounts_damaged); } catch (_) {}
+    goneT = null;
+  }, 1000);
+}
 async function apiCall(path, opts = {}) {
+  if (signedOut() && !path.startsWith('api/auth')) throw Object.assign(new Error('Please sign in'), {api: 401});
   if (opts.json !== undefined) {
     opts.body = JSON.stringify(opts.json); delete opts.json;
     opts.headers = {'Content-Type': 'application/json'};
   }
   const r = await fetch(path, opts);
-  if (r.status === 401 && !path.startsWith('api/auth')) { showAuth('login'); throw Object.assign(new Error('Please sign in'), {api: 401}); }
+  if (r.status === 401 && !path.startsWith('api/auth')) { signInGone(); throw Object.assign(new Error('Please sign in'), {api: 401}); }
   if (!r.ok) {
     let msg = r.statusText;
     try { msg = (await r.json()).error || msg; } catch (e) {}
@@ -551,12 +563,16 @@ function applyPatch(t, p) {
 const Live = {
   ws: null, wanted: [], imgs: new Map(), mseCount: new Map(), urls: new Map(), stats: new Map(), connected: false,
   key: (camId, q) => camId + '|' + q,
+  again: null,
   connect() {
+    clearTimeout(this.again);
+    if (this.ws) { this.ws.onclose = null; this.ws.close(); }
+    this.connected = false; this.statusRaw = null;
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const ws = new WebSocket(`${proto}//${location.host}${location.pathname.replace(/[^/]*$/, '')}api/live/ws?device=${deviceKind()}`);
     ws.binaryType = 'arraybuffer';
     ws.onopen = () => { this.connected = true; this.resumedAt = performance.now(); this.send(); };
-    ws.onclose = () => { this.connected = false; this.statusRaw = null; setTimeout(() => this.connect(), 2000); };
+    ws.onclose = () => { this.connected = false; this.statusRaw = null; if (!signedOut()) this.again = setTimeout(() => this.connect(), 2000); };
     ws.onmessage = (ev) => typeof ev.data === 'string' ? this.onStatus(ev.data) : this.onFrame(ev.data);
     this.ws = ws;
   },
@@ -783,8 +799,9 @@ document.addEventListener('visibilitychange', () => {
   clearTimeout(liveSleepT);
   // Hidden for 10 s (not a quick switch of tabs): connections let go.
   if (document.hidden) liveSleepT = setTimeout(() => { for (const lv of liveVideos) lv.sleep(); }, 10000);
-  else for (const lv of liveVideos) lv.wake();
+  else wakeVideos();
 });
+function wakeVideos() { if (!document.hidden && !signedOut()) for (const lv of liveVideos) lv.wake(); }
 class LiveVideo {
   constructor(img, id, q) {
     this.img = img; this.id = id; this.q = q; this.key = Live.key(id, q); this.fails = 0; this.dead = false;
@@ -14521,6 +14538,15 @@ function showAuth(mode, damaged, codeFile) {
   authShown = shownAs;
   $('auth').hidden = false;
   document.body.classList.add('signed-out');
+  if (started) {
+    // The sign-in ended while the page was open: GAZE has closed what was live. Nothing tries again until someone signs
+    // in, and no window or full-screen picture stays in front of this screen.
+    clearTimeout(Live.again);
+    for (const lv of liveVideos) lv.sleep();
+    stopSound(); stopTalk();
+    for (const d of document.querySelectorAll('dialog[open]')) d.close();
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  }
   const setup = mode === 'setup';
   $('auth-sub').textContent = setup ? (damaged ? 'Make a new admin account' : 'Welcome! Create the admin account') : 'Sign in to watch your cameras';
   // A damaged accounts file (the server kept a copy): nobody can sign in, and
@@ -14559,13 +14585,19 @@ function showAuth(mode, damaged, codeFile) {
       $('auth-pass').value = $('auth-pass2').value = $('auth-code').value = '';
       $('auth-code-row').hidden = true;
       boot();
+      store.set('signed-in', Date.now());  // (tells the other windows)
     } catch (err) { fail(err.message); } finally { $('auth-go').disabled = false; }
   };
   // The cursor goes to the first empty box, unless the person is already typing in one.
   setTimeout(() => { if (!$('auth-form').contains(document.activeElement)) (val('auth-user') ? $('auth-pass') : $('auth-user')).focus(); }, 50);
   let idleOut = null; try { idleOut = sessionStorage.getItem('gaze-idle-out'); sessionStorage.removeItem('gaze-idle-out'); } catch (_) {}
-  if (idleOut) { $('auth-err').hidden = false; $('auth-err').textContent = `Signed out after ${idleOut} minute${idleOut === '1' ? '' : 's'} with no activity. Sign in again to carry on.`; }
+  if (idleOut || (started && !setup)) {
+    $('auth-err').hidden = false;
+    $('auth-err').textContent = `${idleOut ? `Signed out after ${idleOut} minute${idleOut === '1' ? '' : 's'} with no activity.` : 'You were signed out.'} Sign in again to carry on.`;
+  }
 }
+// Signed in again in another window of this browser: the ones that wait at the sign-in screen (cameras on a second screen) carry on.
+addEventListener('storage', (e) => { if (e.key === 'nvr-signed-in' && signedOut()) boot(); });
 async function boot() {
   let st;
   try { st = await (await fetch('api/auth/state')).json(); } catch (e) { setTimeout(boot, 3000); return; }
@@ -14590,7 +14622,7 @@ async function boot() {
     // Asked for only while the live socket isn't bringing it.
     setInterval(() => { if (!Live.statusFresh()) refreshStatus(); }, 2000);
     pollTaskBar();
-  } else Live.ws && Live.ws.close();
+  } else { Live.connect(); wakeVideos(); }
   settings = null;
   await refreshStatus();
   showWhatsNew();
@@ -14600,14 +14632,21 @@ async function boot() {
 // Sign out after no activity (Settings → Users → Signing in): no mouse,
 // keyboard or touch for that long on this page. (GAZE also signs out a
 // session nothing has used for that long, e.g. with the app closed.)
-let idleTimer = null, idleLimit = 0, idleLast = Date.now();
+let idleTimer = null, idleLimit = 0, idleLast = Date.now(), idleTold = 0;
 const idleOpts = (cur) => [[0, 'Never'], [5, 'After 5 minutes'], [10, 'After 10 minutes'], [15, 'After 15 minutes'], [30, 'After 30 minutes'], [60, 'After 1 hour'], [120, 'After 2 hours'], [480, 'After 8 hours']].map(([m, t]) => `<option value="${m}" ${m === cur ? 'selected' : ''}>${t}</option>`).join('');
 function watchIdle(minutes) {
   idleLimit = minutes; idleLast = Date.now();
   clearInterval(idleTimer); idleTimer = null;
   if (!minutes) return;
   idleTimer = setInterval(async () => {
-    if (Date.now() - idleLast < idleLimit * 60000) return;
+    // (Any window of this browser counts: cameras on a second screen aren't signed out while this one is used.)
+    if (idleLast > store.get('active', 0)) store.set('active', idleLast);
+    const last = Math.max(idleLast, store.get('active', 0));
+    if (Date.now() - last < idleLimit * 60000) {
+      // GAZE hears of it as well: a window with only live video asks it for nothing.
+      if (last > idleTold && Date.now() - idleTold > 60000) { idleTold = Date.now(); fetch('api/auth/state').catch(() => {}); }
+      return;
+    }
     clearInterval(idleTimer); idleTimer = null;
     try { await fetch('api/auth/logout', {method: 'POST'}); } catch (_) {}
     try { sessionStorage.setItem('gaze-idle-out', String(idleLimit)); } catch (_) {}

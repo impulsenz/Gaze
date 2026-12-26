@@ -73,6 +73,11 @@ the page. Findings and history: `AUDIT-2026-11.md` (section E).
       told only with the right password), sessions (`session_user`) and API
       tokens (`token_user`). A new way to find the user must check `expired()`.
       At least one admin's access never ends (`lasting_admins`).
+- [ ] What stays open (live video, sound, a WebSocket) was checked only when it was
+      opened: it must end with its access. A new endless answer goes into
+      `goes_on`, a new WebSocket takes `Access` and has `ended()` in its loop (the
+      test `everything_that_stays_open_watches_its_access` finds them); a new way
+      to end or narrow an access calls `Users::look_again`.
 - [ ] State-changing requests must pass the origin check (including WebSocket
       upgrades). Don't add routes before the `auth` layer.
 - [ ] Open (no sign-in) paths are listed in `check_access`: keep that list

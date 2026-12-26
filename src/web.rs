@@ -6574,9 +6574,9 @@ async fn snapshot(State(m): App, Path(id): Path<String>, Query(q): Query<HashMap
 /// All live video goes over one WebSocket: the browser says which cameras it
 /// wants at which quality and frame rate; the server pushes JPEG frames.
 /// Binary message layout: [quality: 0 sub / 1 main][id length][id][JPEG].
-async fn live_ws(State(m): App, user: Option<axum::Extension<CurrentUser>>, Query(dq): Query<DeviceQuery>, ws: WebSocketUpgrade) -> Response {
+async fn live_ws(State(m): App, user: Option<axum::Extension<CurrentUser>>, access: axum::Extension<Access>, Query(dq): Query<DeviceQuery>, ws: WebSocketUpgrade) -> Response {
     let vis = visible(&user);
-    ws.on_upgrade(move |socket| live_socket(socket, m, vis, user, dq.device))
+    ws.on_upgrade(move |socket| live_socket(socket, m, vis, user, access.0, dq.device))
 }
 
 /// Send a made-up alert to a webhook, to try it.
@@ -7023,6 +7023,7 @@ async fn live_video_ws(
     Query(lq): Query<LiveVideoQuery>,
     axum::extract::ConnectInfo(addr): axum::extract::ConnectInfo<std::net::SocketAddr>,
     headers: axum::http::HeaderMap,
+    access: axum::Extension<Access>,
     ws: WebSocketUpgrade,
 ) -> Response {
     let c = camera!(m, id);
@@ -7040,6 +7041,7 @@ async fn live_video_ws(
         // One repackaging of the camera's video, shared by every viewer
         // (see livemux.rs): this browser joins it.
         let mut video = mux.subscribe();
+        let mut ended = std::pin::pin!(access.0.ended());
         loop {
             // (What still waits for it is no live video any more: it starts anew at once.)
             if let Some(how) = video.too_slow() {
@@ -7052,6 +7054,7 @@ async fn live_video_ws(
                 break;
             }
             tokio::select! {
+                _ = &mut ended => break,
                 piece = video.recv() => {
                     let Some(piece) = piece else { break };
                     if socket.send(Message::Binary(piece)).await.is_err() {
@@ -7176,6 +7179,8 @@ async fn overview_key(State(m): App) -> Response {
 
 async fn overview_key_renew(State(m): App) -> Response {
     crate::overview::key(&m.data_dir, true);
+    // (What is open with the old one ends.)
+    m.users.look_again();
     overview_key(State(m)).await
 }
 
@@ -7183,7 +7188,7 @@ async fn overview_key_renew(State(m): App) -> Response {
 /// messages); GAZE plays it on the camera's speaker. The first text message
 /// from the server says whether it worked: {"ok":true,"codec":".."} or
 /// {"error":".."}.
-async fn talk_ws(State(m): App, Path(id): Path<String>, user: Option<axum::Extension<CurrentUser>>, ws: WebSocketUpgrade) -> Response {
+async fn talk_ws(State(m): App, Path(id): Path<String>, user: Option<axum::Extension<CurrentUser>>, access: axum::Extension<Access>, ws: WebSocketUpgrade) -> Response {
     let vis = visible(&user);
     let cam = m.config().cameras.iter().find(|c| c.id == id).cloned();
     let Some(cam) = cam.filter(|_| vis.as_ref().is_none_or(|v| v.contains(&id))) else {
@@ -7208,9 +7213,11 @@ async fn talk_ws(State(m): App, Path(id): Path<String>, user: Option<axum::Exten
         // What's said is kept, to be mixed into the recordings afterwards.
         let mut kept: Vec<i16> = Vec::new();
         let mut kept_from: Option<DateTime<Local>> = None;
+        let mut ended = std::pin::pin!(access.0.ended());
         let res: anyhow::Result<()> = async {
             loop {
                 tokio::select! {
+                    _ = &mut ended => break,
                     msg = socket.recv() => {
                         let Some(Ok(msg)) = msg else { break };
                         match msg {
@@ -7413,7 +7420,8 @@ struct WsMsg {
     subs: Vec<WsSub>,
 }
 
-async fn live_socket(mut socket: WebSocket, m: Arc<Manager>, vis: Option<Vec<String>>, user: Option<axum::Extension<CurrentUser>>, device: String) {
+async fn live_socket(mut socket: WebSocket, m: Arc<Manager>, vis: Option<Vec<String>>, user: Option<axum::Extension<CurrentUser>>, access: Access, device: String) {
+    let mut ended = std::pin::pin!(access.ended());
     let (tx, mut rx) = tokio::sync::mpsc::channel::<Bytes>(16);
     let mut tasks: HashMap<(String, u8), (WsSub, tokio::task::JoinHandle<()>)> = HashMap::new();
     // The page's status, once a second: whole the first time, then only what changed.
@@ -7422,6 +7430,7 @@ async fn live_socket(mut socket: WebSocket, m: Arc<Manager>, vis: Option<Vec<Str
     let mut last: Option<serde_json::Value> = None;
     loop {
         tokio::select! {
+            _ = &mut ended => break,
             _ = status_tick.tick() => {
                 let now = status_value(&m, &user, &device).await;
                 let text = match &last {
@@ -7984,43 +7993,129 @@ async fn check_access(m: Arc<Manager>, mut req: Request, next: Next) -> Response
     if open {
         return next.run(req).await;
     }
-    // The private overview link: its key opens the overview, nothing else.
-    let link_key = req.uri().query().and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("k=")));
-    if (path == "/overview.jpg" || path == "/overview.mjpeg")
-        && let Some(k) = link_key
-        && crate::overview::key_ok(&m.data_dir, k)
-    {
-        return next.run(req).await;
-    }
-    // A camera's private link: its own key opens its picture and nothing else.
-    if let Some(k) = link_key
-        && let Some(rest) = path.strip_prefix("/live/")
-        && let Some((cam, what)) = rest.split_once('/')
-        && (what == "stream.mjpeg" || what == "frame.jpg")
-        && crate::overview::camera_key_ok(&m.data_dir, cam, k)
-    {
-        return next.run(req).await;
-    }
-    // A signed-in browser, or an API token (scripts, Home Assistant,
-    // another GAZE): "Authorization: Bearer gaze_…".
-    let bearer = req.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).map(str::to_string);
-    let user = match bearer {
-        Some(t) => m.users.token_user(&t),
-        None => session_token(req.headers()).and_then(|t| m.users.session_user(&t)),
+    // A private link (its key opens one address and nothing else), an API token (scripts, Home Assistant, another
+    // GAZE: "Authorization: Bearer gaze_…"), or a signed-in browser.
+    let link = req.uri().query().and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("k="))).filter(|k| link_opens(&m.data_dir, &path, k));
+    let bearer = req.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "));
+    let (way, user) = if let Some(k) = link {
+        (Way::Link(k.to_string()), None)
+    } else {
+        let (way, user) = match bearer {
+            Some(t) => (Way::Token(t.to_string()), m.users.token_user(t)),
+            None => match session_token(req.headers()) {
+                Some(t) => (Way::Session(t.clone()), m.users.session_user(&t)),
+                None => return err(StatusCode::UNAUTHORIZED, "please sign in"),
+            },
+        };
+        let Some(user) = user else {
+            return err(StatusCode::UNAUTHORIZED, "please sign in");
+        };
+        if let Err(why) = may(&user, req.method(), &path) {
+            return err(StatusCode::FORBIDDEN, why);
+        }
+        (way, Some(Arc::new(user)))
     };
-    let Some(user) = user else {
-        return err(StatusCode::UNAUTHORIZED, "please sign in");
+    if let Some(u) = &user {
+        req.extensions_mut().insert(CurrentUser(u.clone()));
+    }
+    let access = Access { m, way, method: req.method().clone(), path, user };
+    req.extensions_mut().insert(access.clone());
+    let res = next.run(req).await;
+    if res.status().is_success() && goes_on(&access.path) {
+        use futures_util::StreamExt;
+        return res.map(|b| Body::from_stream(b.into_data_stream().take_until(access.ended())));
+    }
+    res
+}
+
+/// Whether a private link's key opens this address: the overview's key the overview, a camera's own key its picture.
+fn link_opens(data_dir: &std::path::Path, path: &str, key: &str) -> bool {
+    if path == "/overview.jpg" || path == "/overview.mjpeg" {
+        return crate::overview::key_ok(data_dir, key);
+    }
+    path.strip_prefix("/live/")
+        .and_then(|rest| rest.split_once('/'))
+        .is_some_and(|(cam, what)| (what == "stream.mjpeg" || what == "frame.jpg") && crate::overview::camera_key_ok(data_dir, cam, key))
+}
+
+/// Whether an account may ask for this: what its role allows, on a camera it can see.
+fn may(user: &crate::users::User, method: &axum::http::Method, path: &str) -> Result<(), &'static str> {
+    if !allowed(user.role, method, path) && !(user.may_confirm_faces() && faces_path(method, path)) {
+        return Err("your account isn't allowed to do this — ask the admin");
+    }
+    if camera_in_path(path).is_some_and(|cam| !user.can_see(cam)) {
+        return Err("your account can't see this camera");
+    }
+    Ok(())
+}
+
+/// Answers that go on for as long as someone watches or listens: `check_access` ends them with the access they were
+/// opened with (the live WebSockets do it themselves, see `Access::ended`). Downloads and videos being made aren't
+/// here: they end by themselves, and hours of one aren't lost because its owner was signed out meanwhile.
+fn goes_on(path: &str) -> bool {
+    path == "/overview.mjpeg"
+        || path.starts_with("/api/preview/")
+        || ((path.starts_with("/live/") || path.starts_with("/remote/")) && ["/stream.mjpeg", "/stream.mp4", "/audio.mp3"].iter().any(|x| path.ends_with(x)))
+}
+
+/// What a request came in with.
+#[derive(Clone)]
+enum Way {
+    /// The key of a private link.
+    Link(String),
+    /// An API token.
+    Token(String),
+    /// A sign-in (the browser's cookie).
+    Session(String),
+}
+
+/// How a request got in, put on each one by the sign-in check. Whatever stays open (live video and sound, talking,
+/// the page's status) was let in once, when it was opened: this asks again, so that it ends when its access does —
+/// signed out, a new password, the account deleted or past its last day, a role or cameras taken away, the API token
+/// removed, the private link renewed.
+#[derive(Clone)]
+struct Access {
+    m: Arc<Manager>,
+    way: Way,
+    method: axum::http::Method,
+    path: String,
+    /// The account as it was then (none: a private link).
+    user: Option<Arc<crate::users::User>>,
+}
+
+impl Access {
+    /// Would it be let in now, with the same rights?
+    fn holds(&self) -> bool {
+        still_holds(&self.m.users, &self.m.data_dir, &self.way, &self.method, &self.path, self.user.as_deref())
+    }
+
+    /// Returns when the access is over: it is looked at again at every change to accounts, sign-ins, tokens and
+    /// links, and every 20 s for what ends by the clock (an account's last day, a sign-in with no activity).
+    async fn ended(self) {
+        let mut changes = self.m.users.changes();
+        while self.holds() {
+            tokio::select! {
+                _ = changes.changed() => {}
+                _ = tokio::time::sleep(Duration::from_secs(20)) => {}
+            }
+        }
+        let who = self.user.as_ref().map_or("a private link".to_string(), |u| format!("{:?}", u.username));
+        tracing::debug!(target: "access", "{} was open for {who} and is closed: its access ended or changed", self.path);
+    }
+}
+
+/// See `Access::holds`; `then`: the account as it was when this was opened.
+fn still_holds(users: &crate::users::Users, data_dir: &std::path::Path, way: &Way, method: &axum::http::Method, path: &str, then: Option<&crate::users::User>) -> bool {
+    let now = match way {
+        Way::Link(k) => return link_opens(data_dir, path, k),
+        Way::Token(t) => users.token_user(t),
+        Way::Session(t) => users.session_still(t),
     };
-    if !allowed(user.role, req.method(), &path) && !(user.may_confirm_faces() && faces_path(req.method(), &path)) {
-        return err(StatusCode::FORBIDDEN, "your account isn't allowed to do this — ask the admin");
-    }
-    if let Some(cam) = camera_in_path(&path)
-        && !user.can_see(cam)
-    {
-        return err(StatusCode::FORBIDDEN, "your account can't see this camera");
-    }
-    req.extensions_mut().insert(CurrentUser(Arc::new(user)));
-    next.run(req).await
+    let (Some(now), Some(then)) = (now, then) else { return false };
+    // One camera's video goes on while the account may see that camera (another GAZE may be recording from it).
+    // What shows several took the account's rights when it was opened: it starts anew with the new ones.
+    let same = now.role == then.role && now.cameras == then.cameras;
+    may(&now, method, path).is_ok() && (same || camera_in_path(path).is_some())
 }
 
 /// Whether a camera sends sound, on its main or sub-stream: None until its streams are known.
@@ -8961,6 +9056,120 @@ mod tests {
             assert_eq!(at(bad, 8443, "/"), None, "{bad:?}");
         }
         assert_eq!(https_location(None, 8443, &uri("/")), None);
+    }
+
+    /// What is open ends with the access it was opened with, and with nothing else.
+    #[test]
+    fn what_is_open_holds_only_as_long_as_its_access() {
+        use crate::users::{Role::*, Users};
+        let dir = std::env::temp_dir().join(format!("nvr-open-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let u = Users::open(&dir);
+        u.setup("open-admin", "a good password").unwrap();
+        u.create("vera", "another password", Operator, vec!["front".into(), "back".into()]).unwrap();
+        let get = axum::http::Method::GET;
+        let session = u.new_session("vera", false);
+        let (token_id, token) = u.new_token("vera", "another GAZE").unwrap();
+        let ways = || [Way::Session(session.clone()), Way::Token(token.clone())];
+        let then = u.session_user(&session).unwrap();
+        let holds = |way: &Way, path: &str| still_holds(&u, &dir, way, &get, path, Some(&then));
+        let all = ["/live/front/video", "/live/back/audio.mp3", "/live/back/stream.mp4", "/api/cameras/front/talk", "/api/live/ws", "/overview.mjpeg"];
+        for w in &ways() {
+            assert!(all.iter().all(|p| holds(w, p)));
+            assert!(!holds(w, "/live/garage/video"), "never had it");
+        }
+        // Another camera as well, or one less: a camera's own video goes on while it may be seen. What shows several starts anew.
+        u.update("vera", None, Some(vec!["front".into(), "garage".into()]), None, None).unwrap();
+        for w in &ways() {
+            assert!(holds(w, "/live/front/video") && holds(w, "/live/front/stream.mp4") && holds(w, "/api/cameras/front/talk"));
+            assert!(!holds(w, "/live/back/audio.mp3") && !holds(w, "/live/back/stream.mp4"));
+            assert!(!holds(w, "/api/live/ws") && !holds(w, "/overview.mjpeg"));
+        }
+        u.update("vera", None, Some(vec!["front".into(), "back".into()]), None, None).unwrap();
+        // A lower role: watching goes on, talking doesn't.
+        u.update("vera", Some(Viewer), None, None, None).unwrap();
+        assert!(ways().iter().all(|w| holds(w, "/live/front/video") && !holds(w, "/api/cameras/front/talk") && !holds(w, "/api/live/ws")));
+        u.update("vera", Some(Operator), None, None, None).unwrap();
+        assert!(ways().iter().all(|w| all.iter().all(|p| holds(w, p))));
+        // Whether it may name faces, and its own layout, change nothing here.
+        u.update("vera", None, None, None, Some(false)).unwrap();
+        u.set_layout("vera", "desktop", Default::default()).unwrap();
+        assert!(ways().iter().all(|w| all.iter().all(|p| holds(w, p))));
+        // Its last day has passed; moved on again, it is let in again.
+        u.set_expiry("vera", Some(crate::clock::Utc::now() - crate::clock::Duration::seconds(1))).unwrap();
+        assert!(!ways().iter().any(|w| holds(w, "/live/front/video")));
+        u.set_expiry("vera", None).unwrap();
+        assert!(ways().iter().all(|w| holds(w, "/live/front/video")));
+        // Signed out: that sign-in only.
+        let second = Way::Session(u.new_session("vera", false));
+        u.logout(&session);
+        assert!(!holds(&Way::Session(session.clone()), "/live/front/video"));
+        assert!(holds(&second, "/live/front/video") && holds(&Way::Token(token.clone()), "/live/front/video"));
+        // A new password: every sign-in; its tokens go on (another GAZE may record with one) until they are removed.
+        u.update("vera", None, None, Some("a third password"), None).unwrap();
+        assert!(!holds(&second, "/live/front/video") && holds(&Way::Token(token.clone()), "/live/front/stream.mp4"));
+        u.remove_token("vera", &token_id).unwrap();
+        assert!(!holds(&Way::Token(token.clone()), "/live/front/stream.mp4"));
+        // Deleted.
+        let last = Way::Session(u.new_session("vera", false));
+        assert!(holds(&last, "/live/front/video"));
+        u.delete("vera").unwrap();
+        assert!(!holds(&last, "/live/front/video"));
+        // Private links: the overview's key the overview, a camera's its picture; a new key ends them all.
+        let (key, front) = (crate::overview::key(&dir, false), crate::overview::camera_key(&dir, "front"));
+        let link = |k: &str, path: &str| still_holds(&u, &dir, &Way::Link(k.to_string()), &get, path, None);
+        assert!(link(&key, "/overview.mjpeg") && link(&key, "/overview.jpg") && link(&front, "/live/front/stream.mjpeg") && link(&front, "/live/front/frame.jpg"));
+        assert!(!link(&key, "/live/front/stream.mjpeg") && !link(&front, "/live/back/stream.mjpeg") && !link(&front, "/overview.mjpeg"));
+        assert!(!link(&front, "/live/front/video") && !link(&front, "/live/front/audio.mp3") && !link(&key, "/api/status") && !link("", "/overview.mjpeg"));
+        crate::overview::key(&dir, true);
+        assert!(!link(&key, "/overview.mjpeg") && !link(&front, "/live/front/stream.mjpeg"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Every address that goes on until its watcher leaves ends with their access: the moving pictures and the
+    /// sound in `goes_on`, the WebSockets by asking `Access` themselves. Nothing that ends by itself is cut.
+    #[test]
+    fn everything_that_stays_open_watches_its_access() {
+        let src = include_str!("web.rs");
+        let src = &src[..src.find("\nmod tests {").unwrap()];
+        let route_of = |handler: &str| {
+            let at = src.find(&format!("get({handler})")).unwrap_or_else(|| panic!("no route for {handler}"));
+            src[..at].rsplit(".route(\"").next().unwrap().split('"').next().unwrap().replace("{i}", "0").replace("{", "").replace("}", "")
+        };
+        let (mut sockets, mut pictures) = (Vec::new(), Vec::new());
+        for chunk in src.split("\nasync fn ").skip(1) {
+            let body = &chunk[..chunk.find("\n}\n").unwrap_or(chunk.len())];
+            let name = body.split('(').next().unwrap_or_default();
+            if body.contains("ws: WebSocketUpgrade") {
+                assert!(
+                    body.contains("access: axum::Extension<Access>") && (body.contains("access.0.ended()") || body.contains("access.0,")),
+                    "{name} doesn't end with its access"
+                );
+                sockets.push(name);
+            } else if body.contains("mjpeg_response(") {
+                assert!(goes_on(&route_of(name)), "{name} goes on after its access has ended: add it to goes_on");
+                pictures.push(name);
+            }
+        }
+        sockets.sort();
+        pictures.sort();
+        assert_eq!(sockets, ["live_video_ws", "live_ws", "talk_ws"]);
+        assert_eq!(pictures, ["live_mjpeg", "overview_mjpeg", "preview_stream"]);
+        for (path, on) in [
+            (route_of("remote_mjpeg"), true),
+            (route_of("live_audio"), true),
+            (route_of("live_stream_mp4"), true),
+            (route_of("live_frame"), false),
+            ("/overview.jpg".into(), false),
+            ("/api/export".into(), false),
+            ("/media/front/rec/front_2026-12-26_04-52-25Z.mp4".into(), false),
+            ("/api/cases/7/export".into(), false),
+            ("/api/downloads/3/file".into(), false),
+            ("/api/hls-file/front/rec/a.mp4".into(), false),
+        ] {
+            assert_eq!(goes_on(&path), on, "{path}");
+        }
     }
 
     /// The one camera-access rule: an account limited to some cameras is

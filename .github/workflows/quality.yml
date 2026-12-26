@@ -21,6 +21,8 @@
 #   for every brand in the list (tools/e2e/camera-brands.js);
 # - a browser that last ran another build is wiped and signed out
 #   (tools/e2e/update-wipe.js);
+# - live video, sound and private links that are open end with the access they
+#   were opened with, and nobody else's do (tools/e2e/access-ends.js);
 # - the Settings search list has every setting on the pages
 #   (tools/e2e/settings-index.js --check);
 # - in a job of its own, the program as it is released goes on recording when
@@ -130,6 +132,8 @@ jobs:
         run: node tools/e2e/camera-brands.js
       - name: Browser wiped after an update (storage, cookies, sign-in)
         run: node tools/e2e/update-wipe.js
+      - name: Open live video ends with its access (sign-out, password, account, token, link)
+        run: node tools/e2e/access-ends.js
       - name: Settings search covers every setting
         run: node tools/e2e/settings-index.js --check
 
