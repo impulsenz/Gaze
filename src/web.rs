@@ -8898,7 +8898,7 @@ mod tests {
     #[test]
     fn new_ways_into_an_account_need_the_password_again() {
         let src = include_str!("web.rs");
-        let makes = ["users.new_token", "users.finish_two_step", "users.stop_two_step", "notifier::package", "users.update"].map(|n| format!("{n}("));
+        let makes = ["users.new_token", "users.finish_two_step", "users.stop_two_step", "notifier::package", "users.update", "users.new_password"].map(|n| format!("{n}("));
         let mut found = Vec::new();
         for chunk in src.split("\nasync fn ").skip(1) {
             let body = &chunk[..chunk.find("\n}\n").unwrap_or(chunk.len())];
