@@ -36,6 +36,7 @@ the page. Findings and history: `AUDIT-2026-11.md` (section E).
 ## Anything that reaches ffmpeg, go2rtc or a URL
 
 - [ ] Stream addresses: `config::stream_url_ok` (streaming schemes only); the talk address may also be a Tapo speaker, `config::talk_url_ok` (`tapo://…`, only ever opened by `talk::Talk::open`, never given to ffmpeg or go2rtc).
+- [ ] Other GAZE servers (`/api/remotes/**`) are for administrators only, and no answer has their token. Their cameras are cameras here, so the camera check covers them; `status` names a site only to who may see a camera of it, and layouts leave out cameras the account may not see.
 - [ ] A camera's own address may also be a camera of another GAZE (`config::camera_url_ok`: `gaze(s)://`, host and camera id checked). ffmpeg gets it translated (`ffmpeg::input_args`), go2rtc never.
 - [ ] Certificates: a camera's is taken as it is (`ffmpeg::input_args`, `go2rtc::source_for`), because cameras make their own and nobody vouches for them. For another GAZE the owner decides (*trust its own certificate*, `remote::way`). Everything else (updates, models, cloud, notifications) needs a certificate that an authority vouches for.
 - [ ] Addresses from discovery or from another device are *untrusted input*. Of a stream address a camera gives over ONVIF only the path is used, at the host and with the login the administrator typed (`camcheck::own_address`; some cameras put an account of their own in it, CVE-2025-65857: never kept or shown).

@@ -49,6 +49,22 @@ const fail = (m) => { console.error('FAIL: ' + m); process.exitCode = 1; };
   if (!(await page.$eval('#vtl', (e) => e.getBoundingClientRect().height))) fail('the vertical timeline is not shown');
   await page.evaluate(() => { $('tl-zoom').value = '86400'; $('tl-zoom').dispatchEvent(new Event('change')); });
   await page.waitForTimeout(1200);
+  // The red NOW, on each timeline, goes to the live picture (as letting go at the end does).
+  for (const [what, sel] of [['down the side', '#vtl .now-btn'], ['along the bottom', '#tl .now-btn']]) {
+    if (sel.startsWith('#tl')) { await page.evaluate(() => { store.set('tl-vertical2', false); applyTlOrient(); drawTimeline(); }); await page.waitForTimeout(500); }
+    await page.evaluate(() => { tlLeaveLive(); jumpTo(Date.now() - 3600e3); });
+    await page.waitForTimeout(300);
+    const at = await page.evaluate((q) => { const b = document.querySelector(q), r = b && b.getBoundingClientRect(); return r && r.width ? [r.x + r.width / 2, r.y + r.height / 2, tl.live] : null; }, sel);
+    if (!at) { fail(`no NOW button on the timeline ${what}`); continue; }
+    if (at[2]) fail('live before NOW was pressed');
+    if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, `now-${sel.slice(1, 3)}.png`) });
+    await page.mouse.click(at[0], at[1]);
+    await page.waitForTimeout(500);
+    const now = await page.evaluate(() => [tl.live, Date.now() - tl.T, getSelection().toString()]);
+    if (!now[0] || now[1] > 3000) fail(`NOW on the timeline ${what} didn't go live: ${JSON.stringify(now)}`);
+  }
+  await page.evaluate(() => { tlLeaveLive(); store.set('tl-vertical2', true); applyTlOrient(); drawTimeline(); });
+  await page.waitForTimeout(500);
   const from0 = await page.evaluate(() => rec.from.getTime());
   const box = await page.$eval('#vtl', (e) => { const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; });
   await page.mouse.move(box[0], box[1]);

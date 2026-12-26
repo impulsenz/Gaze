@@ -524,7 +524,7 @@ pub fn timeline(mgr: &Manager, cameras: &[String], from: DateTime<Local>, to: Da
 }
 
 /// One day of the Recordings calendar: is there HD (main-stream) footage, sub-stream footage, and how many alerts.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, serde::Deserialize)]
 pub struct CalendarDay {
     /// The day (YYYY-MM-DD, this computer's time).
     pub day: String,

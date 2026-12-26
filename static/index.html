@@ -103,9 +103,9 @@ addEventListener('load', function () {
       <!-- Full screen: the same readings in a drawer that slides up when the mouse is near the bottom. -->
       <div id="hw-drawer" class="hw-bar hw-drawer" hidden></div>
       <div class="row dash-bar" id="dash-bar" style="margin-bottom:10px">
-        <button id="grp-prev" class="icon" title="Previous group">◀</button>
+        <button id="grp-prev" class="icon" title="Previous group or site">◀</button>
         <div class="cam-pick" id="cam-pick"><button type="button" id="grp-sel" title="Which cameras to show: all, a group, or the ones you tick" aria-haspopup="true">All cameras ▾</button><div class="cam-pick-menu" id="cam-pick-menu" hidden></div></div>
-        <button id="grp-next" class="icon" title="Next group">▶</button>
+        <button id="grp-next" class="icon" title="Next group or site">▶</button>
         <button id="grp-manage" class="pop-main-only" title="Create and edit camera groups">Groups…</button>
         <span class="muted" id="dash-info"></span>
         <span class="spacer"></span>
@@ -124,7 +124,6 @@ addEventListener('load', function () {
         <button type="button" class="ctl-help-btn" data-where="live" title="The mouse and keyboard controls: click opens a camera, double-click full screen, Ctrl + wheel zooms the picture…">⌨</button>
       </div>
       <div id="dash"></div>
-      <div id="remotes" hidden></div>
       <div class="empty" id="no-cameras" hidden>
         <p>No cameras yet.</p>
         <div class="row" style="justify-content:center;gap:8px;flex-wrap:wrap">

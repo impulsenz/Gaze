@@ -42,7 +42,7 @@ Does the page not open at all? The log is `nvr-data\nvr.log` in GAZE's folder, w
 | `this computer was asleep for …`, `this computer stood still for …` | GAZE could do nothing in that time. That explains a gap in the recordings. |
 | `this computer's clock was put back by …` | Recordings and alerts have their times from it. |
 | `Windows' own log: …` | Taken over from there: a power cut, a graphics driver that was started again, a drive with errors, an antivirus. |
-| `slow to answer: /api/… took 4.2 s (the disk or network drive may be busy)` | It worked, but what GAZE had to read for the page took long. Now and then is harmless; often means a drive or network folder that is too slow or too busy. |
+| `slow to answer: /api/… took 4.2 s (a drive or another GAZE may be slow)` | It worked, but what GAZE had to read for the page took long. Now and then is harmless; often means a drive or network folder that is too slow or too busy. |
 | `GET /api/… from … failed (500): …` | The page asked for something and got an error. |
 | `the page in Chrome 143 on Windows: …` | A fault in the page itself, or a video this browser couldn't play. |
 

@@ -51,8 +51,8 @@ and an export that opens in any browser.
 webhooks.
 
 **System** — processor, graphics card, memory and disk history, drive health, how many days fit, logs,
-background tasks, users with per-camera access and two-step sign-in, API tokens, other GAZE servers on
-one Live page, settings backup, and a watchdog that restarts GAZE if it stops.
+background tasks, users with per-camera access and two-step sign-in, API tokens, the cameras of
+other GAZE servers with your own (live, recordings and alerts, site by site), settings backup, and a watchdog that restarts GAZE if it stops.
 
 ## Requirements
 

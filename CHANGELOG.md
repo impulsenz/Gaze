@@ -1,6 +1,13 @@
 # What's new in GAZE
 
 ## Unreleased
+- **Another GAZE's cameras work like your own.** Add a server under **Settings → Other GAZE servers** (its address and an API token) and all its cameras are here at once: live in both streams, the timeline with its recordings, alerts and the calendar. They stay recorded there; nothing is recorded on this computer.
+  - *Adding and removing.* **＋ Add a server** tries the connection first and says what is wrong. Untick a camera you don't want; a camera added there later comes by itself. **Remove** takes the server and its cameras off this GAZE and changes nothing there. A new address, token or name goes for all its cameras.
+  - *Sites on the Live page.* Your own cameras come first, then each server under its own heading, each with its own layout. Move a site with ▲ ▼, look at only one with **Only this**, or take the tick off **Keep sites apart** in the camera menu (**All cameras ▾**) for one grid with everything mixed as you like. The camera menu also shows one site or any cameras you tick.
+  - *When a server is off*, its heading says so, and alerts and timelines of your own cameras don't wait for it.
+  - *Record here too* is still there for each camera, if you want a copy on this computer as well.
+  - *Not yet:* turning those cameras and talking through them, and their notifications (that GAZE sends its own).
+- **NOW on the timeline is a button.** Click it and the timeline goes to the end, with the cameras live, just as if you dragged the slider there: on Recordings (both timelines) and under an opened camera.
 - **The backup can tidy up after itself.** **Settings → Backup (cloud / NAS) → Keep copies**: for ever (as until now), or 7 days up to a year. Older copies are then deleted from the backup, to make room, at every kind of place.
   - *Only GAZE's own copies.* Anything else you keep there is left alone. Alerts you backed up yourself with ☁ stay (those from this version on), and so does footage held in an Evidence Locker case. Nothing on this computer is touched.
   - *It asks first*, and says from where copies will be deleted. If deleting doesn't work, the page says why.

@@ -57,6 +57,8 @@ pub fn decode_mask(s: &str) -> Option<Vec<bool>> {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(default)]
 pub struct RemoteServer {
+    /// Stays the same when its name or address changes ("s1", "s2" …; `Config::name_servers`).
+    pub id: String,
     pub name: String,
     /// Its address, e.g. https://cabin.tail1234.ts.net:8443
     pub url: String,
@@ -64,9 +66,13 @@ pub struct RemoteServer {
     pub token: String,
     /// It uses its own certificate (not a trusted one): accept it anyway.
     pub trust_own_cert: bool,
-    /// Its cameras shown here (empty: all of them).
+    /// Only these of its cameras (empty: all of them). Before 1.0.58; now `hidden` says which are left out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cameras: Vec<String>,
+    /// Its cameras (their ids there) that are not wanted here. Any other one is a camera here by itself, also one that
+    /// is added there later (`remote::keep_in_step`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden: Vec<String>,
 }
 
 /// Where an imported camera's footage is: that server (its address, as in
@@ -1163,9 +1169,31 @@ impl Default for CloudConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(default)]
 pub struct DashboardConfig {
-    /// Layout of "All cameras".
+    /// Layout of "All cameras" (all in one grid).
     pub tiles: Vec<Tile>,
     pub groups: Vec<CameraGroup>,
+    /// How the cameras of other GAZE servers are shown there.
+    #[serde(skip_serializing_if = "SitesView::is_default")]
+    pub sites: SitesView,
+}
+
+/// The Live page with cameras of more than one place: this GAZE's own ("own") and those of other GAZE servers (by
+/// `RemoteServer::id`), each under its own heading.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct SitesView {
+    /// All cameras in one grid instead.
+    pub merged: bool,
+    /// The places in the order they are shown (those not in it come after, this GAZE's own first).
+    pub order: Vec<String>,
+    /// Each place's own layout.
+    pub tiles: std::collections::BTreeMap<String, Vec<Tile>>,
+}
+
+impl SitesView {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// A named set of cameras with its own layouts.
@@ -1189,7 +1217,7 @@ impl DashboardConfig {
                 bail!("camera group \"{}\" has an invalid id", g.name);
             }
         }
-        let tiles = self.tiles.iter().chain(self.groups.iter().flat_map(|g| g.tiles.iter()));
+        let tiles = self.tiles.iter().chain(self.groups.iter().flat_map(|g| g.tiles.iter())).chain(self.sites.tiles.values().flatten());
         for t in tiles {
             if t.w == 0 || t.h == 0 || t.x + t.w > 12 || t.h > 48 || t.y > 200 {
                 bail!("invalid layout tile for camera {}", t.camera);
@@ -1204,6 +1232,9 @@ impl DashboardConfig {
         for g in &mut self.groups {
             g.cameras.retain(|c| c != id);
             g.tiles.retain(|t| t.camera != id);
+        }
+        for tiles in self.sites.tiles.values_mut() {
+            tiles.retain(|t| t.camera != id);
         }
     }
 }
@@ -2122,7 +2153,8 @@ impl Config {
     /// is also done to a file that is only looked at (a backup, a new version trying the settings, the log's comparison
     /// with the usual settings, which once renamed a camera's folder this way). See `name_folders`.
     pub fn migrate(&mut self) -> bool {
-        let mut changed = false;
+        // 1.0.58: other GAZE servers have an id.
+        let mut changed = self.name_servers();
         // 0.5.9: object detection is off or built in (the AI servers and
         // cloud services are gone).
         if !AI_PROVIDERS.contains(&self.ai.provider.as_str()) {
@@ -2449,6 +2481,23 @@ impl Config {
     /// This name if no camera has it, else with a number: "Garden 2".
     pub fn free_camera_name(&self, name: &str) -> String {
         (1..).map(|n| if n == 1 { name.to_string() } else { format!("{name} {n}") }).find(|n| self.camera_called(n, "").is_none()).unwrap_or_default()
+    }
+
+    /// Every other GAZE server gets an id of its own. → whether one was missing
+    pub fn name_servers(&mut self) -> bool {
+        let mut seen = std::collections::HashSet::new();
+        let mut missing = Vec::new();
+        for (i, r) in self.remotes.iter().enumerate() {
+            if r.id.is_empty() || !seen.insert(r.id.clone()) {
+                missing.push(i);
+            }
+        }
+        for &i in &missing {
+            let id = (1..).map(|n| format!("s{n}")).find(|id| !seen.contains(id)).unwrap_or_default();
+            seen.insert(id.clone());
+            self.remotes[i].id = id;
+        }
+        !missing.is_empty()
     }
 
     pub fn new_camera_id(&self, name: &str) -> String {

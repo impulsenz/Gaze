@@ -742,47 +742,10 @@ function paintMode() {
 $('mode-btn').onclick = (e) => { e.stopPropagation(); closeOtherPops($('mode-pop')); $('mode-pop').hidden = !$('mode-pop').hidden; };
 document.addEventListener('click', (e) => { if (!e.target.closest('#mode-menu')) $('mode-pop').hidden = true; });
 
-// Other GAZE servers' cameras, under the grid (pictures refreshed every 2 s).
-let remotesAt = 0, remotesTimer = null;
-async function drawRemotes() {
-  const box = $('remotes');
-  if (page !== 'live' || focusId || !status || !status.has_remotes) { box.hidden = true; return; }
-  if (Date.now() - remotesAt > 30000) {
-    remotesAt = Date.now();
-    let list = []; try { list = await api('api/remotes'); } catch (_) { list = []; }
-    box.hidden = !list.length;
-    // View only: the picture opens bigger here (that GAZE's settings stay its own).
-    box.innerHTML = list.map(r => `<div class="remote"><h3>🌐 ${esc(r.name || r.server || r.url)} <span class="muted small">view only</span></h3>
-      ${r.ok ? `<div class="remote-grid">${r.cameras.map(c => `<div class="surface tile remote-tile" data-i="${r.i}" data-cam="${esc(c.id)}" data-name="${esc(c.name)}" data-server="${esc(r.name || r.server || '')}" title="${esc(c.name)} — click to watch"><img alt="" data-src="remote/${r.i}/${enc(c.id)}/frame.jpg"><div class="ov ov-tl"><span class="name">${esc(c.name)}</span></div>${c.online ? '' : '<div class="msg">Offline</div>'}</div>`).join('')}</div>`
-        : `<div class="err">${esc(r.error || 'Not reachable')}</div>`}</div>`).join('');
-    box.querySelectorAll('.remote-tile').forEach(t => t.onclick = () => openRemoteView(t.dataset));
-  }
-  box.querySelectorAll('img[data-src]').forEach(im => { if (!im.dataset.busy) { im.dataset.busy = 1; const n = new Image(); n.onload = () => { im.src = n.src; delete im.dataset.busy; }; n.onerror = () => { delete im.dataset.busy; }; n.src = im.dataset.src + '?t=' + Date.now(); } });
-}
-setInterval(() => { if (!document.hidden) drawRemotes(); }, 2000);
-// Another GAZE's camera, big and moving (view only).
-function openRemoteView(d) {
-  let dlg = $('remote-view');
-  if (!dlg) {
-    document.body.insertAdjacentHTML('beforeend', `<dialog id="remote-view" class="remote-view"><div class="head"><h2></h2><span class="spacer"></span><button type="button" class="small" id="rv-fs">⛶ Full screen</button><button type="button" class="small" id="rv-x">✕</button></div><div class="surface"><img alt=""><div class="msg">Connecting…</div></div></dialog>`);
-    dlg = $('remote-view');
-    const close = () => { const im = dlg.querySelector('img'); im.removeAttribute('src'); dlg.close(); };
-    $('rv-x').onclick = close;
-    dlg.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
-    $('rv-fs').onclick = () => fullscreen(dlg.querySelector('.surface'));
-  }
-  dlg.querySelector('h2').textContent = `${d.name}${d.server ? ' — ' + d.server : ''}`;
-  const im = dlg.querySelector('img'), msg = dlg.querySelector('.msg');
-  msg.hidden = false; msg.textContent = 'Connecting…';
-  im.onload = () => { msg.hidden = true; };
-  im.onerror = () => { msg.hidden = false; msg.textContent = 'Can’t show it right now'; };
-  im.src = `remote/${d.i}/${enc(d.cam)}/stream.mjpeg?t=${Date.now()}`;
-  dlg.showModal();
-}
-
 // Snoozing a camera's notifications (from here or the notification itself).
 function paintSnooze(c) {
   const sel = $('focus-snooze'); if (!sel || !c) return;
+  sel.hidden = !!c.there; // (that GAZE sends its notifications)
   const until = c.snoozed_until && new Date(c.snoozed_until) > new Date() ? new Date(c.snoozed_until) : null;
   sel.innerHTML = (until ? `<option value="" selected>🔕 Snoozed until ${fmtTime(until).slice(0, 5)}</option><option value="0">🔔 Notify again now</option>` : '<option value="" selected>🔔 Notifications on</option>')
     + [[30, '30 minutes'], [60, '1 hour'], [240, '4 hours'], [-1, 'Until tomorrow morning']].map(([m, t]) => `<option value="${m}">🔕 Snooze ${t}</option>`).join('');
@@ -1101,13 +1064,13 @@ function liveCheck(id, {title, text, ok = 'Save', overlay = '', opened}) {
 }
 function updateSubscriptions() {
   if (!status) return;
-  const l = status.live, subs = [];
+  const l = status.live, subs = [], inGrid = new Set(page === 'live' && !focusId ? viewCams().map(c => c.id) : []);
   for (const c of status.cameras) {
     if (!c.enabled) continue;
     const v = c.view || {};
     const gridFps = v.grid_fps || l.fps, hdFps = v.hd_fps || l.hd_fps;
     const focused = page === 'live' && ((focusId === c.id && !focusPlayback) || (wall && wallSolo === c.id));
-    const shown = page === 'live' && !focusId
+    const shown = inGrid.has(c.id)
       || (page === 'settings' && typeof section !== 'undefined' && section === 'cameras')
       || ($('cam-dialog').open && editingId === c.id);
     const want = new Map();
@@ -3674,7 +3637,7 @@ const unbinders = new Map();
 // and its own layout, kept in this browser under "pop-<id>-…" (the shared
 // layout on the server isn't touched).
 const POP = (() => { const w = new URLSearchParams(location.search).get('win'); return w && /^[a-z0-9]{1,16}$/.test(w) ? w : null; })();
-const POP_KEYS = ['group', 'pick-cams', 'tiles'];
+const POP_KEYS = ['group', 'pick-cams', 'tiles', 'sites'];
 const popKey = (id, k) => `pop-${id}-${k}`;
 const store = {
   key: (k) => POP && POP_KEYS.includes(k) ? popKey(POP, k) : k,
@@ -3691,7 +3654,53 @@ const group = () => groups().find(g => g.id === groupId) || null;
 // groupId is PICK.
 const PICK = '~pick';
 let pickIds = store.get('pick-cams', []);
+// Sites: this GAZE's own cameras, and those of each other GAZE server (Settings → Other GAZE servers). On the Live
+// page each has its own heading and layout, in the order chosen, unless they are put together in one grid (kept with
+// the layout: per account and kind of device; a pop-out window keeps its own). A group mixes them as it likes.
+// SITE + a site's id as groupId: only that site.
+const SITE = '~site:', OWN = 'own';
+const siteOf = (c) => c.site || OWN;
+const sitesView = () => ({merged: false, order: [], tiles: {}, ...((POP && store.get('sites', null)) || status.dashboard.sites || {})});
+const siteInfo = (id) => id === OWN ? {id, name: status.name || 'This GAZE', ok: true} : (status.sites || []).find(x => x.id === id) || {id, name: 'Another GAZE', ok: true};
+const siteIcon = (id) => id === OWN ? '🏠' : '🌐';
+function siteIds() {
+  const have = [...new Set(status.cameras.map(siteOf))], order = sitesView().order;
+  const at = (id) => order.includes(id) ? order.indexOf(id) : id === OWN ? -1 : 1e6;
+  return have.sort((a, b) => at(a) - at(b));
+}
+const manySites = () => status.cameras.some(c => c.site);
+// Are the cameras in view shown site by site?
+const apart = () => manySites() && !group() && (groupId.startsWith(SITE) || !sitesView().merged);
+async function saveSites(change) {
+  const v = {...sitesView(), ...change};
+  if (POP) store.set('sites', v); else await saveDashboard({...JSON.parse(JSON.stringify(status.dashboard)), sites: v});
+}
+async function moveSite(id, by) {
+  const ids = siteIds(), i = ids.indexOf(id), j = i + by;
+  if (!ids[j]) return;
+  [ids[i], ids[j]] = [ids[j], ids[i]];
+  try { await saveSites({order: ids}); renderDash(); } catch (e) { toast(e.message, true); }
+}
+// One site's layout: its own, or that of before there were sites.
+function siteLayout(id, cams) {
+  const v = sitesView();
+  // (Cameras ticked by hand are arranged evenly, except in a pop-out window.)
+  const from = groupId === PICK && !POP ? [] : v.tiles[id] || (id === OWN ? status.dashboard.tiles : []) || [];
+  const tiles = from.filter(t => cams.some(c => c.id === t.camera)).map(t => ({...t}));
+  if (!tiles.length) return defaultLayout(cams);
+  settle(tiles, null);
+  if (id === OWN) return addMissing(tiles, cams);
+  // (A camera new on that server came by itself: the first free place, as big as the last one.)
+  const {w, h} = tiles[tiles.length - 1];
+  for (const c of cams) if (!tiles.some(t => t.camera === c.id)) {
+    const t = {camera: c.id, x: 0, y: 0, w, h};
+    while (tiles.some(o => overlaps(o, t))) { t.x += w; if (t.x + w > 12) { t.x = 0; t.y++; } }
+    tiles.push(t);
+  }
+  return tiles;
+}
 function viewCams() {
+  if (groupId.startsWith(SITE)) { const l = status.cameras.filter(c => SITE + siteOf(c) === groupId); return l.length ? l : status.cameras; }
   if (groupId === PICK) {
     const l = status.cameras.filter(c => pickIds.includes(c.id));
     return l.length ? l : status.cameras;
@@ -3714,15 +3723,19 @@ function defaultLayout(cams) {
 }
 // The view a pop-out window keeps a layout for: a group, all cameras or the ones ticked.
 const popView = () => groupId === PICK ? PICK : groupId || '*';
+// Cameras without a place in a saved layout: below it.
+function addMissing(tiles, cams) {
+  let maxY = tiles.reduce((m, t) => Math.max(m, t.y + t.h), 0);
+  for (const c of cams) if (!tiles.some(t => t.camera === c.id)) { tiles.push({camera: c.id, x: 0, y: maxY, w: 4, h: 4}); maxY += 4; }
+  return tiles;
+}
+// (Site by site: each tile says its site, `s`, and its place is within that.)
 function currentLayout() {
   const cams = viewCams(), owner = group() || status.dashboard;
+  if (apart()) return siteIds().flatMap(s => { const its = cams.filter(c => siteOf(c) === s); return its.length ? siteLayout(s, its).map(t => ({...t, s})) : []; });
   // A pop-out window: its own layout of this view, if it has one.
   const own = POP && (store.get('tiles', {})[popView()] || []).filter(t => cams.some(c => c.id === t.camera)).map(t => ({...t}));
-  if (own && own.length) {
-    let maxY = own.reduce((m, t) => Math.max(m, t.y + t.h), 0);
-    for (const c of cams.filter(c => !own.some(t => t.camera === c.id))) { own.push({camera: c.id, x: 0, y: maxY, w: 4, h: 4}); maxY += 4; }
-    return own;
-  }
+  if (own && own.length) return addMissing(own, cams);
   // Cameras ticked by hand: in the saved order, arranged evenly.
   if (groupId === PICK) {
     const order = (status.dashboard.tiles || []).slice().sort((a, b) => a.y - b.y || a.x - b.x).map(t => t.camera);
@@ -3730,12 +3743,9 @@ function currentLayout() {
   }
   const saved = (owner[layoutKey()] || []).filter(t => cams.some(c => c.id === t.camera)).map(t => ({...t}));
   if (!saved.length) return defaultLayout(cams);
-  const missing = cams.filter(c => !saved.some(t => t.camera === c.id));
-  let maxY = saved.reduce((m, t) => Math.max(m, t.y + t.h), 0);
-  for (const c of missing) { saved.push({camera: c.id, x: 0, y: maxY, w: 4, h: 4}); maxY += 4; }
-  return saved;
+  return addMissing(saved, cams);
 }
-const overlaps = (a, b) => a !== b && a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+const overlaps = (a, b) => a !== b && a.s === b.s && a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 // Push tiles out of the way of `moved`, then pull everything up.
 function settle(tiles, moved) {
   let changed = true, guard = 0;
@@ -3760,16 +3770,17 @@ function renderPhoneEditor() {
   const order = layout.map(t => t.camera).filter(id => cam(id));
   const hidden = all.filter(c => !order.includes(c.id)).map(c => c.id);
   let cols = phoneCols();
-  const ids = [...order, ...hidden], shown = new Set(order.length ? order : all.map(c => c.id));
+  const sites = siteIds(), of = (id) => apart() ? siteOf(cam(id)) : undefined;
+  const ids = [...order, ...hidden].sort((a, b) => apart() ? sites.indexOf(of(a)) - sites.indexOf(of(b)) : 0), shown = new Set(order.length ? order : all.map(c => c.id));
   const draw = () => {
     dash.style.height = '';
     dash.innerHTML = `<div class="phone-edit card">
       <div class="row" style="justify-content:space-between"><b>Phone layout</b>
         <span class="seg" id="pe-cols"><button type="button" data-c="1" class="${cols === 1 ? 'on' : ''}">1 column</button><button type="button" data-c="2" class="${cols === 2 ? 'on' : ''}">2 columns</button></span></div>
       <div class="hint">Order the cameras and choose which to show on this phone. Saved for your account on phones only.</div>
-      ${ids.map((id, i) => `<div class="pe-row ${shown.has(id) ? '' : 'off'}" data-id="${esc(id)}">
+      ${ids.map((id, i) => `${of(id) && of(id) !== of(ids[i - 1] || '') ? `<div class="pe-site">${siteIcon(of(id))} ${esc(siteInfo(of(id)).name)}</div>` : ''}<div class="pe-row ${shown.has(id) ? '' : 'off'}" data-id="${esc(id)}">
         <label class="check"><input type="checkbox" ${shown.has(id) ? 'checked' : ''}> ${esc((cam(id) || {}).name || id)}</label>
-        <span><button type="button" class="small" data-mv="-1" ${i === 0 ? 'disabled' : ''} title="Move up">▲</button><button type="button" class="small" data-mv="1" ${i === ids.length - 1 ? 'disabled' : ''} title="Move down">▼</button></span></div>`).join('')}
+        <span><button type="button" class="small" data-mv="-1" ${i === 0 || of(id) !== of(ids[i - 1]) ? 'disabled' : ''} title="Move up">▲</button><button type="button" class="small" data-mv="1" ${i === ids.length - 1 || of(id) !== of(ids[i + 1]) ? 'disabled' : ''} title="Move down">▼</button></span></div>`).join('')}
     </div>`;
     dash.querySelectorAll('#pe-cols button').forEach(b => b.onclick = () => { cols = +b.dataset.c; store.set('phone-cols', cols); apply(); draw(); });
     dash.querySelectorAll('.pe-row').forEach(r => {
@@ -3783,45 +3794,51 @@ function renderPhoneEditor() {
   };
   // The layout that "Save layout" stores.
   const apply = () => {
-    const w = 12 / cols;
-    layout = ids.filter(id => shown.has(id)).map((id, i) => ({camera: id, x: (i % cols) * w, y: Math.floor(i / cols) * w, w, h: w}));
+    const w = 12 / cols, n = new Map();
+    layout = ids.filter(id => shown.has(id)).map(id => { const s = of(id), i = n.get(s) || 0; n.set(s, i + 1); return {camera: id, x: (i % cols) * w, y: Math.floor(i / cols) * w, w, h: w, ...(s ? {s} : {})}; });
   };
   apply(); draw();
 }
+// Where the grid's 12 columns are and how big, on the page or in full screen: `of(tile)` for each tile, because every
+// site has a heading and a place of its own (`sites`; without sites there is one part, without a heading).
 function dashMetrics() {
+  const ids = [...new Set(layout.map(t => t.s))], rowsOf = (s) => Math.max(1, layout.reduce((m, t) => t.s === s ? Math.max(m, t.y + t.h) : m, 0));
+  const parts = ids.map(s => ({s, rows: rowsOf(s), head: s ? (wall ? 24 : 36) : 0}));
+  const m = {W: wall ? window.innerWidth : $('dash').clientWidth || 800, H: window.innerHeight, gap: wall ? 2 : 8, narrow: false, sites: parts.filter(p => p.s), height: 0};
+  const colW = m.W / 12, rowH = colW * 9 / 16;
   if (wall) {
     // The Live page's grid, as big as the screen allows (same shapes, same
     // places), in the middle of the screen.
-    const W = window.innerWidth, H = window.innerHeight;
-    const rows = Math.max(1, layout.reduce((m, t) => Math.max(m, t.y + t.h), 0));
-    let colW = W / 12, rowH = colW * 9 / 16;
-    if (rows * rowH > H) { const f = H / (rows * rowH); colW *= f; rowH *= f; }
-    return {W, H, colW, rowH, ox: (W - 12 * colW) / 2, oy: (H - rows * rowH) / 2, narrow: false, gap: 2};
-  }
-  const W = $('dash').clientWidth || 800;
-  let colW = W / 12, rowH = colW * 9 / 16, ox = 0;
-  // Shrink the grid so every camera fits in this browser window (no
-  // scrolling the page): same shapes, as big as the window allows.
-  if (W >= 640 && !editing && !wallSolo && layout.length) {
-    const rows = Math.max(1, layout.reduce((m, t) => Math.max(m, t.y + t.h), 0));
-    const top = $('dash').getBoundingClientRect().top;
+    const heads = parts.reduce((n, p) => n + p.head, 0), rows = parts.reduce((n, p) => n + p.rows, 0) || 1;
+    const f = Math.min(1, (m.H - heads) / (rows * rowH));
+    let y = (m.H - heads - rows * rowH * f) / 2;
+    for (const p of parts) { Object.assign(p, {top: y, colW: colW * f, rowH: rowH * f, ox: (m.W - 12 * colW * f) / 2, oy: y + p.head}); y = p.oy + p.rows * p.rowH; }
+  } else {
+    m.narrow = m.W < 640;
+    // Shrink the grid so every camera fits in this browser window (no
+    // scrolling the page): same shapes, as big as the window allows. (Site by site: each fits; the next is below.)
+    const top = $('dash').getBoundingClientRect().top + window.scrollY;
     const avail = window.innerHeight - Math.max(0, top) - 60; // room for the hardware bar below
-    if (avail > 160 && rows * rowH > avail) {
-      const f = avail / (rows * rowH);
-      colW *= f; rowH *= f; ox = (W - 12 * colW) / 2;
+    let y = 0;
+    for (const p of parts) {
+      const room = avail - p.head, f = !m.narrow && !editing && !wallSolo && room > 160 && p.rows * rowH > room ? room / (p.rows * rowH) : 1;
+      Object.assign(p, {top: y, colW: colW * f, rowH: rowH * f, ox: (m.W - 12 * colW * f) / 2, oy: y + p.head});
+      y = p.oy + p.rows * p.rowH + (p.s ? 10 : 0);
+      m.height = p.oy + p.rows * p.rowH;
     }
   }
-  return {W, colW, rowH, ox, oy: 0, narrow: W < 640, gap: 8};
+  m.of = (t) => parts.find(p => p.s === t.s) || parts[0];
+  return m;
 }
 
 function renderGroupSelect() {
   const btn = $('grp-sel');
-  if (groupId && groupId !== PICK && !group()) groupId = '';
+  if (groupId && groupId !== PICK && !group() && !status.cameras.some(c => SITE + siteOf(c) === groupId)) groupId = '';
   const g = group(), n = viewCams().length;
   if (POP) popNoteView();
-  btn.textContent = (groupId === PICK ? `${n} chosen camera${n === 1 ? '' : 's'}` : g ? `${g.name} (${g.cameras.length})` : `All cameras (${status.cameras.length})`) + ' ▾';
+  btn.textContent = (groupId === PICK ? `${n} chosen camera${n === 1 ? '' : 's'}` : g ? `${g.name} (${g.cameras.length})` : groupId ? `${siteInfo(groupId.slice(SITE.length)).name} (${n})` : `All cameras (${status.cameras.length})`) + ' ▾';
   if (!$('cam-pick-menu').hidden) paintCamPick();
-  const many = groups().length > 0;
+  const many = groups().length > 0 || siteIds().length > 1;
   $('grp-prev').hidden = $('grp-next').hidden = !many;
   $('wall-cycle-s').hidden = !many;
   if (!many && cycleTimer) { $('wall-cycle-s').value = '0'; startCycle(); }
@@ -3859,8 +3876,9 @@ function renderDash() {
   // dragging tiles around (which doesn't work well with a finger).
   if (editing && !wall && phoneGrid()) { renderPhoneEditor(); $('dash-info').textContent = ''; toggleEditButtons(); return; }
   // Phones show the cameras in order (top to bottom, left to right).
-  if (!editing && phoneGrid()) layout = [...layout].sort((a, b) => a.y - b.y || a.x - b.x);
+  if (!editing && phoneGrid()) { const at = siteIds(); layout = [...layout].sort((a, b) => at.indexOf(a.s) - at.indexOf(b.s) || a.y - b.y || a.x - b.x); }
   const shown = wallSolo && !editing ? [{camera: wallSolo, x: 0, y: 0, w: 12, h: 12}] : layout;
+  if (!wallSolo || editing) for (const s of new Set(layout.map(t => t.s))) if (s) dash.appendChild(siteHead(s));
   for (const t of shown) {
     const c = cam(t.camera);
     if (!c) continue;
@@ -3899,6 +3917,17 @@ function renderDash() {
     : cams.length ? `${cams.length} camera${cams.length > 1 ? 's' : ''}` + (g ? '' : '') : (g ? 'No cameras in this group — use Groups… to add some.' : '');
   toggleEditButtons();
 }
+// The heading of a site on the Live page.
+function siteHead(id) {
+  const el = document.createElement('div'), x = siteInfo(id), ids = siteIds(), i = ids.indexOf(id), n = status.cameras.filter(c => siteOf(c) === id).length, only = groupId === SITE + id;
+  el.className = 'site-h'; el.dataset.site = id;
+  el.innerHTML = `<b>${siteIcon(id)} ${esc(x.name)}</b><span class="muted small">${n} camera${n === 1 ? '' : 's'}</span>${x.ok ? '' : `<span class="errc small" title="${esc(x.error || '')}">● can’t be reached</span>`}<span class="spacer"></span>${editing || ids.length < 2 ? '' : `
+    ${only ? '' : `<button type="button" class="small icon" data-mv="-1" title="Move this site up" ${i ? '' : 'disabled'}>▲</button><button type="button" class="small icon" data-mv="1" title="Move this site down" ${i < ids.length - 1 ? '' : 'disabled'}>▼</button>`}
+    <button type="button" class="small" data-only title="${only ? 'Show the cameras of every site again' : 'Show only the cameras of this site'}">${only ? 'Show all' : 'Only this'}</button>`}`;
+  el.querySelectorAll('[data-mv]').forEach(b => { b.onclick = () => moveSite(id, +b.dataset.mv); });
+  const o = el.querySelector('[data-only]'); if (o) o.onclick = () => setGroup(only ? '' : SITE + id);
+  return el;
+}
 // Before the first camera: scan the network right from the Live page.
 $('nc-add').onclick = () => openCameraDialog();
 // First run: bring in a backup from another GAZE (keeps the account just made).
@@ -3924,29 +3953,36 @@ function autoScanForCameras() {
 }
 $('nc-nets').value = store.get('scan-nets', '');
 function dashKey() {
-  return status.cameras.map(c => c.id + ':' + c.name + ':' + c.enabled + JSON.stringify(c.osd) + JSON.stringify(c.view)).join(',') + JSON.stringify(status.display) + JSON.stringify(status.dashboard) + groupId + wall + wallSolo;
+  return status.cameras.map(c => c.id + ':' + c.name + ':' + c.enabled + JSON.stringify(c.osd) + JSON.stringify(c.view) + (c.site || '')).join(',') + JSON.stringify(status.sites) + JSON.stringify(status.display) + JSON.stringify(status.dashboard) + groupId + wall + wallSolo;
 }
 
 function placeTiles() {
-  const m = dashMetrics(), dash = $('dash'), g = m.gap / 2;
-  let maxB = 0, y = 0;
-  for (const el of dash.querySelectorAll('.tile')) {
-    const t = wallSolo && !editing ? {x: 0, y: 0, w: 12, h: 12} : layout.find(x => x.camera === el.dataset.id);
-    if (!t) continue;
-    if (m.narrow && !editing) {
-      // Phones: one camera across the whole width of the screen, the rest
-      // stacked below (or two side by side, if chosen in the phone layout).
-      const cols = phoneCols(), gap = 6;
-      const i = [...dash.querySelectorAll('.tile')].indexOf(el), cw = (m.W - gap * (cols - 1)) / cols, h = cw * 9 / 16;
-      const top = Math.floor(i / cols) * (h + gap);
-      Object.assign(el.style, {left: (i % cols) * (cw + gap) + 'px', top: top + 'px', width: cw + 'px', height: h + 'px'});
-      maxB = Math.max(maxB, top + h);
-    } else {
-      // One camera on its own in full screen: the whole screen.
-      const solo = wallSolo && !editing;
-      const rowH = solo ? m.H / 12 : m.rowH, colW = solo ? m.W / 12 : m.colW, ox = solo ? 0 : m.ox, oy = solo ? 0 : m.oy;
-      Object.assign(el.style, {left: ox + t.x * colW + g + 'px', top: oy + t.y * rowH + g + 'px', width: t.w * colW - m.gap + 'px', height: t.h * rowH - m.gap + 'px'});
-      maxB = Math.max(maxB, (t.y + t.h) * rowH);
+  const m = dashMetrics(), dash = $('dash'), g = m.gap / 2, tiles = [...dash.querySelectorAll('.tile')];
+  const place = (el) => wallSolo && !editing ? {x: 0, y: 0, w: 12, h: 12} : layout.find(x => x.camera === el.dataset.id);
+  const heads = new Map([...dash.querySelectorAll('.site-h')].map(h => [h.dataset.site, h]));
+  const putHead = (s, left, top, width) => { const h = heads.get(s); if (h) Object.assign(h.style, {left: left + 'px', top: top + 'px', width: width + 'px'}); };
+  let maxB = m.height;
+  if (m.narrow && !editing) {
+    // Phones: one camera across the whole width of the screen, the rest
+    // stacked below (or two side by side, if chosen in the phone layout).
+    const cols = phoneCols(), gap = 6, cw = (m.W - gap * (cols - 1)) / cols, h = cw * 9 / 16;
+    let y = 0;
+    for (const s of new Set(layout.map(t => t.s))) {
+      if (s) { putHead(s, 0, y, m.W); y += 38; }
+      const its = tiles.filter(el => (place(el) || {}).s === s);
+      its.forEach((el, i) => Object.assign(el.style, {left: (i % cols) * (cw + gap) + 'px', top: y + Math.floor(i / cols) * (h + gap) + 'px', width: cw + 'px', height: h + 'px'}));
+      y += Math.ceil(its.length / cols) * (h + gap);
+    }
+    maxB = y - gap;
+  } else {
+    // One camera on its own in full screen: the whole screen.
+    const solo = wallSolo && !editing && {rowH: m.H / 12, colW: m.W / 12, ox: 0, oy: 0};
+    for (const p of m.sites) putHead(p.s, wall ? p.ox : 0, p.top, wall ? 12 * p.colW : m.W);
+    for (const el of tiles) {
+      const t = place(el); if (!t) continue;
+      const p = solo || m.of(t);
+      Object.assign(el.style, {left: p.ox + t.x * p.colW + g + 'px', top: p.oy + t.y * p.rowH + g + 'px', width: t.w * p.colW - m.gap + 'px', height: t.h * p.rowH - m.gap + 'px'});
+      if (solo) maxB = m.H;
     }
   }
   dash.style.height = wall ? '' : maxB + 'px';
@@ -3956,7 +3992,7 @@ window.addEventListener('resize', () => { if (page === 'live' && !focusId) place
 function wireTileEdit(el, t) {
   el.addEventListener('pointerdown', (e) => {
     e.preventDefault();
-    const m = dashMetrics(), resize = e.target.classList.contains('rz');
+    const gm = dashMetrics(), m = {...gm.of(t), gap: gm.gap}, resize = e.target.classList.contains('rz');
     const start = {x: e.clientX, y: e.clientY, tx: t.x, ty: t.y, tw: t.w, th: t.h};
     const ghost = document.createElement('div'); ghost.className = 'ghost'; $('dash').appendChild(ghost);
     el.classList.add('dragging');
@@ -3968,9 +4004,9 @@ function wireTileEdit(el, t) {
     };
     const move = (ev) => {
       const gr = calc(ev);
-      Object.assign(ghost.style, {left: gr.x * m.colW + 'px', top: gr.y * m.rowH + 'px', width: gr.w * m.colW + 'px', height: gr.h * m.rowH + 'px'});
+      Object.assign(ghost.style, {left: m.ox + gr.x * m.colW + 'px', top: m.oy + gr.y * m.rowH + 'px', width: gr.w * m.colW + 'px', height: gr.h * m.rowH + 'px'});
       if (resize) { el.style.width = (start.tw * m.colW - m.gap + ev.clientX - start.x) + 'px'; el.style.height = (start.th * m.rowH - m.gap + ev.clientY - start.y) + 'px'; }
-      else { el.style.left = start.tx * m.colW + m.gap / 2 + ev.clientX - start.x + 'px'; el.style.top = start.ty * m.rowH + m.gap / 2 + ev.clientY - start.y + 'px'; }
+      else { el.style.left = m.ox + start.tx * m.colW + m.gap / 2 + ev.clientX - start.x + 'px'; el.style.top = m.oy + start.ty * m.rowH + m.gap / 2 + ev.clientY - start.y + 'px'; }
     };
     const up = (ev) => {
       el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up);
@@ -3985,6 +4021,11 @@ function wireTileEdit(el, t) {
 
 // Keep a layout of the cameras shown: a pop-out window's in this browser, otherwise on the server (for this group).
 async function saveLayout(tiles) {
+  if (apart()) {
+    const all = {...sitesView().tiles};
+    for (const s of new Set(tiles.map(t => t.s))) all[s] = tiles.filter(t => t.s === s).map(({s: _, ...t}) => t);
+    return saveSites({tiles: all});
+  }
   if (POP) { const all = store.get('tiles', {}); all[popView()] = tiles.map(t => ({...t})); store.set('tiles', all); return; }
   const d = JSON.parse(JSON.stringify(status.dashboard));
   const owner = groupId ? d.groups.find(g => g.id === groupId) : d;
@@ -3997,7 +4038,7 @@ async function saveDashboard(d) {
 }
 $('dash-edit').onclick = () => { wallSolo = null; editing = true; renderDash(); };
 $('dash-cancel').onclick = () => { editing = false; renderDash(); };
-$('dash-auto').onclick = () => { layout = defaultLayout(viewCams()); renderDash(); };
+$('dash-auto').onclick = () => { const cams = viewCams(); layout = apart() ? siteIds().flatMap(s => defaultLayout(cams.filter(c => siteOf(c) === s)).map(t => ({...t, s}))) : defaultLayout(cams); renderDash(); };
 $('dash-save').onclick = async () => {
   try { await saveLayout(layout); editing = false; renderDash(); toast(POP ? 'Layout saved for this window' : 'Layout saved'); }
   catch (e) { toast(e.message, true); }
@@ -4070,8 +4111,8 @@ function fitSpots(L, n) {
 // The cameras in the order they fill a layout's spots: the biggest
 // pictures now first (so a camera you made big stays big), then top to
 // bottom, left to right.
-function layoutOrder() {
-  const cams = viewCams(), cur = currentLayout();
+function layoutOrder(cams) {
+  const cur = currentLayout();
   const at = (id) => cur.find(t => t.camera === id);
   return [...cams].sort((a, b) => { const p = at(a.id), q = at(b.id); if (!p || !q) return !p - !q; return q.w * q.h - p.w * p.h || p.y - q.y || p.x - q.x; });
 }
@@ -4081,13 +4122,17 @@ function layoutPreview(L, n) {
   const own = L.make(0).length, spots = L.make(Math.max(n, 1)).slice(0, Math.max(n, own, 1)), H = Math.max(...spots.map(s => s.y + s.h));
   return `<svg viewBox="-0.3 -0.3 12.6 ${H + 0.6}" preserveAspectRatio="xMidYMin meet">${spots.map((s, i) => `<rect x="${s.x + 0.15}" y="${s.y + 0.15}" width="${s.w - 0.3}" height="${s.h - 0.3}" rx="0.3" class="${i >= n ? 'empty' : i < L.big ? 'big' : ''}"/>`).join('')}</svg>`;
 }
-$('dash-layouts').onclick = () => {
-  const cams = viewCams(), n = cams.length;
+$('dash-layouts').onclick = () => openLayouts();
+// (Site by site: a layout is for one of them, `site`.)
+function openLayouts(site) {
+  const sites = apart() ? siteIds().filter(s => viewCams().some(c => siteOf(c) === s)) : [];
+  if (!sites.includes(site)) site = sites[0];
+  const cams = viewCams().filter(c => !site || siteOf(c) === site), n = cams.length;
   if (!n) return;
-  const order = layoutOrder();
+  const order = layoutOrder(cams), others = layout.filter(t => t.s !== site);
   const dlg = document.createElement('dialog'); dlg.className = 'wn-dlg lay-dlg previewing';
   dlg.innerHTML = `<div class="head"><h2>▦ Layouts</h2><span class="spacer"></span><button type="button" class="small" data-x>✕</button></div>
-    <div class="body"><p class="muted" style="margin-top:0">Shown with your ${n} camera${n === 1 ? '' : 's'}${group() ? ` in “${esc(group().name)}”` : ''}${wall ? ', for the full-screen view' : ''}. Pick one, choose which cameras get the big spots, and it's saved — use Edit layout afterwards to fine-tune.</p>
+    <div class="body">${sites.length > 1 ? `<label class="row lay-site">For the cameras of <select>${sites.map(s => `<option value="${esc(s)}" ${s === site ? 'selected' : ''}>${esc(siteInfo(s).name)}</option>`).join('')}</select></label>` : ''}<p class="muted" style="margin-top:0">Shown with your ${n} camera${n === 1 ? '' : 's'}${group() ? ` in “${esc(group().name)}”` : ''}${wall ? ', for the full-screen view' : ''}. Pick one, choose which cameras get the big spots, and it's saved — use Edit layout afterwards to fine-tune.</p>
       <div class="lay-grid">${LAYOUTS.map(L => `<button type="button" class="lay" data-id="${L.id}">${layoutPreview(L, n)}<span>${esc(L.name)}${L.make(0).length > n ? `<br><small class="muted">${L.make(0).length - n} spot${L.make(0).length - n === 1 ? '' : 's'} left empty</small>` : ''}</span></button>`).join('')}</div>
       <div id="lay-big" class="lay-big" hidden></div>
       <div class="actions"><button type="button" data-x>Cancel</button><button type="button" class="primary" id="lay-go" disabled>Use this layout</button></div></div>`;
@@ -4095,12 +4140,13 @@ $('dash-layouts').onclick = () => {
   // Hovering a layout shows it on the cameras behind (moving away goes back
   // to the one picked, or the one in use).
   const before = layout.map(t => ({...t}));
-  const shown = (L) => { const spots = fitSpots(L, n); return order.map((c, i) => spots[i] ? {camera: c.id, ...spots[i]} : null).filter(Boolean); };
+  const shown = (L) => { const spots = fitSpots(L, n); return order.map((c, i) => spots[i] ? {camera: c.id, ...spots[i], ...(site ? {s: site} : {})} : null).filter(Boolean).concat(others); };
   const preview = (L) => { layout = L ? shown(L) : before.map(t => ({...t})); placeTiles(); };
   const close = () => { if (!applied) preview(null); dlg.close(); dlg.remove(); };
   let applied = false;
   dlg.querySelectorAll('[data-x]').forEach(b => b.onclick = close);
   dlg.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
+  const ps = dlg.querySelector('.lay-site select'); if (ps) ps.onchange = () => { close(); openLayouts(ps.value); };
   let pick = null;
   dlg.querySelectorAll('.lay').forEach(b => {
     b.addEventListener('mouseenter', () => preview(LAYOUTS.find(L => L.id === b.dataset.id)));
@@ -4121,13 +4167,13 @@ $('dash-layouts').onclick = () => {
     const chosen = [...dlg.querySelectorAll('#lay-big select')].map(s => s.value).filter((v, i, a) => a.indexOf(v) === i);
     const seq = [...chosen.map(id => order.find(c => c.id === id)), ...order.filter(c => !chosen.includes(c.id))];
     const spots = fitSpots(pick, n);
-    layout = seq.map((c, i) => ({camera: c.id, ...spots[i]}));
+    layout = seq.map((c, i) => ({camera: c.id, ...spots[i], ...(site ? {s: site} : {})})).concat(others);
     applied = true;
     close();
     if (editing) { renderDash(); return; }
     try { await saveLayout(layout); renderDash(); updateSubscriptions(); toast(`Layout saved: ${pick.name}`); } catch (e) { toast(e.message, true); }
   };
-};
+}
 
 // ---------- pop-out windows ----------
 // Live → ⧉ Pop out opens cameras in a window of their own (for a second
@@ -4138,7 +4184,7 @@ const popList = () => (store.get('pop-list', []) || []).filter(w => w && popOk(w
 function popName(gid, picks) {
   if (gid === PICK) { const n = picks.map(id => (cam(id) || {}).name).filter(Boolean); return n.length ? n.slice(0, 3).join(', ') + (n.length > 3 ? ` +${n.length - 3}` : '') : 'Chosen cameras'; }
   const g = groups().find(x => x.id === gid);
-  return g ? g.name : 'All cameras';
+  return g ? g.name : gid.startsWith(SITE) ? siteInfo(gid.slice(SITE.length)).name : 'All cameras';
 }
 function openPopWindow(id) {
   const w = window.open(`${location.pathname}?win=${id}#live`, 'gaze-pop-' + id, 'popup=yes,width=1280,height=760');
@@ -4193,29 +4239,41 @@ function setGroup(id) {
   if (editing) return;
   groupId = id; wallSolo = null;
   store.set('group', id);
-  renderDash();
+  renderDash(); updateSubscriptions();
 }
 function stepGroup(dir) {
-  const ids = ['', ...groups().map(g => g.id)];
+  const sites = siteIds(), ids = ['', ...(sites.length > 1 ? sites.map(s => SITE + s) : []), ...groups().map(g => g.id)];
   setGroup(ids[(ids.indexOf(groupId) + dir + ids.length) % ids.length]);
 }
 // The camera menu: all cameras, a group, or any cameras ticked by hand —
 // the same on the Live page and in full screen.
 function paintCamPick() {
   const menu = $('cam-pick-menu'), ticked = new Set(viewCams().map(c => c.id));
+  const sites = siteIds(), many = sites.length > 1, v = sitesView(), tick = (c) => `<label class="check"><input type="checkbox" value="${esc(c.id)}" ${ticked.has(c.id) ? 'checked' : ''}> ${esc(c.name)}</label>`;
   menu.innerHTML = `<button type="button" class="${groupId === '' ? 'on' : ''}" data-g="">All cameras (${status.cameras.length})</button>`
+    + (many ? sites.map(s => `<button type="button" class="${groupId === SITE + s ? 'on' : ''}" data-g="${esc(SITE + s)}">${siteIcon(s)} ${esc(siteInfo(s).name)} (${status.cameras.filter(c => siteOf(c) === s).length})</button>`).join('') : '')
     + groups().map(g => `<button type="button" class="${groupId === g.id ? 'on' : ''}" data-g="${esc(g.id)}">${esc(g.name)} (${g.cameras.length})</button>`).join('')
-    + `<div class="cp-head">Choose cameras</div><div class="cp-cams">${status.cameras.map(c => `<label class="check"><input type="checkbox" value="${esc(c.id)}" ${ticked.has(c.id) ? 'checked' : ''}> ${esc(c.name)}</label>`).join('')}</div>
-    <div class="row cp-foot"><button type="button" class="small" data-all="1">Tick all</button><button type="button" class="small" data-all="0">Untick all</button></div>`;
+    + `<div class="cp-head">Choose cameras</div><div class="cp-cams">${many ? sites.map(s => `<label class="check cp-site"><input type="checkbox" data-site="${esc(s)}"> ${siteIcon(s)} <b>${esc(siteInfo(s).name)}</b></label>${status.cameras.filter(c => siteOf(c) === s).map(tick).join('')}`).join('') : status.cameras.map(tick).join('')}</div>
+    <div class="row cp-foot"><button type="button" class="small" data-all="1">Tick all</button><button type="button" class="small" data-all="0">Untick all</button></div>`
+    + (many || isAdmin() ? `<div class="cp-head">Sites</div>` : '')
+    + (many ? `<label class="check cp-apart" title="Each site under its own heading, with its own layout. Unticked: all cameras in one grid, to arrange as you like."><input type="checkbox" id="cp-apart" ${v.merged ? '' : 'checked'}> Keep sites apart</label>` : '')
+    + (isAdmin() && !isPhone() ? '<a href="#settings/servers" class="cp-link">🌐 Add or remove GAZE servers…</a>' : '');
+  const boxes = (s) => [...menu.querySelectorAll('.cp-cams input[value]')].filter(i => siteOf(cam(i.value) || {}) === s);
+  const paintSites = () => menu.querySelectorAll('[data-site]').forEach(i => { const b = boxes(i.dataset.site), n = b.filter(x => x.checked).length; i.checked = n === b.length; i.indeterminate = n > 0 && n < b.length; });
+  paintSites();
+  menu.querySelectorAll('[data-site]').forEach(i => i.onchange = () => { boxes(i.dataset.site).forEach(b => { b.checked = i.checked; }); fromTicks(); });
+  const sep = $('cp-apart'); if (sep) sep.onchange = async () => { try { await saveSites({merged: !sep.checked}); renderDash(); } catch (e) { toast(e.message, true); } };
+  const link = menu.querySelector('.cp-link'); if (link) link.addEventListener('click', closeCamPick);
   menu.querySelectorAll('[data-g]').forEach(b => b.onclick = () => { closeCamPick(); setGroup(b.dataset.g); });
   const fromTicks = () => {
-    pickIds = [...menu.querySelectorAll('.cp-cams input:checked')].map(i => i.value);
+    paintSites();
+    pickIds = [...menu.querySelectorAll('.cp-cams input[value]:checked')].map(i => i.value);
     store.set('pick-cams', pickIds);
     if (!pickIds.length || pickIds.length === status.cameras.length) setGroup('');
     else { setGroup(PICK); }
     updateSubscriptions();
   };
-  menu.querySelectorAll('.cp-cams input').forEach(i => i.onchange = fromTicks);
+  menu.querySelectorAll('.cp-cams input[value]').forEach(i => i.onchange = fromTicks);
   menu.querySelectorAll('[data-all]').forEach(b => b.onclick = () => { menu.querySelectorAll('.cp-cams input').forEach(i => i.checked = b.dataset.all === '1'); fromTicks(); });
 }
 function closeCamPick() { $('cam-pick-menu').hidden = true; document.removeEventListener('pointerdown', camPickAway, true); }
@@ -4755,6 +4813,18 @@ function setupPtz(c) {
 // Time marks for a window: labels, small ticks between, and grid lines.
 // The time scale shared by every timeline: labels and ticks, faint bands
 // for every other interval, a line at midnight and the "now" line.
+// The red NOW on every timeline is a button: to the live picture, as letting go of the timeline at its end does. (It
+// acts as it's pressed: the timeline is drawn again as time goes by, and a click would be lost with the old one.)
+const NOW_BTN = '<button type="button" class="now-btn" title="Watch live">NOW</button>';
+for (const ev of ['pointerdown', 'click', 'dblclick']) {
+  document.addEventListener(ev, (e) => {
+    const b = e.target.closest && e.target.closest('.now-btn'); if (!b) return;
+    e.stopPropagation(); e.preventDefault();
+    // (A click without a press is the keyboard's.)
+    if (ev === 'pointerdown' ? e.button : ev !== 'click' || e.detail) return;
+    if (b.closest('#ctl-axis')) $('ctl-now').click(); else if (!tl.live) tlGoLive();
+  }, true);
+}
 // `view`: the length of time the view shows, when the marks are drawn for more than it (drawTimeline's `slide`): the steps suit the view.
 function timeMarks(a, span, pct, view = span) {
   const steps = [60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400].map(x => x * 1000);
@@ -4781,7 +4851,7 @@ function timeMarks(a, span, pct, view = span) {
   // "Now": one small mark on the scale (the rows show it by the recording
   // bar that's still growing).
   const nowP = pct(Date.now());
-  if (nowP >= 0 && nowP <= 100) axis += `<i class="now-ax ${nowP > 92 ? 'end' : ''}" style="left:${nowP}%" title="Now"><em>NOW</em></i>`;
+  if (nowP >= 0 && nowP <= 100) axis += `<i class="now-ax ${nowP > 92 ? 'end' : ''}" style="left:${nowP}%">${NOW_BTN}</i>`;
   return {axis, grid};
 }
 // Hide time-scale labels that would run into each other (dates win over
@@ -5568,12 +5638,12 @@ function updateFocus() {
   const s = (x) => x ? `${x.width}×${x.height} ${String(x.codec).toUpperCase()} ${x.fps ? x.fps + ' fps' : ''}` : '–';
   $('focus-info').innerHTML = `
     <dt>Status</dt><dd>${esc(st.text === 'REC' ? 'Recording' : st.text)}</dd>
-    <dt>Recording</dt><dd>${esc(MODE_TEXT[c.record_mode] || c.record_mode)}</dd>
+    <dt>Recording</dt><dd>${c.there ? `On ${esc(siteInfo(siteOf(c)).name)}` : esc(MODE_TEXT[c.record_mode] || c.record_mode)}</dd>
     ${r && r.since ? `<dt>Recording for</dt><dd>${fmtDur((Date.now() - new Date(r.since)) / 1000)}</dd>` : ''}
     <dt>Main stream</dt><dd>${esc(s(main))}</dd>
     ${c.has_sub ? `<dt>Sub-stream</dt><dd>${esc(s(sub))}</dd>` : ''}
     <dt>Live view</dt><dd>${Live.fps(c.id, feedQ(c, 'focus')).toFixed(1)} fps</dd>
-    <dt>Detection</dt><dd>${!c.detection ? 'Off' : d ? (d.running ? `${d.motion ? 'Motion now' : 'Watching'}${c.ai ? ' + AI' : ''}` : 'Starting…') : 'Starting…'}</dd>
+    <dt>Detection</dt><dd>${c.there ? `On ${esc(siteInfo(siteOf(c)).name)}` : !c.detection ? 'Off' : d ? (d.running ? `${d.motion ? 'Motion now' : 'Watching'}${c.ai ? ' + AI' : ''}` : 'Starting…') : 'Starting…'}</dd>
     ${d && d.parked && d.parked.length ? `<dt>Parked</dt><dd title="Not alerting until they move">${esc(d.parked.join(', '))} (ignored until moved)</dd>` : ''}
     ${d && d.last_event ? `<dt>Last alert</dt><dd>${fmtDate(d.last_event)}</dd>` : ''}
     <dt>Reconnects</dt><dd>${r ? r.restarts : 0}</dd>`;
@@ -9940,7 +10010,7 @@ function drawVTimeline() {
   box.innerHTML = `<div class="vheads" style="height:${HEAD}px" ${merged ? 'hidden' : ''}>${heads}</div>
     <div class="vbar" id="vbar" style="top:${HEAD}px">${ph && nowP < 100 ? `<div class="vfuture" style="top:${Math.max(0, nowP)}%"></div>` : ''}<div class="vgrid" style="left:58px;width:${lanesW}px">${grid}</div><div class="vax">${axis}</div>${laneHtml}${sel}
       <div class="vevs" style="left:${58 + lanesW + 8}px">${thumbHtml}</div>
-      ${nowP >= 0 && nowP <= 100 ? `<div class="vnow" style="top:${nowP}%;width:${lanesW + 12}px" title="Now"><em>NOW</em></div>` : ''}
+      ${nowP >= 0 && nowP <= 100 ? `<div class="vnow" style="top:${nowP}%;width:${lanesW + 12}px">${NOW_BTN}</div>` : ''}
       <div class="vhead" id="vhead"><em></em></div><div class="vhover" id="vhover" hidden><em></em></div></div>`;
   for (const nd of box.querySelectorAll('.vevt[data-k]')) {
     const old = keep.get(nd.dataset.k);
@@ -11549,22 +11619,30 @@ function renderCameras(body) {
   $('cams-size').value = size;
   $('cams-size').onchange = () => { store.set('cam-size', val('cams-size')); tb.className = 'cam-grid sz-' + val('cams-size'); };
   $('cams-q').oninput = () => { const q = val('cams-q').trim().toLowerCase(); tb.querySelectorAll('.cam-card').forEach(c => { c.hidden = !!q && !c.dataset.find.includes(q); }); };
-  for (const cfg of cameraCfgs) {
+  // (Those of other GAZE servers after your own, under that server's name.)
+  const sites = siteIds(), siteCfg = (cfg) => siteOf(cam(cfg.id) || {});
+  let site = OWN;
+  for (const cfg of [...cameraCfgs].sort((a, b) => (siteCfg(a) !== OWN) - (siteCfg(b) !== OWN) || sites.indexOf(siteCfg(a)) - sites.indexOf(siteCfg(b)))) {
     const c = cam(cfg.id);
+    if (siteCfg(cfg) !== site) {
+      site = siteCfg(cfg);
+      tb.insertAdjacentHTML('beforeend', `<div class="cam-site"><b>🌐 ${esc(siteInfo(site).name)}</b> <a href="#settings/servers" class="small">Add or remove servers…</a></div>`);
+    }
+    const mode = cfg.remote ? `Recorded on ${siteInfo(site).name}` : MODE_TEXT[cfg.record_mode] || '';
     const el = document.createElement('div');
     el.className = 'cam-card' + (cfg.enabled ? '' : ' off');
     el.dataset.id = cfg.id;
     el.dataset.find = (cfg.name + ' ' + (c ? c.url : '')).toLowerCase();
     const sched = cfg.schedule_enabled ? `<span class="chip">🕒 ${cfg.schedule.days.map(d => DAYS[d]).join(', ')} ${esc(cfg.schedule.start)}–${esc(cfg.schedule.end)}</span>` : '';
-    const det = cfg.detect.ai ? '<span class="chip ai">AI</span>' : cfg.detect.motion ? '<span class="chip">Motion</span>' : '';
+    const det = cfg.remote ? '' : cfg.detect.ai ? '<span class="chip ai">AI</span>' : cfg.detect.motion ? '<span class="chip">Motion</span>' : '';
     // (Icons on the name's line, next to AI: no extra line on the card.)
     const feats = [cfg.ptz && cfg.ptz.enabled ? '<span class="chip" title="Pan / tilt / zoom">PTZ</span>' : '', cfg.talk ? '<span class="chip ico" title="Talk through its speaker">🎙</span>' : '', cfg.sound && cfg.sound.enabled ? '<span class="chip ico" title="Sound detection">🔊</span>' : '', (cfg.privacy || []).length ? '<span class="chip ico" title="Privacy areas">🙈</span>' : ''].join('');
     el.innerHTML = `<div class="surface camprev"><img alt=""><div class="msg">${cfg.enabled ? 'Connecting…' : 'Camera off'}</div><div class="st">${c ? livePillHtml(c) : ''}</div></div>
-      <div class="cam-body"><div class="cam-name"><b>${esc(cfg.name)}</b>${det}${feats}<span class="cam-sub" title="${esc(MODE_TEXT[cfg.record_mode] || '')}">${esc(MODE_TEXT[cfg.record_mode] || '')}</span></div>
+      <div class="cam-body"><div class="cam-name"><b>${esc(cfg.name)}</b>${det}${feats}<span class="cam-sub" title="${esc(mode)}">${esc(mode)}</span></div>
         ${c && c.record_check ? `<div class="warnc small">⚠ ${esc(c.record_check)}</div>` : ''}
         ${sched ? `<div class="cam-chips">${sched}</div>` : ''}
         <div class="cam-err">${c ? camErr(c) : ''}</div>
-        <div class="cam-acts"><button class="small primary" data-a="edit">✎ Edit</button><button class="small" data-a="live">▶ Live</button><span style="flex:1"></span><button class="small" data-a="clone">Clone</button><button class="small danger" data-a="del">Delete</button></div></div>`;
+        <div class="cam-acts"><button class="small primary" data-a="edit">✎ Edit</button><button class="small" data-a="live">▶ Live</button><span style="flex:1"></span>${cfg.remote ? '' : '<button class="small" data-a="clone">Clone</button>'}<button class="small danger" data-a="del">${cfg.remote ? 'Remove' : 'Delete'}</button></div></div>`;
     const img = el.querySelector('img');
     img.onload = () => el.querySelector('.msg').hidden = true;
     camPreviewUnbind.push(Live.bind(img, cfg.id, 'sub'));
@@ -11572,7 +11650,7 @@ function renderCameras(body) {
     el.onclick = (e) => { if (!e.target.closest('button, a, input, select')) openCameraDialog(cfg.id); };
     el.querySelector('[data-a=edit]').onclick = () => openCameraDialog(cfg.id);
     el.querySelector('[data-a=live]').onclick = () => location.hash = '#live/' + enc(cfg.id);
-    el.querySelector('[data-a=clone]').onclick = () => openCameraDialog(cfg.id, true);
+    if (!cfg.remote) el.querySelector('[data-a=clone]').onclick = () => openCameraDialog(cfg.id, true);
     el.querySelector('[data-a=del]').onclick = () => deleteCamera(cfg.id);
     tb.appendChild(el);
   }
@@ -11590,8 +11668,9 @@ const removedLeft = (r) => !r ? '' : [r.locked ? `${r.locked === 1 ? '1 recordin
   r.busy ? `${r.busy.toLocaleString()} still in use: deleted in a few minutes` : '', r.unreachable ? 'a drive can’t be reached now: what is there is deleted once it is back' : ''].filter(Boolean).map(s => '. ' + s[0].toUpperCase() + s.slice(1)).join('');
 async function deleteCamera(id) {
   const cfg = cameraCfgs.find(c => c.id === id);
-  if (!await askOk(`Delete camera "${cfg.name}"?`)) return;
-  const delRecs = (await askChoice('Its recordings', `Also delete all recordings and alerts from “${esc(cfg.name)}”? Kept ones go once they are older than its keep time, as before (Insights → Storage shows them). What an Evidence Locker case holds always stays.`, [['keep', 'Keep them', true], ['del', 'Delete them']])) === 'del';
+  const there = cfg.remote && siteInfo(siteOf(cam(id) || {})).name;
+  if (!await askOk(there ? `Take “${cfg.name}” off this GAZE? Nothing changes on ${there}. (Settings → Other GAZE servers brings it back.)` : `Delete camera "${cfg.name}"?`)) return;
+  const delRecs = there ? false : (await askChoice('Its recordings', `Also delete all recordings and alerts from “${esc(cfg.name)}”? Kept ones go once they are older than its keep time, as before (Insights → Storage shows them). What an Evidence Locker case holds always stays.`, [['keep', 'Keep them', true], ['del', 'Delete them']])) === 'del';
   // Gone from the list straight away (deleting recordings can take a while).
   document.querySelectorAll(`#cam-table .cam-card[data-id="${CSS.escape(id)}"]`).forEach(r => r.remove());
   cameraCfgs = cameraCfgs.filter(c => c.id !== id);
@@ -14619,78 +14698,86 @@ function renderBackup(body) {
 
 // ---------- system & login ----------
 // ---------- other GAZE servers (remotes) ----------
+// Each server's cameras are cameras here as soon as it is added (the server's remote.rs); everything on this page is
+// done at once, without a Save.
 function renderServers(body) {
   body.innerHTML = `<div class="card" id="f-servers">
-    <h2>Other GAZE servers${tip('See the cameras of another GAZE (a holiday house, the shop, a relative\u2019s) on this Live page. On that GAZE, make an API token (\u{1F464} menu \u2192 API tokens), then add its address and the token here. Its cameras show under your own; click one to open it there.')}</h2>
-    <p class="muted" style="margin-top:0">See the cameras of another GAZE (a holiday house, the shop, a relative’s) on this Live page, or bring them in to record here too.</p>
-    <div class="form">
-    <span></span><div id="y-remotes"></div>
-    <span></span><div><button type="button" class="small" id="y-remote-add">＋ Add a server</button></div>
-    </div><div class="actions"><button type="button" class="primary" id="srv-save">Save</button></div></div>`;
-  // Other GAZE servers.
-  // Its address in parts (http or https, address, port), put together for you.
-  const rmParts = (u) => { const m = /^(https?):\/\/([^/:]+)(?::(\d+))?/i.exec((u || '').trim()); return m ? {s: m[1].toLowerCase(), h: m[2], p: m[3] || (m[1].toLowerCase() === 'https' ? '443' : '80')} : {s: 'https', h: '', p: '8443'}; };
-  const rmRow = (r, i) => { const a = rmParts(r.url); return `<div class="rm" data-i="${i == null ? '' : i}" data-cams="${esc(JSON.stringify(r.cameras || []))}">
-    <div class="row" style="flex-wrap:wrap;gap:6px"><input type="text" class="rm-name" placeholder="Name, e.g. Holiday house" value="${esc(r.name || '')}" style="width:170px">
-      <select class="rm-s"><option value="http" ${a.s === 'http' ? 'selected' : ''}>http://</option><option value="https" ${a.s === 'https' ? 'selected' : ''}>https://</option></select>
-      <input type="text" class="rm-h" placeholder="its address, e.g. 192.168.1.20" value="${esc(a.h)}" style="flex:1;min-width:160px"><span>:</span><input type="number" class="rm-p" min="1" max="65535" value="${esc(a.p)}" style="width:90px" title="Port (8443 for https unless changed there; 8080 for http on GAZE before 1.0.53)">
-      <button type="button" class="small danger rm-del" title="Remove">✕</button></div>
-    <div class="row" style="flex-wrap:wrap;gap:6px;margin-top:4px"><input type="password" class="rm-token" placeholder="${r.url ? 'Token saved – leave empty to keep' : 'API token made on that GAZE'}" style="flex:1;min-width:200px" autocomplete="off">
-      <label class="check" title="That GAZE uses its own certificate (browsers warn about it): accept it"><input type="checkbox" class="rm-trust" ${r.trust_own_cert || !r.url ? 'checked' : ''}> trust its own certificate</label>
-      <button type="button" class="small rm-check">🔍 Check its cameras</button></div>
-    <div class="hint rm-addr"></div><div class="rm-cams"></div></div>`; };
-  const rmUrl = (el) => { const sch = el.querySelector('.rm-s').value, h = el.querySelector('.rm-h').value.trim().replace(/^https?:\/\//i, '').replace(/[/:].*$/, ''), p = el.querySelector('.rm-p').value.trim(); return h ? `${sch}://${h}${p ? ':' + p : ''}` : ''; };
-  const rmWire = () => document.querySelectorAll('#y-remotes .rm').forEach(el => {
-    el.querySelector('.rm-del').onclick = () => el.remove();
-    const paintAddr = () => { const u = rmUrl(el); el.querySelector('.rm-addr').textContent = u ? 'Address: ' + u : ''; };
-    for (const x of el.querySelectorAll('.rm-s, .rm-h, .rm-p')) x.oninput = x.onchange = paintAddr;
-    el.querySelector('.rm-s').addEventListener('change', () => { const p = el.querySelector('.rm-p'); if (p.value === '8080' && el.querySelector('.rm-s').value === 'https') p.value = '8443'; else if (p.value === '8443' && el.querySelector('.rm-s').value === 'http') p.value = '8080'; paintAddr(); });
-    paintAddr();
-    el.querySelector('.rm-check').onclick = async () => {
-      const box = el.querySelector('.rm-cams'), url = rmUrl(el);
-      if (!url) return toast('Enter its address first', true);
-      box.innerHTML = '<span class="muted small"><span class="spinner small"></span> Asking it…</span>';
-      const idx = el.dataset.i === '' ? null : +el.dataset.i;
-      const r = await api('api/remotes/check', {method: 'POST', json: {url, token: el.querySelector('.rm-token').value.trim(), trust_own_cert: el.querySelector('.rm-trust').checked, index: idx}}).catch(e => ({ok: false, error: e.message}));
-      if (!r.ok) { box.innerHTML = `<div class="err">${esc(r.error || 'Not reachable')}</div>`; return; }
-      const shown = JSON.parse(el.dataset.cams || '[]'), have = r.imported || [];
-      const isIn = (id) => have.find(x => x.camera === id);
-      box.innerHTML = `<div class="muted small" style="margin:6px 0 2px">${esc(r.server || 'It')} has ${r.cameras.length} camera${r.cameras.length === 1 ? '' : 's'}${r.cameras.length ? '. Tick the ones to bring in: they become cameras of this GAZE — live view, timeline, time-lapse and alerts all here, with their footage read from that server.' : ''}</div>`
-        + r.cameras.map(c => { const got = isIn(c.id); return `<div class="rm-cam row"><label class="check" style="margin:0;flex:1"><input type="checkbox" class="rm-pick" value="${esc(c.id)}" data-name="${esc(c.name)}" data-sub="${c.has_sub ? 1 : ''}" ${got ? 'disabled checked' : !have.length ? 'checked' : ''}> ${esc(c.name)} <span class="${c.online ? 'okc' : 'errc'} small">● ${c.online ? 'online' : 'offline'}</span>${got ? ` <span class="muted small">— brought in as “${esc(got.name)}”</span>` : ''}</label>
-          <input type="checkbox" class="rm-show" value="${esc(c.id)}" hidden ${!shown.length || shown.includes(c.id) ? 'checked' : ''}></div>`; }).join('')
-        + (r.cameras.some(c => !isIn(c.id)) ? `<div class="row" style="flex-wrap:wrap;gap:6px;margin-top:6px"><select class="rm-where" title="Where their video is kept">
-            <option value="there">Footage stays on that server (read from it as if it were here)</option>
-            <option value="here">Record here too (alerts and AI on this GAZE)</option></select>
-            <button type="button" class="small primary rm-import">⇩ Bring in the ticked cameras</button></div>` : '')
-        + (r.cameras.length < 2 ? `<div class="hint">Only seeing some cameras? The token was made by an account that can see only those: make one with an admin account on that GAZE.</div>` : '');
-      const imp = box.querySelector('.rm-import');
-      if (imp) imp.onclick = async () => {
-        if (idx == null) return toast('Save the settings first (to keep the token), then bring cameras in', true);
-        const picks = [...box.querySelectorAll('.rm-pick:checked:not(:disabled)')];
-        if (!picks.length) return toast('Tick the cameras to bring in', true);
-        const there = box.querySelector('.rm-where').value === 'there', srv = el.querySelector('.rm-name').value.trim() || r.server || 'Remote';
-        imp.disabled = true; let n = 0;
-        for (const p of picks) {
-          const name = `${srv} – ${p.dataset.name}`;
-          try { await api('api/remotes/record', {method: 'POST', json: {index: idx, camera: p.value, name, has_sub: !!p.dataset.sub, footage_there: there}}); n++; }
-          catch (e) { toast(`${p.dataset.name}: ${e.message}`, true); }
-        }
-        if (n) { toast(`Brought in ${n} camera${n === 1 ? '' : 's'} from ${srv}${there ? ' — their footage is read from there' : ' — recorded here too'}`); await refreshStatus(); el.querySelector('.rm-check').click(); }
-        imp.disabled = false;
-      };
+    <div class="row"><h2 style="margin:0">Other GAZE servers ${tip('To add another GAZE (a holiday house, the shop, a relative’s) you need its address and an API token: made on that GAZE, 👤 menu → API tokens. Its cameras are then remote cameras here: a site of its own on the Live page.')}</h2><span class="spacer"></span><button type="button" class="primary" id="y-remote-add">＋ Add a server</button></div>
+    <p class="muted">See and review the cameras of another GAZE (a holiday house, the shop, a relative’s) as if they were your own: live in both streams, recordings and alerts. They stay recorded there; nothing is recorded here. On the Live page each server has its own heading (“All cameras ▾” filters, moves or merges them).</p>
+    <div id="y-remotes"><span class="muted small"><span class="spinner small"></span> Asking them…</span></div></div>`;
+  $('y-remote-add').onclick = () => serverDialog();
+  paintServers();
+}
+async function paintServers() {
+  const list = await api('api/remotes').catch(e => ({error: e.message})), box = $('y-remotes');
+  if (!box) return;
+  if (list.error) { box.innerHTML = `<div class="err">${esc(list.error)}</div>`; return; }
+  if (!list.length) { box.innerHTML = '<div class="empty">No other GAZE yet.</div>'; return; }
+  box.innerHTML = list.map(r => `<div class="rm" data-id="${esc(r.id)}">
+    <div class="row rm-head"><b>🌐 ${esc(r.name)}</b><span class="muted small">${esc(r.url)}</span><span class="${r.ok ? 'okc' : 'errc'} small">● ${r.ok ? 'connected' : 'can’t be reached'}</span><span class="spacer"></span>
+      <button type="button" class="small" data-edit>✎ Edit</button><button type="button" class="small danger" data-del>Remove</button></div>
+    ${r.ok ? '' : `<div class="err small">${esc(r.error || '')}</div>`}
+    ${r.cameras.map(c => `<div class="rm-cam row" data-cam="${esc(c.id)}"><label class="check"><input type="checkbox" ${c.here ? 'checked' : ''} ${c.recorded_here || c.elsewhere && !c.here ? 'disabled' : ''}> ${esc(c.name)}</label>
+      ${c.unknown || c.elsewhere || c.enabled !== false && c.online == null ? '' : c.enabled === false ? '<span class="muted small">off there</span>' : `<span class="${c.online ? 'okc' : 'errc'} small">● ${c.online ? 'online' : 'offline'}</span>`}
+      ${c.unknown && r.ok ? '<span class="warnc small">not on that server any more</span>' : ''}${c.elsewhere && !c.here ? '<span class="muted small">belongs to yet another GAZE: add that one here</span>' : ''}<span class="spacer"></span>
+      ${c.recorded_here ? '<span class="muted small">recorded here too</span>' : c.here ? '<button type="button" class="small" data-rec title="Record it on this computer as well, with alerts and AI of this GAZE">Record here too</button>' : ''}</div>`).join('')}
+    ${r.ok && r.cameras.length ? '<div class="hint">Ticked cameras are shown here; new ones on that server come by themselves.</div>' : r.ok ? '<div class="hint">It shows no cameras: the token was made by an account that can see none. Make one with an admin account on that GAZE.</div>' : ''}</div>`).join('');
+  box.querySelectorAll('.rm').forEach(el => {
+    const r = list.find(x => x.id === el.dataset.id);
+    el.querySelector('[data-edit]').onclick = () => serverDialog(r);
+    el.querySelector('[data-del]').onclick = async () => {
+      const kept = r.cameras.filter(c => c.recorded_here).length;
+      if (!await askOk(`Remove “${r.name}” and its cameras from this GAZE? Nothing changes on that server: its cameras and recordings stay there.${kept ? ` ${kept} camera${kept === 1 ? '' : 's'} recorded here too stay${kept === 1 ? 's' : ''}, with ${kept === 1 ? 'its' : 'their'} recordings.` : ''}`)) return;
+      serverChange(`api/remotes/${enc(r.id)}`, {method: 'DELETE'}, `Removed ${r.name}`);
     };
+    el.querySelectorAll('.rm-cam').forEach(row => {
+      const c = r.cameras.find(x => x.id === row.dataset.cam), ask = (what, said) => serverChange(`api/remotes/${enc(r.id)}/camera`, {method: 'POST', json: {camera: c.id, what}}, said);
+      const box = row.querySelector('input'), rec = row.querySelector('[data-rec]');
+      box.onchange = () => { box.disabled = true; ask(box.checked ? 'show' : 'hide', box.checked ? `${c.name} is here now` : `${c.name} isn’t shown here any more`); };
+      if (rec) rec.onclick = async () => { if (await askOk(`Record “${c.name}” on this computer too? Its timeline and alerts are then the ones recorded here, from now on; the ones on ${r.name} stay there.`)) ask('record', `${c.name} is recorded here too`); };
+    });
   });
-  $('y-remotes').innerHTML = (settings.remotes || []).map((x, i) => rmRow(x, i)).join(''); rmWire();
-  $('y-remote-add').onclick = () => { $('y-remotes').insertAdjacentHTML('beforeend', rmRow({})); rmWire(); };
-  $('srv-save').onclick = async () => {
-    const remotes = [...document.querySelectorAll('#y-remotes .rm')].map(el => {
-      const boxes = [...el.querySelectorAll('.rm-show')], ticked = boxes.filter(b => b.checked).map(b => b.value);
-      // (All ticked, or never checked: every camera, including ones added there later.)
-      const cameras = boxes.length ? (ticked.length === boxes.length ? [] : ticked) : JSON.parse(el.dataset.cams || '[]');
-      return {name: el.querySelector('.rm-name').value.trim(), url: rmUrl(el), token: el.querySelector('.rm-token').value.trim(), trust_own_cert: el.querySelector('.rm-trust').checked, cameras};
-    }).filter(r => r.url);
-    if (await saveSettings({remotes})) { remotesAt = 0; renderServers(body); }
+}
+async function serverChange(path, req, said) {
+  try { await api(path, req); toast(said); } catch (e) { toast(e.message, true); }
+  await Promise.all([loadSettings(), refreshStatus()]);
+  if ($('y-remotes')) paintServers();
+}
+// An address as somebody types it: "192.168.1.20" is https on GAZE's usual port.
+function serverUrl(text) {
+  const m = /^(?:(https?):\/\/)?(\[[^\]]+\]|[^/:\s]+)(?::(\d+))?(?:\/.*)?$/i.exec(text.trim());
+  return m ? `${(m[1] || 'https').toLowerCase()}://${m[2]}${m[3] ? ':' + m[3] : m[1] ? '' : ':8443'}` : '';
+}
+function serverDialog(r) {
+  const dlg = document.createElement('dialog'); dlg.className = 'wn-dlg';
+  dlg.innerHTML = `<form><div class="head"><h2>${r ? `Edit ${esc(r.name)}` : 'Add a GAZE server'}</h2><span class="spacer"></span><button type="button" class="small" data-x>✕</button></div>
+    <div class="body"><div class="form">
+      <label for="rm-h">Address</label><div><input type="text" id="rm-h" placeholder="192.168.1.20 or cabin.tail1234.ts.net" value="${esc(r ? r.url : '')}" autocomplete="off" spellcheck="false" required><div class="hint" id="rm-addr"></div></div>
+      <label for="rm-token">API token</label><div><input type="password" id="rm-token" placeholder="${r ? 'Saved – leave empty to keep it' : 'Paste it here'}" autocomplete="off" ${r ? '' : 'required'}><div class="hint">Make one on that GAZE, signed in as an admin: 👤 menu → API tokens.</div></div>
+      <label for="rm-name">Name</label><input type="text" id="rm-name" placeholder="e.g. Holiday house (empty: its own name)" value="${esc(r ? r.name : '')}">
+      <span></span><label class="check" title="That GAZE uses its own certificate (browsers warn about it): accept it"><input type="checkbox" id="rm-trust" ${!r || r.trust_own_cert ? 'checked' : ''}> Trust its own certificate</label>
+    </div><div class="err" id="rm-err" hidden></div>
+    <div class="actions"><button type="button" id="rm-any" hidden>Save anyway</button><button type="button" data-x>Cancel</button><button class="primary" id="rm-go">${r ? 'Save' : 'Add'}</button></div></div></form>`;
+  document.body.appendChild(dlg); dlg.showModal();
+  const close = () => { dlg.close(); dlg.remove(); }, go = $('rm-go'), said = $('rm-err');
+  dlg.querySelectorAll('[data-x]').forEach(b => { b.onclick = close; });
+  dlg.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
+  $('rm-h').oninput = () => { const u = serverUrl(val('rm-h')); $('rm-addr').textContent = u !== val('rm-h').trim() ? u : ''; };
+  $('rm-h').oninput();
+  const send = async (even_off) => {
+    const url = serverUrl(val('rm-h'));
+    if (!url) { said.hidden = false; said.textContent = 'That isn’t an address.'; return; }
+    const label = go.textContent; go.disabled = true; go.textContent = 'Connecting…'; said.hidden = true;
+    try {
+      const a = await api('api/remotes', {method: 'POST', json: {id: r ? r.id : '', url, token: val('rm-token').trim(), name: val('rm-name').trim(), trust_own_cert: chk('rm-trust'), even_off}});
+      close();
+      toast(a.error ? 'Saved. Its cameras come as soon as it can be reached.' : a.new ? `${a.new} camera${a.new === 1 ? '' : 's'} added: ${a.new === 1 ? 'it is' : 'they are'} on the Live page now` : 'Saved');
+      await Promise.all([loadSettings(), refreshStatus()]);
+      if ($('y-remotes')) paintServers();
+    } catch (e) { go.disabled = false; go.textContent = label; said.hidden = false; said.textContent = e.message[0].toUpperCase() + e.message.slice(1); $('rm-any').hidden = false; }
   };
+  dlg.querySelector('form').onsubmit = (e) => { e.preventDefault(); send(false); };
+  $('rm-any').onclick = () => send(true);
 }
 
 async function renderSystemSettings(body) {

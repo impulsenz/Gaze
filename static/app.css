@@ -1507,9 +1507,12 @@ dialog.wn-dlg ul { margin: 0; padding-left: 20px; display: grid; gap: 8px; line-
 
 /* "now" on the scale */
 .tl-axis i.now-ax, .ctl-axis i.now-ax { top: 0; bottom: 0; height: auto; width: 2px; background: #ef4444; opacity: 1; z-index: 2; }
-.now-ax em { position: absolute; top: 3px; left: 4px; font: 700 9px/1 system-ui, sans-serif; letter-spacing: .6px; color: #fff;
-  background: #ef4444; padding: 2px 4px; border-radius: 3px; font-style: normal; }
-.now-ax.end em { left: auto; right: 4px; }
+.now-btn { position: absolute; top: 2px; left: 3px; min-height: 0; margin: 0; font: 700 9px/1 system-ui, sans-serif; letter-spacing: .6px; color: #fff;
+  background: #ef4444; border: 0; padding: 3px 5px; border-radius: 3px; cursor: pointer; pointer-events: auto; }
+.now-btn:hover { background: #dc2626; }
+/* (Easier to hit than it looks.) */
+.now-btn::before { content: ''; position: absolute; inset: -6px -8px; }
+.now-ax.end .now-btn { left: auto; right: 4px; }
 /* the recording being made right now: its end is "still loading" */
 .tl-row .seg.live, .ctl-lane .seg.live { overflow: hidden; }
 .tl-row .seg.live::after, .ctl-lane .seg.live::after { content: ''; position: absolute; top: 0; bottom: 0; right: 0; width: min(72px, 100%);
@@ -1687,11 +1690,16 @@ table.modes tr.mode-on td { border-bottom: 1px solid var(--border); }
 .safe-ed textarea { width: 100%; height: 55vh; font: 13px/1.45 ui-monospace, Consolas, monospace; background: var(--panel2); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 10px; }
 .ai-custom { display: grid; grid-template-columns: 1fr; gap: 4px; margin-top: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; }
 .ai-custom textarea { font: 13px ui-monospace, Consolas, monospace; background: var(--panel2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; }
-/* Other GAZE servers on the Live page */
-#remotes { margin-top: 18px; }
-#remotes .remote h3 { margin: 12px 0 8px; font-size: 15px; display: flex; gap: 10px; align-items: center; }
-#remotes .remote-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 8px; }
-#remotes .remote-tile { position: relative; aspect-ratio: 16/9; display: block; color: inherit; text-decoration: none; }
+/* The Live page site by site: each site's heading */
+.site-h { position: absolute; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 4px; white-space: nowrap; border-bottom: 1px solid var(--border); }
+.site-h > b { overflow: hidden; text-overflow: ellipsis; font-size: 15px; }
+.site-h .spacer { flex: 1; }
+@media (max-width: 760px) { .site-h > .muted { display: none; } .site-h button { min-height: 28px; padding: 2px 9px; } }
+#live-grid.wall .site-h { height: 22px; border: 0; color: #fff; }
+#live-grid.wall .site-h > b { font-size: 12px; }
+#live-grid.wall .site-h button { display: none; }
+.pe-site { margin: 12px 0 4px; font-weight: 600; }
+.lay-site { gap: 8px; margin-bottom: 10px; }
 .tok-new { background: rgba(34,197,94,.1); border: 1px solid rgba(34,197,94,.35); border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; }
 
 /* Settings → Smart home: jump to a section; the overview beside its link. */
@@ -1902,14 +1910,10 @@ select option, select optgroup { background-color: var(--panel); color: var(--te
 .cpu-bd { display: flex; justify-content: space-between; gap: 8px; }
 
 /* Other GAZE servers */
-#y-remotes .rm { border: 1px solid var(--border); border-radius: 8px; padding: 8px; margin-bottom: 8px; }
-#y-remotes .rm-cam { gap: 6px; align-items: center; margin: 2px 0; }
-.remote-tile { cursor: pointer; }
-.remote-view { width: min(1100px, 96vw); padding: 0; }
-.remote-view .head { display: flex; align-items: center; gap: 6px; padding: 10px 14px; }
-.remote-view .head h2 { margin: 0; font-size: 16px; }
-.remote-view .surface { aspect-ratio: 16/9; border-radius: 0; }
-.remote-view .surface img { width: 100%; height: 100%; object-fit: contain; }
+#y-remotes .rm { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; }
+#y-remotes .rm-head { gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+#y-remotes .rm-cam { gap: 8px; align-items: center; margin: 2px 0; min-height: 30px; flex-wrap: wrap; }
+.cam-site { grid-column: 1 / -1; display: flex; gap: 10px; align-items: baseline; margin-top: 8px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
 
 /* Layouts: while hovering, the cameras behind show the layout */
 .lay-dlg.previewing::backdrop { background: rgba(0,0,0,.08); }
@@ -1972,6 +1976,9 @@ select option, select optgroup { background-color: var(--panel); color: var(--te
 .cam-pick-menu .cp-head { margin: 8px 10px 4px; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
 .cam-pick-menu .cp-cams { display: grid; gap: 2px; padding: 0 6px; }
 .cam-pick-menu .cp-cams .check { padding: 4px; }
+.cam-pick-menu .cp-site { margin-top: 6px; }
+.cam-pick-menu .cp-apart { padding: 4px 10px; }
+.cam-pick-menu .cp-link { display: block; padding: 8px 10px; }
 .cam-pick-menu .cp-foot { gap: 6px; padding: 6px; }
 
 /* Digital zoom (mouse wheel): the picture only, overlays stay put. */
@@ -2214,7 +2221,7 @@ body > #cam-tray { top: 52px; bottom: 28px; }
 .vevt:hover { z-index: 5; box-shadow: 0 0 0 2px #fff, 0 4px 14px rgba(0,0,0,.6); }
 .vevt.cat-person { --evc: var(--cat-person); } .vevt.cat-vehicle { --evc: #fbbf24; } .vevt.cat-animal { --evc: #34d399; } .vevt.cat-package { --evc: #f472b6; } .vevt.cat-motion { --evc: #f59e0b; }
 .vnow { position: absolute; left: 50px; border-top: 1px dashed #ef4444; pointer-events: none; z-index: 2; }
-.vnow em { position: absolute; left: -46px; top: -7px; font: 700 9.5px/1 system-ui; color: #ef4444; font-style: normal; }
+.vnow .now-btn { left: -46px; top: -8px; }
 .vhead { position: absolute; left: 0; right: 0; height: 0; border-top: 2px solid var(--tl-head); box-shadow: 0 0 6px var(--tl-head-glow); pointer-events: none; z-index: 4; }
 .vhead em { position: absolute; left: 2px; top: -9px; font: 600 11px/1 system-ui; background: var(--accent); color: #fff; padding: 3px 6px; border-radius: 4px; font-style: normal; }
 .vhover { position: absolute; left: 0; right: 0; height: 0; border-top: 1px dashed var(--tl-hover-line); pointer-events: none; z-index: 3; }

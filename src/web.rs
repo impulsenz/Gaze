@@ -194,11 +194,9 @@ pub fn router(mgr: Arc<Manager>) -> Router {
         .route("/api/sound", get(sound_status))
         .route("/api/search", get(describe_search))
         .route("/api/search/status", get(describe_status))
-        .route("/api/remotes", get(remotes_list))
-        .route("/remote/{i}/{cam}/frame.jpg", get(remote_frame))
-        .route("/remote/{i}/{cam}/stream.mjpeg", get(remote_mjpeg))
-        .route("/api/remotes/check", post(remotes_check))
-        .route("/api/remotes/record", post(remotes_record))
+        .route("/api/remotes", get(remotes_list).post(remotes_save))
+        .route("/api/remotes/{id}", axum::routing::delete(remotes_delete))
+        .route("/api/remotes/{id}/camera", post(remotes_camera))
         .route("/api/safe-mode/config", get(safe_config_get).post(safe_config_save))
         .route("/api/safe-mode/restore", post(safe_config_restore))
         .route("/api/snooze", post(snooze_link))
@@ -321,7 +319,7 @@ macro_rules! camera {
 
 /// Identifies this run of GAZE (its start time): a restart or an update
 /// gives a new one, and every open page then reloads itself.
-fn boot_id() -> u64 {
+pub fn boot_id() -> u64 {
     static ID: std::sync::LazyLock<u64> =
         std::sync::LazyLock::new(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(1));
     *ID
@@ -495,6 +493,11 @@ async fn status_value(m: &Arc<Manager>, user: &Option<axum::Extension<CurrentUse
     let vis = visible(user);
     let admin = user.as_ref().is_some_and(|u| u.0.0.role == crate::users::Role::Admin);
     let disk = recordings_disk(&cfg.storage.dir).await;
+    let mut dashboard = user.as_ref().and_then(|u| m.users.layout(&u.0.0.username, device_kind(device))).unwrap_or(cfg.dashboard.clone());
+    // (Not a word of cameras this user may not see.)
+    for c in cfg.cameras.iter().filter(|c| vis.as_ref().is_some_and(|v| !v.contains(&c.id))) {
+        dashboard.remove_camera(&c.id);
+    }
     let cameras: Vec<_> = m
         .cameras()
         .iter()
@@ -513,6 +516,9 @@ async fn status_value(m: &Arc<Manager>, user: &Option<axum::Extension<CurrentUse
                 "ptz": cur.ptz.enabled,
                 "id": c.cfg.id,
                 "name": c.cfg.name,
+                // The other GAZE server it belongs to, and whether its footage is there.
+                "site": crate::remote::from_where(&cfg, cur).map(|(s, _)| &s.id),
+                "there": cur.remote.is_some(),
                 "enabled": c.cfg.enabled,
                 "record_mode": c.cfg.record_mode,
                 "has_sub": c.cfg.has_sub(),
@@ -558,7 +564,7 @@ async fn status_value(m: &Arc<Manager>, user: &Option<axum::Extension<CurrentUse
         "live": cfg.live,
         // The user's own layout for this kind of device (else the shared one).
         "mode": { "current": cfg.modes.current, "effective": cfg.modes.effective(crate::notify::is_night(&cfg.notify, Local::now())), "modes": cfg.modes },
-        "dashboard": user.as_ref().and_then(|u| m.users.layout(&u.0.0.username, device_kind(device))).unwrap_or(cfg.dashboard.clone()),
+        "dashboard": dashboard,
         "me": user.as_ref().map(|u| crate::users::Me { expires: u.0.0.expires, username: u.0.0.username.clone(), role: u.0.0.role, two_step: u.0.0.two_step(), cameras: u.0.0.cameras.clone(), faces: u.0.0.may_confirm_faces() }),
         "cameras": cameras,
         "ai": m.ai.get().status(),
@@ -586,7 +592,11 @@ async fn status_value(m: &Arc<Manager>, user: &Option<axum::Extension<CurrentUse
         // Learned states: changes when an answer does (the page then asks for them at once).
         "states_v": m.states.changes(),
         "safe_mode": Config::safe_mode(),
-        "has_remotes": !cfg.remotes.is_empty(),
+        // The other GAZE servers that some of these cameras belong to (the Live page has a heading for each).
+        "sites": cfg.remotes.iter()
+            .filter(|r| cameras.iter().any(|c| c["site"] == r.id.as_str()))
+            .map(|r| { let why = crate::remote::trouble(r); json!({"id": r.id, "name": r.name, "ok": why.is_none(), "error": why.filter(|_| admin)}) })
+            .collect::<Vec<_>>(),
         "safe_mode_good_copy": Config::safe_mode().is_some() && m.cfg_path.with_extension("toml.good").is_file(),
         "safe_mode_recording": Config::safe_mode_on_good_copy(),
         "new_cameras": if admin { m.new_cameras.locked().len() } else { 0 },
@@ -3354,14 +3364,38 @@ async fn body_maybe_gz(headers: &axum::http::HeaderMap, json: impl FnOnce() -> O
 }
 
 /// The Recordings calendar: for each day of the month shown, whether there is HD and sub-stream footage, and how many
-/// alerts (the cameras chosen, of those the user may see; cameras brought in from other servers are left out).
+/// alerts (the cameras chosen, of those the user may see).
 async fn calendar(State(m): App, user: Option<axum::Extension<CurrentUser>>, Query(q): Query<SearchQuery>) -> Response {
     let (from, to) = range(q.from, q.to);
     if to <= from || (to - from).num_days() > 62 {
         return err(StatusCode::BAD_REQUEST, "choose up to two months");
     }
     let cams = allowed_cameras(split_list(&q.cameras), visible(&user));
-    let (days, settling) = tokio::task::spawn_blocking(move || library::calendar(&m, &cams, from, to)).await.unwrap_or_default();
+    let far = imported_asked(&m, &cams);
+    let here = tokio::task::spawn_blocking(move || library::calendar(&m, &cams, from, to));
+    // Cameras of other servers: asked there, all of one server at once.
+    let mut servers: Vec<(&crate::remote::Imported, Vec<String>)> = Vec::new();
+    for i in &far {
+        match servers.iter_mut().find(|(s, _)| s.server.id == i.server.id) {
+            Some((_, ids)) => ids.push(library::enc(&i.remote_id)),
+            None => servers.push((i, vec![library::enc(&i.remote_id)])),
+        }
+    }
+    let there = futures_util::future::join_all(servers.iter().map(|(imp, ids)| {
+        let p = format!("api/calendar?cameras={}&from={}&to={}", ids.join(","), library::enc(&from.to_rfc3339()), library::enc(&to.to_rfc3339()));
+        async move { crate::remote::json(imp, &p).await.ok() }
+    }));
+    let (here, there) = tokio::join!(here, there);
+    let (mut days, mut settling) = here.unwrap_or_default();
+    for v in there.into_iter().flatten() {
+        settling |= v["settling"] == true;
+        for d in serde_json::from_value::<Vec<library::CalendarDay>>(v["days"].clone()).unwrap_or_default() {
+            match days.iter_mut().find(|x| x.day == d.day) {
+                Some(x) => (x.sub, x.main, x.alerts) = (x.sub || d.sub, x.main || d.main, x.alerts + d.alerts),
+                None => days.push(d),
+            }
+        }
+    }
     Json(json!({"days": days, "settling": settling})).into_response()
 }
 
@@ -3678,7 +3712,7 @@ async fn slow_requests(req: Request, next: Next) -> Response {
         let secs = took.as_secs_f64();
         if !takes_its_time(&method, &path) {
             if now_and_then("slow", &path) {
-                tracing::warn!("slow to answer: {path} took {secs:.1} s (the disk or network drive may be busy)");
+                tracing::warn!("slow to answer: {path} took {secs:.1} s (a drive or another GAZE may be slow)");
             }
         } else if now_and_then("work", &path) {
             tracing::debug!("{method} {path} took {secs:.1} s");
@@ -3694,9 +3728,9 @@ fn takes_its_time(method: &axum::http::Method, path: &str) -> bool {
     method != axum::http::Method::GET
         || matches!(
             parts[..],
-            ["remote" | "snapshot", ..]
+            ["snapshot", ..]
                 | ["media", _, "play", ..]
-                | ["api", "export" | "timelapse-export" | "update", ..]
+                | ["api", "export" | "remotes" | "timelapse-export" | "update", ..]
                 | ["api", "cases", .., "export"]
                 | ["api", "cameras", _, "device" | "ptz", ..]
                 | ["api", "logs", "report"]
@@ -6879,161 +6913,78 @@ fn ai_more(m: &Manager) -> Vec<String> {
     v
 }
 
-/// The other GAZE servers and their cameras. Only for accounts that see
-/// every camera here (the others' cameras aren't sorted by account).
-async fn remotes_list(State(m): App, user: Option<axum::Extension<CurrentUser>>) -> Response {
-    if visible(&user).is_some() {
-        return Json(json!([])).into_response();
-    }
+/// The other GAZE servers, how they are doing, and which of their cameras are here (Settings → Other GAZE servers).
+async fn remotes_list(State(m): App) -> Response {
+    let servers = m.config().remotes;
+    // All servers are asked at once: one that is off doesn't hold up the rest.
+    let answers = futures_util::future::join_all(servers.iter().map(crate::remote::cameras_cached)).await;
     let cfg = m.config();
-    let imported = crate::remote::imported(&cfg);
-    // All servers are asked at once: one that is off no longer holds up the rest.
-    let answers = futures_util::future::join_all(cfg.remotes.iter().map(crate::remote::cameras)).await;
-    let out: Vec<_> = cfg
-        .remotes
+    let out: Vec<_> = servers
         .iter()
         .zip(answers)
-        .enumerate()
-        .map(|(i, (r, mut v))| {
-            // Cameras brought in are this server's own now (not shown twice).
-            if let Some(a) = v["cameras"].as_array_mut() {
-                a.retain(|c| c["id"].as_str().is_none_or(|id| !imported.iter().any(|x| x.server.url == r.url && x.remote_id == id)));
+        .map(|(r, mut v)| {
+            let here: Vec<_> = cfg.cameras.iter().filter_map(|c| crate::remote::from_where(&cfg, c).filter(|(s, _)| s.id == r.id).map(|(_, there)| (there, c))).collect();
+            let mut list = v["cameras"].as_array().cloned().unwrap_or_default();
+            for c in &mut list {
+                let h = here.iter().find(|(there, _)| c["id"] == there.as_str());
+                c["here"] = json!(h.map(|(_, c)| &c.id));
+                c["recorded_here"] = json!(h.is_some_and(|(_, c)| c.remote.is_none()));
             }
-            v["i"] = json!(i);
-            v["name"] = json!(r.name);
-            v["url"] = json!(r.url);
+            // Those that are here but aren't in its answer (gone there, or it doesn't answer now).
+            for (there, c) in &here {
+                if !list.iter().any(|x| x["id"] == there.as_str()) {
+                    list.push(json!({"id": there, "name": c.name, "here": c.id, "recorded_here": c.remote.is_none(), "unknown": true}));
+                }
+            }
+            v["cameras"] = json!(list);
+            (v["id"], v["name"], v["url"], v["trust_own_cert"]) = (json!(r.id), json!(r.name), json!(r.url), json!(r.trust_own_cert));
             v
         })
         .collect();
     Json(out).into_response()
 }
 
-async fn remote_frame(State(m): App, user: Option<axum::Extension<CurrentUser>>, Path((i, cam)): Path<(usize, String)>) -> Response {
-    if visible(&user).is_some() {
-        return err(StatusCode::FORBIDDEN, "your account can't see other servers' cameras");
-    }
-    let Some(r) = m.config().remotes.get(i).cloned() else {
-        return err(StatusCode::NOT_FOUND, "no such server");
-    };
-    match crate::remote::frame(&r, &cam).await {
-        Ok(b) => ([(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, "no-store")], b).into_response(),
-        Err(e) => err(StatusCode::BAD_GATEWAY, format!("{e:#}")),
+#[derive(Deserialize)]
+struct RemoteSave {
+    #[serde(flatten)]
+    server: crate::config::RemoteServer,
+    /// Save it even if it doesn't answer now.
+    #[serde(default)]
+    even_off: bool,
+}
+
+/// Add a server or change one: its cameras are here at once.
+async fn remotes_save(State(m): App, Json(q): Json<RemoteSave>) -> Response {
+    match crate::remote::save(&m, q.server, q.even_off).await {
+        Ok((id, v, new)) => Json(json!({"ok": true, "id": id, "error": v["error"], "cameras": v["cameras"].as_array().map_or(0, Vec::len), "new": new})).into_response(),
+        Err(e) => bad(e),
     }
 }
 
-/// A camera of another GAZE, moving (view only): its picture stream, passed on.
-async fn remote_mjpeg(State(m): App, user: Option<axum::Extension<CurrentUser>>, Path((i, cam)): Path<(usize, String)>) -> Response {
-    if visible(&user).is_some() {
-        return err(StatusCode::FORBIDDEN, "your account can't see other servers' cameras");
-    }
-    let Some(r) = m.config().remotes.get(i).cloned() else {
-        return err(StatusCode::NOT_FOUND, "no such server");
-    };
-    match crate::remote::mjpeg(&r, &cam).await {
-        Ok(mut resp) => {
-            let ct = resp.headers().get(header::CONTENT_TYPE).cloned();
-            // Passed on piece by piece.
-            let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(4);
-            tokio::spawn(async move {
-                while let Ok(Some(chunk)) = resp.chunk().await {
-                    if tx.send(Ok(chunk)).await.is_err() {
-                        break;
-                    }
-                }
-            });
-            let mut out = Body::from_stream(futures_util::stream::poll_fn(move |cx| rx.poll_recv(cx))).into_response();
-            if let Some(ct) = ct {
-                out.headers_mut().insert(header::CONTENT_TYPE, ct);
-            }
-            out.headers_mut().insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
-            out
-        }
-        Err(e) => err(StatusCode::BAD_GATEWAY, format!("{e:#}")),
+/// Take a server out, with its cameras.
+async fn remotes_delete(State(m): App, Path(id): Path<String>) -> Response {
+    match crate::remote::remove(&m, &id).await {
+        Ok((gone, stay)) => Json(json!({"ok": true, "gone": gone, "stay": stay})).into_response(),
+        Err(e) => bad(e),
     }
 }
 
 #[derive(Deserialize)]
-struct RemoteCheck {
-    url: String,
-    #[serde(default)]
-    token: String,
-    #[serde(default)]
-    trust_own_cert: bool,
-    /// Which saved server (to use its saved token when none is typed).
-    #[serde(default)]
-    index: Option<usize>,
-}
-
-/// Settings → other GAZE servers → Check: the cameras it offers.
-async fn remotes_check(State(m): App, Json(q): Json<RemoteCheck>) -> Response {
-    let mut token = q.token.trim().to_string();
-    if token.is_empty()
-        && let Some(r) = q.index.and_then(|i| m.config().remotes.get(i).cloned())
-    {
-        token = r.token;
-    }
-    let r = crate::config::RemoteServer { name: String::new(), url: q.url, token, trust_own_cert: q.trust_own_cert, ..Default::default() };
-    let mut v = crate::remote::cameras_fresh(&r).await;
-    // Which of them are brought in here already.
-    let here = crate::remote::address(&r);
-    let cfg = m.config();
-    v["imported"] = json!(
-        cfg.cameras
-            .iter()
-            .filter_map(|c| c.remote.as_ref().filter(|s| s.server.trim().trim_end_matches('/') == here).map(|s| json!({"camera": s.camera, "id": c.id, "name": c.name})))
-            .collect::<Vec<_>>()
-    );
-    Json(v).into_response()
-}
-
-#[derive(Deserialize)]
-struct RemoteRecord {
-    /// Which saved server.
-    index: usize,
+struct RemoteCamera {
     camera: String,
-    #[serde(default)]
-    name: String,
-    #[serde(default)]
-    has_sub: bool,
-    /// Its footage stays on that server (read from there: timeline,
-    /// alerts, time-lapse); otherwise it's recorded here too.
-    #[serde(default)]
-    footage_there: bool,
+    /// "show", "hide", or "record" (record it here too).
+    what: String,
 }
 
-/// "Record here": one of another GAZE's cameras becomes a camera of this
-/// one (recorded, with alerts and AI here), reached through that GAZE.
-async fn remotes_record(State(m): App, Json(q): Json<RemoteRecord>) -> Response {
-    let Some(r) = m.config().remotes.get(q.index).cloned() else {
-        return err(StatusCode::NOT_FOUND, "save the server first");
+async fn remotes_camera(State(m): App, Path(id): Path<String>, Json(q): Json<RemoteCamera>) -> Response {
+    let done = match q.what.as_str() {
+        "show" => crate::remote::show(&m, &id, &q.camera, true).await,
+        "hide" => crate::remote::show(&m, &id, &q.camera, false).await,
+        "record" => crate::remote::record_here(&m, &id, &q.camera).await,
+        _ => return err(StatusCode::BAD_REQUEST, "show, hide or record"),
     };
-    if !crate::storage::valid_component(&q.camera) {
-        return err(StatusCode::BAD_REQUEST, "bad camera id");
-    }
-    let base = r.url.trim().trim_end_matches('/');
-    let (tls, hostport) = match base.split_once("://") {
-        Some(("https", h)) => (true, h),
-        Some((_, h)) => (false, h),
-        None => (false, base),
-    };
-    let enc_token: String = r.token.trim().bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
-    // Its stream through that GAZE, with the server's token.
-    let cam_url = |stream: &str| format!("{}://gaze:{enc_token}@{hostport}/{}?q={stream}", if tls { "gazes" } else { "gaze" }, q.camera);
-    let name = if q.name.trim().is_empty() { format!("{} – {}", r.name, q.camera) } else { q.name.trim().to_string() };
-    let cam = CameraConfig {
-        // (Two servers may be called the same, or have cameras with one name.)
-        name: m.config().free_camera_name(&name),
-        url: cam_url("main"),
-        live_url: if q.has_sub { cam_url("sub") } else { String::new() },
-        record_mode: if q.footage_there { crate::config::RecordMode::Off } else { Default::default() },
-        remote: q.footage_there.then(|| crate::config::RemoteSource { server: crate::remote::address(&r), camera: q.camera.clone() }),
-        ..Default::default()
-    };
-    if q.footage_there && crate::remote::imported(&m.config()).iter().any(|i| i.server.url == r.url && i.remote_id == q.camera) {
-        return err(StatusCode::CONFLICT, "that camera is already brought in");
-    }
-    match m.add_camera(cam).await {
-        Ok(c) => (StatusCode::CREATED, Json(json!({"ok": true, "id": c.id, "name": c.name}))).into_response(),
+    match done {
+        Ok(()) => Json(json!({"ok": true})).into_response(),
         Err(e) => bad(e),
     }
 }
@@ -7819,9 +7770,6 @@ const READS: &[&str] = &[
     "/api/longlapse/**",
     "/overview.jpg",
     "/overview.mjpeg",
-    // Other servers' cameras: refused to restricted accounts.
-    "/api/remotes",
-    "/remote/**",
     // People and vehicles GAZE knows (naming faces in alerts).
     "/api/known/**",
     "/api/known-inbox",
@@ -7898,6 +7846,7 @@ fn admin_path(path: &str) -> bool {
         "/api/overview",
         "/api/smart",
         "/api/storage",
+        "/api/remotes",
     ];
     ADMIN_ONLY.iter().any(|p| path.starts_with(p))
         || path == "/api/cameras"
@@ -8193,7 +8142,7 @@ fn may(user: &crate::users::User, method: &axum::http::Method, path: &str) -> Re
 fn goes_on(path: &str) -> bool {
     path == "/overview.mjpeg"
         || path.starts_with("/api/preview/")
-        || ((path.starts_with("/live/") || path.starts_with("/remote/")) && ["/stream.mjpeg", "/stream.mp4", "/audio.mp3"].iter().any(|x| path.ends_with(x)))
+        || (path.starts_with("/live/") && ["/stream.mjpeg", "/stream.mp4", "/audio.mp3"].iter().any(|x| path.ends_with(x)))
 }
 
 /// What a request came in with.
@@ -8791,7 +8740,7 @@ mod tests {
             (Method::POST, "/api/camera-find"),
             (Method::GET, "/api/cameras/front/device"),
             (Method::GET, "/api/cameras/front/ptz/presets"),
-            (Method::GET, "/remote/0/yard/frame.jpg"),
+            (Method::GET, "/api/remotes"),
             (Method::GET, "/snapshot/front"),
             (Method::GET, "/media/front/play/rec/front_2026-12-26_04-52-25Z.mp4"),
             (Method::GET, "/api/export"),
@@ -8962,8 +8911,8 @@ mod tests {
             "/api/tts/downloads/{id}",                // admin-only
             "/api/users/{name}",                      // admin-only
             "/api/users/{name}/two-step-off",         // admin-only
-            "/remote/{i}/{cam}/frame.jpg",            // handler refuses restricted accounts
-            "/remote/{i}/{cam}/stream.mjpeg",         // handler refuses restricted accounts
+            "/api/remotes/{id}",                      // admin-only
+            "/api/remotes/{id}/camera",               // admin-only
         ];
         let src = include_str!("web.rs");
         let mut seen = 0;
@@ -9372,7 +9321,7 @@ mod tests {
         assert_eq!(sockets, ["live_video_ws", "live_ws", "talk_ws"]);
         assert_eq!(pictures, ["live_mjpeg", "overview_mjpeg", "preview_stream"]);
         for (path, on) in [
-            (route_of("remote_mjpeg"), true),
+            (route_of("live_mjpeg"), true),
             (route_of("live_audio"), true),
             (route_of("live_stream_mp4"), true),
             (route_of("live_frame"), false),

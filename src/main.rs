@@ -509,6 +509,7 @@ async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
     job(&mgr, "computer facts", computer::run);
     job(&mgr, "clean-up", manager::Manager::housekeeping);
     job(&mgr, "keeping awake", awake::run);
+    job(&mgr, "other GAZE servers", remote::keep_in_step);
     job(&mgr, "privacy mode", manager::Manager::privacy_watch);
     job(&mgr, "computer readings", |m| m.monitor.clone().run());
     job(&mgr, "backup", backup::run);

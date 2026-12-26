@@ -138,8 +138,9 @@ impl CameraRuntime {
         let mux_main = crate::livemux::LiveMux::new(relay_main.clone(), &env.ffmpeg_path);
         let mux_sub = if Arc::ptr_eq(&relay_sub, &relay_main) { mux_main.clone() } else { crate::livemux::LiveMux::new(relay_sub.clone(), &env.ffmpeg_path) };
         // The sub-stream's live repackager is started shortly after the camera, so the first Live page that opens finds
-        // it running (kept for ten minutes, longer while it is watched).
-        if !Arc::ptr_eq(&mux_sub, &mux_main) {
+        // it running (kept for ten minutes, longer while it is watched). Not that of another GAZE's camera: that is
+        // perhaps far away, on a slow connection.
+        if !Arc::ptr_eq(&mux_sub, &mux_main) && cfg.remote.is_none() {
             let (m, c) = (mux_sub.clone(), cancel.clone());
             tokio::spawn(async move {
                 tokio::select! {
@@ -226,7 +227,6 @@ pub struct SettingsUpdate {
     pub mqtt: Option<crate::config::MqttConfig>,
     pub webhooks: Option<Vec<crate::config::Webhook>>,
     pub tts: Option<crate::config::TtsConfig>,
-    pub remotes: Option<Vec<crate::config::RemoteServer>>,
     /// When the recordings folder changes, move existing recordings there.
     #[serde(default)]
     pub move_recordings: bool,
@@ -645,6 +645,12 @@ impl Manager {
         crate::removed::note(&mut cfg, &cam, dir.clone(), delete_recordings);
         cfg.dashboard.remove_camera(id);
         cfg.notify.per_camera.remove(id);
+        // One of another GAZE server: not brought in again by itself.
+        if let Some((server, there)) = crate::remote::from_where(&cfg, &cam).map(|(s, there)| (s.id.clone(), there))
+            && let Some(r) = cfg.remotes.iter_mut().find(|r| r.id == server)
+        {
+            r.hidden.push(there);
+        }
         self.commit(cfg)?;
         let rt = self.camera(id);
         self.cameras.writer().retain(|c| c.cfg.id != id);
@@ -732,6 +738,17 @@ impl Manager {
         info!("[{}] camera address changed from {old} to {new}", cam.name);
         self.update_camera(id, moved, false).await?;
         Ok(true)
+    }
+
+    /// Change the other GAZE servers, and what their cameras here know of them (their address), in one go.
+    pub async fn edit_servers<T>(&self, f: impl FnOnce(&mut Config) -> Result<T>) -> Result<T> {
+        let _g = self.edit.lock().await;
+        let old = self.config();
+        let mut cfg = old.clone();
+        let out = f(&mut cfg)?;
+        cfg.name_servers();
+        self.apply(old, cfg, false).await?;
+        Ok(out)
     }
 
     pub async fn update_dashboard(&self, d: DashboardConfig) -> Result<()> {
@@ -908,22 +925,6 @@ impl Manager {
                 }
             }
             cfg.longlapse = list;
-        }
-        if let Some(mut r) = up.remotes {
-            for x in &mut r {
-                let u = x.url.trim().trim_end_matches('/').to_string();
-                if !(u.starts_with("http://") || u.starts_with("https://")) {
-                    anyhow::bail!("\"{}\": the address must start with http:// or https://", x.name);
-                }
-                x.url = u;
-                // The form never receives saved tokens; empty means "keep".
-                if x.token.trim().is_empty()
-                    && let Some(o) = old.remotes.iter().find(|o| o.url == x.url)
-                {
-                    x.token = o.token.clone();
-                }
-            }
-            cfg.remotes = r;
         }
         if let Some(mut t) = up.tts {
             t.rate = t.rate.clamp(-10, 10);

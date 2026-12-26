@@ -27,6 +27,7 @@
 # - going through many faces fast under People & vehicles (tools/e2e/faces.js);
 # - one camera opened from Live, on the page and in full screen: its controls, its
 #   timeline, and the other cameras at the side (tools/e2e/camera-view.js);
+# - another GAZE's cameras, added, used, sorted and removed (tools/e2e/sites.js);
 # - the backup, from the page to a file that arrives, with stand-ins for Google
 #   Drive, OneDrive and a NAS (tools/e2e/backup.js);
 # - the Settings search list has every setting on the pages
@@ -157,6 +158,9 @@ jobs:
       - name: One camera, opened
         if: ${{ !cancelled() && steps.smoke.outcome != 'skipped' }}
         run: node tools/e2e/camera-view.js
+      - name: Another GAZE's cameras (live, recordings, alerts; sites on the Live page)
+        if: ${{ !cancelled() && steps.smoke.outcome != 'skipped' }}
+        run: node tools/e2e/sites.js
       - name: Backup test (Google Drive, OneDrive, a NAS, a folder; what is ticked arrives, also after a break)
         if: ${{ !cancelled() && steps.smoke.outcome != 'skipped' }}
         run: node tools/e2e/backup.js

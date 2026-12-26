@@ -449,13 +449,31 @@ as "change its address to https://…" (`remote::refused`).
 
 **A camera of another GAZE** has the address
 `gazes://gaze:TOKEN@host:port/CAMERA?q=main` (`gaze://` for http), made by
-`remotes_record`. `remote::way` says how to fetch it just now: the MP4 without
+`remote::camera_url`. `remote::way` says how to fetch it just now: the MP4 without
 an end at `/live/CAMERA/stream.mp4` (`live_stream_mp4`,
 `ffmpeg::FOR_ANOTHER_GAZE`), with the token and the rule for certificates that
 the settings have for that server today. That GAZE answers once it has the
 camera's video, or after 10 s with 503 and the reason. ffmpeg may not connect
 again by itself (`-reconnect`): it would go on in the middle of one MP4 with
 another, whose clock starts at zero. The relay does it, with a new recording.
+
+**Other GAZE servers** (`Config.remotes`, `remote.rs`; Settings → Other GAZE
+servers, `/api/remotes`). Every camera of an added server is a camera here
+(`CameraConfig` with `remote`, `record_mode = "off"`), so live, layouts,
+accounts and the camera view need nothing of their own; its recordings, alerts
+and calendar are asked there when someone looks. `remote::keep_in_step` looks
+at all servers once a minute, side by side: cameras new there are added, unless
+taken off here (`RemoteServer.hidden`) or themselves from another GAZE; a
+server in trouble isn't asked again until the next look, so it holds nothing
+up. `save` changes a server (address, token and name go on to its cameras,
+`follow`), `remove` takes its cameras away, except those also recorded here.
+Nothing is ever changed on the other server.
+
+On the Live page a *site* is a server (`own` for this GAZE's cameras). While
+sites are apart (the default, `DashboardConfig.sites.merged` false) each has a
+heading (`siteHead`) and a layout of its own (`sites.tiles`; the own cameras
+use the old `tiles`), in the order `sites.order`; `placeTiles` puts them below
+each other. Merged, everything is one grid with `tiles`.
 
 axum router → `auth` middleware (origin check, security headers: `harden`,
 including the Content-Security-Policy `CSP`, whose script hash for the inline
