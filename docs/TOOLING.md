@@ -79,6 +79,7 @@ release. (Not on Windows: the new program is put in place by hand.)
 | `GAZE_TEST_DOWNLOAD_FFMPEG=<folder>` | `downloaded_ffmpeg_names_files_in_utc` | Windows, a 200 MB download |
 | `NVR_TEST_MODELS=<folder>` | the tests with real AI models, `every_engine_gives_the_same_answers` (with `GAZE_ORT_DYLIB` where GAZE can't download ONNX Runtime, `GAZE_TEST_DIRECTML` for the graphics card) | the model files |
 | `GAZE_TEST_ZONE="<utc>=<local> …"` | `the_computers_time_zone` (`-- --ignored`) | the computer set to that time zone |
+| `GAZE_TEST_CLOUD=http://127.0.0.1:…` | (a development build of GAZE itself) sends what goes to Google and Microsoft to a stand-in | `tools/e2e/backup.js` |
 | `GAZE_TEST_GITHUB=impulsenz/Gaze` | `finds_latest_release_without_the_api` | the internet |
 
 ## In CI (`.github/workflows/`)

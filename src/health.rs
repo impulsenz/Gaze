@@ -1,7 +1,7 @@
 //! Health warnings (Settings → Notifications → Warn me when something's
 //! wrong): a camera that went offline (and when it's back), one that keeps
-//! dropping out, recording that stopped, and the recordings drive running out
-//! of space. In the log, and to wherever notifications go
+//! dropping out, recording that stopped, the recordings drive running out of
+//! space, and a backup that hasn't worked for hours. In the log, and to wherever notifications go
 //! (`notify::warn_about`), once per problem, so a dead camera doesn't go
 //! unnoticed for days.
 
@@ -24,6 +24,8 @@ const OFFLINE_AFTER: Duration = Duration::from_secs(120);
 const NOT_RECORDING_AFTER: Duration = Duration::from_secs(180);
 /// The disk warning at most this often.
 const DISK_EVERY: Duration = Duration::from_secs(12 * 3600);
+/// The backup hasn't worked for this long (a NAS or an internet line is off for an hour now and then; nothing is lost).
+const BACKUP_AFTER: crate::clock::Duration = crate::clock::Duration::hours(3);
 /// How often the cameras are looked at.
 const LOOK: Duration = Duration::from_secs(30);
 
@@ -78,6 +80,39 @@ impl LastHour {
     }
 }
 
+/// The backup: told when it hasn't worked for hours (at once when the place is full: that doesn't pass by itself), and
+/// when it works again.
+fn backup_news(told: &mut bool, s: &crate::backup::Status, now: crate::clock::DateTime<crate::clock::Local>) -> Option<Message<'static>> {
+    match s.failing_since {
+        Some(since) if !*told && (s.full || now - since >= BACKUP_AFTER) => {
+            *told = true;
+            let n = s.alerts + s.recordings;
+            let wait = if n == 1 { "1 copy is waiting".into() } else { format!("{n} copies are waiting") };
+            Some(message(
+                "The backup doesn't work".into(),
+                format!(
+                    "Nothing has been copied to {} since {}: {}. {wait}. GAZE keeps trying; the recordings on this computer are fine (Settings → Backup (cloud / NAS)).",
+                    s.place,
+                    crate::notify::clock(since),
+                    s.error
+                ),
+                "warning,cloud",
+                4,
+            ))
+        }
+        // (Turned off, or another place was chosen: nothing to say.)
+        None if *told && matches!(s.state, "working" | "idle") => {
+            *told = false;
+            Some(message("The backup works again".into(), format!("Copies go to {} again since {}.", s.place, crate::notify::clock(now)), "white_check_mark,cloud", 3))
+        }
+        None => {
+            *told &= s.state == "paused";
+            None
+        }
+        _ => None,
+    }
+}
+
 fn mins(d: Duration) -> String {
     let m = (d.as_secs() + 30) / 60;
     if m < 60 { format!("{m} min") } else { format!("{} h {} min", m / 60, m % 60) }
@@ -109,6 +144,7 @@ pub async fn run(mgr: Arc<Manager>) {
     let mut not_rec: HashMap<String, Watch> = HashMap::new();
     let mut hours: HashMap<String, LastHour> = HashMap::new();
     let mut disk_told: Option<Instant> = None;
+    let mut backup_told = false;
     tokio::time::sleep(Duration::from_secs(60)).await;
     loop {
         tokio::time::sleep(LOOK).await;
@@ -209,6 +245,7 @@ pub async fn run(mgr: Arc<Manager>) {
                 ),
             ));
         }
+        out.extend(backup_news(&mut backup_told, &crate::backup::status(), crate::clock::Local::now()).map(|m| (String::new(), m)));
         for (camera, m) in out {
             warn_about(&mgr, &camera, if camera.is_empty() { "#system" } else { "#live" }, m).await;
         }
@@ -256,6 +293,31 @@ mod tests {
         assert_eq!(m.title, "Yard loses recordings");
         assert!(m.body.contains("its recordings drive is too slow for this camera. The last time, it couldn't keep up."), "{}", m.body);
         assert_eq!(much_is_missing("Yard", 0.4, now, slow(4000)).title, "Yard keeps dropping out", "that was long ago");
+    }
+
+    #[test]
+    fn a_backup_that_fails_for_hours_is_told_once() {
+        let now = crate::clock::Local::now();
+        let failing = |hours: i64, full: bool| crate::backup::Status {
+            state: "failing",
+            place: "Google Drive".into(),
+            alerts: 2,
+            error: "no answer".into(),
+            failing_since: Some(now - crate::clock::Duration::hours(hours)),
+            full,
+            ..Default::default()
+        };
+        let fine = crate::backup::Status { state: "idle", ..Default::default() };
+        let mut told = false;
+        assert!(backup_news(&mut told, &failing(1, false), now).is_none(), "an hour is nothing");
+        assert!(backup_news(&mut told, &fine, now).is_none());
+        let m = backup_news(&mut told, &failing(4, false), now).unwrap();
+        assert!(m.body.contains("Google Drive") && m.body.contains("no answer. 2 copies are waiting"), "{}", m.body);
+        assert!(backup_news(&mut told, &failing(5, false), now).is_none(), "once");
+        assert_eq!(backup_news(&mut told, &fine, now).unwrap().title, "The backup works again");
+        assert!(backup_news(&mut told, &failing(0, true), now).is_some(), "a full account doesn't pass by itself");
+        // Turned off: nothing works again.
+        assert!(backup_news(&mut told, &crate::backup::Status { state: "off", ..Default::default() }, now).is_none() && !told);
     }
 
     #[test]

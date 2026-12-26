@@ -119,6 +119,8 @@ const UNUSUAL = {
   await changed('its folder back to the usual one', { storage_dir: '' });
   await page_of('parcels');
   await page.click('.pkg-chip[data-id="special"]');
+  // (The page notes what is saved when it has drawn itself: a test types faster than that.)
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
   await page.fill('#pk-left', '50');
   await page.click('#sb-save');
   await changed('Parcels', { detect: { package_left_seconds: 50 } });

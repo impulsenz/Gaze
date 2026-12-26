@@ -6,6 +6,7 @@ mod address;
 mod ai;
 mod archive;
 mod awake;
+mod backup;
 mod boxes;
 mod buffer;
 mod camcheck;
@@ -508,7 +509,7 @@ async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
     job(&mgr, "keeping awake", awake::run);
     job(&mgr, "privacy mode", manager::Manager::privacy_watch);
     job(&mgr, "computer readings", |m| m.monitor.clone().run());
-    job(&mgr, "cloud backup", cloud::run);
+    job(&mgr, "backup", backup::run);
     job(&mgr, "shared links", cloud::sweep_shared);
     job(&mgr, "deep storage", archive::run);
     job(&mgr, "watchdog link", watchdog_ctl::run);

@@ -1,7 +1,16 @@
 # What's new in GAZE
 
 ## Unreleased
-- **The backup can be turned on with Google Drive or OneDrive connected.** Saving with *Copy new recordings there automatically* ticked was refused with "enter an rclone destination such as gdrive:NVR": GAZE only accepted a folder, a NAS or rclone.
+- **The backup can be turned on with Google Drive or OneDrive connected.** Saving with *Copy new recordings there automatically* ticked was refused with "enter an rclone destination such as gdrive:NVR": GAZE only accepted a folder, a NAS or rclone. The whole backup was then gone through, with every kind of place.
+  - *Tick what to back up* (**Settings → Backup (cloud / NAS)**): alerts the AI recognised, and of what (people, vehicles, dogs, cats, packages, sounds, anything else); alerts with only motion; 24/7 recordings; HD, SD or both; all cameras or some. What you had chosen is carried over.
+  - *Only what is new.* Turning the backup on copies what happens from then on. Tick **Also copy what is already here** for the rest. (Until now everything that was there was uploaded, for days, before anything new.) A backup that is on already goes on as before.
+  - *Alerts of cameras that record 24/7* came without their video, only pictures. Now it is cut from the recordings. An alert is copied when it is over, with its final pictures; until then its first picture is there after seconds.
+  - *Nothing holds up the rest.* New alerts go first, and 24/7 recordings are copied beside them. One file that can't be copied no longer stops all others. An upload that breaks off goes on where it was, also to Google Drive and OneDrive.
+  - *Another place gets everything it should have.* GAZE noted what was copied, but not where: after changing from a NAS to Google Drive, what was on the NAS was never sent there.
+  - *It says how it is.* The Backup page and **Settings → Overview** show what waits, when something was last copied, and why it doesn't work, with **Try now**. If it hasn't worked for 3 hours, or the account is full, you get a warning like the one for a camera that is offline.
+  - *A folder that GAZE itself cleans* (the recordings folder, or deep storage) can't be chosen as the backup any more.
+- **Uploads to a backup show under Tasks.** One task for the alerts and one for the 24/7 recordings, with how much is left and how fast it goes; when many alerts wait, also as the small notice at the bottom.
+- **System → Network has a third colour: ☁ Backup.** How much of the upload is the backup, for every kind of place on the network, also for the past.
 - **Live video that is open stops when the access to it ends.** Until now it was only checked when it was opened: whoever had a camera on the screen could go on watching and listening after they were signed out, their password was changed, or their account was deleted, until they closed the page.
   - *At once* when someone signs out, a password is changed, an account is deleted or its last day has passed, a role is lowered or cameras are taken away, an API token is removed, or a new private link is made. It holds for live video and sound, talking through a camera, the page's own status, the overview and the private camera links, and for another GAZE that watches with a token. By the clock (an account's last day, no activity for too long) within 20 seconds.
   - *Nothing else stops:* other people's video, recordings, and downloads that are being made. Another GAZE that records a camera with a token goes on after a change of the password, as long as the token stays.

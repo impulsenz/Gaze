@@ -145,7 +145,7 @@ Backup (Settings → Backup, `export_config` / `import_config` in `web.rs`): a .
 
 Recordings timeline (`drawTimeline`, `drawVTimeline`, `tlMerged`): merged by default (one lane of every camera's footage and alerts, along the bottom or down the side), or one lane per camera; the choice is `localStorage` `tl-merge`. The per-camera blue time-lapse strip exists only in the by-camera lanes.
 
-Backup straight to Google Drive or OneDrive (`cloudlink.rs`, since 1.0.26; `cloud.service`): Connect uses the OAuth device flow (`cloudlink::connect` asks for a code, polls in the background, saves `cloud.token` / `account` through `Manager::edit_cloud`; the page polls `GET /api/cloud/connect`); access tokens are renewed from the sealed refresh token (`access`, a new refresh token from Microsoft is saved). Uploads are resumable sessions in 10 MiB pieces (`g_upload`: folders `GAZE/<camera>/…` found or made once, a whole copy already there counts, size and MD5 checked; `od_upload`: the app folder, size checked). `cloud::run`, `cloud::test` and `cloud::share_file` hand over to it when `service` is set. Scopes: `drive.file` and `Files.ReadWrite.AppFolder` only. App IDs: built in (empty until registered, docs/CLOUD-CONNECT.md) or `cloud.google_app_id`…. Videos go as a copy their web players show at once (`cloudlink::WebCopy` → `ffmpeg::web_copy`, in `nvr-data/cloud-web/`, removed after the upload): H.264 picture, AAC sound, index at the front. Alert clips and shared videos are re-encoded when the camera records H.265 (graphics card encoder when set up, otherwise libx264 at low priority); 24/7 recordings only get the cheap parts (sound, index), so backing up everything never keeps the processor busy. The recording itself is never changed; if the copy fails the original is sent. Shares (`cloud::share_file`, the `GAZE shared` folder) are listed in `nvr-data/cloud-shared.json` (service + file ID, rclone path or folder path) and `cloud::sweep_shared` deletes them after `SHARE_HOURS` (24) — `cloudlink::delete` by ID; only listed files are deleted, a local one only inside the shared folder. An alert's Back up button (`POST /api/cameras/{id}/events/{eid}/backup` → `cloud::backup_event`) sends its clip and picture through the same `cloud::send` the background loop uses and marks them in `.cloud-uploaded`.
+Backup straight to Google Drive or OneDrive (`cloudlink.rs`, since 1.0.26; `cloud.service`): Connect uses the OAuth device flow (`cloudlink::connect` asks for a code, polls in the background, saves `cloud.token` / `account` through `Manager::edit_cloud`; the page polls `GET /api/cloud/connect`); access tokens are renewed from the sealed refresh token (`access`, a new refresh token from Microsoft is saved). Uploads are resumable sessions in 10 MB pieces (`in_pieces`: a break is asked about and gone on from; Google: folders `GAZE/<camera>/…` found or made once, a file of that name is replaced, size and MD5 checked; OneDrive: the app folder, size checked). `cloud::send`, `cloud::test` and `cloud::share_file` hand over to it when `service` is set. With `GAZE_TEST_CLOUD` a build for development asks a stand-in instead (`tools/e2e/backup.js`). Scopes: `drive.file` and `Files.ReadWrite.AppFolder` only. App IDs: built in (empty until registered, docs/CLOUD-CONNECT.md) or `cloud.google_app_id`…. Videos go as a copy their web players show at once (`cloudlink::WebCopy` → `ffmpeg::web_copy`, in `nvr-data/cloud-web/`, removed after the upload): H.264 picture, AAC sound, index at the front. Alert clips and shared videos are re-encoded when the camera records H.265 (graphics card encoder when set up, otherwise libx264 at low priority); 24/7 recordings only get the cheap parts (sound, index), so backing up everything never keeps the processor busy. The recording itself is never changed; if the copy fails the original is sent. Shares (`cloud::share_file`, the `GAZE shared` folder) are listed in `nvr-data/cloud-shared.json` (service + file ID, rclone path or folder path) and `cloud::sweep_shared` deletes them after `SHARE_HOURS` (24) — `cloudlink::delete` by ID; only listed files are deleted, a local one only inside the shared folder. An alert's Back up button (`POST /api/cameras/{id}/events/{eid}/backup` → `backup::start`) sends its video and picture through the same `cloud::send` the background work uses and marks them in `.cloud-uploaded`.
 
 Camera logs (`camlog.rs`): per camera, what the camera itself reported over ONVIF (`onvif_events.rs` writes each activation, notes unused topics at most every 10 minutes per topic, and connection changes) in `nvr-data/camlog/<camera id>.jsonl` (last 1,000). `GET /api/cameras/{id}/log` (admin only) merges them with that camera's lines of the system log (`logs.rs`, by camera name). The system log's kind comes from the tracing target: `event` (alerts), `access` (sign-ins and accounts, `web.rs`), `notify`/`webhook`/`health` (notifications sent, one line per channel from `notify::send_to`), anything else of GAZE's own is `system`; a field `alert = "<camera>~<id>"` links the line to its alert on the Logs page. Shown on Edit camera → Log. Package delivery (`detect.packages`, `detect.package_mask`, and how long the spot must stay quiet and changed: `package_left_seconds` / `package_taken_seconds`, `parcel.rs`) is set up under Settings → Parcels (`renderParcels` → `packageSection`).
 
@@ -326,15 +326,26 @@ deep storage <archive dir>/<camera folder>/*.mp4     archive::retention (days, G
   picture neither covers the video nor turns the outline blue.
 * Storage diagram (`flow` in `renderStorage`): drawn from the form's fields as
   they change, the cameras' own rules (`archive_mode`) and `/api/usage`.
-* Backup (`cloud.rs`) *copies* alerts or recordings to a folder/FTP/rclone and
-  keeps the originals; deep storage *moves*.
-  ☁ on an alert (`cloud::start_backup`, `POST`/`GET /api/cameras/{id}/events/{eid}/backup`)
-  runs in the background; the upload loops report bytes through a task-local
-  (`cloud::sending`: local copy, FTP, Google Drive / OneDrive in 1280 KiB pieces
-  while watched; rclone reports none, `unknown`) and the page polls the state
-  (`backupAlert`, `bkMark`). Alert list items carry `backed_up`, from the
-  camera's `.cloud-uploaded` list (`uploaded_cached`, read again only when it
-  changes). The status JSON says only whether a backup is set up (`cloud_backup`).
+* Backup *copies* and keeps the originals; deep storage *moves*. `cloud.rs` is
+  the place (folder, FTP, rclone, or `cloudlink.rs`): sending one file, testing,
+  the room left. `backup.rs` is what goes there and when: two workers side by
+  side, alerts (looked at every 10 s) and 24/7 recordings (every minute), each
+  with a list of what is ticked (`CloudConfig`: `what`, `kinds`, `quality`,
+  `cameras`; nothing older than `since` without `older`) and not yet in the
+  camera folder's `.cloud-uploaded`. That list has a `# <place>` heading for each
+  place, so another place starts from nothing. An alert goes when it is over
+  (`over`), its first picture before that; without a clip its video is cut from
+  the recordings (`footage` → `library::export_plan`). A file that fails is
+  tried again later and given up until the next start; a place that fails is
+  left alone for 1 minute, then longer. `backup::status` is what the page,
+  Overview and `health.rs` show; `cloud::SENT` counts what goes over the network
+  (`net_backup` in `sysmon.rs`: never above what went out).
+  ☁ on an alert (`backup::start`, `POST`/`GET /api/cameras/{id}/events/{eid}/backup`)
+  runs in the background, also with the backup off; how far a file has got is
+  read from `cloud::Sending` (rclone reports none) and the page polls the state
+  (`backupAlert`, `bkMark`). Alert list items carry `backed_up`, for the place
+  that is chosen now. The status JSON says only whether a backup is set up
+  (`cloud_backup`).
 * An alert card's hover preview (`hoverPreview`, 4× speed, starting on `pointerenter`; the card's own `pointerenter` warms the HLS playlist) plays the alert's
   `preview` (`library::preview_at`: the sub-stream timeline copy, else a local
   sub-stream continuous recording) and falls back to `play` (the HD clip); opening

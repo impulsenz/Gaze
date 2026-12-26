@@ -12,10 +12,11 @@
 //! (`drive.file`), in a "GAZE" folder; OneDrive — only its own app folder
 //! (Apps/GAZE, `Files.ReadWrite.AppFolder`).
 //!
-//! **Uploading** goes in pieces (resumable upload sessions), so large
-//! recordings work and a dropped connection only costs a piece. A file
-//! counts as copied only once the service reports it complete with the same
-//! size (and, on Google Drive, the same MD5).
+//! **Uploading** goes in pieces (resumable upload sessions): after a dropped
+//! connection it goes on from what the service has, so large recordings get
+//! there over a weak connection too. A file counts as copied only once the
+//! service reports it complete with the same size (and, on Google Drive, the
+//! same MD5). A file of the same name is replaced, never doubled.
 //!
 //! The app IDs (registered once by whoever ships GAZE: Google Cloud console,
 //! Microsoft Entra) come from the settings (`cloud.google_app_id`…) or the
@@ -28,7 +29,7 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tracing::{debug, warn};
 
@@ -37,23 +38,30 @@ const GOOGLE_APP_ID: &str = "";
 const GOOGLE_APP_SECRET: &str = "";
 const ONEDRIVE_APP_ID: &str = "";
 
-const GOOGLE_DEVICE: &str = "https://oauth2.googleapis.com/device/code";
-const GOOGLE_TOKEN: &str = "https://oauth2.googleapis.com/token";
+const GOOGLE_DEVICE: &str = "oauth2.googleapis.com/device/code";
+const GOOGLE_TOKEN: &str = "oauth2.googleapis.com/token";
 const GOOGLE_SCOPE: &str = "openid email https://www.googleapis.com/auth/drive.file";
-const MS_DEVICE: &str = "https://login.microsoftonline.com/common/oauth2/v2.0/devicecode";
-const MS_TOKEN: &str = "https://login.microsoftonline.com/common/oauth2/v2.0/token";
+const GOOGLE_DRIVE: &str = "www.googleapis.com/drive/v3";
+const GOOGLE_UPLOAD: &str = "www.googleapis.com/upload/drive/v3/files";
+const MS_DEVICE: &str = "login.microsoftonline.com/common/oauth2/v2.0/devicecode";
+const MS_TOKEN: &str = "login.microsoftonline.com/common/oauth2/v2.0/token";
 const MS_SCOPE: &str = "Files.ReadWrite.AppFolder User.Read offline_access";
-const GRAPH: &str = "https://graph.microsoft.com/v1.0";
+const GRAPH: &str = "graph.microsoft.com/v1.0";
 /// The folder in Google Drive (OneDrive: the app folder itself).
 pub const TOP: &str = "GAZE";
 /// Upload pieces: a multiple of 320 KiB (OneDrive) and of 256 KiB (Google).
-const PIECE: usize = 32 * 320 * 1024;
-/// Pieces while ☁ on an alert shows the upload's progress: small enough for
-/// its fill to move (a multiple of both services' 256 and 320 KiB).
-const SMALL_PIECE: usize = 4 * 320 * 1024;
+const PIECE: u64 = 32 * 320 * 1024;
+/// How often one file's upload may break off without getting any further (that is about a minute without the Internet).
+const BREAKS: u32 = 6;
 
-fn piece_size() -> usize {
-    if crate::cloud::watched() { SMALL_PIECE } else { PIECE }
+/// One of the services' addresses. The page test of the backup (`tools/e2e/backup.js`) has stand-ins for them; a program
+/// built for a release only knows the real ones.
+fn at(address: &str) -> String {
+    #[cfg(debug_assertions)]
+    if let Ok(stand_in) = std::env::var("GAZE_TEST_CLOUD") {
+        return format!("{stand_in}/{address}");
+    }
+    format!("https://{address}")
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -101,20 +109,63 @@ pub fn ready(cfg: &CloudConfig, s: Service) -> bool {
     !app_id(cfg, s).is_empty() && (s != Service::Google || !app_secret(cfg).is_empty())
 }
 
+/// One for all requests: a connection is used again for the next file.
 fn client() -> Result<reqwest::Client> {
-    Ok(reqwest::Client::builder().connect_timeout(Duration::from_secs(20)).timeout(Duration::from_secs(300)).build()?)
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    if let Some(c) = CLIENT.get() {
+        return Ok(c.clone());
+    }
+    let c = reqwest::Client::builder().connect_timeout(Duration::from_secs(20)).timeout(Duration::from_secs(300)).pool_idle_timeout(Duration::from_secs(30)).build()?;
+    Ok(CLIENT.get_or_init(|| c).clone())
+}
+
+/// A request the service refused: the number and the short word it gave for it, and what it said.
+#[derive(Debug)]
+struct Refused {
+    code: u16,
+    word: String,
+    said: String,
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.said)
+    }
+}
+impl std::error::Error for Refused {}
+
+impl Refused {
+    fn new(code: reqwest::StatusCode, body: &Value) -> Refused {
+        let e = &body["error"];
+        // (A sign-in: `error` is the word itself. Google: errors[].reason; Microsoft: error.innerError.code or error.code.)
+        let word = [e, &e["errors"][0]["reason"], &e["innerError"]["code"], &e["code"]].into_iter().find_map(Value::as_str).unwrap_or("").to_string();
+        let said = body["error_description"].as_str().or(e["message"].as_str()).or(e.as_str()).map(str::to_string).unwrap_or_else(|| code.to_string());
+        Refused { code: code.as_u16(), word, said }
+    }
+
+    /// There is no room left for the file.
+    fn full(&self) -> bool {
+        self.code == 507 || matches!(self.word.as_str(), "storageQuotaExceeded" | "quotaLimitReached" | "teamDriveFileLimitExceeded")
+    }
+
+    /// The service has trouble of its own, or wants to be asked less often: it may take the next try.
+    fn for_now(&self) -> bool {
+        self.code == 408 || self.code == 429 || self.code >= 500 && !self.full() || matches!(self.word.as_str(), "rateLimitExceeded" | "userRateLimitExceeded")
+    }
 }
 
 /// The service's own words for a failed request.
 async fn failed(r: reqwest::Response, what: &str) -> anyhow::Error {
     let code = r.status();
-    let body: Value = r.json().await.unwrap_or(Value::Null);
-    let msg = body["error_description"].as_str().or(body["error"]["message"].as_str()).or(body["error"].as_str()).map(str::to_string).unwrap_or_else(|| code.to_string());
-    // Google: signed in, but the Drive permission wasn't given (its box left unticked).
-    if msg.to_ascii_lowercase().contains("insufficient authentication scopes") {
-        return anyhow::anyhow!("{what}: {NO_DRIVE}");
+    let mut e = Refused::new(code, &r.json().await.unwrap_or(Value::Null));
+    if e.full() {
+        return crate::cloud::Full(e.said).into();
     }
-    anyhow::anyhow!("{what}: {msg}")
+    // Google: signed in, but the Drive permission wasn't given (its box left unticked).
+    if e.said.to_ascii_lowercase().contains("insufficient authentication scopes") {
+        e.said = NO_DRIVE.into();
+    }
+    anyhow::Error::new(e).context(what.to_string())
 }
 
 /// What to do when Google gave a sign-in without the Drive permission.
@@ -157,8 +208,8 @@ pub async fn connect(mgr: std::sync::Arc<Manager>, s: Service, cfg: &CloudConfig
     let id = app_id(cfg, s);
     let c = client()?;
     let r = match s {
-        Service::Google => c.post(GOOGLE_DEVICE).form(&[("client_id", id.as_str()), ("scope", GOOGLE_SCOPE)]).send().await?,
-        Service::OneDrive => c.post(MS_DEVICE).form(&[("client_id", id.as_str()), ("scope", MS_SCOPE)]).send().await?,
+        Service::Google => c.post(at(GOOGLE_DEVICE)).form(&[("client_id", id.as_str()), ("scope", GOOGLE_SCOPE)]).send().await?,
+        Service::OneDrive => c.post(at(MS_DEVICE)).form(&[("client_id", id.as_str()), ("scope", MS_SCOPE)]).send().await?,
     };
     if !r.status().is_success() {
         return Err(failed(r, "could not start signing in").await);
@@ -197,12 +248,12 @@ pub async fn connect(mgr: std::sync::Arc<Manager>, s: Service, cfg: &CloudConfig
             let grant = "urn:ietf:params:oauth:grant-type:device_code";
             let r = match s {
                 Service::Google => {
-                    c.post(GOOGLE_TOKEN)
+                    c.post(at(GOOGLE_TOKEN))
                         .form(&[("client_id", id.as_str()), ("client_secret", secret.as_str()), ("device_code", device.as_str()), ("grant_type", grant)])
                         .send()
                         .await
                 }
-                Service::OneDrive => c.post(MS_TOKEN).form(&[("client_id", id.as_str()), ("device_code", device.as_str()), ("grant_type", grant)]).send().await,
+                Service::OneDrive => c.post(at(MS_TOKEN)).form(&[("client_id", id.as_str()), ("device_code", device.as_str()), ("grant_type", grant)]).send().await,
             };
             let r = match r {
                 Ok(r) => r,
@@ -279,7 +330,7 @@ fn jwt_email(t: &str) -> Option<String> {
 }
 
 async fn ms_account(c: &reqwest::Client, access: &str) -> Option<String> {
-    let v: Value = c.get(format!("{GRAPH}/me")).bearer_auth(access).send().await.ok()?.json().await.ok()?;
+    let v: Value = c.get(at(&format!("{GRAPH}/me"))).bearer_auth(access).send().await.ok()?.json().await.ok()?;
     v["mail"].as_str().or(v["userPrincipalName"].as_str()).map(str::to_string)
 }
 
@@ -311,18 +362,24 @@ async fn access(mgr: &Manager, cfg: &CloudConfig, s: Service) -> Result<String> 
     let r = match s {
         Service::Google => {
             let secret = app_secret(cfg);
-            c.post(GOOGLE_TOKEN)
+            c.post(at(GOOGLE_TOKEN))
                 .form(&[("client_id", id.as_str()), ("client_secret", secret.as_str()), ("refresh_token", cfg.token.as_str()), ("grant_type", "refresh_token")])
                 .send()
                 .await?
         }
         Service::OneDrive => {
-            c.post(MS_TOKEN).form(&[("client_id", id.as_str()), ("refresh_token", cfg.token.as_str()), ("grant_type", "refresh_token"), ("scope", MS_SCOPE)]).send().await?
+            c.post(at(MS_TOKEN)).form(&[("client_id", id.as_str()), ("refresh_token", cfg.token.as_str()), ("grant_type", "refresh_token"), ("scope", MS_SCOPE)]).send().await?
         }
     };
     if !r.status().is_success() {
-        let e = failed(r, &format!("{} sign-in", s.name())).await;
-        bail!("{e:#} — connect again in Settings → Backup if it keeps failing");
+        let code = r.status();
+        let e = Refused::new(code, &r.json().await.unwrap_or(Value::Null));
+        if e.word == "invalid_grant" {
+            // (A Google app that still says "Testing": every sign-in ends after 7 days.)
+            let weekly = if s == Service::Google { ". If this happens every week: in Google Cloud, under Audience, press Publish app" } else { "" };
+            bail!("{} no longer accepts GAZE's sign-in ({}). In Settings \u{2192} Backup press Disconnect, then Connect again{weekly}", s.name(), e.said);
+        }
+        bail!("{} sign-in: {e}", s.name());
     }
     let v: Value = r.json().await?;
     let t = v["access_token"].as_str().context("no access from the service")?.to_string();
@@ -337,10 +394,94 @@ async fn access(mgr: &Manager, cfg: &CloudConfig, s: Service) -> Result<String> 
     Ok(t)
 }
 
+// ---------- a file in pieces ----------
+
+/// What an upload session says: it has the first so many bytes, or the whole file (then: the file's details).
+enum Has {
+    Part(u64),
+    All(Value),
+}
+
+/// `n` bytes of a file from `from` on, read while they are sent: each step counts for the progress shown and for the
+/// network graph.
+async fn part_of(src: &Path, from: u64, n: u64, size: u64) -> Result<reqwest::Body> {
+    use futures_util::TryStreamExt;
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+    let mut f = tokio::fs::File::open(src).await?;
+    f.seek(std::io::SeekFrom::Start(from)).await?;
+    let mut sent = crate::cloud::Meter::of(from, size, true);
+    Ok(reqwest::Body::wrap_stream(tokio_util::io::ReaderStream::with_capacity(f.take(n), 64 << 10).inspect_ok(move |b| sent.more(b.len()))))
+}
+
+/// The answer of an upload session, to a piece or to the question what it has.
+async fn session_says(r: reqwest::Response, s: Service) -> Result<Has> {
+    match r.status().as_u16() {
+        200 | 201 if s == Service::Google => Ok(Has::All(r.json().await?)),
+        // Google: "Range: bytes=0-1023", none when it has nothing yet.
+        308 => Ok(Has::Part(r.headers().get("range").and_then(|v| v.to_str().ok()?.rsplit('-').next()?.parse::<u64>().ok()).map_or(0, |last| last + 1))),
+        // OneDrive: {"nextExpectedRanges": ["1024-…"]}, or the finished file.
+        200..=202 => {
+            let v: Value = r.json().await?;
+            Ok(match v["nextExpectedRanges"].as_array() {
+                Some(next) => Has::Part(next.first().and_then(|n| n.as_str()?.split('-').next()?.parse().ok()).context("OneDrive didn't say what it has")?),
+                None => Has::All(v),
+            })
+        }
+        _ => Err(failed(r, &format!("{}: uploading", s.name())).await),
+    }
+}
+
+/// Send a file to its upload session, piece by piece. After a break it goes on from what the service has, with smaller
+/// pieces; it is given up when it got no further in `BREAKS` tries. Returns the file's details there.
+async fn in_pieces(c: &reqwest::Client, s: Service, session: &str, src: &Path, size: u64) -> Result<Value> {
+    let (mut at, mut breaks) = (0u64, 0u32);
+    loop {
+        let n = (size - at).min(PIECE >> breaks.min(3));
+        let send = async {
+            // (The session's address carries its own permission: no sign-in header.)
+            let put = c.put(session).header("Content-Length", n).header("Content-Range", format!("bytes {at}-{}/{size}", at + n - 1));
+            session_says(put.body(part_of(src, at, n, size).await?).send().await?, s).await
+        };
+        let mut said = send.await;
+        // Broken off: what has it got? (Asked until it answers; each try counts.)
+        while let Err(e) = said {
+            breaks += 1;
+            if breaks >= BREAKS || e.downcast_ref::<Refused>().is_some_and(|r| !r.for_now() && r.code != 416) || e.is::<crate::cloud::Full>() || e.is::<std::io::Error>() {
+                return Err(e);
+            }
+            debug!("{}: the upload of {} broke off at {at} of {size} bytes ({e:#}); asking what is there", s.name(), src.display());
+            tokio::time::sleep(Duration::from_secs((1 << breaks).min(30))).await;
+            let ask = match s {
+                Service::Google => c.put(session).header("Content-Length", 0).header("Content-Range", format!("bytes */{size}")),
+                Service::OneDrive => c.get(session),
+            };
+            said = match ask.send().await {
+                Ok(r) => session_says(r, s).await,
+                Err(e) => Err(e.into()),
+            };
+        }
+        match said? {
+            Has::All(v) => return Ok(v),
+            Has::Part(has) => {
+                anyhow::ensure!(has < size, "{} has all of the file but doesn't finish it", s.name());
+                if has > at {
+                    breaks = 0;
+                } else {
+                    breaks += 1;
+                    anyhow::ensure!(breaks < BREAKS, "{} takes no more of the file ({at} of {size} bytes)", s.name());
+                }
+                at = has;
+            }
+        }
+    }
+}
+
 // ---------- Google Drive ----------
 
-/// Folder IDs by path ("GAZE/front/events"), found or made once.
-static FOLDERS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
+/// Folder IDs by path ("GAZE/front/events"), found or made. Asked for again after a while: somebody may have deleted a
+/// folder in Google Drive (and one in its bin still takes files).
+static FOLDERS: LazyLock<Mutex<HashMap<String, (String, Instant)>>> = LazyLock::new(Default::default);
+const FOLDER_FOR: Duration = Duration::from_secs(600);
 
 fn q_name(s: &str) -> String {
     s.replace('\\', "\\\\").replace('\'', "\\'")
@@ -354,12 +495,7 @@ async fn g_find(c: &reqwest::Client, tok: &str, parent: Option<&str>, name: &str
         q += &format!(" and '{}' in parents", q_name(p));
     }
     q += if folder { " and mimeType = 'application/vnd.google-apps.folder'" } else { " and mimeType != 'application/vnd.google-apps.folder'" };
-    let r = c
-        .get("https://www.googleapis.com/drive/v3/files")
-        .bearer_auth(tok)
-        .query(&[("q", q.as_str()), ("fields", "files(id,size,md5Checksum)"), ("spaces", "drive")])
-        .send()
-        .await?;
+    let r = c.get(at(&format!("{GOOGLE_DRIVE}/files"))).bearer_auth(tok).query(&[("q", q.as_str()), ("fields", "files(id,size,md5Checksum)"), ("spaces", "drive")]).send().await?;
     if !r.status().is_success() {
         return Err(failed(r, "Google Drive").await);
     }
@@ -368,11 +504,16 @@ async fn g_find(c: &reqwest::Client, tok: &str, parent: Option<&str>, name: &str
 }
 
 async fn g_folder(c: &reqwest::Client, tok: &str, path: &[&str]) -> Result<String> {
+    // One at a time: two uploads that both miss a folder would make it twice.
+    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one = ONE.lock().await;
     let mut parent: Option<String> = None;
     let mut so_far = String::new();
     for part in path {
         so_far = if so_far.is_empty() { part.to_string() } else { format!("{so_far}/{part}") };
-        if let Some(id) = FOLDERS.locked().get(&so_far) {
+        if let Some((id, when)) = FOLDERS.locked().get(&so_far)
+            && when.elapsed() < FOLDER_FOR
+        {
             parent = Some(id.clone());
             continue;
         }
@@ -383,7 +524,7 @@ async fn g_folder(c: &reqwest::Client, tok: &str, path: &[&str]) -> Result<Strin
                 if let Some(p) = &parent {
                     meta["parents"] = json!([p]);
                 }
-                let r = c.post("https://www.googleapis.com/drive/v3/files").bearer_auth(tok).query(&[("fields", "id")]).json(&meta).send().await?;
+                let r = c.post(at(&format!("{GOOGLE_DRIVE}/files"))).bearer_auth(tok).query(&[("fields", "id")]).json(&meta).send().await?;
                 if !r.status().is_success() {
                     return Err(failed(r, "Google Drive: making a folder").await);
                 }
@@ -391,7 +532,12 @@ async fn g_folder(c: &reqwest::Client, tok: &str, path: &[&str]) -> Result<Strin
             }
         };
         anyhow::ensure!(!id.is_empty(), "Google Drive gave no folder ID");
-        FOLDERS.locked().insert(so_far.clone(), id.clone());
+        // (Another folder than before, or a new one: what was known inside the old one isn't there.)
+        let mut known = FOLDERS.locked();
+        if known.insert(so_far.clone(), (id.clone(), Instant::now())).is_none_or(|(old, _)| old != id) {
+            let inside = format!("{so_far}/");
+            known.retain(|k, _| !k.starts_with(&inside));
+        }
         parent = Some(id);
     }
     parent.context("no folder")
@@ -423,61 +569,40 @@ fn md5_file(p: &Path) -> Result<String> {
     Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// Read piece `i` of a file.
-async fn piece(f: &mut tokio::fs::File, len: usize) -> Result<Vec<u8>> {
-    use tokio::io::AsyncReadExt;
-    let mut buf = vec![0u8; len];
-    f.read_exact(&mut buf).await?;
-    Ok(buf)
-}
-
-async fn g_upload(c: &reqwest::Client, tok: &str, src: &Path, dest: &str) -> Result<Option<String>> {
+async fn g_upload(c: &reqwest::Client, tok: &str, src: &Path, size: u64, dest: &str) -> Result<String> {
     let parts: Vec<&str> = dest.split('/').filter(|p| !p.is_empty()).collect();
     let (name, dirs) = parts.split_last().context("no file name")?;
     let folder = g_folder(c, tok, dirs).await?;
-    let size = std::fs::metadata(src)?.len();
     let src2 = src.to_path_buf();
     let md5 = tokio::task::spawn_blocking(move || md5_file(&src2)).await??;
+    let whole = |v: &Value| v["size"].as_str() == Some(&size.to_string()) && v["md5Checksum"].as_str() == Some(&md5);
+    let there = g_find(c, tok, Some(&folder), name, false).await?;
+    let id = there.as_ref().and_then(|f| f["id"].as_str());
     // Already there whole (a retry after the answer was lost): done.
-    if let Some(f) = g_find(c, tok, Some(&folder), name, false).await?
-        && f["size"].as_str() == Some(&size.to_string())
-        && f["md5Checksum"].as_str() == Some(&md5)
+    if let (Some(f), Some(id)) = (&there, id)
+        && whole(f)
     {
-        return Ok(f["id"].as_str().map(str::to_string));
+        return Ok(id.to_string());
     }
-    let r = c
-        .post("https://www.googleapis.com/upload/drive/v3/files")
+    // Another content under this name (an alert's picture that got better since) is replaced.
+    let start = match id {
+        Some(id) => c.patch(at(&format!("{GOOGLE_UPLOAD}/{id}"))).json(&json!({})),
+        None => c.post(at(GOOGLE_UPLOAD)).json(&json!({"name": name, "parents": [folder]})),
+    };
+    let r = start
         .bearer_auth(tok)
         .query(&[("uploadType", "resumable"), ("fields", "id,size,md5Checksum")])
         .header("X-Upload-Content-Type", kind_of(name))
-        .header("X-Upload-Content-Length", size.to_string())
-        .json(&json!({"name": name, "parents": [folder]}))
+        .header("X-Upload-Content-Length", size)
         .send()
         .await?;
     if !r.status().is_success() {
         return Err(failed(r, "Google Drive: starting the upload").await);
     }
     let session = r.headers().get("location").and_then(|l| l.to_str().ok()).context("Google Drive gave no upload address")?.to_string();
-    let mut f = tokio::fs::File::open(src).await?;
-    let mut at = 0u64;
-    loop {
-        let n = ((size - at) as usize).min(piece_size());
-        let body = piece(&mut f, n).await?;
-        let range = if size == 0 { "bytes */0".to_string() } else { format!("bytes {at}-{}/{size}", at + n as u64 - 1) };
-        let r = c.put(&session).header("Content-Range", range).body(body).send().await?;
-        at += n as u64;
-        crate::cloud::sending(at, size);
-        match r.status().as_u16() {
-            308 if at < size => continue,
-            200 | 201 => {
-                let v: Value = r.json().await?;
-                anyhow::ensure!(v["size"].as_str() == Some(&size.to_string()), "Google Drive has {} bytes of {size}", v["size"].as_str().unwrap_or("?"));
-                anyhow::ensure!(v["md5Checksum"].as_str() == Some(&md5), "the copy on Google Drive doesn't match (checksum)");
-                return Ok(v["id"].as_str().map(str::to_string));
-            }
-            _ => return Err(failed(r, "Google Drive: uploading").await),
-        }
-    }
+    let v = in_pieces(c, Service::Google, &session, src, size).await?;
+    anyhow::ensure!(whole(&v), "the copy on Google Drive doesn't match (it has {} bytes of {size})", v["size"].as_str().unwrap_or("?"));
+    Ok(v["id"].as_str().context("Google Drive gave no file ID")?.to_string())
 }
 
 // ---------- OneDrive ----------
@@ -495,11 +620,9 @@ fn enc_path(p: &str) -> String {
         .join("/")
 }
 
-async fn od_upload(c: &reqwest::Client, tok: &str, src: &Path, dest: &str) -> Result<Option<String>> {
-    let size = std::fs::metadata(src)?.len();
-    anyhow::ensure!(size > 0, "an empty file isn't uploaded");
+async fn od_upload(c: &reqwest::Client, tok: &str, src: &Path, size: u64, dest: &str) -> Result<String> {
     let r = c
-        .post(format!("{GRAPH}/me/drive/special/approot:/{}:/createUploadSession", enc_path(dest)))
+        .post(at(&format!("{GRAPH}/me/drive/special/approot:/{}:/createUploadSession", enc_path(dest))))
         .bearer_auth(tok)
         .json(&json!({"item": {"@microsoft.graph.conflictBehavior": "replace"}}))
         .send()
@@ -508,49 +631,91 @@ async fn od_upload(c: &reqwest::Client, tok: &str, src: &Path, dest: &str) -> Re
         return Err(failed(r, "OneDrive: starting the upload").await);
     }
     let session = r.json::<Value>().await?["uploadUrl"].as_str().context("OneDrive gave no upload address")?.to_string();
-    let mut f = tokio::fs::File::open(src).await?;
-    let mut at = 0u64;
-    loop {
-        let n = ((size - at) as usize).min(piece_size());
-        let body = piece(&mut f, n).await?;
-        // (The upload address carries its own permission: no sign-in header.)
-        let r = c.put(&session).header("Content-Range", format!("bytes {at}-{}/{size}", at + n as u64 - 1)).body(body).send().await?;
-        at += n as u64;
-        crate::cloud::sending(at, size);
-        match r.status().as_u16() {
-            202 if at < size => continue,
-            200 | 201 => {
-                let v: Value = r.json().await?;
-                anyhow::ensure!(v["size"].as_u64() == Some(size), "OneDrive has {} bytes of {size}", v["size"].as_u64().unwrap_or(0));
-                return Ok(v["id"].as_str().map(str::to_string));
-            }
-            _ => return Err(failed(r, "OneDrive: uploading").await),
-        }
-    }
+    let v = in_pieces(c, Service::OneDrive, &session, src, size).await?;
+    anyhow::ensure!(v["size"].as_u64() == Some(size), "OneDrive has {} bytes of {size}", v["size"].as_u64().unwrap_or(0));
+    Ok(v["id"].as_str().context("OneDrive gave no file ID")?.to_string())
 }
 
 // ---------- what cloud.rs calls ----------
 
+/// Something GAZE goes by is out of date: a sign-in that ended before its time (then it is renewed), or a folder that was
+/// deleted on the service's own page (then it is made again). The same once more may work.
+fn out_of_date(e: &anyhow::Error, s: Service) -> bool {
+    match e.downcast_ref::<Refused>().map(|r| r.code) {
+        Some(401) => TOKENS.locked().remove(s.key()).is_some(),
+        Some(404 | 410) => {
+            FOLDERS.locked().clear();
+            true
+        }
+        _ => false,
+    }
+}
+
+/// `src` to `dest` ("front/events/ev-1.mp4") in GAZE's folder there, as it is. Returns the file's ID.
+async fn put(mgr: &Manager, cfg: &CloudConfig, s: Service, src: &Path, dest: &str) -> Result<String> {
+    put_there(mgr, cfg, s, src, dest).await.map_err(|e| match e.downcast::<reqwest::Error>() {
+        // (Without the long address: this is shown on the page.)
+        Ok(e) => {
+            let e = anyhow::Error::from(e.without_url());
+            let why = e.chain().last().map(|c| c.to_string()).unwrap_or_default();
+            anyhow::anyhow!("{} can't be reached: {why}", s.name())
+        }
+        Err(e) => e,
+    })
+}
+
+async fn put_there(mgr: &Manager, cfg: &CloudConfig, s: Service, src: &Path, dest: &str) -> Result<String> {
+    let c = client()?;
+    let size = tokio::fs::metadata(src).await?.len();
+    anyhow::ensure!(size > 0, "an empty file isn't uploaded");
+    let mut again = true;
+    loop {
+        let tok = access(mgr, cfg, s).await?;
+        let r = match s {
+            Service::Google => g_upload(&c, &tok, src, size, &format!("{TOP}/{dest}")).await,
+            Service::OneDrive => od_upload(&c, &tok, src, size, dest).await,
+        };
+        match r {
+            Err(e) if std::mem::take(&mut again) && out_of_date(&e, s) => debug!("{}: {e:#}; once more", s.name()),
+            r => return r,
+        }
+    }
+}
+
 /// Upload `src` to `dest` ("front/events/ev-1.mp4") in the GAZE folder.
 pub async fn upload(mgr: &Manager, cfg: &CloudConfig, s: Service, src: &Path, dest: &str) -> Result<()> {
-    let tok = access(mgr, cfg, s).await?;
-    let c = client()?;
-    // Alert clips are made playable whatever it takes; 24/7 recordings only where it's cheap.
+    // Alert videos are made playable whatever it takes; 24/7 recordings only where it's cheap.
     let web = WebCopy::make(mgr, src, dest.contains("/events/")).await;
-    let src = web.path(src);
+    put(mgr, cfg, s, web.path(src), dest).await.map(|_| ())
+}
+
+/// Room left for the account's files, in bytes. None: it has no limit, or doesn't say (OneDrive only tells programs that
+/// may see everything in it).
+pub async fn room(mgr: &Manager, cfg: &CloudConfig, s: Service) -> Option<u64> {
+    let tok = access(mgr, cfg, s).await.ok()?;
+    let c = client().ok()?;
+    let r = match s {
+        Service::Google => c.get(at(&format!("{GOOGLE_DRIVE}/about"))).query(&[("fields", "storageQuota")]),
+        Service::OneDrive => c.get(at(&format!("{GRAPH}/me/drive"))).query(&[("$select", "quota")]),
+    };
+    let r = r.bearer_auth(&tok).timeout(Duration::from_secs(30)).send().await.ok()?;
+    let v: Value = if r.status().is_success() { r.json().await.ok()? } else { return None };
     match s {
-        Service::Google => g_upload(&c, &tok, src, &format!("{TOP}/{dest}")).await.map(|_| ()),
-        Service::OneDrive => od_upload(&c, &tok, src, dest).await.map(|_| ()),
+        // (Numbers as texts. The limit is for Drive, Gmail and Google Photos together; an account without one has none.)
+        Service::Google => {
+            let n = |k: &str| v["storageQuota"][k].as_str().and_then(|x| x.parse::<u64>().ok());
+            Some(n("limit")?.saturating_sub(n("usage")?))
+        }
+        Service::OneDrive => v["quota"]["remaining"].as_u64(),
     }
 }
 
 /// A video sent to Google Drive / OneDrive goes as a copy their players show
 /// at once (`ffmpeg::web_copy`: H.264, AAC, index at the front) instead of
 /// the camera's own H.265 / G.711, which Google Drive "processes" for ages
-/// or never plays. Made beside the data folder and removed when dropped;
-/// the recording itself is never changed. If the copy can't be made, the
-/// original is sent.
-struct WebCopy(Option<std::path::PathBuf>);
+/// or never plays. Removed when dropped; the recording itself is never
+/// changed. If the copy can't be made, the original is sent.
+struct WebCopy(Option<crate::backup::Made>);
 
 impl WebCopy {
     async fn make(mgr: &Manager, src: &Path, may_encode: bool) -> WebCopy {
@@ -558,19 +723,12 @@ impl WebCopy {
             return WebCopy(None);
         }
         let cfg = mgr.config();
-        let dir = mgr.data_dir.join("cloud-web");
-        let _ = std::fs::create_dir_all(&dir);
-        // Copies left by a GAZE that stopped mid-upload: gone after a day.
-        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            if e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().unwrap_or_default() > std::time::Duration::from_secs(86_400)) {
-                let _ = std::fs::remove_file(e.path());
-            }
-        }
-        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let out = dir.join(format!("{}-{}.mp4", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-        match crate::ffmpeg::web_copy(&cfg.server.ffmpeg_path, &cfg.hardware, src, &out, may_encode).await {
-            Ok(Some(_)) => WebCopy(Some(out)),
-            Ok(None) => WebCopy(None),
+        let made = async {
+            let out = crate::backup::work_file(mgr)?;
+            Ok::<_, anyhow::Error>(crate::ffmpeg::web_copy(&cfg.server.ffmpeg_path, &cfg.hardware, src, &out.0, may_encode).await?.map(|_| out))
+        };
+        match made.await {
+            Ok(copy) => WebCopy(copy),
             Err(e) => {
                 warn!("cloud backup: sending {} as it is ({e:#})", src.display());
                 WebCopy(None)
@@ -579,56 +737,41 @@ impl WebCopy {
     }
 
     fn path<'a>(&'a self, original: &'a Path) -> &'a Path {
-        self.0.as_deref().unwrap_or(original)
+        self.0.as_ref().map_or(original, |m| &m.0)
     }
 }
 
-impl Drop for WebCopy {
-    fn drop(&mut self) {
-        if let Some(p) = &self.0 {
-            let _ = std::fs::remove_file(p);
-        }
-    }
-}
-
-/// Settings → Backup → Test: signed in, and the folder can be used.
+/// Settings → Backup → Test: signed in, and a file can be put there (and deleted again).
 pub async fn test(mgr: &Manager, cfg: &CloudConfig, s: Service) -> Result<String> {
-    let tok = access(mgr, cfg, s).await?;
-    let c = client()?;
-    let who = if cfg.account.is_empty() { String::new() } else { format!(" as {}", cfg.account) };
-    match s {
-        Service::Google => {
-            g_folder(&c, &tok, &[TOP]).await?;
-            Ok(format!("Connected to Google Drive{who} — saving in the \u{201c}{TOP}\u{201d} folder"))
-        }
-        Service::OneDrive => {
-            let r = c.get(format!("{GRAPH}/me/drive/special/approot")).bearer_auth(&tok).send().await?;
-            if !r.status().is_success() {
-                return Err(failed(r, "OneDrive").await);
-            }
-            Ok(format!("Connected to OneDrive{who} — saving in Apps \u{203a} GAZE"))
-        }
+    FOLDERS.locked().clear();
+    let probe = mgr.data_dir.join("backup-test.txt");
+    std::fs::write(&probe, "GAZE made this file to see whether it can save here. It can be deleted.\n").map_err(crate::oswhy::failed("writing", &probe))?;
+    let there = put(mgr, cfg, s, &probe, "GAZE test.txt").await;
+    let _ = std::fs::remove_file(&probe);
+    let id = there?;
+    if let Err(e) = delete(mgr, cfg, s, &id).await {
+        debug!("{}: the test file couldn't be deleted ({e:#})", s.name());
     }
+    let who = if cfg.account.is_empty() { String::new() } else { format!(" as {}", cfg.account) };
+    let place = if s == Service::Google { format!("in the \u{201c}{TOP}\u{201d} folder") } else { "in Apps \u{203a} GAZE".into() };
+    Ok(format!("Connected to {}{who} \u{2014} GAZE can save {place}", s.name()))
 }
 
 /// Share → a video too big for email: upload it and make a link anyone who
 /// has it can open. Returns (where, link, the file's ID for `delete`).
 pub async fn share(mgr: &Manager, cfg: &CloudConfig, s: Service, src: &Path, dest: &str) -> Result<(String, Option<String>, String)> {
+    let web = WebCopy::make(mgr, src, true).await;
+    let id = put(mgr, cfg, s, web.path(src), dest).await?;
     let tok = access(mgr, cfg, s).await?;
     let c = client()?;
-    let web = WebCopy::make(mgr, src, true).await;
-    let src = web.path(src);
     match s {
         Service::Google => {
-            let id = g_upload(&c, &tok, src, &format!("{TOP}/{dest}")).await?.context("Google Drive gave no file ID")?;
-            let r =
-                c.post(format!("https://www.googleapis.com/drive/v3/files/{id}/permissions")).bearer_auth(&tok).json(&json!({"role": "reader", "type": "anyone"})).send().await?;
+            let r = c.post(at(&format!("{GOOGLE_DRIVE}/files/{id}/permissions"))).bearer_auth(&tok).json(&json!({"role": "reader", "type": "anyone"})).send().await?;
             let link = if r.status().is_success() { Some(format!("https://drive.google.com/file/d/{id}/view")) } else { None };
             Ok((format!("Google Drive \u{203a} {TOP}/{dest}"), link, id))
         }
         Service::OneDrive => {
-            let id = od_upload(&c, &tok, src, dest).await?.context("OneDrive gave no file ID")?;
-            let r = c.post(format!("{GRAPH}/me/drive/items/{id}/createLink")).bearer_auth(&tok).json(&json!({"type": "view", "scope": "anonymous"})).send().await?;
+            let r = c.post(at(&format!("{GRAPH}/me/drive/items/{id}/createLink"))).bearer_auth(&tok).json(&json!({"type": "view", "scope": "anonymous"})).send().await?;
             let link = if r.status().is_success() { r.json::<Value>().await.ok().and_then(|v| v["link"]["webUrl"].as_str().map(str::to_string)) } else { None };
             Ok((format!("OneDrive \u{203a} Apps \u{203a} GAZE/{dest}"), link, id))
         }
@@ -642,14 +785,14 @@ pub async fn delete(mgr: &Manager, cfg: &CloudConfig, s: Service, id: &str) -> R
     let tok = access(mgr, cfg, s).await?;
     let c = client()?;
     let url = match s {
-        Service::Google => format!("https://www.googleapis.com/drive/v3/files/{id}"),
-        Service::OneDrive => format!("{GRAPH}/me/drive/items/{id}"),
+        Service::Google => at(&format!("{GOOGLE_DRIVE}/files/{id}")),
+        Service::OneDrive => at(&format!("{GRAPH}/me/drive/items/{id}")),
     };
     let r = c.delete(url).bearer_auth(&tok).send().await?;
     if r.status().is_success() || r.status().as_u16() == 404 {
         return Ok(());
     }
-    Err(failed(r, &format!("{}: deleting a shared copy", s.name())).await)
+    Err(failed(r, &format!("{}: deleting a file", s.name())).await)
 }
 
 #[cfg(test)]
@@ -672,10 +815,29 @@ mod tests {
         assert_eq!(Service::of("gdrive"), None);
         // An ID token's middle part: {"email":"a@b.c"}
         assert_eq!(jwt_email("x.eyJlbWFpbCI6ImFAYi5jIn0.y").as_deref(), Some("a@b.c"));
-        assert_eq!(PIECE % (320 * 1024), 0);
-        assert_eq!(PIECE % (256 * 1024), 0);
-        assert_eq!(super::SMALL_PIECE % (320 * 1024), 0);
-        assert_eq!(super::SMALL_PIECE % (256 * 1024), 0);
+        // Also the smaller pieces after a break.
+        for breaks in 0..=3 {
+            assert_eq!((PIECE >> breaks) % (320 * 1024), 0);
+            assert_eq!((PIECE >> breaks) % (256 * 1024), 0);
+        }
+    }
+
+    #[test]
+    fn a_refusal_says_what_kind_it_is() {
+        let no = |code: u16, body: Value| Refused::new(reqwest::StatusCode::from_u16(code).unwrap(), &body);
+        // Google: a full account answers 403, as "too many requests" does.
+        let full = no(403, json!({"error": {"code": 403, "message": "The user's Drive storage quota has been exceeded.", "errors": [{"reason": "storageQuotaExceeded"}]}}));
+        assert!(full.full() && !full.for_now());
+        assert_eq!(full.to_string(), "The user's Drive storage quota has been exceeded.");
+        let often = no(403, json!({"error": {"code": 403, "message": "User Rate Limit Exceeded", "errors": [{"reason": "userRateLimitExceeded"}]}}));
+        assert!(!often.full() && often.for_now());
+        // OneDrive: 507, or its word for it.
+        assert!(no(507, json!({"error": {"code": "insufficientStorage", "message": "Insufficient Space Available"}})).full());
+        assert!(no(403, json!({"error": {"code": "accessDenied", "message": "x", "innerError": {"code": "quotaLimitReached"}}})).full());
+        // A sign-in that isn't accepted any more; trouble at the service; no words at all.
+        assert_eq!(no(400, json!({"error": "invalid_grant", "error_description": "Token has been expired or revoked."})).word, "invalid_grant");
+        assert!(no(503, Value::Null).for_now() && !no(404, Value::Null).for_now());
+        assert_eq!(no(503, Value::Null).to_string(), "503 Service Unavailable");
     }
 
     #[test]

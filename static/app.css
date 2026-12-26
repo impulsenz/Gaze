@@ -15,7 +15,7 @@
   --feed-shadow: 0 3px 14px rgba(0,0,0,.6), 0 1px 3px rgba(0,0,0,.5); --cat-person: #a78bfa; --cat-vehicle: #fbbf24; --cat-animal: #34d399; --cat-package: #f472b6; --cat-other: #60a5fa; --cat-motion: #94a3b8; --tl-lapse: #38bdf8; --tl-lapse2: #22d3ee; --tl-lapse-glow: rgba(56,189,248,.5);
   --tl-wait: rgba(255,255,255,.07); --gg-grid: rgba(255,255,255,.06); --gg-grid0: rgba(255,255,255,.14); --gg-cursor: rgba(255,255,255,.4); --gg-dot: #0f1218;
   /* Insights → Storage: one colour per kind of footage (checked for colour-blind readers) */
-  --sp-sub: #3aa564; --sp-main: #9480f0; --sp-alerts: #d28e05; --sp-deep: #3d8ee8; --sp-made: #e8609f; --g-net-in: #2aa7c9; --g-net-out: #d9603a;
+  --sp-sub: #3aa564; --sp-main: #9480f0; --sp-alerts: #d28e05; --sp-deep: #3d8ee8; --sp-made: #e8609f; --g-net-in: #2aa7c9; --g-net-out: #d9603a; --g-net-backup: #8f7bf0;
   --box-text: #fff; /* labels on the live AI boxes (over video: the same in both themes) */
   /* Sign-in picture (scene.js): the same in both themes, like a camera's picture; the day theme starts by day,
      the night theme by night. veil darkens everything at night; lit/lit2/lamp/beam/torch/ir are the lights. */
@@ -54,7 +54,7 @@
   --tl-head: #1e293b; --tl-head-glow: rgba(30,41,59,.3); --tl-head-em-bg: #1e293b; --tl-head-em-fg: #ffffff; --tl-hover-line: rgba(30,41,59,.4);
   --feed-shadow: 0 3px 12px rgba(15,23,42,.2), 0 1px 3px rgba(15,23,42,.16); --cat-person: #7c3aed; --cat-vehicle: #d97706; --cat-animal: #059669; --cat-package: #db2777; --cat-other: #2563eb; --cat-motion: #64748b; --tl-lapse: #0284c7; --tl-lapse2: #0891b2; --tl-lapse-glow: rgba(2,132,199,.35);
   --tl-wait: rgba(15,23,42,.09); --gg-grid: rgba(15,23,42,.09); --gg-grid0: rgba(15,23,42,.2); --gg-cursor: rgba(15,23,42,.45); --gg-dot: #ffffff;
-  --sp-sub: #2f9a5a; --sp-main: #7c5fd0; --sp-alerts: #e09400; --sp-deep: #2a7fd6; --sp-made: #e0569a; --g-net-in: #0e7fa8; --g-net-out: #c2501f;
+  --sp-sub: #2f9a5a; --sp-main: #7c5fd0; --sp-alerts: #e09400; --sp-deep: #2a7fd6; --sp-made: #e0569a; --g-net-in: #0e7fa8; --g-net-out: #c2501f; --g-net-backup: #7c5fd0;
   color-scheme: light;
   --box-text: #fff;
 }
@@ -72,7 +72,7 @@
     --tl-head: #1e293b; --tl-head-glow: rgba(30,41,59,.3); --tl-head-em-bg: #1e293b; --tl-head-em-fg: #ffffff; --tl-hover-line: rgba(30,41,59,.4);
     --feed-shadow: 0 3px 12px rgba(15,23,42,.2), 0 1px 3px rgba(15,23,42,.16); --cat-person: #7c3aed; --cat-vehicle: #d97706; --cat-animal: #059669; --cat-package: #db2777; --cat-other: #2563eb; --cat-motion: #64748b; --tl-lapse: #0284c7; --tl-lapse2: #0891b2; --tl-lapse-glow: rgba(2,132,199,.35);
   --tl-wait: rgba(15,23,42,.09); --gg-grid: rgba(15,23,42,.09); --gg-grid0: rgba(15,23,42,.2); --gg-cursor: rgba(15,23,42,.45); --gg-dot: #ffffff;
-  --sp-sub: #2f9a5a; --sp-main: #7c5fd0; --sp-alerts: #e09400; --sp-deep: #2a7fd6; --sp-made: #e0569a; --g-net-in: #0e7fa8; --g-net-out: #c2501f;
+  --sp-sub: #2f9a5a; --sp-main: #7c5fd0; --sp-alerts: #e09400; --sp-deep: #2a7fd6; --sp-made: #e0569a; --g-net-in: #0e7fa8; --g-net-out: #c2501f; --g-net-backup: #7c5fd0;
     color-scheme: light;
   }
 }
@@ -127,7 +127,7 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
 input[type=range] { width: 100%; accent-color: var(--accent); }
 input[type=checkbox], input[type=radio] { accent-color: var(--accent); }
 .check { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; padding-top: 6px; }
-.check input { width: 16px; height: 16px; margin: 0; }
+.check input { width: 16px; height: 16px; margin: 0; flex: none; }
 .chips { display: flex; flex-wrap: wrap; gap: 5px; }
 .chips label { background: var(--panel2); border: 1px solid var(--border); border-radius: 999px; padding: 3px 10px;
   cursor: pointer; user-select: none; font-size: 13px; }
@@ -982,7 +982,10 @@ table.nt .nt-all td { border-bottom: 2px solid var(--border); }
 .gpu-pct span { font-size: 26px; font-weight: 700; }
 .gpu-pct .bar { height: 8px; background: var(--panel2); border-radius: 4px; overflow: hidden; margin: 4px 0; }
 .gpu-pct .bar div { height: 100%; background: var(--purple); }
-.cl-status { background: var(--panel2); border-radius: 8px; padding: 8px 12px; margin-bottom: 8px; }
+.cl-status { background: var(--panel2); border-radius: 8px; padding: 8px 12px; margin-bottom: 8px; line-height: 1.5; }
+.cl-status:empty { display: none; }
+.cl-ticks { display: flex; flex-direction: column; gap: 7px; padding-top: 4px; }
+.cl-sub { padding-left: 26px; }
 .cl-methods { grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)) !important; margin-bottom: 10px; }
 #f-cloud h3 { margin: 16px 0 8px; }
 .ai-explain ol { margin: 0 0 8px; padding-left: 20px; line-height: 1.5; } .ai-explain li { margin: 4px 0; }

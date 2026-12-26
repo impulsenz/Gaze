@@ -1,4 +1,4 @@
-//! Optional backup of recordings, three ways:
+//! The places a backup can go to (what goes there, and when: `backup.rs`):
 //! - **a folder or network share**: a folder synced by a cloud app (Google
 //!   Drive, OneDrive or Dropbox for desktop), another drive, or a NAS's
 //!   shared folder (`\\NAS\cameras`, with its login if it needs one);
@@ -8,26 +8,25 @@
 //! - **rclone** (Google Drive, OneDrive, Dropbox, S3, Backblaze B2, … — anything
 //!   rclone supports), no sync app needed.
 //!
-//! Finished files are copied to `<remote>/<camera id>/...`. Uploaded files are
-//! remembered in `<camera folder>/.cloud-uploaded`.
+//! `send` puts a file there as `<camera id>/<its name in the camera's folder>`.
+//! Share's copies for a video too big for email go there too (`share_file`).
 
-use crate::config::CloudConfig;
+use crate::cloudlink::Service;
+use crate::config::{CloudConfig, Config};
 use crate::manager::Manager;
 use crate::oswhy::failed;
 use crate::sync::MutexExt;
 use anyhow::{Context, Result, bail};
-use serde::Serialize;
-use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 async fn rclone(cfg: &CloudConfig, args: &[&str], secs: u64) -> Result<String> {
     let mut cmd = crate::load::cmd(&cfg.rclone_path);
     let out = crate::ran::output(cmd.args(args).stdin(std::process::Stdio::null()), Duration::from_secs(secs)).await.map_err(|e| match e.downcast_ref::<std::io::Error>() {
-        Some(e) => anyhow::anyhow!("cannot run rclone ({e}); install it from rclone.org"),
+        Some(e) => no_rclone(e),
         None => anyhow::anyhow!("rclone: {e}"),
     })?;
     if !out.status.success() {
@@ -37,22 +36,133 @@ async fn rclone(cfg: &CloudConfig, args: &[&str], secs: u64) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+fn no_rclone(e: &std::io::Error) -> anyhow::Error {
+    anyhow::anyhow!("cannot run rclone ({e}); install it from rclone.org")
+}
+
+/// Copy a file with rclone, which says every second how far it has got. (No time limit: a big recording over a slow
+/// line takes hours; rclone itself gives up when nothing moves.)
+async fn rclone_copy(cfg: &CloudConfig, src: &Path, dest: &str) -> Result<()> {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let mut cmd = crate::load::cmd(&cfg.rclone_path);
+    cmd.args(["copyto", "--use-json-log", "--stats", "1s", "--stats-log-level", "NOTICE"]).arg(src).arg(dest);
+    cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
+    let (mut child, said) = crate::ran::start(&mut cmd, "backup").map_err(|e| e.downcast_ref::<std::io::Error>().map(no_rclone).unwrap_or(e))?;
+    let size = std::fs::metadata(src).map(|m| m.len()).unwrap_or(0);
+    let mut sent = Meter::of(0, size, true);
+    let mut wrong = String::new();
+    let mut lines = BufReader::new(child.stderr.take().context("rclone says nothing")?).lines();
+    while let Ok(Some(line)) = lines.next_line().await {
+        let v: serde_json::Value = serde_json::from_str(&line).unwrap_or_default();
+        if let Some(bytes) = v["stats"]["bytes"].as_u64() {
+            sent.at_least(bytes);
+            continue;
+        }
+        said.add(&line);
+        if matches!(v["level"].as_str(), Some("error" | "critical" | "fatal")) || v.is_null() {
+            wrong = v["msg"].as_str().unwrap_or(&line).trim().to_string();
+        }
+    }
+    let status = child.wait().await?;
+    if !status.success() {
+        said.log_end(status);
+        let low = wrong.to_ascii_lowercase();
+        if low.contains("quota") && low.contains("exceeded") && !low.contains("rate") || low.contains("insufficient storage") || low.contains("no space left") {
+            return Err(Full(wrong).into());
+        }
+        bail!("rclone: {}", if wrong.is_empty() { "failed".into() } else { wrong });
+    }
+    sent.at_least(size);
+    Ok(())
+}
+
+/// The place has no room for the file: nothing gets there until some is made.
+#[derive(Debug)]
+pub struct Full(pub String);
+
+impl std::fmt::Display for Full {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "no room is left there ({})", self.0)
+    }
+}
+impl std::error::Error for Full {}
+
+/// Bytes sent over the network to a backup since GAZE started (System \u{2192} the network graph).
+pub static SENT: AtomicU64 = AtomicU64::new(0);
+
+/// How far what is being sent has got (`backup.rs`, the page's ☁): the files' bytes (`total`, `base` for those already
+/// sent) and the file being sent (`cur` of its bytes; `done` of `size` sent, which for Google Drive / OneDrive may be a
+/// playable copy of a different size).
+#[derive(Default)]
+pub struct Sending {
+    pub total: AtomicU64,
+    pub base: AtomicU64,
+    pub cur: AtomicU64,
+    done: AtomicU64,
+    size: AtomicU64,
+}
+
+impl Sending {
+    /// The next file, of so many bytes.
+    pub fn file(&self, size: u64) {
+        self.at(0, 0);
+        self.cur.store(size, Ordering::Relaxed);
+    }
+    /// It is there.
+    pub fn file_done(&self) {
+        self.base.fetch_add(self.cur.swap(0, Ordering::Relaxed), Ordering::Relaxed);
+        self.at(0, 0);
+    }
+    fn at(&self, done: u64, size: u64) {
+        self.size.store(size, Ordering::Relaxed);
+        self.done.store(done, Ordering::Relaxed);
+    }
+    /// Bytes sent so far, of `total`.
+    pub fn sent(&self) -> u64 {
+        let (d, n) = (self.done.load(Ordering::Relaxed), self.size.load(Ordering::Relaxed));
+        let part = if n == 0 { 0 } else { (self.cur.load(Ordering::Relaxed) as f64 * d.min(n) as f64 / n as f64) as u64 };
+        (self.base.load(Ordering::Relaxed) + part).min(self.total.load(Ordering::Relaxed))
+    }
+}
+
+tokio::task_local! {
+    /// What the files sent by this task are counted in.
+    pub static SENDING: Arc<Sending>;
+}
+
+/// Counts a file's bytes as they leave: for the progress shown and, over the network, for the network graph. Made in
+/// the task that sends, usable anywhere.
+pub struct Meter {
+    progress: Option<Arc<Sending>>,
+    at: u64,
+    size: u64,
+    network: bool,
+}
+
+impl Meter {
+    /// A file of `size` bytes, sent from `at` on.
+    pub fn of(at: u64, size: u64, network: bool) -> Meter {
+        Meter { progress: SENDING.try_with(|p| p.clone()).ok(), at, size, network }
+    }
+    pub fn more(&mut self, n: usize) {
+        self.at += n as u64;
+        if let Some(p) = &self.progress {
+            p.at(self.at, self.size);
+        }
+        if self.network {
+            SENT.fetch_add(n as u64, Ordering::Relaxed);
+        }
+    }
+    fn at_least(&mut self, at: u64) {
+        self.more(at.saturating_sub(self.at) as usize);
+    }
+}
+
 /// A folder on this computer (synced by a cloud app) rather than an rclone remote.
 pub fn is_local(remote: &str) -> bool {
     let r = remote.trim();
     r.starts_with('/') || r.starts_with("\\\\") || (r.len() > 2 && r.as_bytes()[1] == b':' && (r.as_bytes()[2] == b'\\' || r.as_bytes()[2] == b'/'))
 }
-
-/// How backups are going (shown in Settings).
-#[derive(Debug, Clone, Default, serde::Serialize)]
-pub struct CloudStatus {
-    pub last_upload: Option<crate::clock::DateTime<crate::clock::Local>>,
-    pub uploaded: u64,
-    pub waiting: usize,
-    pub last_error: Option<String>,
-}
-
-pub static STATUS: std::sync::Mutex<CloudStatus> = std::sync::Mutex::new(CloudStatus { last_upload: None, uploaded: 0, waiting: 0, last_error: None });
 
 /// rclone accounts set up with `rclone config`.
 pub async fn remotes(cfg: &CloudConfig) -> Result<Vec<String>> {
@@ -70,8 +180,8 @@ pub fn copy_local(src: &Path, dest: &Path) -> Result<()> {
     copy_local_with(src, dest, None)
 }
 
-/// `copy_local`, saying how far it has got (☁ on an alert).
-fn copy_local_with(src: &Path, dest: &Path, progress: Option<&Sending>) -> Result<()> {
+/// `copy_local`, counted.
+fn copy_local_with(src: &Path, dest: &Path, mut sent: Option<Meter>) -> Result<()> {
     // (Each step says which file and what it was doing: a bare "file not found" told nobody which.)
     if let Some(p) = dest.parent() {
         std::fs::create_dir_all(p).map_err(failed("can't make the folder", p))?;
@@ -85,16 +195,15 @@ fn copy_local_with(src: &Path, dest: &Path, progress: Option<&Sending>) -> Resul
             let mut to = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(&tmp).map_err(failed("writing", &tmp))?);
             use std::io::{Read, Write};
             let copying = || format!("copying {} to {}", src.display(), tmp.display());
-            let (mut buf, mut got) = (vec![0u8; 1 << 20], 0u64);
+            let mut buf = vec![0u8; 1 << 20];
             loop {
                 let n = from.read(&mut buf).with_context(copying)?;
                 if n == 0 {
                     break;
                 }
                 to.write_all(&buf[..n]).with_context(copying)?;
-                got += n as u64;
-                if let Some(p) = progress {
-                    sending_to(p, got, size);
+                if let Some(s) = &mut sent {
+                    s.more(n);
                 }
             }
             to.flush().map_err(failed("writing", &tmp))?;
@@ -150,33 +259,152 @@ async fn connect_share(_cfg: &CloudConfig) {}
 #[cfg(not(windows))]
 pub async fn connect_share_to(_remote: &str, _user: &str, _password: &str) {}
 
-/// Check that the destination is reachable.
+/// Settings \u{2192} Backup \u{2192} Test: a small file is saved there and deleted again. Says what it found.
 pub async fn test(mgr: &Manager, cfg: &CloudConfig) -> Result<String> {
-    if let Some(s) = crate::cloudlink::Service::of(&cfg.service) {
+    let mut said = try_place(mgr, cfg).await?;
+    if let Some(free) = room(mgr, cfg).await {
+        said += &format!(". {} free", crate::computer::gb(free));
+        if free < LEAST_ROOM {
+            said += ": too little, nothing more is copied there until there is more";
+        }
+    }
+    let dir = PathBuf::from(cfg.remote.trim());
+    if folder(cfg).is_some() && !crate::storage::is_network_path(&dir) {
+        let disk = |d: &Path| crate::sysmon::disk_id(d);
+        if disk(&dir).is_some_and(|d| Some(d) == disk(&mgr.config().storage.dir)) {
+            said += ". This folder is on the same drive as the recordings: the copies take room from them, and a broken drive takes both. It makes sense only if an app (such as Google Drive for desktop) uploads the folder";
+        }
+    }
+    Ok(said)
+}
+
+async fn try_place(mgr: &Manager, cfg: &CloudConfig) -> Result<String> {
+    if let Some(s) = Service::of(&cfg.service) {
         return crate::cloudlink::test(mgr, cfg, s).await;
     }
-    if crate::ftp::is_ftp(&cfg.remote) {
-        let t = crate::ftp::parse(&cfg.remote).ok_or_else(|| anyhow::anyhow!("enter the NAS like ftp://192.168.1.20/Cameras"))?;
+    let remote = cfg.remote.trim();
+    if crate::ftp::is_ftp(remote) {
+        let t = crate::ftp::parse(remote).ok_or_else(|| anyhow::anyhow!("enter the NAS like ftp://192.168.1.20/Cameras"))?;
         crate::ftp::test(&t, &cfg.user, &cfg.password).await?;
-        return Ok(format!("Connected to {} — GAZE can save in {}", t.host, if t.folder.is_empty() { "/".to_string() } else { format!("/{}", t.folder) }));
+        return Ok(format!("Connected to {} \u{2014} GAZE can save in {}", t.host, if t.folder.is_empty() { "/".to_string() } else { format!("/{}", t.folder) }));
     }
-    if is_local(&cfg.remote) {
+    if let Some(dir) = folder(cfg) {
         connect_share(cfg).await;
-        let dir = PathBuf::from(cfg.remote.trim());
+        check_folder(&mgr.config(), &dir)?;
         std::fs::create_dir_all(&dir).map_err(failed("can't use", &dir))?;
         let probe = dir.join(".gaze-test");
         std::fs::write(&probe, b"ok").map_err(failed("can't write in", &dir))?;
         let _ = std::fs::remove_file(probe);
-        return Ok(format!("{} is ready — your sync app uploads what GAZE copies there", dir.display()));
+        return Ok(format!("GAZE can save in {}", dir.display()));
     }
-    let version = rclone(cfg, &["version"], 20).await?;
-    let remote = cfg.remote.trim();
     if remote.is_empty() {
-        bail!("enter a destination such as gdrive:NVR");
+        bail!("choose where to back up to first");
     }
+    rclone(cfg, &["version"], 20).await?;
     rclone(cfg, &["mkdir", remote], 60).await?;
-    rclone(cfg, &["lsd", remote], 60).await?;
-    Ok(format!("{} — {remote} is reachable", version.lines().next().unwrap_or("rclone").trim()))
+    let probe = mgr.data_dir.join("backup-test.txt");
+    std::fs::write(&probe, "GAZE made this file to see whether it can save here. It can be deleted.\n").map_err(failed("writing", &probe))?;
+    let there = beside(remote, "GAZE test.txt");
+    let r = rclone_copy(cfg, &probe, &there).await;
+    let _ = std::fs::remove_file(&probe);
+    r?;
+    if let Err(e) = rclone(cfg, &["deletefile", &there], 60).await {
+        debug!("rclone: the test file couldn't be deleted ({e:#})");
+    }
+    Ok(format!("GAZE can save in {remote}"))
+}
+
+/// With less room than this nothing more is copied. (Google counts Gmail in: at 0 the account gets no mail any more.)
+pub const LEAST_ROOM: u64 = 500_000_000;
+
+/// Room left there, in bytes, where that can be told.
+pub async fn room(mgr: &Manager, cfg: &CloudConfig) -> Option<u64> {
+    if let Some(s) = Service::of(&cfg.service) {
+        return crate::cloudlink::room(mgr, cfg, s).await;
+    }
+    if let Some(dir) = folder(cfg) {
+        return tokio::task::spawn_blocking(move || crate::sysmon::disk_space(&dir)).await.ok()?.map(|(free, _)| free);
+    }
+    if crate::ftp::is_ftp(&cfg.remote) {
+        return None;
+    }
+    let said = rclone(cfg, &["about", "--json", cfg.remote.trim()], 60).await.ok()?;
+    serde_json::from_str::<serde_json::Value>(&said).ok()?["free"].as_u64()
+}
+
+/// The folder backups go to, when it is one on this computer or a network share.
+pub fn folder(cfg: &CloudConfig) -> Option<PathBuf> {
+    (Service::of(&cfg.service).is_none() && is_local(&cfg.remote)).then(|| PathBuf::from(cfg.remote.trim()))
+}
+
+/// Refuse a backup folder in which the copies would be taken for recordings, and tidied away like them: the recordings
+/// folder, a camera's own, deep storage, or a folder in one of them.
+pub fn check_folder(cfg: &Config, dir: &Path) -> Result<()> {
+    let real = |p: &Path| {
+        let p = std::fs::canonicalize(p).or_else(|_| std::path::absolute(p)).unwrap_or_else(|_| p.to_path_buf());
+        PathBuf::from(if cfg!(windows) { p.to_string_lossy().to_lowercase() } else { p.to_string_lossy().into_owned() })
+    };
+    let to = real(dir);
+    let mut ours = vec![(cfg.storage.dir.clone(), "the recordings folder")];
+    ours.extend(cfg.cameras.iter().map(|c| (cfg.camera_dir(c), "a camera's recordings folder")));
+    if !cfg.storage.archive.dir.as_os_str().is_empty() {
+        ours.push((cfg.storage.archive.dir.clone(), "the deep storage folder"));
+    }
+    for (d, what) in &ours {
+        let d = real(d);
+        // (Copies go in a folder for each camera.)
+        if to.starts_with(&d) || cfg.cameras.iter().any(|c| d.starts_with(to.join(&c.id))) {
+            bail!("Backup: {} is {what}, or inside it. GAZE deletes old files there; choose another folder", dir.display());
+        }
+    }
+    Ok(())
+}
+
+/// Refuse choices of the page that would back nothing up, or into the recordings. (Only when they are saved: a settings
+/// file with them still loads.)
+pub fn check_choice(cfg: &Config, sent: &CloudConfig) -> Result<()> {
+    let c = &cfg.cloud;
+    if c.what.is_empty() {
+        bail!("Backup: tick at least one thing to back up");
+    }
+    if c.kinds.is_empty() && !sent.kinds.is_empty() && c.copies("ai") {
+        bail!("Backup: tick at least one kind of alert the AI recognised, or untick them all together");
+    }
+    if c.quality.is_empty() {
+        bail!("Backup: tick HD, SD or both");
+    }
+    if !c.cameras.is_empty() && !cfg.cameras.iter().any(|x| c.cameras.contains(&x.id)) {
+        bail!("Backup: tick at least one camera");
+    }
+    match folder(c) {
+        Some(d) => check_folder(cfg, &d),
+        None => Ok(()),
+    }
+}
+
+/// Which place this is, as a short text without the address: what is there is remembered for each place on its own
+/// (`backup.rs`). None: no place is set up, or its account isn't connected.
+pub fn place(cfg: &CloudConfig) -> Option<String> {
+    let remote = cfg.remote.trim().trim_end_matches(['/', '\\']);
+    let (kind, whose) = match Service::of(&cfg.service) {
+        Some(_) if cfg.token.is_empty() => return None,
+        Some(s) => (s.key(), cfg.account.trim().to_lowercase()),
+        None if remote.is_empty() => return None,
+        None => match crate::ftp::parse(remote) {
+            Some(t) => ("ftp", format!("{}:{}/{}", t.host.to_lowercase(), t.port, t.folder)),
+            None if is_local(remote) => ("folder", remote.replace('/', "\\").to_lowercase()),
+            None => ("rclone", remote.to_string()),
+        },
+    };
+    Some(format!("{kind} {}", &crate::jobs::sha256_hex(whose.as_bytes())[..12]))
+}
+
+/// Why there is no `place`.
+pub fn no_place(cfg: &CloudConfig) -> anyhow::Error {
+    match Service::of(&cfg.service) {
+        Some(s) => anyhow::anyhow!("{} isn't connected: press Connect in Settings \u{2192} Backup", s.name()),
+        None => anyhow::anyhow!("no backup destination: set one up in Settings \u{2192} Backup (cloud / NAS)"),
+    }
 }
 
 /// The folder in the backup destination that shared files go into.
@@ -192,14 +420,14 @@ pub async fn share_file(mgr: &Manager, cfg: &CloudConfig, name: &str, src: &Path
     if name.is_empty() || !name.ends_with(".mp4") {
         bail!("not a video file name");
     }
-    if let Some(s) = crate::cloudlink::Service::of(&cfg.service) {
+    if let Some(s) = Service::of(&cfg.service) {
         let (place, link, id) = crate::cloudlink::share(mgr, cfg, s, src, &format!("{SHARED_FOLDER}/{name}")).await?;
         remember_share(&shared_file(mgr), s.key(), &id, crate::clock::Utc::now());
         return Ok((place, link));
     }
     let remote = cfg.remote.trim();
     if remote.is_empty() {
-        bail!("no backup destination: set one up in Settings → Backup (cloud / NAS)");
+        return Err(no_place(cfg));
     }
     if crate::ftp::is_ftp(remote) {
         bail!("an FTP NAS can't give a link to share: use Google Drive, OneDrive or Dropbox (through rclone or their sync app) in Settings → Backup");
@@ -213,7 +441,7 @@ pub async fn share_file(mgr: &Manager, cfg: &CloudConfig, name: &str, src: &Path
         remember_share(&shared_file(mgr), "local", &path.display().to_string(), crate::clock::Utc::now());
         return Ok((path.display().to_string(), None));
     }
-    let dest = if remote.ends_with(':') || remote.ends_with('/') { format!("{remote}{SHARED_FOLDER}/{name}") } else { format!("{remote}/{SHARED_FOLDER}/{name}") };
+    let dest = beside(remote, &format!("{SHARED_FOLDER}/{name}"));
     rclone(cfg, &["copyto", &src.to_string_lossy(), &dest], 1800).await?;
     remember_share(&shared_file(mgr), "rclone", &dest, crate::clock::Utc::now());
     let link = rclone(cfg, &["link", &dest], 60).await.ok().map(|l| l.trim().to_string()).filter(|l| l.starts_with("http"));
@@ -221,97 +449,48 @@ pub async fn share_file(mgr: &Manager, cfg: &CloudConfig, name: &str, src: &Path
     Ok((dest, link))
 }
 
+/// `rel` in an rclone remote ("gdrive:", "gdrive:NVR").
+fn beside(remote: &str, rel: &str) -> String {
+    if remote.ends_with([':', '/']) { format!("{remote}{rel}") } else { format!("{remote}/{rel}") }
+}
+
 /// A backup destination is set up (Google Drive / OneDrive connected, or a folder, NAS or rclone remote).
 pub fn has_destination(cfg: &CloudConfig) -> bool {
-    crate::cloudlink::Service::of(&cfg.service).is_some() || !cfg.remote.trim().is_empty()
+    Service::of(&cfg.service).is_some() || !cfg.remote.trim().is_empty()
+}
+
+/// Before files are sent: sign in to a NAS's share that needs it.
+pub async fn ready(cfg: &CloudConfig) {
+    if folder(cfg).is_some() {
+        connect_share(cfg).await;
+    }
 }
 
 /// One finished file to the backup destination, as `<camera id>/<rel>`.
-async fn send(mgr: &Manager, cfg: &CloudConfig, cam_id: &str, path: &Path, rel: &str) -> Result<()> {
-    let remote = cfg.remote.trim().trim_end_matches('/').to_string();
-    if let Some(s) = crate::cloudlink::Service::of(&cfg.service) {
-        crate::cloudlink::upload(mgr, cfg, s, path, &format!("{cam_id}/{rel}")).await
-    } else if crate::ftp::is_ftp(&remote) {
-        match crate::ftp::parse(&remote) {
-            Some(t) => crate::ftp::upload(&t, &cfg.user, &cfg.password, path, &format!("{cam_id}/{rel}")).await,
-            None => Err(anyhow::anyhow!("the FTP address isn't valid")),
-        }
-    } else if is_local(&remote) {
-        let dest = PathBuf::from(&remote).join(cam_id).join(rel);
-        let (p, h) = (path.to_path_buf(), sending_handle());
-        tokio::task::spawn_blocking(move || copy_local_with(&p, &dest, h.as_deref())).await.map_err(anyhow::Error::from).and_then(|r| r)
+pub async fn send(mgr: &Manager, cfg: &CloudConfig, cam_id: &str, path: &Path, rel: &str) -> Result<()> {
+    let to = format!("{cam_id}/{rel}");
+    let remote = cfg.remote.trim();
+    if let Some(s) = Service::of(&cfg.service) {
+        crate::cloudlink::upload(mgr, cfg, s, path, &to).await
+    } else if crate::ftp::is_ftp(remote) {
+        let t = crate::ftp::parse(remote).context("the FTP address isn't valid")?;
+        crate::ftp::upload(&t, &cfg.user, &cfg.password, path, &to).await
+    } else if let Some(dir) = folder(cfg) {
+        let (src, dest) = (path.to_path_buf(), dir.join(cam_id).join(rel));
+        let sent = Meter::of(0, std::fs::metadata(path)?.len(), crate::storage::is_network_path(&dir));
+        tokio::task::spawn_blocking(move || copy_local_with(&src, &dest, Some(sent))).await?
     } else {
-        let dest = format!("{remote}/{cam_id}/{rel}");
-        rclone(cfg, &["copyto", &path.display().to_string(), &dest], 3600).await.map(|_| ())
+        rclone_copy(cfg, path, &beside(remote, &to)).await
     }
 }
 
 /// Where backups go, in words.
-fn destination_name(cfg: &CloudConfig) -> String {
-    match crate::cloudlink::Service::of(&cfg.service) {
-        Some(crate::cloudlink::Service::Google) => format!("Google Drive \u{203a} {}", crate::cloudlink::TOP),
-        Some(crate::cloudlink::Service::OneDrive) => "OneDrive \u{203a} Apps \u{203a} GAZE".into(),
+pub fn destination_name(cfg: &CloudConfig) -> String {
+    match Service::of(&cfg.service) {
+        Some(Service::Google) => format!("Google Drive \u{203a} {}", crate::cloudlink::TOP),
+        Some(Service::OneDrive) => "OneDrive \u{203a} Apps \u{203a} GAZE".into(),
         None => cfg.remote.trim().to_string(),
     }
-}
-
-/// An event ID as it is used in file names: nothing that could leave the events folder.
-fn event_id_ok(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 100 && !id.starts_with('.') && id.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
-}
-
-/// An alert's "Back up" button: its clip and picture to the backup
-/// destination now, whatever the automatic backup is set to send (or if it
-/// is switched off). Files already copied are not sent again; what is sent
-/// is remembered like the automatic backup's. Returns (sent, already there,
-/// where).
-pub async fn backup_event(mgr: &Manager, cfg: &crate::config::Config, cam: &crate::config::CameraConfig, event_id: &str) -> Result<(usize, usize, String)> {
-    if !event_id_ok(event_id) {
-        bail!("not an alert");
-    }
-    if !has_destination(&cfg.cloud) {
-        bail!("no backup destination: set one up in Settings \u{2192} Backup (cloud / NAS)");
-    }
-    if crate::cloudlink::Service::of(&cfg.cloud.service).is_none() && is_local(cfg.cloud.remote.trim()) {
-        connect_share(&cfg.cloud).await;
-    }
-    let dir = cfg.camera_dir(cam);
-    let done = uploaded_list(&dir);
-    let (mut sent, mut already) = (0, 0);
-    let todo = |ext: &str| {
-        let rel = format!("events/{event_id}.{ext}");
-        let size = std::fs::metadata(dir.join(&rel)).ok().filter(|m| m.is_file()).map(|m| m.len());
-        (rel, size)
-    };
-    // (For ☁'s progress: the bytes of what is still to send.)
-    let total: u64 = ["mp4", "jpg"].iter().map(|e| todo(e)).filter(|(rel, _)| !done.contains(rel)).filter_map(|(_, s)| s).sum();
-    let _ = SENDING.try_with(|p| p.total.store(total, Ordering::Relaxed));
-    for ext in ["mp4", "jpg"] {
-        let (rel, size) = todo(ext);
-        let path = dir.join(&rel);
-        let Some(size) = size else { continue };
-        if done.contains(&rel) {
-            already += 1;
-            continue;
-        }
-        let _ = SENDING.try_with(|p| {
-            p.cur.store(size, Ordering::Relaxed);
-            sending_to(p, 0, 0);
-        });
-        send(mgr, &cfg.cloud, &cam.id, &path, &rel).await?;
-        let _ = SENDING.try_with(|p| {
-            p.base.fetch_add(size, Ordering::Relaxed);
-            p.cur.store(0, Ordering::Relaxed);
-            sending_to(p, 0, 0);
-        });
-        mark_uploaded(&dir, &rel);
-        info!("[{}] cloud: backed up {rel} (Back up button)", cam.name);
-        sent += 1;
-    }
-    if sent + already == 0 {
-        bail!("this alert has no clip or picture saved");
-    }
-    Ok((sent, already, destination_name(&cfg.cloud)))
 }
 
 /// How long a shared copy stays in the backup destination's shared folder.
@@ -361,8 +540,8 @@ fn shared_due(list: &[Shared], now: crate::clock::DateTime<crate::clock::Utc>) -
 async fn delete_shared(mgr: &Manager, cfg: &CloudConfig, s: &Shared) -> Result<()> {
     match s.how.as_str() {
         "google" | "onedrive" => {
-            let svc = crate::cloudlink::Service::of(&s.how).context("unknown service")?;
-            anyhow::ensure!(crate::cloudlink::Service::of(&cfg.service) == Some(svc), "{} is no longer connected", svc.name());
+            let svc = Service::of(&s.how).context("unknown service")?;
+            anyhow::ensure!(Service::of(&cfg.service) == Some(svc), "{} is no longer connected", svc.name());
             crate::cloudlink::delete(mgr, cfg, svc, &s.what).await
         }
         "rclone" => rclone(cfg, &["deletefile", &s.what], 120).await.map(|_| ()),
@@ -418,307 +597,6 @@ pub async fn sweep_shared(mgr: Arc<Manager>) {
     }
 }
 
-/// A camera's list of what is in the backup, read again only when the file
-/// changed: the alert list asks every few seconds (`backed_up`).
-pub fn uploaded_cached(dir: &Path) -> Arc<HashSet<String>> {
-    type Cached = HashMap<PathBuf, (Option<std::time::SystemTime>, u64, Arc<HashSet<String>>)>;
-    static CACHE: Mutex<Option<Cached>> = Mutex::new(None);
-    let file = dir.join(".cloud-uploaded");
-    let meta = std::fs::metadata(&file).ok();
-    let key = (meta.as_ref().and_then(|m| m.modified().ok()), meta.as_ref().map(|m| m.len()).unwrap_or(0));
-    let mut g = CACHE.locked();
-    let c = g.get_or_insert_with(HashMap::new);
-    if let Some((t, n, set)) = c.get(dir)
-        && (*t, *n) == key
-    {
-        return set.clone();
-    }
-    let set = Arc::new(uploaded_list(dir));
-    c.insert(dir.to_path_buf(), (key.0, key.1, set.clone()));
-    set
-}
-
-/// An alert is in the backup: its clip (or, without one, its picture).
-pub fn alert_backed_up(done: &HashSet<String>, event_id: &str, has_clip: bool) -> bool {
-    done.contains(&format!("events/{event_id}.{}", if has_clip { "mp4" } else { "jpg" }))
-}
-
-/// How far a ☁ backup of one alert has got (`start_backup`): the alert's
-/// files' bytes (`total`, `base` for those already sent) and the file being
-/// sent (`cur` of its bytes; `done` of `size` sent, which for Google Drive /
-/// OneDrive may be a playable copy of a different size).
-#[derive(Default)]
-pub struct Sending {
-    total: AtomicU64,
-    base: AtomicU64,
-    cur: AtomicU64,
-    done: AtomicU64,
-    size: AtomicU64,
-}
-
-impl Sending {
-    /// Bytes of the alert's files sent so far.
-    fn sent(&self) -> u64 {
-        let (d, n) = (self.done.load(Ordering::Relaxed), self.size.load(Ordering::Relaxed));
-        let part = if n == 0 { 0 } else { (self.cur.load(Ordering::Relaxed) as f64 * d.min(n) as f64 / n as f64) as u64 };
-        (self.base.load(Ordering::Relaxed) + part).min(self.total.load(Ordering::Relaxed))
-    }
-}
-
-tokio::task_local! {
-    static SENDING: Arc<Sending>;
-}
-
-/// The upload loops say how far the file being sent has got (nothing
-/// happens outside a ☁ backup of one alert).
-pub fn sending(done: u64, size: u64) {
-    let _ = SENDING.try_with(|p| sending_to(p, done, size));
-}
-
-fn sending_to(p: &Sending, done: u64, size: u64) {
-    p.size.store(size, Ordering::Relaxed);
-    p.done.store(done, Ordering::Relaxed);
-}
-
-/// A ☁ backup of one alert is watching this upload (smaller pieces, so its fill moves).
-pub fn watched() -> bool {
-    SENDING.try_with(|_| ()).is_ok()
-}
-
-/// The same, for work moved to another thread (`spawn_blocking`).
-fn sending_handle() -> Option<Arc<Sending>> {
-    SENDING.try_with(|p| p.clone()).ok()
-}
-
-/// A ☁ backup of one alert, as the page sees it (`/api/cameras/{id}/events/{eid}/backup`).
-#[derive(Debug, Clone, Serialize, Default)]
-pub struct BackupState {
-    /// "running", "done" or "failed".
-    pub state: &'static str,
-    /// Bytes sent of all the alert's files to send.
-    pub done: u64,
-    pub total: u64,
-    /// The way it's sent reports no progress (rclone): the page shows it's working.
-    pub unknown: bool,
-    pub message: String,
-    #[serde(skip)]
-    finished: Option<std::time::Instant>,
-}
-
-static BACKUPS: Mutex<Option<HashMap<String, BackupState>>> = Mutex::new(None);
-
-fn with_backups<R>(f: impl FnOnce(&mut HashMap<String, BackupState>) -> R) -> R {
-    let mut g = BACKUPS.locked();
-    let m = g.get_or_insert_with(HashMap::new);
-    // Finished ones are kept 10 minutes, for a page that looks late.
-    m.retain(|_, b| b.finished.is_none_or(|t| t.elapsed() < Duration::from_secs(600)));
-    f(m)
-}
-
-/// The latest ☁ backup of this alert, if one ran in the last minutes.
-pub fn backup_state(cam_id: &str, event_id: &str) -> Option<BackupState> {
-    with_backups(|m| m.get(&format!("{cam_id}/{event_id}")).cloned())
-}
-
-/// Back an alert up now, in the background (☁ on the alert's card and in an
-/// opened alert): its progress is `backup_state`, and Tasks shows it too.
-pub fn start_backup(mgr: Arc<Manager>, cam: crate::config::CameraConfig, event_id: String) -> Result<()> {
-    let cfg = mgr.config();
-    if !event_id_ok(&event_id) {
-        bail!("not an alert");
-    }
-    if !has_destination(&cfg.cloud) {
-        bail!("no backup destination: set one up in Settings \u{2192} Backup (cloud / NAS)");
-    }
-    let key = format!("{}/{event_id}", cam.id);
-    let remote = cfg.cloud.remote.trim();
-    let unknown = crate::cloudlink::Service::of(&cfg.cloud.service).is_none() && !crate::ftp::is_ftp(remote) && !is_local(remote);
-    let fresh = with_backups(|m| {
-        if m.get(&key).is_some_and(|b| b.state == "running") {
-            return false;
-        }
-        m.insert(key.clone(), BackupState { state: "running", unknown, ..Default::default() });
-        true
-    });
-    if !fresh {
-        return Ok(()); // (already going: the page follows that one)
-    }
-    tokio::spawn(async move {
-        let cfg = mgr.config();
-        let job = crate::jobs::start("cloud", format!("Backing up an alert \u{2014} {}", cam.name));
-        job.step("clip and picture");
-        let sending = Arc::new(Sending::default());
-        let work = SENDING.scope(sending.clone(), backup_event(&mgr, &cfg, &cam, &event_id));
-        tokio::pin!(work);
-        // Every quarter second while it runs: how far it has got.
-        let mut tick = tokio::time::interval(Duration::from_millis(250));
-        let res = loop {
-            tokio::select! {
-                r = &mut work => break r,
-                _ = tick.tick() => {
-                    let (done, total) = (sending.sent(), sending.total.load(Ordering::Relaxed));
-                    job.bytes(done, total);
-                    with_backups(|m| if let Some(b) = m.get_mut(&key) { (b.done, b.total) = (done, total); });
-                }
-            }
-        };
-        with_backups(|m| {
-            if let Some(b) = m.get_mut(&key) {
-                b.finished = Some(std::time::Instant::now());
-                match &res {
-                    Ok((sent, _, place)) => {
-                        b.state = "done";
-                        b.total = sending.total.load(Ordering::Relaxed);
-                        b.done = b.total;
-                        b.message = if *sent == 0 { format!("Already backed up \u{2014} {place}") } else { format!("Backed up to {place}") };
-                    }
-                    Err(e) => {
-                        b.state = "failed";
-                        b.message = format!("{e:#}");
-                    }
-                }
-            }
-        });
-        if let Err(e) = res {
-            job.fail(format!("{e:#}"));
-        }
-    });
-    Ok(())
-}
-
-fn uploaded_list(dir: &Path) -> HashSet<String> {
-    std::fs::read_to_string(dir.join(".cloud-uploaded")).map(|t| t.lines().map(String::from).collect()).unwrap_or_default()
-}
-
-fn mark_uploaded(dir: &Path, rel: &str) {
-    let _ = crate::sync::append(&dir.join(".cloud-uploaded"), format!("{rel}\n").as_bytes());
-}
-
-/// Files ready to upload: (path, relative name).
-/// `mode`: "ai" = only alerts confirmed by object recognition, "events" =
-/// every alert, "all" = alerts plus all continuous recordings.
-fn pending(dir: &Path, mode: &str, store: Option<&crate::events::EventStore>, done: &HashSet<String>) -> Vec<(PathBuf, String)> {
-    let all = mode == "all";
-    // Event files are named after their event: "<event id>.mp4" / ".jpg".
-    let verified = |name: &str| {
-        let id = name.rsplit_once('.').map(|x| x.0).unwrap_or(name);
-        store.and_then(|s| s.get(id)).is_some_and(|e| !e.labels.is_empty())
-    };
-    let mut out = Vec::new();
-    let settled = |p: &Path| p.metadata().and_then(|m| m.modified()).map(|t| t.elapsed().unwrap_or_default() > Duration::from_secs(30)).unwrap_or(false);
-    if let Ok(rd) = std::fs::read_dir(dir.join("events")) {
-        for e in rd.flatten() {
-            let name = e.file_name().to_string_lossy().to_string();
-            let rel = format!("events/{name}");
-            if (name.ends_with(".mp4") || name.ends_with(".jpg")) && !done.contains(&rel) && settled(&e.path()) && (mode != "ai" || verified(&name)) {
-                out.push((e.path(), rel));
-            }
-        }
-    }
-    if all {
-        let recs = crate::storage::list(dir);
-        // Skip the newest file: it may still be recording.
-        for r in recs.iter().skip(1) {
-            let p = dir.join(&r.name);
-            if !done.contains(&r.name) && settled(&p) {
-                out.push((p, r.name.clone()));
-            }
-        }
-    }
-    out
-}
-
-pub async fn run(mgr: Arc<Manager>) {
-    let mut tick = tokio::time::interval(Duration::from_secs(60));
-    let mut last_error = String::new();
-    // After a failure (NAS off, network down): wait longer each time — 1, 2,
-    // 4 … up to 30 minutes — instead of trying every minute; back to normal
-    // after a copy works. Recording carries on locally meanwhile, and
-    // nothing is marked as copied until it really is.
-    let mut fails: u32 = 0;
-    let mut next_try = tokio::time::Instant::now();
-    loop {
-        tick.tick().await;
-        let cfg = mgr.config();
-        if !cfg.cloud.enabled {
-            fails = 0;
-            continue;
-        }
-        if tokio::time::Instant::now() < next_try {
-            continue;
-        }
-        if !has_destination(&cfg.cloud) {
-            continue;
-        }
-        if crate::cloudlink::Service::of(&cfg.cloud.service).is_none() && is_local(cfg.cloud.remote.trim()) {
-            connect_share(&cfg.cloud).await;
-        }
-        let stores = mgr.event_stores();
-        for cam in &cfg.cameras {
-            let dir = cfg.camera_dir(cam);
-            let done = uploaded_list(&dir);
-            let store = stores.get(&cam.id).map(|s| s.as_ref());
-            let todo = pending(&dir, &cfg.cloud.upload, store, &done);
-            STATUS.locked().waiting = todo.len();
-            let sizes: Vec<u64> = todo.iter().map(|(p, _)| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)).collect();
-            let total_bytes: u64 = sizes.iter().sum();
-            let n_files = todo.len();
-            let mut bytes_done = 0u64;
-            let began = std::time::Instant::now();
-            let job = (!todo.is_empty()).then(|| {
-                let j = crate::jobs::start("cloud", format!("Cloud backup — {}", cam.name));
-                j.total(todo.len() as u64);
-                j.transfer(0, total_bytes, 0);
-                j
-            });
-            for (i, (path, rel)) in todo.into_iter().enumerate() {
-                if let Some(j) = &job {
-                    j.pause_point().await;
-                    j.step(format!("{rel} (file {} of {n_files})", i + 1));
-                }
-                let res = send(&mgr, &cfg.cloud, &cam.id, &path, &rel).await;
-                match res {
-                    Ok(()) => {
-                        fails = 0;
-                        mark_uploaded(&dir, &rel);
-                        bytes_done += sizes[i];
-                        if let Some(j) = &job {
-                            j.done_one();
-                            let secs = began.elapsed().as_secs_f64().max(0.001);
-                            j.transfer(bytes_done, total_bytes, (bytes_done as f64 / secs) as u64);
-                        }
-                        info!("[{}] cloud: uploaded {rel}", cam.name);
-                        last_error.clear();
-                        let mut st = STATUS.locked();
-                        st.last_upload = Some(crate::clock::Local::now());
-                        st.uploaded += 1;
-                        st.waiting = st.waiting.saturating_sub(1);
-                        st.last_error = None;
-                    }
-                    Err(e) => {
-                        let msg = crate::oswhy::explained(&format!("{e:#}")).into_owned();
-                        if msg != last_error {
-                            warn!("[{}] cloud upload failed: {msg}", cam.name);
-                            last_error = msg.clone();
-                        }
-                        if let Some(j) = &job {
-                            j.fail(&msg);
-                        }
-                        STATUS.locked().last_error = Some(msg);
-                        fails += 1;
-                        let wait = Duration::from_secs((60u64 << (fails - 1).min(5)).min(1800));
-                        next_try = tokio::time::Instant::now() + wait;
-                        if fails > 1 {
-                            warn!("cloud backup: failed {fails} times in a row — next try in {} min", wait.as_secs() / 60);
-                        }
-                        break;
-                    }
-                }
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -761,14 +639,6 @@ mod tests {
     }
 
     #[test]
-    fn alert_ids_stay_in_the_events_folder() {
-        assert!(event_id_ok("ev-20261212-101500-ab12"));
-        for bad in ["", "../x", "a/b", "a\\b", ".hidden", "a b"] {
-            assert!(!event_id_ok(bad), "{bad}");
-        }
-    }
-
-    #[test]
     fn local_or_rclone() {
         assert!(is_local(r"C:\Users\me\Google Drive\GAZE"));
         assert!(is_local("D:/Backups"));
@@ -777,54 +647,66 @@ mod tests {
         assert!(!is_local("gdrive:NVR"));
         assert!(!is_local("b2:bucket/cams"));
     }
-    use crate::events::{Event, EventStore, Label};
 
     #[test]
-    fn ai_mode_uploads_only_recognized_alerts() {
-        let dir = std::env::temp_dir().join(format!("nvr-cloud-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let store = EventStore::open(&dir);
-        let now = crate::clock::Local::now();
-        let ev = |id: &str, labels: Vec<Label>| Event {
-            id: id.into(),
-            camera: "c".into(),
-            start: now,
-            end: now,
-            labels,
-            motion: true,
-            thumb: Some(format!("{id}.jpg")),
-            clip: Some(format!("{id}.mp4")),
-            clip_start: None,
-            focus: None,
-            boxes: Vec::new(),
-            notes: Vec::new(),
-            thumb_at: None,
-            faces: Vec::new(),
-            plates: Vec::new(),
-            identified: false,
-            items: Vec::new(),
-            notified: 0,
-            suspicious: String::new(),
-            hd_checking: false,
-            from_camera: false,
-            hd_snap: None,
-            meaning: None,
-            seen: String::new(),
+    fn a_place_is_told_from_the_others() {
+        let of = |remote: &str| place(&CloudConfig { remote: remote.into(), ..Default::default() });
+        assert_eq!(of(" "), None);
+        assert_eq!(of("ftp://NAS.local/Cameras"), of("ftp://nas.local:21/Cameras/"));
+        assert_ne!(of("ftp://nas.local/Cameras"), of("ftp://nas.local/Other"));
+        assert_eq!(of(r"D:\Backup"), of("d:/backup/"), "Windows' folders");
+        assert_ne!(of("gdrive:NVR"), of("gdrive:nvr"));
+        let account = |a: &str, token: &str| place(&CloudConfig { service: "google".into(), account: a.into(), token: token.into(), ..Default::default() });
+        assert_eq!(account("a@b.c", ""), None, "not connected");
+        assert_eq!(account("a@b.c", "t"), account("A@b.c", "another"));
+        assert_ne!(account("a@b.c", "t"), account("d@b.c", "t"));
+        assert!(!account("a@b.c", "t").unwrap().contains('@'), "the address isn't in it");
+    }
+
+    #[test]
+    fn choices_that_would_back_nothing_up_are_refused() {
+        let root = std::env::temp_dir().join(format!("nvr-choice-{}", std::process::id()));
+        let mut cfg = Config::default();
+        cfg.storage.dir = root.join("rec");
+        cfg.storage.archive.dir = root.join("deep");
+        cfg.cameras.push(crate::config::CameraConfig { id: "front".into(), storage_dir: root.join("own").display().to_string(), ..Default::default() });
+        let try_it = |change: &dyn Fn(&mut CloudConfig)| {
+            let mut c = CloudConfig { enabled: true, remote: root.join("copies").display().to_string(), ..Default::default() };
+            change(&mut c);
+            let sent = c.clone();
+            c.tidy();
+            check_choice(&Config { cloud: c, ..cfg.clone() }, &sent).map_err(|e| e.to_string())
         };
-        store.save_detected(ev("ev-person", vec![Label { label: "person".into(), score: 0.9, color: None, hd: None, first: None, last: None }]));
-        store.save_detected(ev("ev-motion", vec![]));
-        for f in ["ev-person.jpg", "ev-person.mp4", "ev-motion.jpg", "ev-motion.mp4"] {
-            let p = dir.join("events").join(f);
-            std::fs::write(&p, b"x").unwrap();
-            let old = std::time::SystemTime::now() - Duration::from_secs(120);
-            std::fs::File::options().write(true).open(&p).unwrap().set_modified(old).unwrap();
+        assert_eq!(try_it(&|_| {}), Ok(()));
+        assert_eq!(try_it(&|c| c.kinds = vec!["person".into()]), Ok(()));
+        assert!(try_it(&|c| c.what.clear()).unwrap_err().contains("at least one thing"));
+        assert!(try_it(&|c| c.kinds = vec!["none".into()]).unwrap_err().contains("at least one kind"));
+        assert_eq!(try_it(&|c| (c.what, c.kinds) = (vec!["motion".into()], vec!["none".into()])), Ok(()));
+        assert!(try_it(&|c| c.quality.clear()).unwrap_err().contains("HD, SD"));
+        assert_eq!(try_it(&|c| c.cameras = vec!["front".into(), "gone".into()]), Ok(()));
+        assert!(try_it(&|c| c.cameras = vec!["none".into()]).unwrap_err().contains("one camera"));
+        // Copies among the recordings would be taken for some, and tidied away.
+        let into = |dir: PathBuf| try_it(&move |c: &mut CloudConfig| c.remote = dir.display().to_string());
+        for (dir, what) in [("rec", "recordings folder"), ("rec/copies", "recordings folder"), ("deep/x", "deep storage"), ("own", "camera's")] {
+            assert!(into(root.join(dir)).unwrap_err().contains(what), "{dir}");
         }
-        store.flush();
-        let mut ai: Vec<String> = pending(&dir, "ai", Some(&store), &HashSet::new()).into_iter().map(|x| x.1).collect();
-        ai.sort();
-        assert_eq!(ai, ["events/ev-person.jpg", "events/ev-person.mp4"]);
-        assert_eq!(pending(&dir, "events", Some(&store), &HashSet::new()).len(), 4);
-        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(into(root.clone()), Ok(()), "beside them is fine: the copies go in a folder for each camera");
+        assert_eq!(try_it(&|c| (c.service, c.remote) = ("google".into(), cfg.storage.dir.display().to_string())), Ok(()), "an account, with a folder used before");
+    }
+
+    #[test]
+    fn how_far_it_has_got() {
+        let s = Sending::default();
+        s.total.store(300, Ordering::Relaxed);
+        s.file(100);
+        s.at(100, 200); // (A copy of another size is sent.)
+        assert_eq!(s.sent(), 50);
+        s.file_done();
+        s.file(200);
+        assert_eq!(s.sent(), 100);
+        s.at(200, 200);
+        s.file_done();
+        assert_eq!(s.sent(), 300);
     }
 
     #[test]

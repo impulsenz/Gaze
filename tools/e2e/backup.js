@@ -1,0 +1,411 @@
+// The backup, from the page to a file that arrives: Google Drive and OneDrive (stand-ins for both: GAZE_TEST_CLOUD), a NAS
+// over FTP (a small one here), a folder, and rclone where GAZE_TEST_RCLONE names the program.
+//
+// - Connecting with a code, ticking what to back up and saving; a new alert of a (stand-in) camera arrives, with nothing
+//   from before; older ones once that is ticked, only of the ticked cameras and kinds, HD and SD, cut from 24/7
+//   recordings where an alert has no clip.
+// - An upload that breaks off goes on; a sign-in that ends early is renewed; a service that is down or full is said on the
+//   page, and tried again. After a restart nothing is sent twice.
+//
+//   cargo build && node tools/e2e/backup.js        (needs ffmpeg; about 2 minutes)
+// Options (environment): GAZE_BIN, GAZE_PORT (default 18210; the four after it are used too), GAZE_TEST_RCLONE.
+const { chromium } = require('playwright');
+const { spawn, spawnSync, execFileSync } = require('child_process');
+const crypto = require('crypto');
+const fs = require('fs');
+const http = require('http');
+const net = require('net');
+const os = require('os');
+const path = require('path');
+
+const WIN = process.platform === 'win32';
+const BIN = process.env.GAZE_BIN || path.join(__dirname, '..', '..', 'target', 'debug', WIN ? 'nvr.exe' : 'nvr');
+const PORT = +(process.env.GAZE_PORT || 18210);
+const [CLOUD, FTP, CAMERA] = [PORT + 1, PORT + 2, PORT + 3];
+const BASE = `http://127.0.0.1:${PORT}`;
+const STAND_IN = `http://127.0.0.1:${CLOUD}`;
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gaze-backup-'));
+const rec = path.join(dir, 'rec');
+
+const began = Date.now();
+const say = (m) => console.log(`${String(Math.round((Date.now() - began) / 1000)).padStart(4)} s  ${m}`);
+const sleep = (s) => new Promise((r) => setTimeout(r, s * 1000));
+const must = (ok, m) => { if (!ok) throw new Error(m); };
+async function until(what, secs, f) {
+  for (const t = Date.now(); Date.now() - t < secs * 1000; await sleep(0.3)) {
+    const r = await Promise.resolve().then(f).catch(() => null);
+    if (r) return r;
+  }
+  throw new Error(`${what}: not within ${secs} s`);
+}
+
+// ---- stand-ins for Google Drive and OneDrive ----
+
+const cloud = { files: new Map(), sessions: new Map(), n: 0, tokens: new Set(), asked: 0, uploads: 0, down: false, cut: 0, free: 5e9, wrong: [] };
+const md5 = (b) => crypto.createHash('md5').update(b).digest('hex');
+const newId = () => `id${++cloud.n}`;
+const names3 = () => ['google', 'onedrive'].map((s) => [...there(s).keys()].join(', ')).join(' | ');
+/** Everything there, by path: "GAZE/front/events/ev-1.jpg" (OneDrive: without the first part). */
+function there(service) {
+  const at = (f) => (f.parent ? `${at(cloud.files.get(f.parent))}/${f.name}` : f.name);
+  return new Map([...cloud.files.values()].filter((f) => f.service === service && !f.folder).map((f) => [at(f), f.data]));
+}
+function services() {
+  http.createServer((q, r) => {
+    const parts = [];
+    let had = 0;
+    const url = new URL(q.url, STAND_IN);
+    const say2 = (code, v, headers = {}) => { const t = v === undefined ? '' : JSON.stringify(v); r.writeHead(code, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(t), ...headers }); r.end(t); };
+    if (cloud.down) return q.socket.destroy();
+    const session = cloud.sessions.get(url.pathname.split('/session/')[1]);
+    const range = /bytes (\d+)-(\d+)\/(\d+)/.exec(q.headers['content-range'] || '');
+    q.on('data', (d) => {
+      parts.push(d); had += d.length;
+      // Broken off in the middle: what came so far is kept, in steps of 256 KB.
+      if (session && range && cloud.cut > 0 && had >= Math.min(+q.headers['content-length'] / 2, 300000)) {
+        cloud.cut--;
+        session.data = Buffer.concat([session.data, Buffer.concat(parts).subarray(0, had - (had % 262144))]);
+        q.removeAllListeners('data'); q.socket.destroy();
+      }
+    });
+    q.on('error', () => {});
+    q.on('end', () => {
+      const body = Buffer.concat(parts), p = url.pathname, form = new URLSearchParams(body.toString());
+      if (session) {
+        const google = session.service === 'google', partly = () => (google ? say2(308, undefined, session.data.length ? { Range: `bytes=0-${session.data.length - 1}` } : {})
+          : say2(q.method === 'GET' ? 200 : 202, { nextExpectedRanges: [`${session.data.length}-`] }));
+        if (range) {
+          if (+range[1] !== session.data.length || body.length !== range[2] - range[1] + 1) cloud.wrong.push(`a piece ${range[0]} of ${body.length} bytes while there are ${session.data.length}`);
+          session.data = Buffer.concat([session.data, body]);
+        }
+        if (session.data.length < session.size) return partly();
+        const id = session.id || newId();
+        cloud.files.set(id, { id, service: session.service, name: session.name, parent: session.parent, data: session.data });
+        cloud.uploads++;
+        return say2(201 - google, google ? { id, size: String(session.data.length), md5Checksum: md5(session.data) } : { id, name: session.name, size: session.data.length });
+      }
+      if (/\/device\/?code$/.test(p)) { cloud.asked = 0; return say2(200, { device_code: 'dev', user_code: 'ABCD-EFGH', verification_url: 'https://www.google.com/device', expires_in: 900, interval: 1 }); }
+      if (/\/token$/.test(p)) {
+        const google = p.includes('googleapis');
+        if (form.get('device_code') && !cloud.asked++) return say2(428, { error: 'authorization_pending' });
+        if (!form.get('device_code') && form.get('refresh_token') !== cloud.refresh) return say2(400, { error: 'invalid_grant', error_description: 'Bad token' });
+        const t = `access-${++cloud.n}`;
+        cloud.tokens.add(t);
+        if (form.get('device_code') || !google) cloud.refresh = `refresh-${cloud.n}`;
+        const id = Buffer.from(JSON.stringify({ email: 'someone@example.com' })).toString('base64url');
+        return say2(200, { access_token: t, expires_in: 3600, ...((form.get('device_code') || !google) && { refresh_token: cloud.refresh }), ...(google && { scope: 'openid https://www.googleapis.com/auth/drive.file', id_token: `x.${id}.y` }) });
+      }
+      if (!cloud.tokens.has((q.headers.authorization || '').replace('Bearer ', ''))) return say2(401, { error: { code: 401, message: 'Invalid Credentials' } });
+      const open = (s) => { const id = newId(); cloud.sessions.set(id, { data: Buffer.alloc(0), ...s }); return `${STAND_IN}/session/${id}`; };
+      if (p.startsWith('/graph.microsoft.com/v1.0/me')) {
+        if (p.endsWith('/me')) return say2(200, { mail: 'someone@example.com' });
+        if (p.endsWith('/me/drive')) return say2(200, { quota: { remaining: cloud.free } });
+        const up = /approot:\/(.+):\/createUploadSession$/.exec(p);
+        if (up) {
+          const name = decodeURIComponent(up[1]), old = [...cloud.files.values()].find((f) => f.service === 'onedrive' && f.name === name);
+          return say2(200, { uploadUrl: open({ service: 'onedrive', name, id: old && old.id, size: null }) });
+        }
+        if (q.method === 'DELETE') { cloud.files.delete(p.split('/').pop()); return r.writeHead(204).end(); }
+      }
+      if (p === '/www.googleapis.com/drive/v3/about') return say2(200, { storageQuota: { limit: String(15e9), usage: String(15e9 - cloud.free) } });
+      if (p === '/www.googleapis.com/drive/v3/files' && q.method === 'GET') {
+        const s = url.searchParams.get('q'), name = /name = '((?:[^'\\]|\\.)*)'/.exec(s)[1].replace(/\\(.)/g, '$1'), parent = (/and '([^']*)' in parents/.exec(s) || [])[1];
+        const found = [...cloud.files.values()].filter((f) => f.service === 'google' && f.name === name && (!parent || f.parent === parent) && !!f.folder === s.includes('mimeType ='));
+        return say2(200, { files: found.map((f) => ({ id: f.id, ...(!f.folder && { size: String(f.data.length), md5Checksum: md5(f.data) }) })) });
+      }
+      if (p === '/www.googleapis.com/drive/v3/files' && q.method === 'POST') {
+        const v = JSON.parse(body), id = newId();
+        cloud.files.set(id, { id, service: 'google', name: v.name, parent: (v.parents || [])[0], folder: true });
+        return say2(200, { id });
+      }
+      if (p.startsWith('/www.googleapis.com/upload/drive/v3/files')) {
+        const old = q.method === 'PATCH' && cloud.files.get(p.split('/').pop()), v = JSON.parse(body);
+        return say2(200, undefined, { Location: open({ service: 'google', name: old ? old.name : v.name, parent: old ? old.parent : v.parents[0], id: old && old.id, size: +q.headers['x-upload-content-length'] }) });
+      }
+      if (p.startsWith('/www.googleapis.com/drive/v3/files/') && q.method === 'DELETE') { cloud.files.delete(p.split('/').pop()); return r.writeHead(204).end(); }
+      cloud.wrong.push(`${q.method} ${q.url}`);
+      say2(404, { error: { code: 404, message: 'not known here' } });
+    });
+    // (OneDrive isn't told the size before the first piece.)
+    if (session && range && session.size === null) session.size = +range[3];
+  }).listen(CLOUD, '127.0.0.1');
+}
+
+// ---- a small NAS with FTP ----
+
+const nas = path.join(dir, 'nas');
+function ftp() {
+  net.createServer((c) => {
+    let cwd = nas, data = null, from = null, buf = '';
+    const say2 = (t) => c.write(`${t}\r\n`);
+    c.on('error', () => {});
+    say2('220 a small NAS');
+    const run = (line) => {
+      const [, cmd, arg] = /^(\S+) ?(.*)$/.exec(line), at = path.join(cwd, arg);
+      switch (cmd) {
+        case 'USER': return say2('331 password');
+        case 'PASS': return say2(arg === 'nas-pw' ? '230 in' : '530 Login incorrect');
+        case 'CWD': if (fs.existsSync(at)) { cwd = at; return say2('250 ok'); } return say2('550 no such folder');
+        case 'MKD': fs.mkdirSync(at); return say2('257 made');
+        case 'EPSV': { const s = net.createServer((d) => { data = d; d.pause(); s.close(); }).listen(0, '127.0.0.1', () => say2(`229 Extended (|||${s.address().port}|)`)); return; }
+        case 'STOR': {
+          const go = () => { if (!data) return setTimeout(go, 5); say2('150 go on'); const d = data; data = null; d.pipe(fs.createWriteStream(at)).on('finish', () => say2('226 done')); };
+          return go();
+        }
+        case 'SIZE': return fs.existsSync(at) ? say2(`213 ${fs.statSync(at).size}`) : say2('550 no such file');
+        case 'DELE': if (fs.existsSync(at)) { fs.unlinkSync(at); return say2('250 gone'); } return say2('550 no such file');
+        case 'RNFR': from = at; return say2('350 to?');
+        case 'RNTO': fs.renameSync(from, at); return say2('250 ok');
+        case 'QUIT': say2('221 bye'); return c.end();
+        default: return say2('200 ok');
+      }
+    };
+    c.on('data', (d) => { buf += d; let i; while ((i = buf.indexOf('\r\n')) >= 0) { run(buf.slice(0, i)); buf = buf.slice(i + 2); } });
+  }).listen(FTP, '127.0.0.1');
+}
+
+// ---- cameras and footage ----
+
+const ffmpeg = (args) => {
+  const r = spawnSync('ffmpeg', ['-v', 'error', '-y', ...args], { maxBuffer: 1 << 30 });
+  must(r.status === 0, `ffmpeg ${args.join(' ')}: ${r.stderr || r.error}`);
+};
+/** A stand-in camera: a grey picture, through which a white box goes for 8 seconds of every 60. */
+function camera() {
+  const box = "[0][1]overlay=x='if(between(t,20,28),40+(t-20)*60,-100)':y=140:shortest=1", file = path.join(dir, 'camera.ts');
+  ffmpeg(['-f', 'lavfi', '-i', 'color=gray:size=640x360:rate=10:duration=60', '-f', 'lavfi', '-i', 'color=white:size=70x90:rate=10:duration=60', '-filter_complex', box, ...'-c:v libx264 -preset ultrafast -g 10 -pix_fmt yuv420p'.split(' '), file]);
+  http.createServer((q, r) => {
+    r.writeHead(200, { 'Content-Type': 'video/mp2t' });
+    const f = spawn('ffmpeg', ['-v', 'error', '-re', '-stream_loop', '-1', '-i', file, '-c', 'copy', '-f', 'mpegts', 'pipe:1'], { stdio: ['ignore', 'pipe', 'ignore'] });
+    f.stdout.pipe(r);
+    r.on('close', () => f.kill()).on('error', () => f.kill());
+    process.on('exit', () => f.kill());
+  }).listen(CAMERA, '127.0.0.1');
+}
+
+const p2 = (n) => String(n).padStart(2, '0');
+const utc = (d) => `${d.getUTCFullYear()}-${p2(d.getUTCMonth() + 1)}-${p2(d.getUTCDate())}_${p2(d.getUTCHours())}-${p2(d.getUTCMinutes())}-${p2(d.getUTCSeconds())}Z`;
+/** What was there before the backup was turned on: a camera that records around the clock, and one with clips. */
+function before() {
+  const ago = (min, s = 0) => new Date(Date.now() - min * 60000 + s * 1000);
+  const video = (f, size, end) => { fs.mkdirSync(path.dirname(f), { recursive: true }); ffmpeg(['-f', 'lavfi', '-i', `testsrc2=size=${size}:rate=5:duration=60`, ...'-c:v libx264 -preset ultrafast -g 5 -pix_fmt yuv420p'.split(' '), f]); fs.utimesSync(f, end, end); };
+  for (const m of [62, 61, 60]) {
+    video(path.join(rec, 'yard', `yard_${utc(ago(m))}.mp4`), '1280x720', ago(m - 1));
+    video(path.join(rec, 'yard', 'timeline', `yard_${utc(ago(m))}.mp4`), '320x180', ago(m - 1));
+  }
+  const alerts = (cam, list) => {
+    const at = path.join(rec, cam, 'events');
+    fs.mkdirSync(at, { recursive: true });
+    fs.writeFileSync(path.join(at, 'events.jsonl'), list.map(({ id, label, min, clip }) => {
+      ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=size=640x360', '-frames:v', '1', path.join(at, `${id}.jpg`)]);
+      if (clip) ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=10:duration=12', ...'-c:v libx264 -b:v 3M -pix_fmt yuv420p'.split(' '), path.join(at, `${id}.mp4`)]);
+      return `${JSON.stringify({ id, camera: cam, start: ago(min, 20), end: ago(min, 30), motion: true, labels: label ? [{ label, score: 0.9 }] : [], thumb: `${id}.jpg`, ...(clip && { clip: `${id}.mp4` }) })}\n`;
+    }).join(''));
+  };
+  alerts('yard', [{ id: 'yard-person', label: 'person', min: 61 }, { id: 'yard-truck', label: 'truck', min: 61 }, { id: 'yard-motion', min: 61 }]);
+  alerts('shed', [{ id: 'shed-person', label: 'person', min: 90, clip: true }, { id: 'shed-cat', label: 'cat', min: 95, clip: true }]);
+}
+
+let gaze = null;
+const rclone = process.env.GAZE_TEST_RCLONE;
+async function start() {
+  const env = { ...process.env, GAZE_TEST_CLOUD: STAND_IN, RCLONE_CONFIG: path.join(dir, 'rclone.conf') };
+  gaze = spawn(BIN, ['--dir', dir], { stdio: 'ignore', env });
+  for (let i = 0; ; i++) {
+    try { if ((await fetch(`${BASE}/api/auth/state`)).ok) return; } catch { /* not yet */ }
+    must(i < 120, 'GAZE did not start');
+    await sleep(0.5);
+  }
+}
+// (On Windows the ffmpeg programs GAZE started are ended with it. Only while it runs: a finished program's number can be given to another.)
+const stop = () => { try { if (gaze && gaze.exitCode === null && gaze.signalCode === null) { if (WIN) execFileSync('taskkill', ['/pid', String(gaze.pid), '/t', '/f'], { stdio: 'ignore' }); else gaze.kill(); } } catch { /* already gone */ } };
+process.on('exit', stop);
+
+(async () => {
+  let failed = null, browser = null;
+  try {
+    fs.mkdirSync(path.join(dir, 'nvr-data'));
+    fs.mkdirSync(nas);
+    fs.writeFileSync(path.join(dir, 'nvr-data', 'watchdog-dont-ask'), '');
+    const cam = (id, url, more) => `\n[[cameras]]\nid = "${id}"\nname = "${id}"\nurl = "${url}"\n${more}`;
+    fs.writeFileSync(path.join(dir, 'nvr.toml'), `[server]\nlisten = "127.0.0.1:${PORT}"\nhttps_port = 0\n[storage]\ndir = '${rec}'\nmin_free_gb = 0.0\n[hardware]\nauto = false\nencoder = "libx264"\nhwaccel = "none"\n[ai]\nprovider = "none"\n`
+      + cam('front', `http://127.0.0.1:${CAMERA}/video`, 'record_mode = "events"\n[cameras.detect]\nmotion = true\nai = false\ntrigger = "motion"\npre_seconds = 2\npost_seconds = 3\njoin_seconds = 3\n')
+      + cam('yard', 'rtsp://127.0.0.1:1/x', 'record_mode = "continuous"\n') + cam('shed', 'rtsp://127.0.0.1:1/y', 'record_mode = "events"\n'));
+    services(); ftp(); camera(); before();
+    fs.mkdirSync(path.join(dir, 'rclone-there'));
+    fs.writeFileSync(path.join(dir, 'rclone.conf'), `[standin]\ntype = alias\nremote = ${path.join(dir, 'rclone-there')}\n`);
+    await start();
+    browser = await chromium.launch();
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    await ctx.request.post(`${BASE}/api/auth/setup`, { data: { username: 'admin', password: 'backup-test-password-1' } });
+    const get = async (u) => (await ctx.request.get(`${BASE}/api/${u}`)).json();
+    const alerts = async () => (await get('recordings?cameras=front&limit=50')).map((i) => i.event).filter(Boolean);
+    const page = await ctx.newPage(), errors = [];
+    page.setDefaultTimeout(15000);
+    page.on('pageerror', (e) => errors.push(e.message));
+    const open = async () => { await page.goto(`${BASE}/#settings/overview`); await page.goto(`${BASE}/#settings/cloud`); await page.waitForSelector('#f-cloud'); };
+    const save = async (refused) => {
+      await page.click('#sb-save');
+      if (refused) return until(`refused: ${refused}`, 8, async () => (await page.locator('#toast').innerText()).match(refused) || (await page.locator('#cl-result').innerText()).match(refused));
+      await until('saved', 15, async () => !(await page.locator('#save-bar').isVisible()));
+      await sleep(0.3);
+    };
+    const status = () => page.locator('#cl-status').innerText();
+    const connect = async (service) => {
+      await page.check(`input[name=cl-m][value=${service}]`);
+      // (Its app is only set up the first time.)
+      if (service === 'google') { await page.fill('#cl-gid', 'an-app'); await page.fill('#cl-gsec', 'a-secret'); } else if (await page.locator('#cl-oid').isVisible()) await page.fill('#cl-oid', 'an-app');
+      await page.click('#cl-conn');
+      await until('the code on the page', 10, async () => /ABCD-EFGH/.test(await page.locator('#cl-acct').innerText()));
+      await until('connected', 20, async () => /Connected as someone@example.com/.test(await page.locator('#cl-acct').innerText()));
+    };
+    const names = (service) => [...there(service).keys()].sort();
+
+    // Google Drive: connect, turn on, and a new alert arrives.
+    await open();
+    await connect('google');
+    must(/Nothing is copied yet/.test(await page.locator('#cl-acct').innerText()), 'connected: the page doesn\'t say that it still has to be turned on');
+    await page.click('#cl-test');
+    await until('the test', 20, async () => /can save/.test(await page.locator('#cl-result').innerText()));
+    await page.check('#cl-on');
+    await save();
+    must((await get('settings')).cloud.enabled, 'not turned on');
+    say('Google Drive: connected and turned on from the page');
+    const alert = await until('an alert of the camera', 90, async () => (await alerts())[0]);
+    const at = `GAZE/front/events/${alert.id}`;
+    await until('the alert in Google Drive', 60, () => there('google').has(`${at}.mp4`) && there('google').size >= 2);
+    const events = path.join(rec, 'front', 'events');
+    const now = (await alerts()).find((e) => e.id === alert.id);
+    await until('its last picture', 40, () => { const b = there('google').get(`GAZE/front/events/${now.thumb}`); return b && b.equals(fs.readFileSync(path.join(events, now.thumb))); });
+    must(names('google').every((n) => n.startsWith('GAZE/front/')), `also sent: ${names('google')}`);
+    say(`a new alert arrived by itself: ${names('google').map((n) => path.posix.basename(n)).join(', ')}`);
+    await until('the page says so', 15, async () => /everything is there/.test(await status()));
+
+    // Older ones: of one camera, only people; HD, then SD too. The first upload breaks off twice, the sign-in ends early.
+    await open();
+    await page.uncheck('#cl-c-all');
+    for (const c of ['front', 'shed']) await page.uncheck(`#cl-cams input[value=${c}]`);
+    for (const k of ['vehicle', 'dog', 'cat', 'package', 'sound', 'other']) await page.uncheck(`#cl-kinds input[value=${k}]`);
+    await page.uncheck('#cl-w-motion');
+    await page.check('#cl-older');
+    cloud.tokens.clear(); cloud.cut = 2;
+    await save();
+    await until('the older alert, cut from the recordings', 60, () => there('google').has('GAZE/yard/events/yard-person.mp4'));
+    must(names('google').some((n) => /yard-person.*\.jpg$/.test(n)), 'its picture is missing');
+    const cutTo = path.join(dir, 'cut.mp4');
+    fs.writeFileSync(cutTo, there('google').get('GAZE/yard/events/yard-person.mp4'));
+    ffmpeg(['-i', cutTo, '-f', 'null', '-']);
+    must(cloud.cut === 0, 'no upload was broken off');
+    await page.check('#cl-q-sd');
+    await save();
+    await until('in SD too', 40, () => there('google').has('GAZE/yard/events/yard-person-sd.mp4'));
+    must(!names('google').some((n) => /truck|yard-motion|shed/.test(n)), `also sent: ${names('google')}`);
+    say('only what is ticked: people of one camera, HD and SD, cut from its recordings; after breaks and an ended sign-in');
+
+    // The service is down, then full, then fine.
+    cloud.down = true;
+    await page.check('#cl-kinds input[value=vehicle]');
+    await save();
+    await until('the page says it doesn\'t work', 40, async () => /hasn.t worked since/.test(await status()));
+    await until('Tasks says it too', 15, async () => (await get('jobs')).jobs.some((j) => j.kind === 'cloud' && j.state === 'later' && /^Backup to Google Drive/.test(j.title)));
+    cloud.down = false;
+    await page.click('#cl-again');
+    await until('the truck, once it works again', 40, () => there('google').has('GAZE/yard/events/yard-truck.mp4'));
+    cloud.free = 1e8;
+    await page.check('#cl-c-all');
+    await save();
+    await until('the page says it is full', 30, async () => /MB left|room|full/i.test(await status()) && /hasn.t worked/.test(await status()));
+    must(!names('google').some((n) => /shed/.test(n)), 'sent to a full account');
+    cloud.free = 5e9;
+    say(`down and full are said on the page: "${(await status()).split('\n')[1]}"`);
+
+    // What can't be saved, and why.
+    await page.uncheck('#cl-w-ai');
+    await save(/at least one thing/);
+    await page.check('#cl-w-ai'); await page.uncheck('#cl-q-hd'); await page.uncheck('#cl-q-sd');
+    await save(/HD, SD or both/);
+    await page.click('#sb-discard');
+
+    // OneDrive: everything ticked, with the 24/7 recordings.
+    await open();
+    await connect('onedrive');
+    for (const id of ['cl-w-motion', 'cl-w-rec', 'cl-q-hd', 'cl-older', 'cl-c-all', 'cl-on']) await page.check(`#${id}`);
+    for (const i of await page.locator('#cl-kinds input').all()) await i.check();
+    await page.uncheck('#cl-q-sd');
+    await save();
+    await until('all of it in OneDrive', 90, () => ['yard/events/yard-motion.mp4', 'shed/events/shed-cat.mp4', 'shed/events/shed-person.jpg', `front/events/${alert.id}.mp4`].every((n) => there('onedrive').has(n)) && names('onedrive').filter((n) => /^yard\/yard_/.test(n)).length === 3);
+    say(`OneDrive: ${names('onedrive').length} files, the 24/7 recordings too`);
+
+    // A NAS over FTP, a folder, rclone.
+    const all = ['yard/events/yard-person.mp4', 'shed/events/shed-person.mp4', 'shed/events/shed-cat.jpg'];
+    const arrived = async (what, root) => {
+      await until(`all of it ${what}`, 60, () => all.every((n) => fs.existsSync(path.join(root, n))));
+      for (const n of all.filter((x) => !/yard-person.mp4/.test(x))) must(fs.readFileSync(path.join(rec, n)).equals(fs.readFileSync(path.join(root, n))), `${what}: ${n} arrived differently`);
+      say(`${what}: arrived`);
+    };
+    await open();
+    await page.uncheck('#cl-w-rec');
+    await page.check('input[name=cl-m][value=ftp]');
+    await page.fill('#cl-fhost', '127.0.0.1'); await page.fill('#cl-fport', String(FTP)); await page.fill('#cl-ffold', 'Cameras/GAZE'); await page.fill('#cl-fuser', 'me'); await page.fill('#cl-fpass', 'wrong');
+    await page.click('#cl-test');
+    await until('a wrong password is said', 15, async () => /refused the login/.test(await page.locator('#cl-result').innerText()));
+    await page.fill('#cl-fpass', 'nas-pw');
+    await page.click('#cl-test');
+    await until('the NAS works', 15, async () => /Connected to/.test(await page.locator('#cl-result').innerText()));
+    await save();
+    await arrived('on the NAS', path.join(nas, 'Cameras', 'GAZE'));
+    await open();
+    await page.check('input[name=cl-m][value=folder]');
+    await page.fill('#cl-dir', path.join(rec, 'copies'));
+    await save(/recordings folder/);
+    await page.fill('#cl-dir', path.join(dir, 'copies'));
+    await save();
+    await arrived('in the folder', path.join(dir, 'copies'));
+    if (rclone) {
+      await open();
+      await page.check('input[name=cl-m][value=rclone]');
+      await page.fill('#cl-path', rclone);
+      await page.click('#cl-check');
+      await until('rclone\'s accounts', 20, async () => /account/.test(await page.locator('#cl-result').innerText()));
+      const acc = await page.locator('#cl-acc option', { hasText: 'standin' }).first().getAttribute('value');
+      await page.selectOption('#cl-acc', acc ?? 'standin');
+      await page.fill('#cl-sub', 'GAZE');
+      await page.click('#cl-test');
+      await until('rclone can save', 30, async () => /can save/.test(await page.locator('#cl-result').innerText()));
+      await save();
+      await arrived('through rclone', path.join(dir, 'rclone-there', 'GAZE'));
+    }
+
+    // ☁ with the backup off, to Google Drive again; then a restart sends nothing twice.
+    const list = path.join(rec, 'shed', '.cloud-uploaded');
+    must((fs.readFileSync(list, 'utf8').match(/^# /gm) || []).length >= 3, 'the places aren\'t told apart');
+    await open();
+    await connect('onedrive');
+    await page.check('#cl-on');
+    await save();
+    const sent = cloud.uploads;
+    await until('everything is there', 40, async () => /everything is there/.test(await status()));
+    must(cloud.uploads - sent < 6, `sent again to OneDrive: ${cloud.uploads - sent} files`);
+    await page.uncheck('#cl-on');
+    await save();
+    cloud.files.clear();
+    must((await ctx.request.post(`${BASE}/api/cameras/yard/events/yard-person/backup`)).ok(), '☁ was refused');
+    await until('☁', 30, async () => (await get('cameras/yard/events/yard-person/backup')).state === 'done');
+    stop(); await sleep(1.5); await start(); await sleep(1);
+    must((await get('cameras/yard/events/yard-person/backup')).state === 'done', 'forgotten after a restart');
+    say('back to OneDrive: nothing sent twice, ☁ works while the backup is off, remembered after a restart');
+
+    must(!cloud.wrong.length, `asked wrongly: ${cloud.wrong.join('; ')}`);
+    must(!errors.length, `page errors: ${errors.join('; ')}`);
+    say('all right');
+  } catch (e) { failed = e; }
+  if (failed) {
+    console.error(`FAILED: ${failed.stack}\nthere: ${names3()}\n--- nvr.log:`);
+    try { console.error(fs.readFileSync(path.join(dir, 'nvr-data', 'nvr.log'), 'utf8').split('\n').filter((l) => /backup|panicked/.test(l)).slice(-60).join('\n')); } catch { /* it never started */ }
+  }
+  if (browser) await browser.close();
+  stop();
+  await sleep(1.5);
+  try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { /* still in use as GAZE stops */ }
+  process.exit(failed ? 1 : 0);
+})();

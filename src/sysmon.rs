@@ -8,6 +8,7 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Mutex;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use sysinfo::{ProcessesToUpdate, System};
 use tracing::{info, warn};
@@ -37,6 +38,8 @@ pub struct Sample {
     /// Network traffic of the whole computer, bytes per second (in, out).
     pub net_in: f32,
     pub net_out: f32,
+    /// Of that, what the backup sent.
+    pub net_backup: f32,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -95,6 +98,8 @@ pub struct Point {
     /// Network traffic, bytes per second (averages).
     pub net_in: f32,
     pub net_out: f32,
+    /// Of that, what the backup sent.
+    pub net_backup: f32,
     /// No readings for this time (GAZE wasn't running, or the computer was off).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub gap: bool,
@@ -166,6 +171,7 @@ impl Monitor {
                     gpu_mem: s.gpu_mem,
                     net_in: s.net_in,
                     net_out: s.net_out,
+                    net_backup: s.net_backup,
                     gap: false,
                 })
                 .collect()
@@ -207,6 +213,7 @@ impl Monitor {
         // (None where the network counters can't be read: shown as 0.)
         let mut nets = sysinfo::Networks::new_with_refreshed_list().ok();
         let mut net_at = std::time::Instant::now();
+        let mut backup = BackupShare::default();
         // Windows: the adapters' own byte counters (`win_net_octets`), the
         // last totals read.
         #[cfg(windows)]
@@ -294,6 +301,7 @@ impl Monitor {
                 gpu_mem: last_gpu.as_ref().and_then(|g| g.mem),
                 net_in: rx as f32 / secs,
                 net_out: tx as f32 / secs,
+                net_backup: backup.share(crate::cloud::SENT.load(Ordering::Relaxed), tx, secs) as f32 / secs,
             };
             crate::load::update(s.cpu, s.gpu);
             crate::load::update_memory(s.ram, nvr_mem, programs);
@@ -341,7 +349,7 @@ impl Monitor {
 
     fn append(&self, p: &Point) {
         let line = format!(
-            "{},{:.1},{:.1},{:.1},{:.1},{},{},{},{:.2},{:.0},{:.0}\n",
+            "{},{:.1},{:.1},{:.1},{:.1},{},{},{},{:.2},{:.0},{:.0},{:.0}\n",
             p.t,
             p.cpu,
             p.cpu_max,
@@ -352,7 +360,8 @@ impl Monitor {
             opt(p.gpu_mem),
             p.nvr_ram,
             p.net_in,
-            p.net_out
+            p.net_out,
+            p.net_backup
         );
         let _ = crate::sync::append(&self.file, line.as_bytes());
         // Keep the file from growing forever: rewrite it once a day.
@@ -362,7 +371,7 @@ impl Monitor {
                 .iter()
                 .map(|p| {
                     format!(
-                        "{},{:.1},{:.1},{:.1},{:.1},{},{},{},{:.2},{:.0},{:.0}\n",
+                        "{},{:.1},{:.1},{:.1},{:.1},{},{},{},{:.2},{:.0},{:.0},{:.0}\n",
                         p.t,
                         p.cpu,
                         p.cpu_max,
@@ -373,12 +382,40 @@ impl Monitor {
                         opt(p.gpu_mem),
                         p.nvr_ram,
                         p.net_in,
-                        p.net_out
+                        p.net_out,
+                        p.net_backup
                     )
                 })
                 .collect();
             let _ = crate::sync::write(&self.file, text);
         }
+    }
+}
+
+/// The part of the network traffic that is the backup's. What GAZE hands to Windows goes out a little later: it counts as
+/// it goes out, so the backup's line is never above the one for everything sent.
+#[derive(Default)]
+struct BackupShare {
+    /// `cloud::SENT` as it was, and what was handed over but not seen going out yet.
+    was: u64,
+    owed: u64,
+    quiet: f32,
+}
+
+impl BackupShare {
+    /// `sent`: handed over since GAZE started; `out`: everything that went out in these seconds.
+    fn share(&mut self, sent: u64, out: u64, secs: f32) -> u64 {
+        let new = sent.saturating_sub(self.was);
+        self.was = sent;
+        self.owed += new;
+        self.quiet = if new > 0 { 0.0 } else { self.quiet + secs };
+        // (What still hasn't gone out by then never will: a broken connection.)
+        if self.quiet > 10.0 {
+            self.owed = 0;
+        }
+        let share = self.owed.min(out);
+        self.owed -= share;
+        share
     }
 }
 
@@ -451,6 +488,7 @@ fn load_history(file: &std::path::Path) -> VecDeque<Point> {
                 // (Not in history from before 1.0.)
                 net_in: f.get(9).and_then(|x| num(x)).unwrap_or(0.0),
                 net_out: f.get(10).and_then(|x| num(x)).unwrap_or(0.0),
+                net_backup: f.get(11).and_then(|x| num(x)).unwrap_or(0.0),
                 gap: false,
             })
         })
@@ -475,6 +513,7 @@ fn aggregate(s: &[Sample]) -> Point {
         gpu_mem: (!mems.is_empty()).then(|| mems.iter().sum::<f32>() / mems.len() as f32),
         net_in: avg(&|x| x.net_in),
         net_out: avg(&|x| x.net_out),
+        net_backup: avg(&|x| x.net_backup),
         gap: false,
     }
 }
@@ -512,7 +551,21 @@ fn bucketize(raw: &[Point], from: i64, now: i64, points: usize, step: i64) -> Ve
             let t = from + (i as i64 + 1) * width;
             if c.is_empty() {
                 let zero = has_gpu.then_some(0.0);
-                return Point { t, cpu: 0.0, cpu_max: 0.0, nvr_cpu: 0.0, ram: 0.0, nvr_ram: 0.0, gpu: zero, gpu_max: zero, gpu_mem: zero, net_in: 0.0, net_out: 0.0, gap: true };
+                return Point {
+                    t,
+                    cpu: 0.0,
+                    cpu_max: 0.0,
+                    nvr_cpu: 0.0,
+                    ram: 0.0,
+                    nvr_ram: 0.0,
+                    gpu: zero,
+                    gpu_max: zero,
+                    gpu_mem: zero,
+                    net_in: 0.0,
+                    net_out: 0.0,
+                    net_backup: 0.0,
+                    gap: true,
+                };
             }
             let k = c.len() as f32;
             let gpus: Vec<f32> = c.iter().filter_map(|p| p.gpu).collect();
@@ -529,6 +582,7 @@ fn bucketize(raw: &[Point], from: i64, now: i64, points: usize, step: i64) -> Ve
                 gpu_mem: c.iter().filter_map(|p| p.gpu_mem).reduce(f32::max),
                 net_in: c.iter().map(|p| p.net_in).sum::<f32>() / k,
                 net_out: c.iter().map(|p| p.net_out).sum::<f32>() / k,
+                net_backup: c.iter().map(|p| p.net_backup).sum::<f32>() / k,
                 gap: false,
             }
         })
@@ -975,6 +1029,7 @@ The command completed successfully."#;
             gpu_mem: None,
             net_in: 1000.0,
             net_out: 500.0,
+            net_backup: 100.0,
             gap: false,
         };
         // Data in the first and last 10 s of a 40 s window; nothing in between.
@@ -991,6 +1046,17 @@ The command completed successfully."#;
     }
 
     #[test]
+    fn the_backup_is_never_more_than_what_went_out() {
+        let mut b = BackupShare::default();
+        assert_eq!(b.share(0, 500, 1.0), 0);
+        // 1000 handed over at once, 600 of all traffic a second: it goes out over two.
+        assert_eq!([b.share(1000, 600, 1.0), b.share(1000, 600, 1.0), b.share(1000, 600, 1.0)], [600, 400, 0]);
+        // The connection broke: the rest isn't put on what others send later.
+        assert_eq!(b.share(9000, 100, 1.0), 100);
+        assert_eq!(b.share(9000, 700, 11.0), 0);
+    }
+
+    #[test]
     fn disk_space_works() {
         let (free, total) = disk_space(&std::env::temp_dir().join("does/not/exist")).unwrap();
         assert!(total > 0 && free <= total);
@@ -1000,10 +1066,15 @@ The command completed successfully."#;
     fn history_from_before_network_readings_still_loads() {
         let f = std::env::temp_dir().join(format!("gaze-hist-{}.csv", std::process::id()));
         let now = crate::clock::Utc::now().timestamp();
-        std::fs::write(&f, format!("{},10.0,20.0,5.0,40.0,,,,1.50\n{},10.0,20.0,5.0,40.0,,,,1.50,2048,1024\n", now - 120, now - 60)).unwrap();
+        std::fs::write(
+            &f,
+            format!("{},10.0,20.0,5.0,40.0,,,,1.50\n{},10.0,20.0,5.0,40.0,,,,1.50,2048,1024\n{},10.0,20.0,5.0,40.0,,,,1.50,2048,1024,512\n", now - 120, now - 60, now),
+        )
+        .unwrap();
         let h = load_history(&f);
         let _ = std::fs::remove_file(&f);
-        assert_eq!(h.len(), 2);
+        assert_eq!(h.len(), 3);
+        assert_eq!((h[1].net_backup, h[2].net_backup), (0.0, 512.0));
         assert_eq!((h[0].net_in, h[0].net_out), (0.0, 0.0));
         assert_eq!((h[1].net_in, h[1].net_out), (2048.0, 1024.0));
         assert!(is_loopback("lo") && is_loopback("Loopback Pseudo-Interface 1") && !is_loopback("eth0"));

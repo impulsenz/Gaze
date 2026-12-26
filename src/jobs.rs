@@ -32,8 +32,8 @@ pub struct JobInfo {
     pub bytes: bool,
     pub started: DateTime<Local>,
     pub finished: Option<DateTime<Local>>,
-    /// "running", "waiting" (for spare CPU), "paused", "cancelling" (asked
-    /// to stop, tidying up), "done", "failed", "cancelled".
+    /// "running", "waiting" (for spare CPU), "later" (it didn't work, `error`; `detail` says when it is tried again),
+    /// "paused", "cancelling" (asked to stop, tidying up), "done", "failed", "cancelled".
     pub state: &'static str,
     /// Can be paused (Settings → Tasks).
     pub pausable: bool,
@@ -198,6 +198,15 @@ impl Job {
     /// Waiting for the computer to have spare capacity.
     pub fn waiting(&self) {
         self.with(|j| j.state = "waiting");
+    }
+    /// It doesn't work now, and will be tried again then.
+    pub fn later(&self, why: &str, next: DateTime<Local>) {
+        self.with(|j| {
+            j.state = "later";
+            j.error = why.to_string();
+            j.detail = format!("next try at {}", next.format("%H:%M"));
+            (j.rate, j.xfer) = (0, (0, 0));
+        });
     }
     /// Wait here while the user has paused this kind of work (or until
     /// this job is cancelled).

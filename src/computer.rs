@@ -27,7 +27,8 @@ pub async fn run(mgr: Arc<Manager>) {
     }
 }
 
-fn gb(bytes: u64) -> String {
+/// "7.9 GB", "128 GB".
+pub fn gb(bytes: u64) -> String {
     let gb = bytes as f64 / 1e9;
     if gb < 10.0 { format!("{gb:.1} GB") } else { format!("{gb:.0} GB") }
 }

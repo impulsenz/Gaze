@@ -459,10 +459,12 @@ impl Manager {
         }
         new.validate()?;
         crate::removed::drop_used(&mut new);
+        crate::backup::begin(&self.config.reader().cloud, &mut new.cloud);
         new.save(&self.cfg_path)?;
         crate::picturelog::configure(&new.storage);
         crate::remote::configure(&new.remotes);
         let old = std::mem::replace(&mut *self.config.writer(), new.clone());
+        crate::backup::saved(&old.cloud, &new.cloud);
         let changes = crate::computer::changes(&old, &new);
         if let Some(first) = changes.first() {
             let more = if changes.len() > 1 { format!(" (and {} more)", changes.len() - 1) } else { String::new() };
@@ -945,7 +947,11 @@ impl Manager {
             // Nor the cloud sign-in: it stays with its service (Connect / Disconnect change it).
             c.token = if c.service == old.cloud.service { old.cloud.token.clone() } else { String::new() };
             c.account = if c.service == old.cloud.service { old.cloud.account.clone() } else { String::new() };
+            (c.since, c.since_place) = (old.cloud.since, old.cloud.since_place.clone());
+            let sent = c.clone();
+            c.tidy();
             cfg.cloud = c;
+            crate::cloud::check_choice(&cfg, &sent)?;
         }
         if cfg.storage.dir != old.storage.dir {
             std::fs::create_dir_all(&cfg.storage.dir).with_context(|| format!("cannot create {}", cfg.storage.dir.display()))?;

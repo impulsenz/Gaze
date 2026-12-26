@@ -157,19 +157,24 @@ impl Session {
         let mut f = tokio::fs::File::open(src).await?;
         let size = f.metadata().await.map(|m| m.len()).unwrap_or(0);
         let mut buf = vec![0u8; 256 * 1024];
-        let mut got = 0u64;
+        let mut sent = crate::cloud::Meter::of(0, size, true);
         loop {
             let n = f.read(&mut buf).await?;
             if n == 0 {
                 break;
             }
-            data.write_all(&buf[..n]).await?;
-            got += n as u64;
-            crate::cloud::sending(got, size);
+            tokio::time::timeout(TIMEOUT, data.write_all(&buf[..n])).await.map_err(|_| anyhow!("the NAS stopped taking the file"))??;
+            sent.more(n);
         }
         data.shutdown().await?;
         drop(data);
         self.expect(&[226, 250]).await.context("upload not finished")?;
+        // Is all of it there? (Most NAS boxes tell; one that doesn't is believed.)
+        if let (213, said) = self.cmd(&format!("SIZE {tmp}")).await?
+            && let Some(has) = said.split_whitespace().nth(1).and_then(|n| n.parse::<u64>().ok())
+        {
+            anyhow::ensure!(has == size, "the NAS has {has} bytes of {size}");
+        }
         self.cmd(&format!("DELE {name}")).await?; // an older copy, if any
         self.ok(&format!("RNFR {tmp}"), &[350]).await?;
         self.ok(&format!("RNTO {name}"), &[250]).await?;

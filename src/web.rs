@@ -3067,7 +3067,7 @@ async fn grab_frame(m: &Manager, c: &crate::manager::CameraRuntime) -> anyhow::R
 }
 
 async fn cloud_status() -> Response {
-    Json(crate::cloud::STATUS.locked().clone()).into_response()
+    Json(crate::backup::status()).into_response()
 }
 
 async fn cloud_remotes(Json(c): Json<crate::config::CloudConfig>) -> Response {
@@ -3087,7 +3087,10 @@ async fn cloud_test(State(m): App, Json(mut c): Json<crate::config::CloudConfig>
     c.token = if c.service == saved.service { saved.token } else { String::new() };
     c.account = saved.account;
     match crate::cloud::test(&m, &c).await {
-        Ok(msg) => Json(json!({ "ok": true, "message": msg })).into_response(),
+        Ok(msg) => {
+            crate::backup::wake(); // (If it was waiting for this place to work again.)
+            Json(json!({ "ok": true, "message": msg })).into_response()
+        }
         Err(e) => Json(json!({ "ok": false, "message": format!("{e:#}") })).into_response(),
     }
 }
@@ -5206,7 +5209,7 @@ async fn event_backup(State(m): App, Path((id, eid)): Path<(String, String)>) ->
         return err(StatusCode::NOT_FOUND, "event not found");
     }
     let Some(cam) = m.config().cameras.iter().find(|x| x.id == id).cloned() else { return err(StatusCode::NOT_FOUND, "camera not found") };
-    match crate::cloud::start_backup(m.clone(), cam, eid) {
+    match crate::backup::start(m.clone(), cam, eid) {
         Ok(()) => Json(json!({"ok": true})).into_response(),
         Err(e) => bad(e),
     }
@@ -5216,13 +5219,15 @@ async fn event_backup(State(m): App, Path((id, eid)): Path<(String, String)>) ->
 /// while it runs), or whether the alert is already in the backup.
 async fn event_backup_state(State(m): App, Path((id, eid)): Path<(String, String)>) -> Response {
     let c = camera!(m, id);
-    let Some(e) = c.events.get(&eid) else { return err(StatusCode::NOT_FOUND, "event not found") };
-    if let Some(b) = crate::cloud::backup_state(&id, &eid) {
+    if c.events.get(&eid).is_none() {
+        return err(StatusCode::NOT_FOUND, "event not found");
+    }
+    if let Some(b) = crate::backup::state_of(&id, &eid) {
         return Json(b).into_response();
     }
     let cfg = m.config();
-    let backed_up =
-        cfg.cameras.iter().find(|x| x.id == id).is_some_and(|cam| crate::cloud::alert_backed_up(&crate::cloud::uploaded_cached(&cfg.camera_dir(cam)), &eid, e.clip.is_some()));
+    let dir = cfg.cameras.iter().find(|x| x.id == id).map(|cam| cfg.camera_dir(cam));
+    let backed_up = dir.zip(crate::cloud::place(&cfg.cloud)).is_some_and(|(d, place)| crate::backup::has_alert(&crate::backup::there(&d, &place), &eid));
     Json(json!({"state": if backed_up { "done" } else { "none" }})).into_response()
 }
 

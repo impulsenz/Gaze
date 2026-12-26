@@ -603,6 +603,11 @@ impl EventStore {
         self.shared.events.reader().iter().filter(|e| e.end >= from && e.start <= to).cloned().collect()
     }
 
+    /// What `f` makes of each event, for those it wants (nothing else copied). It holds up saving events: no slow work.
+    pub fn pick<T>(&self, f: impl Fn(&Event) -> Option<T>) -> Vec<T> {
+        self.shared.events.reader().iter().filter_map(f).collect()
+    }
+
     /// How many events in this time match `f` (nothing copied).
     pub fn count_between(&self, from: DateTime<Local>, to: DateTime<Local>, f: impl Fn(&Event) -> bool) -> usize {
         self.shared.events.reader().iter().filter(|e| e.end >= from && e.start <= to && f(e)).count()

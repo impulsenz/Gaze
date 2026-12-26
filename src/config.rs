@@ -1048,11 +1048,26 @@ impl Default for NotifyConfig {
     }
 }
 
-/// Optional copy of recordings to cloud storage using rclone.
+/// Settings → Backup: a copy of alerts and recordings somewhere else (`cloud.rs`: the places, `backup.rs`: what goes there).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct CloudConfig {
     pub enabled: bool,
+    /// What is copied (`BACKUP_WHAT`): "ai", the alerts the AI recognised something in; "motion", those with only motion;
+    /// "recordings", what is recorded around the clock. (A settings file from before 1.0.57 has none: `Config::migrate`.)
+    #[serde(default)]
+    pub what: Vec<String>,
+    /// Of the alerts the AI recognised something in, only those with one of these (`BACKUP_KINDS`). Empty: all.
+    pub kinds: Vec<String>,
+    /// "hd" (the main stream), "sd" (the sub-stream) or both. What a camera only has in the other one is copied in that.
+    pub quality: Vec<String>,
+    /// The cameras (their IDs). Empty: all, also those added later.
+    pub cameras: Vec<String>,
+    /// Also what was here already when the backup was turned on (`since`).
+    pub older: bool,
+    /// When the backup was turned on, and to which place (`cloud::place`; both set by GAZE, `backup::begin`).
+    pub since: Option<crate::clock::DateTime<crate::clock::Utc>>,
+    pub since_place: String,
     pub rclone_path: String,
     /// Where to: a folder or network share (`D:\Backup`, `\\NAS\cameras`),
     /// a NAS over FTP (`ftp://nas.local/Cameras`) or an rclone destination
@@ -1061,8 +1076,8 @@ pub struct CloudConfig {
     /// Login for the NAS (FTP, or a network share that needs one).
     pub user: String,
     pub password: String,
-    /// "ai" (only alerts confirmed by object recognition), "events" (all alert
-    /// clips and pictures, including motion-only) or "all" (every recording).
+    /// `what` as versions up to 1.0.56 know it ("ai", "events": also the alerts with only motion, "all": also the
+    /// recordings), for going back to one of them.
     pub upload: String,
     /// Straight to a cloud account instead (`cloudlink.rs`): "google",
     /// "onedrive", or empty (the folder, FTP or rclone `remote` above).
@@ -1077,10 +1092,47 @@ pub struct CloudConfig {
     pub onedrive_app_id: String,
 }
 
+/// `CloudConfig::what`.
+pub const BACKUP_WHAT: &[&str] = &["ai", "motion", "recordings"];
+/// `CloudConfig::kinds`: what the AI recognised ("other": anything without a name here).
+pub const BACKUP_KINDS: &[&str] = &["person", "vehicle", "dog", "cat", "package", "sound", "other"];
+
+impl CloudConfig {
+    pub fn copies(&self, what: &str) -> bool {
+        self.what.iter().any(|w| w == what)
+    }
+    pub fn in_quality(&self, q: &str) -> bool {
+        self.quality.iter().any(|x| x == q)
+    }
+
+    /// The choices as the page sent them: only what GAZE knows, each once, and `upload` to match.
+    pub fn tidy(&mut self) {
+        let known = |v: &mut Vec<String>, all: &[&str]| *v = all.iter().filter(|a| v.iter().any(|x| x == *a)).map(|a| a.to_string()).collect();
+        known(&mut self.what, BACKUP_WHAT);
+        known(&mut self.kinds, BACKUP_KINDS);
+        known(&mut self.quality, &["hd", "sd"]);
+        self.upload = if self.copies("recordings") {
+            "all"
+        } else if self.copies("motion") {
+            "events"
+        } else {
+            "ai"
+        }
+        .into();
+    }
+}
+
 impl Default for CloudConfig {
     fn default() -> Self {
         Self {
             enabled: false,
+            what: vec!["ai".into(), "motion".into()],
+            kinds: Vec::new(),
+            quality: vec!["hd".into()],
+            cameras: Vec::new(),
+            older: false,
+            since: None,
+            since_place: String::new(),
             rclone_path: "rclone".into(),
             remote: String::new(),
             user: String::new(),
@@ -2168,6 +2220,20 @@ impl Config {
             self.storage.timelapse_width = 384;
             changed = true;
         }
+        // 1.0.57: what is backed up is ticked one by one. A backup that is on goes on copying everything there is.
+        let c = &mut self.cloud;
+        if c.what.is_empty() {
+            c.what = match c.upload.as_str() {
+                "ai" => &["ai"][..],
+                "all" => BACKUP_WHAT,
+                _ => &["ai", "motion"],
+            }
+            .iter()
+            .map(|w| w.to_string())
+            .collect();
+            c.older = c.enabled;
+            changed = true;
+        }
         changed
     }
 
@@ -2572,6 +2638,31 @@ mod tests {
         assert!(c.validate().is_err(), "can't be turned off");
         c.server.https_port = 8080;
         assert!(c.validate().is_err(), "can't share the plain port");
+    }
+
+    #[test]
+    fn what_is_backed_up_is_carried_over() {
+        let from = |t: &str| Config::from_toml(&format!("[storage]\ndir = \"rec\"\n[cloud]\n{t}")).unwrap().0.cloud;
+        for (upload, what) in [("ai", &["ai"][..]), ("events", &["ai", "motion"]), ("all", BACKUP_WHAT)] {
+            let c = from(&format!("enabled = true\nremote = \"gdrive:NVR\"\nupload = \"{upload}\"\n"));
+            assert_eq!((&c.what[..], c.older), (&what.iter().map(|w| w.to_string()).collect::<Vec<_>>()[..], true), "{upload}: it goes on with everything there is");
+            assert_eq!((c.quality.clone(), c.kinds.len() + c.cameras.len(), c.since), (vec!["hd".to_string()], 0, None));
+        }
+        let off = from("enabled = false\nupload = \"ai\"\n");
+        assert_eq!((off.what, off.older), (vec!["ai".to_string()], false), "turned on later, it starts then");
+        // A new one, and one that has chosen already.
+        assert_eq!(Config::default().cloud.what, ["ai", "motion"]);
+        let c = from("enabled = true\nremote = \"gdrive:NVR\"\nwhat = [\"motion\"]\nquality = [\"sd\"]\nupload = \"all\"\n");
+        assert_eq!((c.what, c.quality, c.older), (vec!["motion".to_string()], vec!["sd".to_string()], false));
+        // As the page sends them: only what is known, and what an older version makes of it.
+        let mut c = CloudConfig {
+            what: vec!["x".into(), "motion".into(), "ai".into(), "ai".into()],
+            kinds: vec!["bird".into()],
+            quality: vec!["sd".into(), "4k".into(), "hd".into()],
+            ..Default::default()
+        };
+        c.tidy();
+        assert_eq!((c.what.join(" "), c.kinds.len(), c.quality.join(" "), c.upload), ("ai motion".into(), 0, "hd sd".into(), "events".into()));
     }
 
     #[test]

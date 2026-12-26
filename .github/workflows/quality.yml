@@ -24,6 +24,8 @@
 #   (tools/e2e/update-wipe.js);
 # - live video, sound and private links that are open end with the access they
 #   were opened with, and nobody else's do (tools/e2e/access-ends.js);
+# - the backup, from the page to a file that arrives, with stand-ins for Google
+#   Drive, OneDrive and a NAS (tools/e2e/backup.js);
 # - the Settings search list has every setting on the pages
 #   (tools/e2e/settings-index.js --check);
 # - in a job of its own, the program as it is released goes on recording when
@@ -137,6 +139,8 @@ jobs:
         run: node tools/e2e/update-wipe.js
       - name: Open live video ends with its access (sign-out, password, account, token, link)
         run: node tools/e2e/access-ends.js
+      - name: Backup test (Google Drive, OneDrive, a NAS, a folder; what is ticked arrives, also after a break)
+        run: node tools/e2e/backup.js
       - name: Settings search covers every setting
         run: node tools/e2e/settings-index.js --check
 

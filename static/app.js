@@ -10359,7 +10359,7 @@ const SERIES = [
 const graphHidden = new Set(store.get('graph-hidden', []));
 
 // ---------- System → Tasks ----------
-const PAUSE_KINDS = [['ai', 'AI on alerts'], ['previews', 'Previews & pictures'], ['cloud', 'Cloud backup'], ['archive', 'Moving to deep storage'], ['maintenance', 'Maintenance']];
+const PAUSE_KINDS = [['ai', 'AI on alerts'], ['previews', 'Previews & pictures'], ['cloud', 'Backup'], ['archive', 'Moving to deep storage'], ['maintenance', 'Maintenance']];
 async function setPaused(kind, paused) {
   try { await api('api/jobs/pause', {method: 'POST', json: {kind, paused}}); } catch (e) { toast(e.message, true); }
   loadJobs();
@@ -10389,7 +10389,7 @@ async function loadJobs() {
     const xf = j.xfer && j.xfer[1] ? ` · ${fmtBytes(j.xfer[0])} of ${fmtBytes(j.xfer[1])}${j.rate ? ` · ${fmtBytes(j.rate)}/s` : ''}${j.total && !j.finished ? ` · ${Math.max(0, j.total - j.done)} file${j.total - j.done === 1 ? '' : 's'} to go` : ''}` : '';
     const prog = (j.bytes ? `${fmtBytes(j.done)}${j.total ? ' of ' + fmtBytes(j.total) : ''}` : j.total ? `${j.done} of ${j.total}` : j.done ? `${j.done} done` : '') + xf;
     const isPaused = (r.paused || []).includes(j.kind);
-    const state = j.state === 'cancelling' ? '<span class="muted">cancelling…</span>' : j.state === 'cancelled' ? '<span class="muted">cancelled</span>' : j.state === 'paused' || (isPaused && !j.finished) ? '<span class="paused-tag">⏸ paused</span>' : j.state === 'waiting' ? '<span class="muted">waiting for spare CPU</span>' : j.state === 'failed' ? '<span class="errc">failed</span>' : j.state === 'done' ? '<span class="okc">done</span>' : '<span class="spin-dot"></span>';
+    const state = j.state === 'cancelling' ? '<span class="muted">cancelling…</span>' : j.state === 'cancelled' ? '<span class="muted">cancelled</span>' : j.state === 'paused' || (isPaused && !j.finished) ? '<span class="paused-tag">⏸ paused</span>' : j.state === 'waiting' ? '<span class="muted">waiting for spare CPU</span>' : j.state === 'later' ? '<span class="errc">tried again later</span>' : j.state === 'failed' ? '<span class="errc">failed</span>' : j.state === 'done' ? '<span class="okc">done</span>' : '<span class="spin-dot"></span>';
     const admin = me && me.role === 'admin';
     return `<div class="job ${j.state}"><div class="row"><span class="ji">${JOB_ICON[j.kind] || '•'}</span><b style="flex:1">${esc(j.title)}</b>${state}${j.pausable && !j.finished && admin ? `<button type="button" class="small job-pause" data-kind="${j.kind}" data-p="${isPaused ? 0 : 1}" title="${isPaused ? 'Carry on with this kind of work' : 'Stop this kind of work for now to lighten the load, until you resume it'}">${isPaused ? '▶ Resume' : '⏸ Pause'}</button>` : ''}${j.cancellable && !j.finished && j.state !== 'cancelling' && admin ? `<button type="button" class="small job-cancel" data-job="${j.id}" title="Stop this task now (what it made so far is removed)">✕ Cancel</button>` : ''}</div>
       <div class="muted small">${esc(j.detail)}${prog ? ` · ${prog}` : ''} · ${j.finished ? 'took ' + fmtTook(j.started, j.finished) + ', ' + fmtAgo(j.finished) : 'running ' + fmtTook(j.started)}</div>
@@ -10421,10 +10421,12 @@ async function loadJobs() {
 // time-lapse or clip export, recordings being moved, a model download) shows in a bar like the update notice: what it's doing, how far, about how
 // long is left. Clicking it (or ✕) hides the notice; the task carries on (System →
 // Background tasks). Each task's notice is hidden for good once dismissed; a new task
-// shows again. Background work that runs by itself (AI, previews, backups, upkeep)
+// shows again. Background work that runs by itself (AI, previews, upkeep)
 // isn't shown here, nor a camera scan (Add camera shows what it finds; the daily scan runs by itself),
-// nor GAZE's own update (the update notice shows that).
+// nor GAZE's own update (the update notice shows that). The backup is once alerts queue up for it: not for each alert,
+// which takes a few seconds.
 const TASKBAR_KINDS = new Set(['export', 'files', 'download']);
+const backupQueue = (j) => j.kind === 'cloud' && /^Backup to /.test(j.title) && (taskBar.shown.includes(taskKey(j)) || j.total - j.done > 1 && Date.now() - new Date(j.started) > 15000);
 const taskBar = {timer: 0, hidden: new Set(store.get('task-bar-hidden', [])), shown: [], doneAt: new Map()};
 const taskKey = (j) => j.id + '@' + j.started;
 async function pollTaskBar() {
@@ -10433,7 +10435,7 @@ async function pollTaskBar() {
   if (me && !document.hidden && !document.body.classList.contains('popout')) {
     try {
       const r = await api('api/jobs');
-      const mine = r.jobs.filter(j => TASKBAR_KINDS.has(j.kind) && !/^Downloading GAZE /.test(j.title) && !taskBar.hidden.has(taskKey(j)));
+      const mine = r.jobs.filter(j => (TASKBAR_KINDS.has(j.kind) || backupQueue(j)) && !/^Downloading GAZE /.test(j.title) && !taskBar.hidden.has(taskKey(j)));
       // Running ones, and ones that just finished (shown as done for a few seconds).
       const now = Date.now();
       const show = mine.filter(j => !j.finished || (now - new Date(j.finished).getTime() < 6000 && taskBar.shown.includes(taskKey(j))));
@@ -10454,6 +10456,7 @@ function paintTaskBar(jobs) {
   const prog = j.bytes ? `${fmtBytes(j.done)}${j.total ? ' of ' + fmtBytes(j.total) : ''}` : j.total ? `${j.done} of ${j.total}` : '';
   const sub = j.state === 'failed' ? `<span class="ub-err">Didn't finish${j.error ? ': ' + esc(j.error) : ''}</span>`
     : j.finished ? (j.state === 'cancelled' ? 'Cancelled' : '✓ Done')
+    : j.state === 'later' ? `<span class="ub-err">${esc(j.error)}</span> · ${esc(j.detail)}`
     : [j.state === 'waiting' ? 'Waiting for spare CPU' : j.state === 'paused' ? '⏸ Paused' : esc(j.detail), pct != null ? Math.round(pct) + '%' : '', prog, left != null && left > 5 ? 'about ' + fmtTook(0, left * 1000) + ' left' : ''].filter(Boolean).join(' · ');
   const admin = me && me.role === 'admin';
   bar.style.setProperty('--ub-pct', (j.finished ? 100 : pct || 0) + '%');
@@ -10687,7 +10690,7 @@ function sysLiveCards(c) {
   return card('CPU', s.cpu.toFixed(0) + '%', `${esc(c.cpu_name || 'CPU')} · ${c.cores} threads<br>NVR + ffmpeg: ${s.nvr_cpu.toFixed(1)}%${bd ? `<details class="cpu-where" ${cpuWhereOpen ? 'open' : ''}><summary>Where GAZE's share goes</summary>${bd}</details>` : ''}`, s.cpu) +
     card('GPU', s.gpu != null ? s.gpu.toFixed(0) + '%' : '–', s.gpu != null ? `${esc(c.gpu_name || 'GPU')}${c.gpu_temp != null ? ' · ' + c.gpu_temp.toFixed(0) + ' °C' : ''}${s.gpu_mem != null ? ' · memory ' + s.gpu_mem.toFixed(0) + '%' : ''}${c.moved_to_cpu ? `<br>${c.moved_to_cpu} video job${c.moved_to_cpu === 1 ? '' : 's'} moved to the CPU while the GPU was busy` : ''}` : 'No GPU readings: Windows doesn’t report this graphics card’s use.', s.gpu) +
     card('Memory', s.ram.toFixed(0) + '%', `${fmtBytes(c.ram_used)} of ${fmtBytes(c.ram_total)}<br>NVR + ffmpeg: ${fmtBytes(c.nvr_ram_used || 0)} (${(s.nvr_ram || 0).toFixed(1)}%)`, s.ram) +
-    card('Network', `↓ ${fmtBits(s.net_in)}`, `↑ ${fmtBits(s.net_out)} out<br>All of this computer's network traffic`, null);
+    card('Network', `↓ ${fmtBits(s.net_in)}`, `↑ ${fmtBits(s.net_out)} out${s.net_backup > 0 ? ` · ☁ ${fmtBits(s.net_backup)} backup` : ''}<br>All of this computer's network traffic`, null);
 }
 let sysNowTimer = null;
 async function loadSystemNow() {
@@ -10758,7 +10761,7 @@ function graphTicks(t0, t1) {
   return out;
 }
 // The hover pop-up: the readings of that moment for the graph under the
-// pointer only (`net`: download and upload; otherwise CPU, GPU and memory),
+// pointer only (`net`: download, upload and backup; otherwise CPU, GPU and memory),
 // lines switched off included. Each point is an average over `step` seconds, with the peak.
 function graphTip(p, step, net) {
   const pct = (v) => v == null ? '–' : v.toFixed(0) + '%';
@@ -10770,7 +10773,8 @@ function graphTip(p, step, net) {
   const join = (...a) => a.filter(Boolean).join(' · ');
   if (net) return `<div class="tt">${when}</div>`
     + row(netSeries()[0][2], '↓ Download', fmtBits(p.net_in), '', 'net')
-    + row(netSeries()[1][2], '↑ Upload', fmtBits(p.net_out), '', 'net');
+    + row(netSeries()[1][2], '↑ Upload', fmtBits(p.net_out), '', 'net')
+    + row(netSeries()[2][2], '☁ Backup', fmtBits(p.net_backup), 'part of the upload', 'net');
   return `<div class="tt">${when}</div>`
     + row(cpuC, 'CPU', pct(p.cpu), join(`GAZE ${pct(p.nvr_cpu)}`, peak(p.cpu, p.cpu_max)))
     + (p.gpu != null ? row(gpuC, 'GPU', pct(p.gpu), join(peak(p.gpu, p.gpu_max), p.gpu_mem != null ? `memory ${pct(p.gpu_mem)}` : '')) : '')
@@ -10789,10 +10793,10 @@ function bitScale(live, keys) {
   const label = (v) => { const b = v * 8; return b >= 1e9 ? +(b / 1e9).toFixed(1) + 'G' : b >= 1e6 ? +(b / 1e6).toFixed(1) + 'M' : b >= 1e3 ? Math.round(b / 1e3) + 'k' : Math.round(b) + ''; };
   return {max: step * 4 / 8, marks: [0, 1, 2, 3, 4].map(n => n * step / 8), label};
 }
-// Download and upload: their own colours, from the theme (--g-net-in, --g-net-out).
+// Download, upload, and what of the upload is the backup's: their own colours, from the theme (--g-net-…).
 function netSeries() {
   const css = getComputedStyle(document.documentElement), c = (v, d) => css.getPropertyValue(v).trim() || d;
-  return [['net_in', '↓ Download', c('--g-net-in', '#2aa7c9'), null], ['net_out', '↑ Upload', c('--g-net-out', '#d9603a'), null]];
+  return [['net_in', '↓ Download', c('--g-net-in', '#2aa7c9'), null], ['net_out', '↑ Upload', c('--g-net-out', '#d9603a'), null], ['net_backup', '☁ Backup', c('--g-net-backup', '#8f7bf0'), null]];
 }
 // One graph of readings over time (System → Server load): lines with a soft
 // fill, hatched gaps, a legend of now / average / peak that switches lines
@@ -13492,7 +13496,6 @@ async function renderStorage(body) {
     <div class="hint">Changing a folder can move the camera's existing recordings too. Moving to another drive copies the files, which can take a while; the camera pauses recording during the move.</div></div>`;
   // The path of footage, as a picture: record → local disk → deep storage → deleted, drawn from the
   // settings on this page as they're typed (and from each camera's own rule), with what's on disk now.
-  const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
   const flowNode = (cls, icon, title, value, lines) => `<div class="fl ${cls}"><div class="fl-h"><span class="fl-i">${icon}</span>${title}</div><div class="fl-v">${value}</div>${lines.filter(Boolean).map(l => `<div class="fl-d">${l}</div>`).join('')}</div>`;
   const flowArrow = (label) => `<div class="fl-a"><span>${label}</span></div>`;
   const flow = () => {
@@ -13526,7 +13529,7 @@ async function renderStorage(body) {
     const cloud = settings.cloud || {};
     const extras = [
       aRetAlerts ? `<span class="fl-x">🔔 Alerts and their clips kept ${plural(aRetAlerts, 'day')}</span>` : '',
-      cloud.enabled && cloud.remote ? `<span class="fl-x">☁ Backup copies ${({ai: 'AI alerts', events: 'every alert', all: 'every recording'})[cloud.upload] || 'alerts'} to ${esc(cloud.remote.length > 30 ? '…' + cloud.remote.slice(-29) : cloud.remote)}</span>` : '',
+      cloud.enabled && bkPlace(cloud) ? `<span class="fl-x">☁ Backup: ${esc(bkWhat(cloud))}, to ${esc(bkPlace(cloud).length > 40 ? '…' + bkPlace(cloud).slice(-39) : bkPlace(cloud))}</span>` : '',
       deep && stay ? `<span class="fl-x">📌 ${plural(stay, 'camera')} stay${stay === 1 ? 's' : ''} on the local disk</span>` : '',
       deep && own ? `<span class="fl-x">⏱ ${plural(own, 'camera')} with ${own === 1 ? 'its' : 'their'} own times</span>` : '',
     ].filter(Boolean);
@@ -14074,13 +14077,33 @@ async function renderHardware(body) {
 }
 
 // ---------- cloud ----------
-let cloudConnPoll = 0;
+let cloudConnPoll = 0, cloudStatusT = 0;
+// What the AI recognised, to choose from (`BACKUP_KINDS` in config.rs).
+const BK_KINDS = [['person', '🚶', 'People'], ['vehicle', '🚗', 'Vehicles'], ['dog', '🐕', 'Dogs'], ['cat', '🐈', 'Cats'], ['package', '📦', 'Packages'], ['sound', '🔊', 'Sounds'], ['other', '🔷', 'Anything else']];
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+const andList = (l) => l.length > 1 ? l.slice(0, -1).join(', ') + ' and ' + l[l.length - 1] : l[0] || '';
+// Where the backup goes, in words; '' while there is nowhere.
+function bkPlace(c) {
+  if (!c.service) return (c.remote || '').trim();
+  return c.connected ? (c.service === 'google' ? 'Google Drive' : 'OneDrive') + (c.account ? ` (${c.account})` : '') : '';
+}
+// What is copied, in words: "alerts with people and vehicles, in HD, of 3 cameras".
+function bkWhat(c) {
+  const has = (w) => (c.what || []).includes(w), kinds = BK_KINDS.filter(([k]) => (c.kinds || []).includes(k)).map(([, , t]) => t.toLowerCase());
+  const l = has('ai') && has('motion') && !kinds.length ? ['every alert'] : [has('ai') && (kinds.length ? `alerts with ${andList(kinds)}` : 'alerts the AI recognised'), has('motion') && 'alerts with only motion'];
+  const cams = (c.cameras || []).length;
+  return `${andList([...l, has('recordings') && '24/7 recordings'].filter(Boolean))}, in ${andList((c.quality || []).map(q => q.toUpperCase()))}${cams ? `, of ${plural(cams, 'camera')}` : ''}`;
+}
+// What still waits to be copied.
+const bkLeft = (s) => andList([s.alerts && plural(s.alerts, 'alert'), s.recordings && `${plural(s.recordings, 'recording')} (${fmtBytes(s.bytes)})`].filter(Boolean));
 function renderCloud(body) {
   const c = settings.cloud;
+  const tick = (id, on, title, more) => `<label class="check"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}> <span><b>${title}</b>${more ? ` <span class="muted small">— ${more}</span>` : ''}</span></label>`;
+  const own = cameraCfgs.filter(x => !x.remote), all = !c.cameras.length;
   let method = c.service === 'google' || c.service === 'onedrive' ? c.service : !c.remote ? 'folder' : /^ftp:\/\//.test(c.remote.trim()) ? 'ftp' : (/^([a-zA-Z]:[\\/]|\\\\|\/)/.test(c.remote.trim()) ? 'folder' : 'rclone');
   const ftp = (() => { const m = /^ftp:\/\/([^/:]+)(?::(\d+))?\/?(.*)$/.exec(c.remote.trim()); return m ? {host: m[1], port: m[2] || '21', folder: m[3]} : {host: '', port: '21', folder: 'GAZE'}; })();
   body.innerHTML = `<form class="card" id="f-cloud"><h2>Backup — cloud or NAS</h2>
-    <p class="muted" style="margin-top:0">Keeps a copy of your alerts (or all recordings) in the cloud or on a NAS, so they're safe even if this computer is stolen or breaks. Everything also stays on this computer.</p>
+    <p class="muted" style="margin-top:0">Keeps a copy of your alerts (and all recordings, if you like) in the cloud or on a NAS, so they're safe even if this computer is stolen or breaks. Everything also stays on this computer.</p>
     <div class="cl-status" id="cl-status"></div>
     <h3>1. Where to back up</h3>
     <div class="radio-cards cl-methods">
@@ -14142,19 +14165,33 @@ function renderCloud(body) {
       <label for="cl-acc">Step 3</label><div class="row"><select id="cl-acc"><option value="">Choose the account…</option></select><input type="text" id="cl-sub" placeholder="folder, e.g. GAZE" style="flex:1"></div>
     </div>
     <h3>2. What to back up</h3>
-    <div class="form"><span></span><div><select id="cl-what">
-        <option value="ai" ${c.upload === 'ai' ? 'selected' : ''}>Only alerts the AI recognized (a person, car…) — recommended</option>
-        <option value="events" ${c.upload === 'events' ? 'selected' : ''}>All alerts, including motion-only</option>
-        <option value="all" ${c.upload === 'all' ? 'selected' : ''}>Everything, including 24/7 recordings (needs a fast upload and lots of cloud space)</option></select></div></div>
+    <div class="form">
+      <label>Copy</label><div class="cl-ticks">
+        ${tick('cl-w-ai', c.what.includes('ai'), 'Alerts the AI recognised', 'pictures and video. Only when it saw:')}
+        <div class="checks cl-sub" id="cl-kinds">${BK_KINDS.map(([k, ic, t]) => `<label class="check"><input type="checkbox" value="${k}" ${!c.kinds.length || c.kinds.includes(k) ? 'checked' : ''}> ${ic} ${t}</label>`).join('')}</div>
+        ${tick('cl-w-motion', c.what.includes('motion'), 'Alerts with only motion', 'something moved, and the AI recognised nothing')}
+        ${tick('cl-w-rec', c.what.includes('recordings'), '24/7 recordings', 'everything your cameras record around the clock: needs a fast upload and a lot of space')}</div>
+      <label>Quality</label><div class="cl-ticks">
+        ${tick('cl-q-hd', c.quality.includes('hd'), 'HD', 'high definition')}
+        ${tick('cl-q-sd', c.quality.includes('sd'), 'SD', 'standard definition: much smaller files')}
+        <div class="hint">A camera that only records in one of the two is copied in that one.</div></div>
+      <label>Cameras</label><div class="cl-ticks">
+        ${tick('cl-c-all', all, 'All cameras', 'also those added later')}
+        <div class="checks cl-sub" id="cl-cams">${own.map(x => `<label class="check"><input type="checkbox" value="${esc(x.id)}" ${all || c.cameras.includes(x.id) ? 'checked' : ''}> ${esc(x.name)}</label>`).join('')}</div></div>
+    </div>
     <h3>3. Turn it on</h3>
-    <div class="form"><span></span><label class="check"><input type="checkbox" id="cl-on" ${c.enabled ? 'checked' : ''}> Copy new recordings there automatically</label></div>
+    <div class="form"><span></span><div class="cl-ticks">
+      <label class="check"><input type="checkbox" id="cl-on" ${c.enabled ? 'checked' : ''}> <span><b>Copy new recordings there automatically</b></span></label>
+      ${tick('cl-older', c.older, 'Also copy what is already here', 'the alerts and recordings from before the backup was turned on; this can take days')}</div></div>
     <div class="actions"><button type="button" id="cl-test">Test</button><button class="primary">Save</button></div><div id="cl-result" style="margin-top:10px"></div></form>`;
   const sync = () => {
     method = document.querySelector('input[name=cl-m]:checked').value;
     $('cl-folder').hidden = method !== 'folder'; $('cl-rclone').hidden = method !== 'rclone'; $('cl-ftp').hidden = method !== 'ftp';
     $('cl-link').hidden = !linked(); if (linked()) paintAcct();
     $('cl-share').hidden = !(method === 'folder' && /^\\\\/.test(val('cl-dir').trim()));
+    $('cl-kinds').hidden = !chk('cl-w-ai'); $('cl-cams').hidden = chk('cl-c-all');
   };
+  $('cl-w-ai').onchange = $('cl-c-all').onchange = sync;
   $('cl-dir').addEventListener('input', sync);
   document.querySelectorAll('input[name=cl-m]').forEach(r => r.onchange = sync); sync();
   if (method === 'rclone' && c.remote) { const [acc, ...rest] = c.remote.split(':'); $('cl-acc').innerHTML += `<option value="${esc(acc)}" selected>${esc(acc)}</option>`; $('cl-sub').value = rest.join(':'); }
@@ -14170,8 +14207,9 @@ function renderCloud(body) {
     ids.querySelectorAll('.cl-for-g').forEach(e => { e.hidden = method !== 'google'; });
     ids.querySelectorAll('.cl-for-o').forEach(e => { e.hidden = method !== 'onedrive'; });
     ids.querySelector('summary').textContent = ready ? `${svcName()} is set up (app ID saved) — show the setup` : `First time: set up ${svcName()} (once, about 15 minutes) — follow these steps`;
-    if (!ready) ids.open = true;
-    box.innerHTML = on ? `<span class="ok">✓</span> Connected${c.account ? ' as <b>' + esc(c.account) + '</b>' : ''} <button type="button" class="small" id="cl-disc">Disconnect</button>`
+    // (Connected: out of the way of the next step.)
+    if (!ready) ids.open = true; else if (on) ids.open = false;
+    box.innerHTML = on ? `<span class="ok">✓</span> Connected${c.account ? ' as <b>' + esc(c.account) + '</b>' : ''} <button type="button" class="small" id="cl-disc">Disconnect</button>${settings.cloud.enabled ? '' : '<div class="hint">Nothing is copied yet: choose what to back up in step 2, turn it on in step 3 and press Save.</div>'}`
       : `<button type="button" class="primary" id="cl-conn">Connect ${svcName()}</button> <span class="muted small">${ready ? '' : 'do the one-time setup below first'}</span>`;
     if (on) $('cl-disc').onclick = async () => {
       if (!await askOk(`Disconnect ${svcName()}? Backups there stop until you connect again; what was uploaded stays.`, 'Disconnect')) return;
@@ -14205,7 +14243,12 @@ function renderCloud(body) {
     : method === 'ftp' ? (val('cl-fhost').trim() ? `ftp://${val('cl-fhost').trim()}${val('cl-fport') && val('cl-fport') !== '21' ? ':' + val('cl-fport') : ''}/${val('cl-ffold').trim().replace(/^\/+/, '')}` : '')
     : (val('cl-acc') ? `${val('cl-acc')}:${val('cl-sub').trim()}` : '');
   const login = () => linked() ? {user: c.user || '', password: ''} : method === 'ftp' ? {user: val('cl-fuser').trim(), password: val('cl-fpass')} : method === 'folder' ? {user: val('cl-suser').trim(), password: val('cl-spass')} : {user: '', password: ''};
-  const form = () => ({enabled: chk('cl-on'), remote: remote(), ...login(), upload: val('cl-what'), rclone_path: val('cl-path').trim() || 'rclone',
+  // Ticked in a list: all of them is [], none is ['none'] (which GAZE refuses to save, and says why).
+  const ticked = (id) => { const l = [...$(id).querySelectorAll('input')], on = l.filter(i => i.checked).map(i => i.value); return on.length === l.length ? [] : on.length ? on : ['none']; };
+  // (Every camera ticked one by one isn't "all cameras": those added later aren't copied then.)
+  const cams = () => chk('cl-c-all') ? [] : [...$('cl-cams').querySelectorAll('input:checked')].map(i => i.value).concat($('cl-cams').querySelector('input:checked') ? [] : ['none']);
+  const form = () => ({enabled: chk('cl-on'), remote: remote(), ...login(), rclone_path: val('cl-path').trim() || 'rclone', older: chk('cl-older'),
+    what: [['cl-w-ai', 'ai'], ['cl-w-motion', 'motion'], ['cl-w-rec', 'recordings']].filter(([id]) => chk(id)).map(([, w]) => w), kinds: ticked('cl-kinds'), quality: ['hd', 'sd'].filter(q => chk('cl-q-' + q)), cameras: cams(),
     service: linked() ? method : '', google_app_id: val('cl-gid').trim(), google_app_secret: val('cl-gsec').trim(), onedrive_app_id: val('cl-oid').trim()});
   const result = (ok, msg) => $('cl-result').innerHTML = `<span class="${ok ? 'ok' : 'err'}">${ok ? '✓' : '✗'} ${esc(msg)}</span>`;
   $('cl-pick').onclick = async () => { const p = await pickFolder(val('cl-dir'), 'Choose the synced folder'); if (p) $('cl-dir').value = p; };
@@ -14225,15 +14268,26 @@ function renderCloud(body) {
   if (method === 'rclone') $('cl-check').click();
   paintCloudStatus();
 }
+// How the backup is doing (`backup::Status`), kept up to date while the page is open.
 async function paintCloudStatus() {
-  const el = $('cl-status'); if (!el) return;
-  const st = await api('api/cloud/status').catch(() => null);
-  const c = settings.cloud;
-  if (!c.enabled) { el.innerHTML = '<span class="muted">● Backup is off.</span>'; return; }
-  const where = c.service === 'google' ? 'Google Drive' + (c.account ? ` (${c.account})` : '') : c.service === 'onedrive' ? 'OneDrive' + (c.account ? ` (${c.account})` : '') : c.remote;
-  el.innerHTML = !st ? '' : `<span class="${st.last_error ? 'err' : 'ok'}">●</span> Backing up to <b>${esc(where)}</b> · ${st.uploaded} file${st.uploaded === 1 ? '' : 's'} uploaded since GAZE started`
-    + (st.last_upload ? ` · last ${fmtDate(st.last_upload)}` : '') + (st.waiting ? ` · ${st.waiting} waiting` : ' · up to date')
-    + (st.last_error ? `<div class="err">Problem: ${esc(st.last_error)}</div>` : '');
+  clearTimeout(cloudStatusT);
+  const s = document.hidden ? null : await api('api/cloud/status').catch(() => null), el = $('cl-status'), c = settings.cloud;
+  if (!el) return;
+  clearTimeout(cloudStatusT); cloudStatusT = setTimeout(paintCloudStatus, 5000);
+  if (!s) return;
+  const to = `<b>${esc(bkPlace(c) || s.place)}</b>`, left = bkLeft(s), dot = (k) => `<span class="${k}">●</span> `;
+  const more = [s.last && `last copied ${fmtDate(s.last)}`, s.free != null && `${fmtBytes(s.free)} free there`].filter(Boolean).map(x => ` · ${x}`).join('');
+  el.innerHTML = ({
+    off: () => dot('muted') + (bkPlace(c) ? `Backup is off: nothing is copied to ${to} until you turn it on in step 3.` : 'Backup is off.'),
+    connect: () => dot('err') + `${c.service === 'google' ? 'Google Drive' : 'OneDrive'} isn't connected, so nothing is copied: press Connect in step 1.`,
+    idle: () => dot('ok') + `Backing up to ${to} · everything is there` + more,
+    working: () => dot('ok') + `Backing up to ${to}${left ? ` · ${left} still to copy` : ''}` + more,
+    paused: () => dot('muted') + `The backup to ${to} is paused: resume it in <a href="#settings/tasks">Tasks</a>${left ? ` · ${left} waiting` : ''}` + more,
+    failing: () => dot('err') + `The backup to ${to} hasn't worked since ${fmtDate(s.failing_since)}${left ? ` · ${left} waiting` : ''}` + more
+      + `<div class="err">${esc(s.error)}</div><div>GAZE tries again at ${fmtTime(s.next_try)}. <button type="button" class="small" id="cl-again">Try now</button></div>`,
+  }[s.state] || (() => ''))()
+    + (s.given_up ? `<div class="muted small">${plural(s.given_up, 'file')} left out for now, after failing several times: ${esc(s.given_up_why)}. GAZE tries again when it starts.</div>` : '');
+  if ($('cl-again')) $('cl-again').onclick = () => { $('cl-again').disabled = true; $('cl-test').click(); };
 }
 
 // ---------- backup ----------
@@ -16637,7 +16691,11 @@ function renderOverview(body) {
   const mode = (settings.modes && settings.modes.current) || 'home';
   const disk = status && status.disk, freePct = disk && disk.total ? Math.round(disk.free / disk.total * 100) : null;
   const errs = (status && status.problems && status.problems.errors) || 0;
-  const upd = status && status.update;
+  const upd = status && status.update, cloud = settings.cloud || {};
+  // (`s`: how it is doing, asked for below.)
+  const backup = (s) => [!cloud.enabled ? 'off' : s && ['failing', 'connect'].includes(s.state) ? 'warn' : 'ok', '☁️', 'Backup', !cloud.enabled ? 'Off: recordings are only on this computer'
+    : s && s.state === 'connect' ? `${esc(s.place)} isn't connected: nothing is copied` : s && s.state === 'failing' ? `Doesn't work since ${fmtDate(s.failing_since)}: ${esc(s.error)}`
+    : `Copies ${esc(bkWhat(cloud))}, to ${esc(bkPlace(cloud))}${s && bkLeft(s) ? ` — ${bkLeft(s)} still to copy` : ''}`, 'cloud', 'Backup'];
   // [state ok|warn|off, icon, title, what it is now, link, link text]
   const rows = [
     [!on.length ? 'warn' : off.length ? 'warn' : 'ok', '📷', 'Cameras', !on.length ? 'No cameras yet' : `${on.length} camera${on.length === 1 ? '' : 's'}${off.length ? ` — <b>${off.length} offline</b>: ${off.map(c => esc(c.name)).join(', ')}` : conn.length ? ` — ${conn.length} connecting` : ', all connected'}`, 'cameras', on.length ? 'Cameras' : 'Add a camera'],
@@ -16646,15 +16704,17 @@ function renderOverview(body) {
     [phone ? 'ok' : 'off', '📱', 'Phone notifications', phone ? 'On' : 'Off', 'notify', 'Notifications'],
     [mail ? 'ok' : 'off', '✉️', 'Email', mail ? `To ${esc(n.email.to)}` : 'Not set up', 'notify', 'Notifications'],
     ['ok', '🏠', 'Home / Away / Night', `Now: <b>${esc(mode[0].toUpperCase() + mode.slice(1))}</b>`, 'modes', 'Modes'],
-    [settings.cloud && settings.cloud.enabled ? 'ok' : 'off', '☁️', 'Backup', settings.cloud && settings.cloud.enabled ? 'New recordings are copied off this computer' : 'Off: recordings are only on this computer', 'cloud', 'Backup'],
+    backup(null),
     [settings.server && settings.server.https_port ? 'ok' : 'warn', '🔒', 'Secure address (https)', settings.server && settings.server.https_port ? `On, port ${settings.server.https_port}` : 'Off: passwords and video cross the network unencrypted', 'system', 'Network & system'],
     [me && me.two_step ? 'ok' : 'off', '🔐', 'Two-step sign-in', me && me.two_step ? 'On for you' : 'Off for you', 'users', 'Users & sign-in'],
     [upd && upd.available ? 'warn' : 'ok', '⬆', 'Updates', upd && upd.available ? `GAZE ${esc(upd.latest || '')} is available` : `Up to date${settings.update && settings.update.auto ? ', installed by itself' : ''}`, 'info', 'About & updates'],
     [errs ? 'warn' : 'ok', '📋', 'Problems', errs ? `${errs} error${errs === 1 ? '' : 's'} in the last day` : 'No errors in the last day', 'logs', 'Logs'],
   ];
+  const row = ([st, ic, t, now, k, l]) => `<a class="so-row so-${st}" href="#settings/${k}"><span class="so-ic">${ic}</span><span class="so-t"><b>${t}</b><span class="muted small">${now}</span></span><span class="so-go">${l} ›</span></a>`;
   body.innerHTML = `<div class="card so-card"><h2>Overview</h2>
     <p class="muted" style="margin-top:0">How this GAZE is set up. Each line opens its settings.${admin ? '' : ' Only an admin can change most of them.'}</p>
-    <div class="so-list">${rows.map(([st, ic, t, now, k, l]) => `<a class="so-row so-${st}" href="#settings/${k}"><span class="so-ic">${ic}</span><span class="so-t"><b>${t}</b><span class="muted small">${now}</span></span><span class="so-go">${l} ›</span></a>`).join('')}</div></div>`;
+    <div class="so-list">${rows.map(row).join('')}</div></div>`;
+  if (admin && cloud.enabled) api('api/cloud/status').then(s => { const r = body.querySelector('.so-row[href="#settings/cloud"]'); if (r) r.outerHTML = row(backup(s)); }).catch(() => {});
 }
 function renderModes(body) {
   // Home / Away / Night: which cameras notify in each.
@@ -16758,7 +16818,7 @@ async function renderNotify(body) {
       <label for="n-nfrom">At night${tip('A different limit for night time, usually shorter, since someone outside at night matters more. Example: 23:00 to 06:00, one every 0 minutes = every alert at night.')}</label><div class="row"><input type="time" id="n-nfrom" value="${esc(n.night_from)}" style="width:130px"><span class="muted">to</span><input type="time" id="n-nto" value="${esc(n.night_to)}" style="width:130px"><span class="muted">: one every</span><input type="number" id="n-ngap" min="0" max="240" value="${n.night_gap_minutes}" style="width:80px"><span class="muted">minutes — people at night count as suspicious</span></div>
       <span></span><div><label class="check"><input type="checkbox" id="n-sum" ${n.summary ? 'checked' : ''}> Say who it was when the alert is over</label>
         <div class="hint">A second message with the names of the people and vehicles GAZE recognised, if it knows them.</div></div>
-      <span></span><div><label class="check"><input type="checkbox" id="n-health" ${n.health !== false ? 'checked' : ''}> Warn me when something's wrong${tip('A notification when a camera goes offline for more than 2 minutes (and when it\u2019s back), when it stops recording or keeps dropping out, and when the recordings drive is nearly full or starts to fail \u2014 so a dead camera never goes unnoticed. It goes to your phone and email, and to Windows notifications if those are on. It is always in the log too.')}</label>
+      <span></span><div><label class="check"><input type="checkbox" id="n-health" ${n.health !== false ? 'checked' : ''}> Warn me when something's wrong${tip('A notification when a camera goes offline for more than 2 minutes (and when it\u2019s back), when it stops recording or keeps dropping out, when the backup hasn\u2019t worked for 3 hours or its place is full, and when the recordings drive is nearly full or starts to fail \u2014 so a dead camera never goes unnoticed. It goes to your phone and email, and to Windows notifications if those are on. It is always in the log too.')}</label>
         <div class="hint">Camera offline, recording stopped, drive nearly full.</div></div>
       <label for="n-link">Open GAZE at${tip('The address used to open GAZE when you tap a notification or the link in an email. Empty works on your home Wi-Fi. For away from home, use a remote-access address, e.g. your computer\u2019s Tailscale name.')}</label><div><input type="text" id="n-link" value="${esc(n.link)}" placeholder="https://my-pc.tail1234.ts.net">
         <div class="hint">Tapping a notification opens that alert here. Empty: your home network address.</div></div>

@@ -263,6 +263,7 @@ pub fn changes<T: Serialize>(items: &[T], mark: &str, visible: &Option<Vec<Strin
 pub fn search(mgr: &Manager, q: &Query) -> Vec<Item> {
     let mut items = Vec::new();
     let cfg = mgr.config();
+    let backup = crate::cloud::place(&cfg.cloud);
     for rt in mgr.cameras() {
         if !q.cameras.is_empty() && !q.cameras.contains(&rt.cfg.id) {
             continue;
@@ -271,7 +272,7 @@ pub fn search(mgr: &Manager, q: &Query) -> Vec<Item> {
         // The camera's recordings: read only if needed (listing recordings,
         // or an alert without its own clip to play).
         // What is in the backup (only with one set up; read again only when it changed).
-        let backed = crate::cloud::has_destination(&cfg.cloud).then(|| crate::cloud::uploaded_cached(&cfg.camera_dir(&rt.cfg)));
+        let backed = backup.as_ref().map(|place| crate::backup::there(&cfg.camera_dir(&rt.cfg), place));
         let recs_cell: std::cell::OnceCell<Vec<Recording>> = std::cell::OnceCell::new();
         let recs = || recs_cell.get_or_init(|| recordings_all(&rt));
         let tl_cell: std::cell::OnceCell<Vec<Recording>> = std::cell::OnceCell::new();
@@ -347,7 +348,7 @@ pub fn search(mgr: &Manager, q: &Query) -> Vec<Item> {
                 play,
                 pending,
                 seen: mgr.seen.is_seen(&e.id, e.start),
-                backed_up: backed.as_ref().is_some_and(|b| crate::cloud::alert_backed_up(b, &e.id, e.clip.is_some())),
+                backed_up: backed.as_ref().is_some_and(|b| crate::backup::has_alert(b, &e.id)),
                 preview,
                 // (Without the picture's numbers for description search: ten times the rest, and the page has no use for them.)
                 event: Some(Event { meaning: e.meaning.map(|m| crate::events::Meaning { text: m.text, ..Default::default() }), ..e }),
