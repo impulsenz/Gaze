@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## Unreleased
+## 1.0.57 — December 2026
 - **The backup can be turned on with Google Drive or OneDrive connected.** Saving with *Copy new recordings there automatically* ticked was refused with "enter an rclone destination such as gdrive:NVR": GAZE only accepted a folder, a NAS or rclone. The whole backup was then gone through, with every kind of place.
   - *Tick what to back up* (**Settings → Backup (cloud / NAS)**): alerts the AI recognised, and of what (people, vehicles, dogs, cats, packages, sounds, anything else); alerts with only motion; 24/7 recordings; HD, SD or both; all cameras or some. What you had chosen is carried over.
   - *Only what is new.* Turning the backup on copies what happens from then on. Tick **Also copy what is already here** for the rest. (Until now everything that was there was uploaded, for days, before anything new.) A backup that is on already goes on as before.
