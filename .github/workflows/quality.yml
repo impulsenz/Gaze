@@ -130,127 +130,38 @@ jobs:
           npx playwright install chromium
           node tools/e2e/smoke.js
       # (Each of these runs even if one before it failed: one run shows everything that is wrong. The job has failed all the same.)
-settings-index.js --check);
-# - in a job of its own, the program as it is released goes on recording when
-#   another program has its port, when it is started twice or ended by force,
-#   as a Windows service, and after an update that keeps crashing; and the
-#   newest release updates itself to it, with everything still there
-#   (tools/e2e/program.js).
-# (Dependency advisories: security.yml.)
-name: Quality
-
-on:
-  # Only main: the claude/… branches of AI sessions carry the same commits
-  # as main, and checking them too only doubled the list under Actions.
-  push:
-    branches: [main]
-  pull_request:
-  workflow_dispatch:
-  workflow_call:
-    inputs:
-      release:
-        description: Called by release.yml, before publishing
-        type: boolean
-        default: false
-
-permissions:
-  contents: read
-
-jobs:
-  windows:
-    if: inputs.release || github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'Version ')
-    runs-on: windows-latest
-    defaults:
-      run:
-        shell: bash
-    steps:
-      # The files exactly as they are in the repository: Windows' git would
-      # change their line endings, which the tests and page checks read.
-      - name: Keep line endings
-        run: git config --global core.autocrlf false
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@v2
-      - name: Formatting (cargo fmt; settings in rustfmt.toml)
-        run: cargo fmt --check
-      # Its own step: the download is large, and the test is skipped (and passes) unless this asks for it, so the
-      # line it prints at the end shows it really ran. It is the first: everything after it uses that ffmpeg, the newest
-      # build, which GAZE's users get (what it says and does can change from one day to the next).
-      - name: Recordings named in UTC with the ffmpeg GAZE downloads (first-start download, then the time-zone check)
-        env:
-          GAZE_TEST_DOWNLOAD_FFMPEG: ${{ runner.temp }}/gaze-ffmpeg
-        run: |
-          set -o pipefail
-          cargo test --locked downloaded_ffmpeg_names_files_in_utc -- --nocapture 2>&1 | tee "$RUNNER_TEMP/utc-names.txt"
-          grep -q "UTC names checked:" "$RUNNER_TEMP/utc-names.txt"
-          cygpath -w "$RUNNER_TEMP/gaze-ffmpeg" >> "$GITHUB_PATH"
-      - name: Tests
-        run: cargo test --locked
-      # Local times as Windows tells them (src/clock.rs), around the clock changes and with "Adjust for daylight saving
-      # time automatically" off.
-      - name: Local times in Windows' own time zones
-        run: |
-          before=$(tzutil //g)
-          check() { tzutil //s "$1" && echo "== $1" && GAZE_TEST_ZONE="$2" cargo test --locked --bin gaze-watchdog the_computers_time_zone -- --ignored --nocapture; }
-          check "W. Europe Standard Time" "2026-03-29T00:59:59Z=2026-03-29T01:59:59+01:00 2026-03-29T01:00:00Z=2026-03-29T03:00:00+02:00 2026-10-25T00:59:59Z=2026-10-25T02:59:59+02:00 2026-10-25T01:00:00Z=2026-10-25T02:00:00+01:00"
-          check "W. Europe Standard Time_dstoff" "2026-01-15T12:00:00Z=2026-01-15T13:00:00+01:00 2026-07-15T12:00:00Z=2026-07-15T13:00:00+01:00"
-          check "Newfoundland Standard Time" "2026-01-15T12:00:00Z=2026-01-15T08:30:00-03:30 2026-07-15T12:00:00Z=2026-07-15T09:30:00-02:30"
-          check "AUS Eastern Standard Time" "2026-01-15T12:00:00Z=2026-01-15T23:00:00+11:00 2026-07-15T12:00:00Z=2026-07-15T22:00:00+10:00"
-          tzutil //s "$before"
-      # (These print what they recorded too, or they were skipped.)
-      - name: Recording a camera that is steady, drops out, falls silent, changes its format, or whose sound is missing
-        env:
-          GAZE_TEST_RECORDING: ${{ runner.temp }}/gaze-ffmpeg/ffmpeg.exe
-        run: |
-          set -o pipefail
-          # (All at once: they mostly wait.)
-          cargo test --locked recording_tests -- --nocapture --test-threads 9 2>&1 | tee "$RUNNER_TEMP/recording.txt"
-          test "$(grep -c "recorded for" "$RUNNER_TEMP/recording.txt")" = 9
-      # The engine GAZE downloads for its users (ONNX Runtime, from NuGet) against the built-in one.
-      - name: The AI engine gives the same answers as the built-in one
-        env:
-          NVR_TEST_MODELS: ${{ runner.temp }}/models
-        run: |
-          set -o pipefail
-          mkdir -p "$RUNNER_TEMP/models"
-          curl -sSfL --retry 3 -o "$RUNNER_TEMP/models/yolox_tiny.onnx" https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_tiny.onnx
-          cargo test --locked every_engine_gives_the_same_answers -- --nocapture 2>&1 | tee "$RUNNER_TEMP/engines.txt"
-          grep -q "ONNX Runtime on the processor" "$RUNNER_TEMP/engines.txt"
-      - name: Clippy (correctness and suspicious code)
-        run: cargo clippy --locked --all-targets -- -D clippy::correctness -D clippy::suspicious
-      - name: Page script syntax
-        run: node --check static/app.js
-      - name: Page smoke test (every page, both themes)
-        id: smoke
-        run: |
-          cargo build --locked
-          npm install --no-save --no-package-lock playwright@1
-          npx playwright install chromium
-          node tools/e2e/smoke.js
-      # (Each of these runs even if one before it failed: one run shows everything that is wrong. The job has failed all the same.)
       - name: Timeline scroll test (older days load, stops at the end of the footage)
+        if: ${{ !cancelled() && steps.smoke.outcome != 'skipped' }}
         run: node tools/e2e/timeline-scroll.js
       - name: Evidence export test (ZIP made in the background, H.265 clip plays or says why not)
+        if: ${{ !cancelled() && steps.smoke.outcome != 'skipped' }}
         run: node tools/e2e/case-export.js
       - name: Floor plan test
+        if: ${{ !cancelled() && steps.smoke.outcome != 'skipped' }}
         run: node tools/e2e/plan.js
       - name: Camera brands test (every brand fills in its addresses, control port and speaker)
+        if: ${{ !cancelled() && steps.smoke.outcome != 'skipped' }}
         run: node tools/e2e/camera-brands.js
       - name: Camera window test (saving it keeps every setting)
+        if: ${{ !cancelled() && steps.smoke.outcome != 'skipped' }}
         run: node tools/e2e/camera-window.js
       - name: Browser wiped after an update (storage, cookies, sign-in)
+        if: ${{ !cancelled() && steps.smoke.outcome != 'skipped' }}
         run: node tools/e2e/update-wipe.js
       - name: Open live video ends with its access (sign-out, password, account, token, link)
+        if: ${{ !cancelled() && steps.smoke.outcome != 'skipped' }}
         run: node tools/e2e/access-ends.js
       - name: Faces to check (buttons stay in place, every fast answer is saved)
+        if: ${{ !cancelled() && steps.smoke.outcome != 'skipped' }}
         run: node tools/e2e/faces.js
       - name: One camera, opened
+        if: ${{ !cancelled() && steps.smoke.outcome != 'skipped' }}
         run: node tools/e2e/camera-view.js
       - name: Backup test (Google Drive, OneDrive, a NAS, a folder; what is ticked arrives, also after a break)
+        if: ${{ !cancelled() && steps.smoke.outcome != 'skipped' }}
         run: node tools/e2e/backup.js
       - name: Settings search covers every setting
+        if: ${{ !cancelled() && steps.smoke.outcome != 'skipped' }}
         run: node tools/e2e/settings-index.js --check
 
   # The program as people get it (a release build), from outside.
