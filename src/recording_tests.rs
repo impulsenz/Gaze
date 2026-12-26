@@ -1,6 +1,6 @@
 //! Tests that really record. A stand-in camera on this computer sends video and sound over HTTP (steadily, dropping out
-//! again and again, falling silent with the connection still open, in another format after a while, or with sound that
-//! comes late or stops), and GAZE's own connection and recorder take it from there.
+//! again and again, falling silent with the connection still open, in an old format or in another one after a while, or
+//! with sound that comes late or stops), and GAZE's own connection and recorder take it from there.
 //! They take up to a minute and need ffmpeg, so they only run when `GAZE_TEST_RECORDING` names the ffmpeg to use (the
 //! Quality checks do that, on Windows, with the one GAZE downloads for its users); each prints a line when it is done,
 //! so that a skipped one is noticed.
@@ -28,6 +28,9 @@ enum Camera {
     /// It announces sound all the time, but sends some only from then on, or only up to then (since it was switched on).
     SoundFrom(f64),
     SoundUntil(f64),
+    /// An old one, with MPEG-4 (part 2) or MJPEG. What kind of video it is, and how large, stands in the stream's
+    /// description and not in the video.
+    Old,
 }
 
 impl Camera {
@@ -43,7 +46,7 @@ impl Camera {
     }
 }
 
-/// The camera's picture and sound: two minutes, as MPEG-TS.
+/// The camera's picture and sound: two minutes.
 const LENGTH: f64 = 120.0;
 
 /// When each connection was made, and when its video stopped.
@@ -66,6 +69,8 @@ async fn camera(how: Camera, video: Arc<Vec<u8>>, later: Option<Arc<Vec<u8>>>) -
                 let mut ask = [0u8; 4096];
                 let _ = s.read(&mut ask).await;
                 let began = Instant::now();
+                // (It isn't MPEG-TS, which can be joined anywhere.)
+                let start = if matches!(how, Camera::Old) { began } else { start };
                 let n = {
                     let mut l = log.locked();
                     l.push((began, None));
@@ -129,14 +134,20 @@ async fn record(name: &str, how: Camera, secs: u64) -> Option<Recorded> {
             .args(["-v", "error", "-f", "lavfi", "-i", &format!("testsrc2=size=320x180:rate=10:duration={LENGTH}")])
             .args(["-f", "lavfi", "-i", &format!("sine=frequency=500:sample_rate=16000:duration={LENGTH}"), "-map", "0:v"])
             .args(if mute { &[][..] } else { &["-map", "1:a", "-c:a", "aac"] })
-            .args(["-c:v", coder, "-preset", "ultrafast", "-g", "10", "-pix_fmt", "yuv420p", "-f", "mpegts", "pipe:1"])
+            .args(["-c:v", coder, "-g", "10", "-pix_fmt", "yuv420p"])
+            .args(if coder == "mpeg4" { &["-f", "matroska"][..] } else { &["-preset", "ultrafast", "-f", "mpegts"] })
+            .arg("pipe:1")
             .output()
             .await
             .expect("GAZE_TEST_RECORDING names no ffmpeg that runs");
         assert!(out.stdout.len() > 100_000, "no test video: {}", String::from_utf8_lossy(&out.stderr));
         Arc::new(out.stdout)
     };
-    let (video, later) = if mute { (make("libx264").await, Some(make("libx265").await)) } else { (VIDEO.get_or_init(|| make("libx264")).await.clone(), None) };
+    let (video, later) = match how {
+        Camera::IsSetToH265(_) => (make("libx264").await, Some(make("libx265").await)),
+        Camera::Old => (make("mpeg4").await, None),
+        _ => (VIDEO.get_or_init(|| make("libx264")).await.clone(), None),
+    };
     let dir = std::env::temp_dir().join(format!("gaze-records-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let (url, seen) = camera(how, video, later).await;
@@ -168,7 +179,7 @@ async fn record(name: &str, how: Camera, secs: u64) -> Option<Recorded> {
     let files = of(&dirs[0]);
     let mark = |p: &std::path::PathBuf| {
         let video = std::fs::read(p).unwrap();
-        ["avc1", "hvc1", "hev1"].into_iter().find(|m| video.windows(4).any(|w| w == m.as_bytes())).unwrap_or("?")
+        ["avc1", "hvc1", "hev1", "mp4v"].into_iter().find(|m| video.windows(4).any(|w| w == m.as_bytes())).unwrap_or("?")
     };
     let marks = files.iter().map(mark).collect();
     let (mut sound, mut faults) = (Vec::new(), Vec::new());
@@ -200,7 +211,7 @@ async fn play(ffmpeg: &str, file: &std::path::Path) -> (f64, Option<String>) {
     let out = cmd.output().await.unwrap();
     // (When a camera is lost, its last picture may not be whole: that is no fault of the recording.)
     let said = String::from_utf8_lossy(&out.stderr);
-    let mut words: String = said.lines().filter(|l| !l.starts_with("[h264 @") && !l.starts_with("[hevc @")).collect();
+    let mut words: String = said.lines().filter(|l| !["[h264 @", "[hevc @", "[mpeg4 @"].iter().any(|d| l.starts_with(d))).collect();
     // Browsers want to be told in its header how the sound is encoded.
     if sound.is_some() && !find(b"esds").is_some_and(|at| data[at..at + 48].windows(4).any(|w| w == [5, 0x80, 0x80, 0x80])) {
         words += "the header doesn't say how the sound is encoded";
@@ -259,6 +270,34 @@ async fn a_camera_set_to_another_format_is_known_by_it() {
     assert_eq!(r.format, "hevc");
     assert_eq!((r.marks.first(), r.marks.last()), (Some(&"avc1"), Some(&"hvc1")), "{:?}", r.marks);
     assert!(!r.marks.contains(&"hev1"), "{:?}", r.marks);
+}
+
+/// An old camera, with MPEG-4: nothing of it was ever recorded ("dimensions not set").
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_camera_with_mpeg4_is_recorded() {
+    let Some(r) = record("mpeg4", Camera::Old, 30).await else { return };
+    // (The first connection only finds out that it is one.)
+    assert!(r.connections.len() == 1 && r.connections[0].0 + r.connections[0].1 < 8.0, "{r:?}");
+    assert!(r.seconds > 18.0 && r.later > 5.0, "{r:?}");
+    assert_eq!(r.format, "mpeg4");
+    assert!(r.marks.iter().all(|m| *m == "mp4v"), "{:?}", r.marks);
+}
+
+/// It sends pictures GAZE can't record (MJPEG, which old cameras are often set to). That has to be said, with what to do
+/// about it, and at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_camera_with_an_unusable_format_says_so() {
+    if !crate::ffmpeg::for_tests() {
+        return;
+    }
+    let mut make = tokio::process::Command::new("ffmpeg");
+    make.args(["-v", "error", "-f", "lavfi", "-i", &format!("testsrc2=size=320x180:rate=10:duration={LENGTH}"), "-c:v", "mjpeg", "-f", "matroska", "pipe:1"]);
+    let (url, seen) = camera(Camera::Old, Arc::new(make.output().await.unwrap().stdout), None).await;
+    let relay = Relay::new("old", ("old", false), "main stream", &url, "tcp", "ffmpeg", CancellationToken::new(), 0);
+    let _video = relay.subscribe();
+    let e = relay.outcome(Duration::from_secs(25)).await.unwrap_err();
+    assert_eq!(e, "the camera sends MJPEG video, which GAZE can't record: choose H.264 or H.265 in its own settings");
+    assert_eq!(seen.locked().len(), 1);
 }
 
 /// Its microphone is switched off or hangs, though it goes on announcing sound: nothing was recorded at all.

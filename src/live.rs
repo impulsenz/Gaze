@@ -397,10 +397,9 @@ impl Live {
         }
         let mut back = crate::load::BackToGpu::default();
         let mut back_tick = tokio::time::interval(Duration::from_secs(5));
-        cmd.args(["-fflags", "nobuffer+discardcorrupt", "-flags", "+low_delay-output_corrupt"]) // (see relay::DISCARD_DAMAGED)
-            .args(self.relay.input_args())
+        cmd.args(self.relay.decode_input_args())
             .args(["-an", "-vf", &vf, "-q:v", &live.quality.to_string()])
-            .args(["-f", "image2pipe", "-c:v", "mjpeg", "pipe:1"])
+            .args(ffmpeg::LIVE_JPEG)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

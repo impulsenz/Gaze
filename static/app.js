@@ -849,7 +849,7 @@ class LiveVideo {
     if (!codec) { if (this.head.length > 200000) this.giveUp('neither H.264 nor H.265 video was found in it'); this.ms = null; return; }
     this.codec = codec;
     const mime = `video/mp4; codecs="${codec}"`;
-    if (!MSE.isTypeSupported(mime)) { this.giveUp(`this browser doesn’t play ${codec}${/^h/.test(codec) ? ' (H.265)' : ''}`, true); return; }
+    if (!MSE.isTypeSupported(mime)) { this.giveUp(`this browser doesn’t play ${codec}${/^h/.test(codec) ? ' (H.265)' : /^mp4v/.test(codec) ? ' (MPEG-4)' : ''}`, true); return; }
     const ms = this.ms = new MSE();
     this.video.disableRemotePlayback = true;
     this.video.src = URL.createObjectURL(ms);
@@ -963,8 +963,8 @@ function concatBytes(...parts) {
   for (const p of parts) { out.set(p, o); o += p.length; }
   return out;
 }
-// "avc1.64001f" / "hvc1.1.6.L120.90" from an MP4 header, or null until the
-// whole sample description has arrived.
+// "avc1.64001f" / "hvc1.1.6.L120.90" / "mp4v.20.9" from an MP4 header, or null
+// until the whole sample description has arrived.
 function mp4Codec(b) {
   const find = (tag) => { for (let i = 4; i + 4 < b.length; i++) if (b[i] === tag.charCodeAt(0) && b[i + 1] === tag.charCodeAt(1) && b[i + 2] === tag.charCodeAt(2) && b[i + 3] === tag.charCodeAt(3)) return i + 4; return -1; };
   const hex = (n) => n.toString(16).padStart(2, '0');
@@ -977,7 +977,7 @@ function mp4Codec(b) {
     for (let k = 0; k < 32; k++) { rev = (rev << 1) | (compat & 1); compat >>>= 1; }
     return `hvc1.${space}${prof}.${(rev >>> 0).toString(16)}.${tier}${b[i + 12]}.${hex(b[i + 6])}`;
   }
-  return null;
+  return find('mp4v') > 0 ? 'mp4v.20.9' : null;  // (MPEG-4, of old cameras)
 }
 // A live picture: the picture stream, with smooth video on top when the
 // browser can play it. Returns the unbind function.
@@ -3041,25 +3041,10 @@ setInterval(() => {
     el.title = `Data streaming from GAZE to this device right now (live video, recordings, pictures)`;
   }
 }, 3000);
-// Cameras' streams ("camera|main" / "camera|sub") this browser can't play
-// directly (usually H.265 main streams): only those are converted. (Older
-// versions marked whole cameras, converting even the sub-stream: forgotten.)
-//
-// Remembered for 3 days, then tried directly again; and only ever for a
-// stream that isn't H.264 (which every browser plays). Before, a network
-// hiccup (a slow NAS) marked a stream for good: everything then went
-// through the slow conversion until the browser's data was cleared.
-const NO_NATIVE_DAYS = 3;
-const noNativeSince = (() => {
-  let m = {}; try { m = JSON.parse(localStorage.getItem('nvr-no-native4') || '{}') || {}; } catch (_) {}
-  const now = Date.now();
-  for (const k of Object.keys(m)) if (!(now - m[k] < NO_NATIVE_DAYS * 86400e3)) delete m[k];
-  return m;
-})();
-const noNativePlayback = new Set(Object.keys(noNativeSince));
-// (1.0.13 and before also marked a stream after a damaged stretch of one video: alerts of that camera were then
-// converted for 3 days — slow, and smeared. Those marks are forgotten.)
-try { ['nvr-no-native', 'nvr-no-native2', 'nvr-no-native3'].forEach(k => localStorage.removeItem(k)); localStorage.setItem('nvr-no-native4', JSON.stringify(noNativeSince)); } catch (_) {}
+// Cameras' streams ("camera|main" / "camera|sub") this browser can't play directly (usually H.265 main streams):
+// only those are converted, until the page is loaded anew. (Never one that is H.264, which every browser plays: a slow
+// drive or a damaged stretch is no reason for the slow conversion.)
+const noNativePlayback = new Set();
 // This browser plays H.265 itself (Edge, Safari, Chrome with a graphics card that decodes it): a video error is
 // then damaged data at that point, never a reason to convert.
 const playsHevc = (() => {
@@ -3076,11 +3061,11 @@ function streamCodec(key) {
   return i && i.codec ? String(i.codec) : '';
 }
 function markNoNative(key) {
-  // H.264 always plays, and H.265 where the browser says so: whatever went wrong wasn't the format.
-  if (/h264|avc/i.test(streamCodec(key)) || playsHevc) return false;
+  // H.264 always plays, and H.265 where the browser says so: whatever went wrong wasn't the format. (An old camera's
+  // MPEG-4 plays in none.)
+  const codec = streamCodec(key);
+  if (/h264|avc/i.test(codec) || (playsHevc && !/^mpeg/.test(codec))) return false;
   noNativePlayback.add(key);
-  noNativeSince[key] = Date.now();
-  try { localStorage.setItem('nvr-no-native3', JSON.stringify(noNativeSince)); } catch (e) {}
   return true;
 }
 // A video error that means "can't decode this here" (not a network error
@@ -12625,10 +12610,12 @@ async function testCamera(said, run = camRun()) {
         continue;
       }
       const v = video(r), a = r.streams.find(s => s.kind === 'audio');
+      // (What the camera's connection can hand on: can_take in relay.rs.)
+      r.unusable = !!v && !/^(h264|hevc|mpeg4|mpeg[12]video)$/.test(v.codec);
       info.innerHTML = `<b>${label}</b> <span class="ok">✓ connected</span><br>${v ? `${esc(String(v.codec).toUpperCase())} ${+v.width || 0}×${+v.height || 0}${v.fps ? ' @ ' + v.fps + ' fps' : ''}` : ''}${r.no_sound ? '' : a ? ' · audio ' + esc(a.codec) : ' · no audio'}`
         + (r.no_sound ? `<br><span class="warnc">${esc(r.no_sound[0].toUpperCase() + r.no_sound.slice(1).replace(/[^?.]$/, '$&.'))}</span>` : '')
-        + (v && /jpe?g/i.test(v.codec) ? '<br><span class="errc">GAZE can’t record MJPEG: choose H.264 or H.265 in the camera’s own settings.</span>' : '')
-        + (v && /hevc|h265/i.test(v.codec) && i === 0 ? '<br><span class="warnc">H.265: many browsers cannot play it. Consider “Convert recordings to H.264” or setting the camera to H.264.</span>' : '');
+        + (r.unusable ? `<br><span class="errc">GAZE can’t record ${esc(v.codec.toUpperCase())}: choose H.264 or H.265 in the camera’s own settings.</span>` : '')
+        + (v && /hevc|h265|^mpeg/i.test(v.codec) && i === 0 ? `<br><span class="warnc">${/^mpeg/.test(v.codec) ? 'This old format plays in no browser' : 'H.265: many browsers cannot play it'}. Consider “Convert recordings to H.264” or setting the camera to H.264.</span>` : '');
       if (r.snapshot) { $('pv-' + i).src = r.snapshot; msg.hidden = true; } else live(i);
     }
     const [main, sub] = results.map(video);
@@ -12644,8 +12631,8 @@ async function testCamera(said, run = camRun()) {
     }
     paintCan(said, results);
     showProbe(true);
-    // (A camera GAZE is connected to already shows its picture.)
-    for (const [i, r] of results.entries()) if (r.ok && r.snapshot) { await live(i); if (run.over()) return false; }
+    // (A camera GAZE is connected to already shows its picture. Of a format it can't use, the one from the test stays.)
+    for (const [i, r] of results.entries()) if (r.ok && r.snapshot && !r.unusable) { await live(i); if (run.over()) return false; }
     testRotate();
     return results[0].ok;
   } finally { if (btn._run === run) { btn.disabled = false; btn.textContent = '▶ Test connection'; } }
@@ -12737,13 +12724,13 @@ async function findStreams() {
       stopPreviews();
     }
     const known = knownStreams(val('q-brand'), r ? guessBrand({manufacturer: r.maker, hardware: r.model, onvif_port: r.control_port}) : '');
-    let at = 0, ports = [], jpeg = false, f = {};
+    let at = 0, ports = [], other = '', f = {};
     while (at < known.length) {
       say('hint', `Trying the addresses GAZE knows: ${at} of ${known.length}…`);
       f = await api('api/camera-find', {method: 'POST', json: {tries: known.slice(at, at + 40), ports}, signal: run.signal});
       if (run.over()) return;
       if (f.main || f.error) break;
-      at += Math.max(1, f.tried); ports = f.ports; jpeg = jpeg || f.jpeg;
+      at += Math.max(1, f.tried); ports = f.ports; other = other || f.other;
     }
     if (f.main) {
       useStreams(f.main, f.sub);
@@ -12752,7 +12739,7 @@ async function findStreams() {
       return;
     }
     brandUi.paint(true);
-    say('err', f.error || (jpeg ? 'This camera only sends MJPEG, which GAZE can’t record: choose H.264 or H.265 in the camera’s own settings.'
+    say('err', f.error || (other ? `This camera only sends ${other}, which GAZE can’t record: choose H.264 or H.265 in the camera’s own settings.`
       : `The camera answers, but none of the ${known.length} addresses GAZE knows is one of its streams. Check that RTSP is switched on in its app or web page; its manual or web page may name the address.`));
   } catch (e) { if (!run.over()) say('err', e.message); }
   finally { btn.textContent = '🔍 Find the streams'; if (run.stopped) out.innerHTML = ''; }

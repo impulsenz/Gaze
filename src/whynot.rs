@@ -441,12 +441,12 @@ fn challenge(h: &str) -> String {
     format!("{kind}{how}{}", if place.is_empty() { String::new() } else { format!(" at \"{place}\"") })
 }
 
-/// What the camera itself calls the sound of a stream ("G7221").
-pub async fn name_of_sound(url: &str) -> Option<String> {
+/// What the camera itself calls the video or the sound ("audio") of a stream: "AV1", "G7221".
+pub async fn name_of(what: &str, url: &str) -> Option<String> {
     let t = rtsp::Target::parse(url)?;
     let ask = async { Rtsp::connect(t.clone(), None).await?.describe(&t.url).await };
     let d = tokio::time::timeout(Duration::from_secs(3), ask).await.ok()?.ok()?;
-    tracks(&d.body).split(", ").find_map(|t| t.strip_prefix("audio ").map(str::to_string))
+    tracks(&d.body).split(", ").find_map(|t| Some(t.strip_prefix(what)?.trim().to_string()))
 }
 
 /// What a stream holds, from its description (SDP): "video H265, audio PCMA".

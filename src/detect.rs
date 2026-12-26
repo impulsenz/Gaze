@@ -671,7 +671,8 @@ impl Detector {
         let size = info.as_ref().and_then(|i| Some((i.width?, i.height?))).map(|(w, h)| self.relay.rotated(w, h));
         // (The camera doesn't say how large its picture is: wide, as nearly all are, rather than a picture of 16×8.)
         let (sw, sh) = size.unwrap_or_else(|| {
-            warn!("[{}] detection: the size of the camera's picture isn't known ({info:?}): taken for 16:9", self.cam.name);
+            let kind = info.as_ref().map_or("no video yet", |i| &i.codec);
+            warn!("[{}] detection: the size of the camera's picture isn't known ({kind}): taken for 16:9", self.cam.name);
             (ANALYSIS_WIDTH, ANALYSIS_WIDTH * 9 / 16)
         });
         let w = ANALYSIS_WIDTH.min(sw.max(2)) & !1;

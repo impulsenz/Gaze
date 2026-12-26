@@ -616,6 +616,14 @@ impl StreamInfo {
     }
 }
 
+/// Output for live pictures, one JPEG after another. One encoder thread is plenty (5 ms for a full HD picture); with
+/// more, ffmpeg holds back as many pictures as there are threads once several came at the same time, as they do at the
+/// start (measured: up to 0.4 s behind on 4 cores).
+///
+/// Their input isn't read with "nobuffer": that leaves out the start of the video, its keyframe too. The first picture
+/// then came with the next keyframe, seconds later, and an old camera's (MPEG-4) was grey until then.
+pub const LIVE_JPEG: [&str; 7] = ["-threads", "1", "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1"];
+
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct ProbeResult {
     pub ok: bool,
@@ -682,7 +690,7 @@ pub async fn probe(ffmpeg: &str, url: &str, transport: &str) -> ProbeResult {
         res.snapshot = Some(format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(&picture)));
         // (A format that ffmpeg has no name for.)
         if res.streams.iter().any(|s| *s == StreamInfo::sound("none")) {
-            res.no_sound = Some(crate::relay::unreadable(crate::whynot::name_of_sound(url).await.as_deref().unwrap_or("an unknown format")));
+            res.no_sound = Some(crate::relay::unreadable(crate::whynot::name_of("audio", url).await.as_deref().unwrap_or("an unknown format")));
         }
     }
     res

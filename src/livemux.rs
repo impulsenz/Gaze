@@ -107,7 +107,12 @@ impl LiveMux {
     }
 
     fn tag(&self) -> &'static str {
-        if self.relay.info().is_some_and(|i| i.codec.contains("265") || i.codec.contains("hevc")) { "hvc1" } else { "avc1" }
+        match self.relay.info() {
+            Some(i) if i.codec.contains("265") || i.codec.contains("hevc") => "hvc1",
+            // (Of old cameras. No browser plays it: the page sees that by this name, and shows still pictures.)
+            Some(i) if i.codec.starts_with("mpeg") => "mp4v",
+            _ => "avc1",
+        }
     }
 
     async fn run(self: Arc<Self>) {

@@ -8,8 +8,8 @@
 #   `downloaded_ffmpeg_names_files_in_utc`); all that follows uses that ffmpeg;
 # - formatting, tests (GAZE and the watchdog) and clippy's correctness /
 #   suspicious lints; local times are Windows' own (src/clock.rs);
-# - GAZE records a stand-in camera: a steady one, two that keep dropping out, one
-#   that falls silent and one whose video format is changed (src/recording_tests.rs);
+# - GAZE records stand-in cameras: a steady one, some that drop out, fall silent,
+#   change their video format or lose their sound, an old one (src/recording_tests.rs);
 # - the page smoke test: every page and settings section in both themes, no
 #   script errors (tools/e2e/smoke.js, with Playwright's Chromium);
 # - the timeline scroll test: moving back along the Recordings timeline loads
@@ -98,8 +98,8 @@ jobs:
         run: |
           set -o pipefail
           # (All at once: they mostly wait.)
-          cargo test --locked recording_tests -- --nocapture --test-threads 8 2>&1 | tee "$RUNNER_TEMP/recording.txt"
-          test "$(grep -c "recorded for" "$RUNNER_TEMP/recording.txt")" = 8
+          cargo test --locked recording_tests -- --nocapture --test-threads 9 2>&1 | tee "$RUNNER_TEMP/recording.txt"
+          test "$(grep -c "recorded for" "$RUNNER_TEMP/recording.txt")" = 9
       # The engine GAZE downloads for its users (ONNX Runtime, from NuGet) against the built-in one.
       - name: The AI engine gives the same answers as the built-in one
         env:

@@ -36,7 +36,11 @@
   - *A camera that announces sound but sends none* (its microphone is switched off or broken), or that sends it in a format GAZE can't read, had no picture and was never recorded. It is recorded now, without sound. The log, the speaker button and **Test connection** say why there is none, and as soon as some comes it is taken along.
   - *Sound that stops later:* live view and detection ran 10 seconds late, and a recording that had to start again meanwhile failed every time. Now silence takes its place.
   - *Video that stops while the sound goes on* was waited for without end. Now GAZE connects to the camera again after 20 seconds, as it does when nothing comes at all.
+- **Cameras with other video formats than H.264 and H.265.**
+  - *MJPEG, AV1, VP9:* GAZE can't record these. It now says so within seconds, with what to do about it, on the picture, in the log and in **Test connection**. Before, the camera counted as connected, but had no picture and no recordings. If a camera offers AV1 beside H.264, GAZE takes H.264.
+  - *MPEG-4,* which many old cameras send: with some of them nothing was recorded or detected. Now it is. No browser plays this format, so live view shows still pictures (at once, instead of after 20 seconds), and recordings are converted while they play.
 - **The first recording after each start** of a camera with sound couldn't be played as it is: the browser refused it, and GAZE had to convert that camera's recordings for a day, which costs processor time. New ones play directly; older ones are converted as before.
+- **Live view as still pictures starts sooner** (GAZE uses these where a browser can't play the camera's video), and so does the picture that is shown while a camera is added. GAZE threw the camera's first full picture away and waited for the next one, up to 3 seconds in our tests.
 - **A camera that was offline for a while comes back fully.**
   - *Live view* stayed on still pictures afterwards, until the page was loaded again.
   - *The graphics card* was blamed for the missing video: live view, and detection where it uses the graphics card, could then stay on the processor until the next start.

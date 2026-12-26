@@ -65,12 +65,12 @@ async fn stream(mgr: &Arc<Manager>, cam: &CameraConfig) -> anyhow::Result<()> {
     let Some(_connected) = relay.video().await else { return Ok(()) };
     let connection = relay.status().connects;
     let info = relay.wait_info(Duration::from_secs(15)).await;
-    let hevc = info.as_ref().is_some_and(|i| i.codec.contains("265") || i.codec.contains("hevc"));
+    let other = info.as_ref().is_some_and(|i| i.codec != "h264");
     let has_audio = relay.audio().is_some_and(|a| !a.is_empty());
     let cfg = mgr.config();
     let ffmpeg = cfg.server.ffmpeg_path.clone();
-    // Not every service takes H.265, and privacy areas must be painted in.
-    let convert = hevc || !rt.cfg.privacy.is_empty();
+    // Not every service takes H.265 (and none an old camera's MPEG-4), and privacy areas must be painted in.
+    let convert = other || !rt.cfg.privacy.is_empty();
     let gpu = if convert && !GPU_FAILED.locked().contains(&cam.id) { crate::ffmpeg::gpu_encoder(&ffmpeg, &cfg.hardware).await } else { None };
     let encoder = gpu.clone().unwrap_or_else(|| "libx264".into());
     let video = stream_encoder(&encoder, rt.cfg.privacy_filter());

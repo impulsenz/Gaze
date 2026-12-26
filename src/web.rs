@@ -2789,6 +2789,9 @@ async fn probe(State(m): App, Json(req): Json<StreamReq>) -> Response {
     let ffmpeg = m.config().server.ffmpeg_path;
     let url = req.url.trim();
     let running = running_stream(&m, url, &req.rtsp_transport).map(|(relay, _)| relay);
+    if crate::relay::says_all(&req.error) {
+        return Json(json!({ "hint": null })).into_response();
+    }
     if !req.error.is_empty() {
         // (A camera that is set up may have been looked at already, for the same fault.)
         if let Some(why) = running.and_then(|r| r.known_reason(&req.error)) {
@@ -2866,9 +2869,10 @@ async fn preview_stream(State(m): App, Path(token): Path<String>) -> Response {
     };
     let ffmpeg = m.config().server.ffmpeg_path;
     let mut cmd = crate::load::cmd(&ffmpeg);
-    cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error", "-fflags", "nobuffer"])
+    cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error"])
         .args(ffmpeg::input_args(&ffmpeg, &url, &transport).await)
-        .args(["-an", "-vf", "fps=5,scale='min(640,iw)':-2", "-q:v", "6", "-t", "600", "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1"])
+        .args(["-an", "-vf", "fps=5,scale='min(640,iw)':-2", "-q:v", "6", "-t", "600"])
+        .args(ffmpeg::LIVE_JPEG)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())

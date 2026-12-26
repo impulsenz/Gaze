@@ -106,8 +106,8 @@ struct Ended {
 struct Told {
     /// The error it gave last, and when.
     why: Option<(String, Instant)>,
-    /// It knows what video the camera sends, and what sound the camera announces (since when).
-    video: bool,
+    /// What video the camera sends, and what sound it announces (since when), as ffmpeg calls them.
+    video: Option<String>,
     sound: Option<(String, Instant)>,
     /// It has come as far as its output. (For that it waits for the first of the sound.)
     output: bool,
@@ -146,7 +146,7 @@ struct SoundPlan {
 impl SoundPlan {
     /// What ffmpeg is to hand on, for this.
     fn args(&self) -> Vec<&'static str> {
-        let mut a = vec!["-map", "0:v:0", "-c:v", "copy"];
+        let mut a = Vec::new();
         if self.now == Sound::Taken {
             // (Two channels at most: silence.rs has silence for these. And the video waits one second for the sound that
             // belongs to it, not ten.)
@@ -183,7 +183,7 @@ impl SoundPlan {
                 (Sound::Unreadable, "its sound can't be read")
             }
             Sound::Awaited if told.heard && self.may_try_again(1) => (Sound::Taken, "its sound comes now"),
-            Sound::Awaited if ended && !got_video && told.video && announced.is_none() => (Sound::Taken, "it announces no sound any more"),
+            Sound::Awaited if ended && !got_video && told.video.is_some() && announced.is_none() => (Sound::Taken, "it announces no sound any more"),
             Sound::Unreadable if announced.is_some_and(|(of, _)| *of != self.of) => (Sound::Taken, "it announces another kind of sound now"),
             _ => return None,
         };
@@ -217,6 +217,22 @@ impl SoundPlan {
             Sound::Unreadable => Some(unreadable(self.name.as_ref().unwrap_or(&self.of))),
         }
     }
+}
+
+/// Can video of this kind be handed on? (There is no place for MJPEG, VP9 or AV1 in MPEG-TS.)
+fn can_take(codec: &str) -> bool {
+    ["h264", "hevc", "mpeg4", "mpeg2video", "mpeg1video"].contains(&codec)
+}
+
+/// What is said of video that can't be.
+fn cant_take(what: &str) -> String {
+    format!("the camera sends {what}{CANT_TAKE}: choose H.264 or H.265 in its own settings")
+}
+const CANT_TAKE: &str = " video, which GAZE can't record";
+
+/// Does this error say all there is to it already? (Then a closer look finds nothing more.)
+pub fn says_all(error: &str) -> bool {
+    error.contains(CANT_TAKE)
 }
 
 /// What is said of sound that ffmpeg can't read.
@@ -580,7 +596,7 @@ impl Relay {
                     self.end_consumers();
                 }
                 if sound.now == Sound::Unreadable {
-                    sound.name = crate::whynot::name_of_sound(&self.url).await;
+                    sound.name = crate::whynot::name_of("audio", &self.url).await;
                 }
                 last_fail = None;
                 continue;
@@ -652,7 +668,7 @@ impl Relay {
                     if !got_data && fails.is_multiple_of(LOOK_AFTER) {
                         sound.now = Sound::Taken;
                     }
-                    if fails >= LOOK_AFTER || login_refused(&error) {
+                    if (fails >= LOOK_AFTER || login_refused(&error)) && !says_all(&error) {
                         let look = crate::whynot::look(&tag, &self.url, &self.transport, &self.ffmpeg, &error, &self.cancel).await;
                         if look.works {
                             last_fail = None;
@@ -677,8 +693,13 @@ impl Relay {
         // (Through go2rtc or straight to the camera: see source().)
         let src = self.source();
         let mut cmd = crate::load::cmd(&self.ffmpeg);
+        // (MPEG-4, of old cameras: how large its picture is often stands only in the stream's description. Nobody can read
+        // the video without that, so it is put into it.)
+        let mpeg4 = self.info().is_some_and(|i| i.codec == "mpeg4");
         cmd.args(["-hide_banner", "-nostdin", "-nostats", "-loglevel", "level+info", "-fflags", "+genpts"])
             .args(ffmpeg::input_args(&self.ffmpeg, &src, &self.transport).await)
+            .args(["-map", "0:v:0", "-c:v", "copy"])
+            .args(if mpeg4 { &["-bsf:v", "dump_extra"][..] } else { &[] })
             .args(sound.args())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -743,10 +764,14 @@ impl Relay {
                     }
                     let data = silence.fill(parser.video_pid, parser.sound_pid, buf.split_to(whole));
                     if !got {
-                        got = true;
                         // (ffmpeg says what kind of video it is before it hands on the first of it. Whoever takes the
                         // video needs to know that: recordings and live video are marked with it.)
                         let _ = tokio::time::timeout(Duration::from_secs(1), &mut is_known).await;
+                        if !mpeg4 && told.locked().video.as_deref() == Some("mpeg4") {
+                            another_way = Some("it is MPEG-4, and what is needed to read that has to be put into its video");
+                            break None;
+                        }
+                        got = true;
                         let mut s = self.shared.locked();
                         s.connected = true;
                         s.status.connects += 1;
@@ -766,6 +791,12 @@ impl Relay {
                     }
                 }
                 _ = idle_check.tick() => {
+                    let video = told.locked().video.clone();
+                    if let Some(v) = video.as_ref().filter(|v| !can_take(v)) {
+                        // (An ffmpeg that doesn't know it either has no name for it.)
+                        let name = if v == "none" { crate::whynot::name_of("video", &self.url).await } else { Some(v.to_uppercase()) };
+                        break Some(cant_take(name.as_deref().unwrap_or("another kind of")));
+                    }
                     let silent = if got { SILENT } else { SILENT_AT_FIRST };
                     if last.elapsed() > silent {
                         let only_sound = last_of_all.elapsed() < silent;
@@ -908,10 +939,10 @@ impl Relay {
                     }
                     told.sound = Some((a, Instant::now()));
                 } else if in_input
-                    && !told.video
+                    && told.video.is_none()
                     && let Some(i) = parse_stream_line(&msg)
                 {
-                    told.video = true;
+                    told.video = Some(i.codec.clone());
                     self.it_sends(i);
                 } else if msg.contains("ashowinfo") {
                     told.heard = true;
@@ -1450,7 +1481,7 @@ mod tests {
 
     /// ffmpeg's words about a camera that announces this sound since so many seconds.
     fn told(sound: &str, secs: u64) -> Told {
-        Told { video: true, sound: Some((sound.into(), Instant::now() - Duration::from_secs(secs))), ..Default::default() }
+        Told { video: Some("h264".into()), sound: Some((sound.into(), Instant::now() - Duration::from_secs(secs))), ..Default::default() }
     }
 
     #[test]
@@ -1458,7 +1489,7 @@ mod tests {
         let mut plan = SoundPlan::default();
         assert!(plan.args().contains(&"0:a:0?") && plan.why_not().is_none());
         // A camera without any, and one whose sound still has time to come.
-        assert_eq!(plan.changes(&Told { video: true, ..Default::default() }, false, false), None);
+        assert_eq!(plan.changes(&Told { video: Some("h264".into()), ..Default::default() }, false, false), None);
         assert_eq!(plan.changes(&told("aac, 16000 Hz", 5), false, false), None);
         // None came: the video alone, and ffmpeg listens.
         assert!(plan.changes(&told("aac, 16000 Hz", 11), false, false).unwrap().starts_with("none of the sound"));
@@ -1482,7 +1513,7 @@ mod tests {
         assert_eq!((plan.failed, plan.wait(0)), (0, Duration::ZERO));
         // Its sound was switched off, so there is nothing to listen for, and ffmpeg ends.
         plan.now = Sound::Awaited;
-        assert_eq!(plan.changes(&Told { video: true, ..Default::default() }, false, true), Some("it announces no sound any more"));
+        assert_eq!(plan.changes(&Told { video: Some("h264".into()), ..Default::default() }, false, true), Some("it announces no sound any more"));
         assert_eq!(plan.now, Sound::Taken);
     }
 

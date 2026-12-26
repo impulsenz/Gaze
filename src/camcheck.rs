@@ -269,8 +269,8 @@ pub struct Found {
     pub codec: String,
     /// The camera has a stream at any address whatever, so this one is only the likeliest.
     pub any: bool,
-    /// One of the addresses had a stream, but MJPEG (which GAZE can't record).
-    pub jpeg: bool,
+    /// One of the addresses had a stream, but in this format, which GAZE can't record ("MJPEG").
+    pub other: String,
     /// Trying on is no use, and why.
     pub error: Option<String>,
 }
@@ -358,7 +358,7 @@ async fn find_with(req: &FindReq, cam: &mut Asked) -> Found {
             }
         }
     }
-    f.jpeg = cam.jpeg;
+    f.other = if cam.other == "JPEG" { "MJPEG".into() } else { cam.other.clone() };
     f
 }
 
@@ -407,8 +407,8 @@ struct Asked {
     open: Option<(u16, Rtsp)>,
     refused: u8,
     silent: u8,
-    /// It had an MJPEG stream somewhere.
-    jpeg: bool,
+    /// It had a stream somewhere, but in this format, which GAZE can't record.
+    other: String,
     /// What came of each address, for the log.
     said: Vec<String>,
 }
@@ -465,8 +465,11 @@ impl Asked {
                     self.open = Some((t.port, conn));
                     let codecs = if a.status == 200 { video(&a.body) } else { Vec::new() };
                     self.said.push(said(format!("{} {codecs:?}", a.status)));
-                    self.jpeg |= codecs.iter().any(|c| c == "JPEG");
-                    return Ok(codecs.into_iter().find(|c| ["H264", "H265", "MP4V-ES"].contains(&c.as_str())));
+                    let ours = |c: &&String| ["H264", "H265", "MP4V-ES"].contains(&c.as_str());
+                    if let Some(c) = codecs.iter().find(|c| !ours(c)) {
+                        self.other = c.clone();
+                    }
+                    return Ok(codecs.iter().find(ours).cloned());
                 }
                 Ok(Err(e)) => {
                     self.said.push(said(format!("{e:#}")));
@@ -998,11 +1001,13 @@ pub mod tests {
 
     #[tokio::test]
     async fn says_why_no_stream_was_found() {
-        // Only MJPEG, which can't be recorded.
-        let (_cam, port) = Cam { login: None, streams: vec![("/snap", "JPEG")], ..whole() }.on().await;
-        let at = |path: &str| vec![format!("rtsp://127.0.0.1:{port}{path}")];
-        let f = find(&FindReq { tries: vec![at("/11"), at("/snap")], ports: vec![port] }).await;
-        assert!(f.main.is_empty() && f.tried == 2 && f.jpeg && f.error.is_none(), "{f:?}");
+        // Only in a format that can't be recorded.
+        for (kind, name) in [("JPEG", "MJPEG"), ("AV1", "AV1")] {
+            let (_cam, port) = Cam { login: None, streams: vec![("/snap", kind)], ..whole() }.on().await;
+            let at = |path: &str| vec![format!("rtsp://127.0.0.1:{port}{path}")];
+            let f = find(&FindReq { tries: vec![at("/11"), at("/snap")], ports: vec![port] }).await;
+            assert!(f.main.is_empty() && f.tried == 2 && f.other == name && f.error.is_none(), "{f:?}");
+        }
         // A stream whatever is asked for: the first address will do, and the page can say so.
         let (_cam, port) = Cam { login: None, any: true, ..whole() }.on().await;
         let at = |path: &str| format!("rtsp://127.0.0.1:{port}{path}");

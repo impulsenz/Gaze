@@ -282,7 +282,7 @@ pub struct Profile {
     pub height: u32,
 }
 
-/// The streams in a GetProfiles answer (of either media service). MJPEG ones, which GAZE can't record, are left out.
+/// The streams in a GetProfiles answer (of either media service). MJPEG and AV1 ones, which GAZE can't record, are left out.
 fn profiles(xml: &str) -> Vec<Profile> {
     let first = |x: &str, names: [&str; 2]| names.iter().find_map(|n| elements(x, n).first().map(|e| e.1.to_string()));
     elements(xml, "Profiles")
@@ -299,7 +299,7 @@ fn profiles(xml: &str) -> Vec<Profile> {
                 ..Default::default()
             })
         })
-        .filter(|p| p.codec != "JPEG")
+        .filter(|p| !["JPEG", "AV1"].contains(&p.codec.as_str()))
         .collect()
 }
 
