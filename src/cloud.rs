@@ -8,18 +8,18 @@
 //! - **rclone** (Google Drive, OneDrive, Dropbox, S3, Backblaze B2, … — anything
 //!   rclone supports), no sync app needed.
 //!
-//! `send` puts a file there as `<camera id>/<its name in the camera's folder>`.
+//! `send` puts a file there as `<the camera's name>/<its name in the camera's folder>` (`camera_folder`).
 //! Share's copies for a video too big for email go there too (`share_file`).
 
 use crate::cloudlink::Service;
-use crate::config::{CloudConfig, Config};
+use crate::config::{CameraConfig, CloudConfig, Config};
 use crate::manager::Manager;
 use crate::oswhy::failed;
 use crate::sync::MutexExt;
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 use tracing::{debug, info, warn};
 
@@ -45,6 +45,10 @@ fn no_rclone(e: &std::io::Error) -> anyhow::Error {
 async fn rclone_copy(cfg: &CloudConfig, src: &Path, dest: &str) -> Result<()> {
     use tokio::io::{AsyncBufReadExt, BufReader};
     let mut cmd = crate::load::cmd(&cfg.rclone_path);
+    if limit(cfg) > 0 {
+        // (In KiB a second. Alerts and recordings are copied side by side, each by an rclone of its own.)
+        cmd.arg("--bwlimit").arg(format!("{}k", limit(cfg) / 1024 / if cfg.copies("recordings") { 2 } else { 1 }));
+    }
     cmd.args(["copyto", "--use-json-log", "--stats", "1s", "--stats-log-level", "NOTICE"]).arg(src).arg(dest);
     cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
     let (mut child, said) = crate::ran::start(&mut cmd, "backup").map_err(|e| e.downcast_ref::<std::io::Error>().map(no_rclone).unwrap_or(e))?;
@@ -130,6 +134,34 @@ tokio::task_local! {
     pub static SENDING: Arc<Sending>;
 }
 
+/// No more bytes a second than this go to a backup over the network, all copies together (`CloudConfig::limit_mbps`; 0:
+/// no limit).
+static LIMIT: AtomicU64 = AtomicU64::new(0);
+
+/// `CloudConfig::limit_mbps` in bytes a second.
+fn limit(cfg: &CloudConfig) -> u64 {
+    cfg.limit_mbps as u64 * 125_000
+}
+
+/// So slow that a big piece might not arrive in the time a request may take.
+pub fn slow() -> bool {
+    (1..250_000).contains(&LIMIT.load(Ordering::Relaxed))
+}
+
+/// With a limit: when the next `n` bytes may go (None: now).
+fn turn(n: usize) -> Option<std::time::Instant> {
+    static NEXT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    let limit = LIMIT.load(Ordering::Relaxed);
+    if limit == 0 {
+        return None;
+    }
+    let now = std::time::Instant::now();
+    let mut next = NEXT.locked();
+    let at = next.map_or(now, |t| t.max(now));
+    *next = Some(at + Duration::from_secs_f64(n as f64 / limit as f64));
+    (at > now).then_some(at)
+}
+
 /// Counts a file's bytes as they leave: for the progress shown and, over the network, for the network graph. Made in
 /// the task that sends, usable anywhere.
 pub struct Meter {
@@ -137,14 +169,38 @@ pub struct Meter {
     at: u64,
     size: u64,
     network: bool,
+    /// Whoever wanted the file no longer does (`send` was dropped; for a copy in a thread, which goes on by itself).
+    stop: Arc<AtomicBool>,
+}
+
+struct StopWhenDropped(Arc<AtomicBool>);
+impl Drop for StopWhenDropped {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
 }
 
 impl Meter {
     /// A file of `size` bytes, sent from `at` on.
     pub fn of(at: u64, size: u64, network: bool) -> Meter {
-        Meter { progress: SENDING.try_with(|p| p.clone()).ok(), at, size, network }
+        Meter { progress: SENDING.try_with(|p| p.clone()).ok(), at, size, network, stop: Arc::default() }
     }
-    pub fn more(&mut self, n: usize) {
+    /// So many bytes go now, or at the time returned (`limit_mbps`; what is shared by hand isn't held back).
+    #[must_use]
+    pub fn more(&mut self, n: usize) -> Option<std::time::Instant> {
+        self.count(n);
+        if self.network && self.progress.is_some() { turn(n) } else { None }
+    }
+    /// `more` in a thread: waits.
+    fn more_here(&mut self, n: usize) -> Result<()> {
+        let at = self.more(n);
+        loop {
+            anyhow::ensure!(!self.stop.load(Ordering::Relaxed), "no longer wanted");
+            let Some(left) = at.and_then(|t| t.checked_duration_since(std::time::Instant::now())).filter(|d| !d.is_zero()) else { return Ok(()) };
+            std::thread::sleep(left.min(Duration::from_millis(200)));
+        }
+    }
+    fn count(&mut self, n: usize) {
         self.at += n as u64;
         if let Some(p) = &self.progress {
             p.at(self.at, self.size);
@@ -154,7 +210,7 @@ impl Meter {
         }
     }
     fn at_least(&mut self, at: u64) {
-        self.more(at.saturating_sub(self.at) as usize);
+        self.count(at.saturating_sub(self.at) as usize);
     }
 }
 
@@ -201,10 +257,10 @@ fn copy_local_with(src: &Path, dest: &Path, mut sent: Option<Meter>) -> Result<(
                 if n == 0 {
                     break;
                 }
-                to.write_all(&buf[..n]).with_context(copying)?;
                 if let Some(s) = &mut sent {
-                    s.more(n);
+                    s.more_here(n)?;
                 }
+                to.write_all(&buf[..n]).with_context(copying)?;
             }
             to.flush().map_err(failed("writing", &tmp))?;
             // The copy has the original's time: it says when the recording ended (a copy made later would say when it
@@ -356,7 +412,7 @@ pub fn check_folder(cfg: &Config, dir: &Path) -> Result<()> {
     for (d, what) in &ours {
         let d = real(d);
         // (Copies go in a folder for each camera.)
-        if to.starts_with(&d) || cfg.cameras.iter().any(|c| d.starts_with(real(&dir.join(&c.id)))) {
+        if to.starts_with(&d) || cfg.cameras.iter().any(|c| d.starts_with(real(&dir.join(&c.id))) || d.starts_with(real(&dir.join(camera_folder(cfg, c))))) {
             bail!("Backup: {} is {what}, or inside it. GAZE deletes old files there; choose another folder", dir.display());
         }
     }
@@ -469,22 +525,69 @@ pub async fn ready(cfg: &CloudConfig) {
     }
 }
 
-/// One finished file to the backup destination, as `<camera id>/<rel>`.
-pub async fn send(mgr: &Manager, cfg: &CloudConfig, cam_id: &str, path: &Path, rel: &str) -> Result<()> {
-    let to = format!("{cam_id}/{rel}");
+/// The folder for a camera's copies: its name, as far as a folder can have it. (Two cameras never share one, nor does one
+/// get a folder that is named by another's ID, where copies made before 1.0.58 are.)
+pub fn camera_folder(cfg: &Config, cam: &CameraConfig) -> String {
+    let named = |c: &CameraConfig| crate::config::folder_name(&c.name, &c.id);
+    let own = named(cam);
+    let is = |n: &str| n.to_lowercase() == own.to_lowercase();
+    if is(SHARED_FOLDER) || cfg.cameras.iter().any(|c| c.id != cam.id && (is(&named(c)) || is(&c.id))) { format!("{own} ({})", cam.id) } else { own }
+}
+
+/// One finished file to the backup destination, as `<cam_folder>/<rel>`.
+pub async fn send(mgr: &Manager, cfg: &CloudConfig, cam_folder: &str, path: &Path, rel: &str) -> Result<()> {
+    let to = format!("{cam_folder}/{rel}");
     let remote = cfg.remote.trim();
+    LIMIT.store(limit(cfg), Ordering::Relaxed);
     if let Some(s) = Service::of(&cfg.service) {
         crate::cloudlink::upload(mgr, cfg, s, path, &to).await
     } else if crate::ftp::is_ftp(remote) {
         let t = crate::ftp::parse(remote).context("the FTP address isn't valid")?;
         crate::ftp::upload(&t, &cfg.user, &cfg.password, path, &to).await
     } else if let Some(dir) = folder(cfg) {
-        let (src, dest) = (path.to_path_buf(), dir.join(cam_id).join(rel));
+        let (src, dest) = (path.to_path_buf(), dir.join(cam_folder).join(rel));
         let sent = Meter::of(0, std::fs::metadata(path)?.len(), crate::storage::is_network_path(&dir));
+        let _stop = StopWhenDropped(sent.stop.clone());
         tokio::task::spawn_blocking(move || copy_local_with(&src, &dest, Some(sent))).await?
     } else {
         rclone_copy(cfg, path, &beside(remote, &to)).await
     }
+}
+
+/// Delete copies GAZE put there (`backup.rs` has the list), by the names `send` gave them. One that is already gone counts
+/// as done.
+pub async fn remove(mgr: &Manager, cfg: &CloudConfig, cam_folder: &str, rels: &[String]) -> Result<()> {
+    let remote = cfg.remote.trim();
+    if let Some(s) = Service::of(&cfg.service) {
+        for r in rels {
+            crate::cloudlink::remove(mgr, cfg, s, &format!("{cam_folder}/{r}")).await?;
+        }
+        Ok(())
+    } else if crate::ftp::is_ftp(remote) {
+        let t = crate::ftp::parse(remote).context("the FTP address isn't valid")?;
+        crate::ftp::remove(&t, &cfg.user, &cfg.password, cam_folder, rels).await
+    } else if let Some(dir) = folder(cfg) {
+        let (cam_folder, rels) = (cam_folder.to_string(), rels.to_vec());
+        tokio::task::spawn_blocking(move || remove_local(&dir, &cam_folder, &rels)).await?
+    } else {
+        let list = crate::backup::work_file(mgr)?;
+        std::fs::write(&list.0, rels.join("\n") + "\n").map_err(failed("writing", &list.0))?;
+        rclone(cfg, &["delete", "--files-from-raw", &list.0.to_string_lossy(), &beside(remote, cam_folder)], 1800).await.map(|_| ())
+    }
+}
+
+fn remove_local(dir: &Path, cam_folder: &str, rels: &[String]) -> Result<()> {
+    // (A drive that isn't connected has none of the files either: that doesn't mean they are gone.)
+    anyhow::ensure!(dir.is_dir(), "the folder {} can't be reached", dir.display());
+    for r in rels {
+        let p = dir.join(cam_folder).join(r);
+        if let Err(e) = std::fs::remove_file(&p)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(failed("deleting", &p)(e));
+        }
+    }
+    Ok(())
 }
 
 /// Where backups go, in words.
@@ -716,6 +819,56 @@ mod tests {
         s.at(200, 200);
         s.file_done();
         assert_eq!(s.sent(), 300);
+    }
+
+    #[test]
+    fn a_camera_has_a_folder_with_its_name() {
+        let mut cfg = Config::default();
+        for (id, name) in [
+            ("cam1", "Front Door"),
+            ("cam2", "Yard / Gate: 2."),
+            ("cam3", "yard gate 2"),
+            ("porch", "Garage"),
+            ("cam5", "Porch"),
+            ("cam6", "con"),
+            ("cam7", "Höfli"),
+            ("cam8", "GAZE shared"),
+            ("cam9", " "),
+        ] {
+            cfg.cameras.push(CameraConfig { id: id.into(), name: name.into(), ..Default::default() });
+        }
+        let names: Vec<String> = cfg.cameras.iter().map(|c| camera_folder(&cfg, c)).collect();
+        assert_eq!(names, ["Front Door", "Yard Gate 2 (cam2)", "yard gate 2 (cam3)", "Garage", "Porch (cam5)", "cam6", "Höfli", "GAZE shared (cam8)", "cam9"]);
+    }
+
+    /// (The only test that sets a limit: it is one for all.)
+    #[test]
+    fn no_faster_than_the_limit() {
+        let cfg = CloudConfig { limit_mbps: 8, ..Default::default() };
+        assert_eq!(limit(&cfg), 1_000_000);
+        assert!(turn(5_000_000).is_none(), "no limit");
+        LIMIT.store(limit(&cfg), Ordering::Relaxed);
+        let from = std::time::Instant::now();
+        assert!(turn(500_000).is_none(), "the first goes at once");
+        let ahead = |t: Option<std::time::Instant>| t.unwrap().duration_since(from).as_secs_f64();
+        assert!((0.5..0.6).contains(&ahead(turn(250_000))));
+        assert!((0.75..0.85).contains(&ahead(turn(1))), "one after the other, whoever sends them");
+        LIMIT.store(0, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn only_the_copies_named_are_deleted() {
+        let dir = std::env::temp_dir().join(format!("gaze-remove-{}", std::process::id()));
+        let at = dir.join("front").join("events");
+        std::fs::create_dir_all(&at).unwrap();
+        for f in ["a.jpg", "b.jpg"] {
+            std::fs::write(at.join(f), "x").unwrap();
+        }
+        let names = ["events/a.jpg".to_string(), "events/gone.jpg".to_string()];
+        remove_local(&dir, "front", &names).unwrap();
+        assert!(!at.join("a.jpg").exists() && at.join("b.jpg").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(remove_local(&dir, "front", &names).is_err(), "a drive that isn't there doesn't count as cleaned");
     }
 
     #[test]

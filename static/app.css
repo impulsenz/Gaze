@@ -2085,6 +2085,12 @@ body.has-hw-bar main { padding-bottom: 52px; --hw-h: 36px; }
 .surface.inl-panel .fspov.tl-panel { padding: 8px 10px 10px; }
 .surface.inl-panel .fspov .p-snap, .surface.inl-panel .fspov .snd-wrap { display: none; }
 .surface.inl-panel.has-pov:not(.pov-idle) .pov-osdbox .ov.bl, .surface.inl-panel.has-pov:not(.pov-idle) .pov-osdbox .ov.br, .surface.inl-panel.has-pov:not(.pov-idle) .pov-osdbox .ov.bc { bottom: 8px; }
+/* An alert's video being made for download (drawnDownload) */
+.dl-note { position: fixed; inset: auto 18px 44px auto; z-index: 60; width: min(360px, calc(100vw - 24px)); margin: 0; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px;
+  background: var(--panel); color: var(--text); border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 10px; box-shadow: 0 10px 30px rgba(0,0,0,.35); font-size: 14px; text-align: left; }
+.dl-note .dn-head, .dl-note .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.dl-note .bar { margin: 0; }
+.dl-note [hidden] { display: none; }
 /* The other cameras, at the side of an opened one */
 :root { --tray: 248px; }
 #cam-tray { position: fixed; right: 0; top: 0; bottom: 0; width: var(--tray); z-index: 40; display: flex; flex-direction: column; background: var(--panel); color: var(--text); border-left: 1px solid var(--border);
@@ -2098,8 +2104,8 @@ body.has-hw-bar main { padding-bottom: 52px; --hw-h: 36px; }
 .ct-cam:hover, .ct-cam:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .ct-cam .ct-name { position: absolute; left: 6px; bottom: 6px; z-index: 2; font-size: 12px; max-width: calc(100% - 12px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ct-cam .msg small { display: none; }
-#cam-tray-tab { position: fixed; right: 0; top: 50%; transform: translateY(-50%); z-index: 39; width: 12px; height: 64px; min-height: 0; padding: 0; justify-content: center; border-radius: 8px 0 0 8px; border-right: 0; opacity: .55; font-size: 13px; }
-#cam-tray-tab:hover { opacity: 1; }
+#cam-tray-tab { position: fixed; right: 0; top: 50%; transform: translateY(-50%); z-index: 39; width: 12px; height: 64px; min-height: 0; padding: 0; justify-content: center; border-radius: 8px 0 0 8px; border-right: 0; opacity: .55; font-size: 13px; transition: width .15s ease, opacity .15s ease; }
+#cam-tray-tab:hover, #cam-tray-tab.near { opacity: 1; width: 22px; }
 .tray-on #cam-tray-tab { display: none; }
 /* On the page: between the top bar and the readings. */
 body > #cam-tray { top: 52px; bottom: 28px; }

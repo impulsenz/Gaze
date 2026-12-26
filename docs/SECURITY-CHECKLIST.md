@@ -63,7 +63,9 @@ the page. Findings and history: `AUDIT-2026-11.md` (section E).
 - [ ] A new way into an account, or a change to how one signs in, asks for
       the account's password again (`web::password_again`): the password,
       two-step sign-in on or off, an API token, the GAZE Windows Notifier
-      download (it holds a token). A stolen session or an unlocked browser
+      download (it holds a token). So does an administrator's own (`web::Admin`)
+      for making, changing or deleting any account, and for importing a setup
+      (it can bring accounts along). A stolen session or an unlocked browser
       alone can't keep access after the owner changes the password. The test
       `new_ways_into_an_account_need_the_password_again` finds the handlers.
       A password change signs out every other session; API tokens stay
@@ -137,7 +139,7 @@ See the S-entries in `TECH-DEBT.md`.
 ## Sharing an alert
 
 - [ ] `/api/share/email` and `/api/share/cloud` are refused for viewers (`allowed`) and check the camera with `camera_denied`. They only send what the page uploads (the alert picture it drew, the video it downloaded through the camera-checked media routes); they read no footage themselves.
-- [ ] `POST /api/cameras/{id}/events/{eid}/backup` (and `GET`, its progress) is refused for viewers (`allowed`), the camera is checked by the camera-in-path rule, and the event ID is checked (`backup::event_id_ok`) before it names a file. Shared copies deleted after 24 h are only the ones listed in `cloud-shared.json`.
+- [ ] `POST /api/cameras/{id}/events/{eid}/backup` (and `GET`, its progress) is refused for viewers (`allowed`), the camera is checked by the camera-in-path rule, and the event ID is checked (`backup::event_id_ok`) before it names a file. Shared copies deleted after 24 h are only the ones listed in `cloud-shared.json`; old copies deleted from the backup (`backup::clean`) only those on the camera's `.cloud-uploaded` list for that place, with a name that `backup::when` can read and that stays in the camera's folder.
 - [ ] Email goes through the administrator's notification account to at most ten typed addresses (logged with the account name). The cloud file name is cleaned of path characters and must end `.mp4`; it lands only in `<backup destination>/GAZE shared/`. An rclone link can be opened by anyone who has it — the page says so.
 
 ## Cancelling tasks and downloads

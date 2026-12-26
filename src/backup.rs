@@ -14,10 +14,13 @@
 //! * **When it fails**: the next one is tried at once. When that fails too, it is the place (a NAS that is off, no
 //!   Internet, no room left): it is tried again after 1, 2, 4 … 30 minutes, for as long as it takes. A file that keeps
 //!   failing while others get there is left until GAZE starts again. Nothing counts as copied until it really is.
+//! * **How long it stays** (`clean`): for ever, or `keep_days`. Then what is older isn't copied, and what is on the list
+//!   and older is deleted there: only ever what GAZE put there itself, never an alert that was backed up by hand (☁) or
+//!   footage held in an Evidence Locker case.
 //!
 //! ☁ on an alert (`start`) copies that one now, whatever is ticked. Recording never depends on any of this.
 
-use crate::clock::{DateTime, Duration as CDuration, Local, Utc};
+use crate::clock::{DateTime, Duration as CDuration, Local, NaiveDateTime, TimeZone, Utc};
 use crate::cloud::{self, Full, SENDING, Sending};
 use crate::config::{BACKUP_KINDS, CameraConfig, CloudConfig, Config};
 use crate::events::{Event, EventStore};
@@ -39,18 +42,49 @@ const TRIES: u32 = 5;
 
 // ---------- what is there ----------
 
-/// What is in the backup of a camera, in its folder. For each place a heading ("# google 1a2b…") and under it a line for
-/// each file there ("events/ev-1.jpg"); "+hd ev-1": of this alert nothing more is to be copied in HD. It is only ever
-/// added to. (Before 1.0.57: the files alone, whatever the place.)
+/// What is in the backup of a camera, in its folder. For each place a heading ("# google 1a2b…"), under it in which folder
+/// there the files after it are ("@ Front Door"; none: in one with the camera's ID, as before 1.0.58) and a line for each
+/// file ("events/ev-1.jpg"); "+hd ev-1": of this alert nothing more is to be copied in HD; "*ev-1": it was
+/// copied by hand, and stays. Lines only go when the clean-up deleted the copy (`forget`). (Before 1.0.57: the files
+/// alone, whatever the place.)
 const LIST: &str = ".cloud-uploaded";
+
+/// What is in the backup of a camera at one place: the lines of its list, each with its folder there.
+#[derive(Debug, Clone, PartialEq)]
+pub struct There {
+    lines: HashMap<String, usize>,
+    /// (The first is the one with the camera's ID, as "".)
+    folders: Vec<String>,
+}
+
+impl Default for There {
+    fn default() -> There {
+        There { lines: HashMap::new(), folders: vec![String::new()] }
+    }
+}
+
+impl There {
+    fn contains(&self, line: &str) -> bool {
+        self.lines.contains_key(line)
+    }
+    fn folder(&mut self, name: &str) -> usize {
+        self.folders.iter().position(|f| f == name).unwrap_or_else(|| {
+            self.folders.push(name.to_string());
+            self.folders.len() - 1
+        })
+    }
+    fn folder_of<'a>(&'a self, line: &str, cam_id: &'a str) -> &'a str {
+        Some(self.folders[self.lines.get(line).copied().unwrap_or(0)].as_str()).filter(|f| !f.is_empty()).unwrap_or(cam_id)
+    }
+}
 
 struct List {
     place: String,
     /// The file as it was when it was read or added to: moving a camera's folder may change it too.
     file: (Option<SystemTime>, u64),
-    have: Arc<HashSet<String>>,
-    /// Its last heading is this place's: lines can be added as they are.
-    open: bool,
+    have: Arc<There>,
+    /// Its last heading is this place's, with this folder (of `There::folders`): lines can be added as they are.
+    open: Option<usize>,
 }
 
 static LISTS: Mutex<Option<HashMap<PathBuf, List>>> = Mutex::new(None);
@@ -64,18 +98,21 @@ fn whole(quality: &str, event_id: &str) -> String {
     format!("+{quality} {event_id}")
 }
 
-/// The lines of one place, and whether the last heading is its. Lines above any heading are `old`.
-fn lines_of<'a>(text: &'a str, place: &str) -> (HashSet<String>, bool, Vec<&'a str>) {
-    let (mut have, mut old, mut under) = (HashSet::new(), Vec::new(), None);
+/// The lines of one place, and whether the last heading is its (`List::open`). Lines above any heading are `old`.
+fn lines_of<'a>(text: &'a str, place: &str) -> (There, Option<usize>, Vec<&'a str>) {
+    let (mut have, mut old, mut under, mut folder) = (There::default(), Vec::new(), None, 0);
     for l in text.lines().filter(|l| !l.is_empty()) {
         match (l.strip_prefix("# "), under) {
-            (Some(p), _) => under = Some(p),
+            (Some(p), _) => (under, folder) = (Some(p), 0),
             (None, None) => old.push(l),
-            (None, Some(p)) if p == place => drop(have.insert(l.to_string())),
+            (None, Some(p)) if p == place => match l.strip_prefix("@ ") {
+                Some(f) => folder = have.folder(f),
+                None => drop(have.lines.insert(l.to_string(), folder)),
+            },
             _ => {}
         }
     }
-    (have, under == Some(place), old)
+    (have, (under == Some(place)).then_some(folder), old)
 }
 
 /// Which alert a file in the events folder is of ("ev-20261224-140210-123-hd.jpg": "ev-20261224-140210-123").
@@ -119,31 +156,58 @@ fn with_list<R>(dir: &Path, place: &str, f: impl FnOnce(&mut List, &Path) -> R) 
 }
 
 /// What is in the backup of the camera with this folder. (The page asks for it with every list of alerts.)
-pub fn there(dir: &Path, place: &str) -> Arc<HashSet<String>> {
+pub fn there(dir: &Path, place: &str) -> Arc<There> {
     with_list(dir, place, |l, _| l.have.clone())
 }
 
-/// Remember what is there now.
-fn mark(dir: &Path, place: &str, lines: &[String]) {
+/// Remember what is there now: files in this folder there ("": these lines are about no file).
+fn mark(dir: &Path, place: &str, folder: &str, lines: &[String]) {
     with_list(dir, place, |l, file| {
-        let mut text = if l.open { String::new() } else { format!("# {place}\n") };
+        let mut text = if l.open.is_some() { String::new() } else { format!("# {place}\n") };
         let have = Arc::make_mut(&mut l.have);
+        let mut now = l.open.unwrap_or(0);
         for x in lines {
-            if have.insert(x.clone()) {
+            if !have.contains(x) {
+                if !folder.is_empty() && have.folders[now] != folder {
+                    now = have.folder(folder);
+                    text += &format!("@ {folder}\n");
+                }
+                have.lines.insert(x.clone(), now);
                 text += x;
                 text.push('\n');
             }
         }
         // (Not saved? Then it is known until the next start, and copied once more after that.)
         if !text.is_empty() && crate::sync::append(file, text.as_bytes()).is_ok() {
-            l.open = true;
+            l.open = Some(now);
             l.file = stamp(file);
         }
     });
 }
 
+/// These are no longer there.
+fn forget(dir: &Path, place: &str, gone: &HashSet<String>) -> Result<()> {
+    with_list(dir, place, |l, file| {
+        let text = std::fs::read_to_string(file).map_err(crate::oswhy::failed("reading", file))?;
+        let (mut out, mut here) = (String::with_capacity(text.len()), false);
+        for x in text.lines() {
+            if let Some(p) = x.strip_prefix("# ") {
+                here = p == place;
+            }
+            if !(here && gone.contains(x)) {
+                out += x;
+                out.push('\n');
+            }
+        }
+        crate::sync::write_atomic(file, out.as_bytes()).map_err(crate::oswhy::failed("writing", file))?;
+        Arc::make_mut(&mut l.have).lines.retain(|x, _| !gone.contains(x));
+        l.file = stamp(file);
+        Ok(())
+    })
+}
+
 /// An alert is in the backup (✓ on its ☁).
-pub fn has_alert(there: &HashSet<String>, event_id: &str) -> bool {
+pub fn has_alert(there: &There, event_id: &str) -> bool {
     ["hd", "sd"].iter().any(|q| there.contains(&whole(q, event_id)))
 }
 
@@ -236,9 +300,14 @@ fn from_when(c: &CloudConfig) -> Option<DateTime<Local>> {
     c.since.filter(|_| !c.older).map(|t| t.with_timezone(&Local))
 }
 
+/// What is from before this isn't kept there, so it isn't copied either.
+fn kept_from(c: &CloudConfig, now: DateTime<Local>) -> Option<DateTime<Local>> {
+    (c.keep_days > 0).then(|| now - CDuration::days(c.keep_days as i64))
+}
+
 /// The alerts that aren't there yet. `going_on`: when the alert of a camera began that is still going on.
 fn alerts_to_copy(cfg: &Config, place: &str, stores: &HashMap<String, Arc<EventStore>>, going_on: &HashMap<String, DateTime<Local>>, now: DateTime<Local>) -> Vec<Item> {
-    let (c, from) = (&cfg.cloud, from_when(&cfg.cloud));
+    let (c, from, kept) = (&cfg.cloud, from_when(&cfg.cloud), kept_from(&cfg.cloud, now));
     let mut out = Vec::new();
     for cam in cameras(cfg) {
         let Some(store) = stores.get(&cam.id) else { continue };
@@ -250,7 +319,7 @@ fn alerts_to_copy(cfg: &Config, place: &str, stores: &HashMap<String, Arc<EventS
                 let new = (now - e.end).num_seconds() < 1800 && e.thumb.as_ref().is_some_and(|t| !have.contains(&format!("events/{t}")));
                 return new.then(|| item(What::Picture { id: e.id.clone(), taken: e.thumb_at }))?;
             }
-            if from.is_some_and(|f| e.end < f) || !fits(c, e) {
+            if from.is_some_and(|f| e.end < f) || kept.is_some_and(|k| e.start < k) || !fits(c, e) {
                 return None;
             }
             if over(e, cam, going_on.get(&cam.id) == Some(&e.start), now) {
@@ -273,7 +342,7 @@ fn over(e: &Event, cam: &CameraConfig, going_on: bool, now: DateTime<Local>) -> 
 
 /// The recordings that aren't there yet.
 fn recordings_to_copy(cfg: &Config, place: &str, now: DateTime<Local>) -> Vec<Item> {
-    let (c, from) = (&cfg.cloud, from_when(&cfg.cloud));
+    let (c, from, kept) = (&cfg.cloud, from_when(&cfg.cloud), kept_from(&cfg.cloud, now));
     let mut out = Vec::new();
     if !c.copies("recordings") {
         return out;
@@ -285,7 +354,7 @@ fn recordings_to_copy(cfg: &Config, place: &str, now: DateTime<Local>) -> Vec<It
             for (i, r) in of.into_iter().enumerate() {
                 // The newest may still be written to (one that nothing was added to for so long isn't).
                 let quiet = (now - r.end).num_seconds();
-                if quiet < if i == 0 { 600 } else { 30 } || r.size == 0 || from.is_some_and(|f| r.end < f) {
+                if quiet < if i == 0 { 600 } else { 30 } || r.size == 0 || from.is_some_and(|f| r.end < f) || kept.is_some_and(|k| r.start < k) {
                     continue;
                 }
                 let rel = format!("{folder}{}", r.name);
@@ -479,10 +548,10 @@ async fn copy_alert(mgr: &Manager, cfg: &Config, cam: &CameraConfig, id: &str, p
         }
     }
     let _ = SENDING.try_with(|p| p.total.store(todo.iter().map(|t| t.size).sum(), Ordering::Relaxed));
-    let sent = todo.len();
+    let (sent, folder) = (todo.len(), cloud::camera_folder(cfg, cam));
     for t in todo {
-        send(mgr, cfg, cam, &t.path, &t.rel, t.size).await?;
-        mark(&dir, place, std::slice::from_ref(&t.rel));
+        send(mgr, cfg, &folder, &t.path, &t.rel, t.size).await?;
+        mark(&dir, place, &folder, std::slice::from_ref(&t.rel));
     }
     if let Some(e) = wrong {
         return Err(e);
@@ -490,14 +559,14 @@ async fn copy_alert(mgr: &Manager, cfg: &Config, cam: &CameraConfig, id: &str, p
     if later {
         return Ok(Copied::Later);
     }
-    mark(&dir, place, &cfg.cloud.quality.iter().map(|q| whole(q, id)).collect::<Vec<_>>());
+    mark(&dir, place, "", &cfg.cloud.quality.iter().map(|q| whole(q, id)).collect::<Vec<_>>());
     Ok(Copied::Whole(sent))
 }
 
 /// Send one file, counted.
-async fn send(mgr: &Manager, cfg: &Config, cam: &CameraConfig, path: &Path, rel: &str, size: u64) -> Result<()> {
+async fn send(mgr: &Manager, cfg: &Config, folder: &str, path: &Path, rel: &str, size: u64) -> Result<()> {
     let _ = SENDING.try_with(|p| p.file(size));
-    if let Err(e) = cloud::send(mgr, &cfg.cloud, &cam.id, path, rel).await {
+    if let Err(e) = cloud::send(mgr, &cfg.cloud, folder, path, rel).await {
         // Is it the file?
         let p = path.to_path_buf();
         let read = tokio::task::spawn_blocking(move || std::fs::File::open(&p).and_then(|mut f| std::io::copy(&mut f, &mut std::io::sink()))).await?;
@@ -554,6 +623,8 @@ pub struct Status {
     pub full: bool,
     /// Room left there, where that is known.
     pub free: Option<u64>,
+    /// Why old copies couldn't be deleted, the last time.
+    pub clean_error: String,
 }
 
 /// The two that work side by side.
@@ -591,6 +662,7 @@ pub fn status() -> Status {
         given_up: lead.given_up + other.given_up,
         given_up_why: if lead.given_up_why.is_empty() { other.given_up_why } else { lead.given_up_why },
         free: lead.free.or(other.free),
+        clean_error: CLEAN_ERROR.locked().clone(),
         ..lead
     }
 }
@@ -650,7 +722,7 @@ struct Worker {
 }
 
 pub async fn run(mgr: Arc<Manager>) {
-    tokio::join!(Worker::new(Kind::Alerts, 0).run(&mgr), Worker::new(Kind::Recordings, 0).run(&mgr));
+    tokio::join!(Worker::new(Kind::Alerts, 0).run(&mgr), Worker::new(Kind::Recordings, 0).run(&mgr), clean_now_and_then(&mgr));
 }
 
 impl Worker {
@@ -955,7 +1027,8 @@ async fn copy(mgr: &Manager, cfg: &Config, cam: &CameraConfig, i: &Item, place: 
     // (Tidied away meanwhile, or moved to deep storage.)
     let Some(t) = ToSend::of(rel, path, None) else { return Ok(Copied::Gone) };
     let _ = SENDING.try_with(|p| p.total.store(t.size, Ordering::Relaxed));
-    send(mgr, cfg, cam, &t.path, &t.rel, t.size).await?;
+    let folder = cloud::camera_folder(cfg, cam);
+    send(mgr, cfg, &folder, &t.path, &t.rel, t.size).await?;
     // (A picture sent ahead may still be replaced by a better one: it counts once the alert is there.)
     let dir = cfg.camera_dir(cam);
     if let What::Picture { id, .. } = &i.what
@@ -963,8 +1036,150 @@ async fn copy(mgr: &Manager, cfg: &Config, cam: &CameraConfig, i: &Item, place: 
     {
         return Ok(Copied::Whole(1));
     }
-    mark(&dir, place, &[t.rel]);
+    mark(&dir, place, &folder, &[t.rel]);
     Ok(Copied::Whole(1))
+}
+
+// ---------- old copies ----------
+
+static CLEAN_ERROR: Mutex<String> = Mutex::new(String::new());
+
+/// A name of one folder or file. (The list is a file on this computer: nothing in it may lead out of the backup's folder.)
+fn plain(p: &str) -> bool {
+    !p.is_empty() && !p.starts_with('.') && !p.chars().any(|c| "/\\:*?\"<>|".contains(c) || c.is_control())
+}
+
+/// When a file on the list is from, by its name. None: it can't be told (then it stays).
+fn when(rel: &str) -> Option<DateTime<Local>> {
+    if !rel.split('/').all(plain) {
+        return None;
+    }
+    match rel.strip_prefix("events/") {
+        Some(f) => alert_time(alert_of(f)),
+        None => storage::parse_start(rel.rsplit('/').next()?),
+    }
+}
+
+/// When an alert began, by its ID ("ev-20261224-140210-123").
+fn alert_time(id: &str) -> Option<DateTime<Local>> {
+    let naive = NaiveDateTime::parse_from_str(id.strip_prefix("ev-")?.get(..15)?, "%Y%m%d-%H%M%S").ok()?;
+    Local.from_local_datetime(&naive).earliest()
+}
+
+/// What of a camera is there for too long: lines of its list, the oldest first. (A day is added to `keep_days`: names have
+/// the time of this computer's clock, which may have been set to another time zone since.)
+fn too_old(have: &There, keep_days: u32, now: DateTime<Local>) -> Vec<String> {
+    let before = now - CDuration::days(keep_days as i64 + 1);
+    let time = |l: &str| match l.strip_prefix(['+', '*']) {
+        Some(x) => alert_time(x.rsplit(' ').next()?),
+        None => when(l),
+    };
+    let mut old: Vec<_> = have.lines.keys().filter(|l| !l.starts_with('*')).filter_map(|l| Some((time(l)?, l.clone()))).filter(|(t, _)| *t < before).collect();
+    old.sort();
+    old.into_iter().map(|(_, l)| l).collect()
+}
+
+/// This one stays however old it is: backed up by hand, or in an Evidence Locker case.
+fn stays(cam: &str, have: &There, line: &str) -> bool {
+    if !plain(have.folder_of(line, cam)) {
+        return true;
+    }
+    let id = line.strip_prefix("events/").map(alert_of).or_else(|| line.strip_prefix('+')?.rsplit(' ').next());
+    let case = |t: Option<DateTime<Local>>| t.is_some_and(|t| crate::cases::locks_time(cam, t, t + CDuration::hours(1)).is_some());
+    match id {
+        Some(id) => have.contains(&by_hand(id)) || crate::cases::locks_event(cam, id).is_some() || case(alert_time(id)),
+        None => case(when(line)),
+    }
+}
+
+/// "This alert was backed up by hand."
+fn by_hand(id: &str) -> String {
+    format!("*{id}")
+}
+
+/// Every hour, and when something else was chosen: delete what is there for longer than wanted.
+async fn clean_now_and_then(mgr: &Arc<Manager>) {
+    let mut saved = SAVED.load(Ordering::Relaxed);
+    let mut next = Instant::now() + Duration::from_secs(300);
+    loop {
+        let woken = WAKE.notified();
+        if SAVED.load(Ordering::Relaxed) == saved && Instant::now() < next {
+            let _ = tokio::time::timeout_at(next.into(), woken).await;
+            continue;
+        }
+        saved = SAVED.load(Ordering::Relaxed);
+        next = Instant::now() + Duration::from_secs(3600);
+        let cfg = Arc::new(mgr.config());
+        let mut deleted = 0;
+        let res = clean(mgr, &cfg, saved, &mut deleted).await;
+        if deleted > 0 {
+            info!("backup: deleted {deleted} files older than {} days from {}", cfg.cloud.keep_days, cloud::destination_name(&cfg.cloud));
+            // (There may be room again.)
+            if status().full {
+                wake();
+            }
+        }
+        let why = res.err().map(|e| crate::oswhy::explained(&format!("{e:#}")).into_owned()).unwrap_or_default();
+        let was = std::mem::replace(&mut *CLEAN_ERROR.locked(), why.clone());
+        if !why.is_empty() && why != was {
+            warn!("backup: old copies couldn't be deleted from {}: {why}; tried again in an hour", cloud::destination_name(&cfg.cloud));
+        }
+    }
+}
+
+async fn clean(mgr: &Manager, cfg: &Arc<Config>, saved: u64, deleted: &mut usize) -> Result<()> {
+    let c = &cfg.cloud;
+    let Some(place) = cloud::place(c).filter(|_| c.enabled && c.keep_days > 0 && !crate::jobs::is_paused("cloud")) else { return Ok(()) };
+    // (The recordings may have been moved to the backup's folder since it was chosen.)
+    if let Some(d) = cloud::folder(c) {
+        let cfg = cfg.clone();
+        tokio::task::spawn_blocking(move || cloud::check_folder(&cfg, &d)).await??;
+    }
+    let mut ready = false;
+    for cam in &cfg.cameras {
+        let dir = cfg.camera_dir(cam);
+        let (d, p, keep) = (dir.clone(), place.clone(), c.keep_days);
+        let old = tokio::task::spawn_blocking(move || too_old(&there(&d, &p), keep, Local::now())).await?;
+        if !old.is_empty() && !std::mem::replace(&mut ready, true) {
+            cloud::ready(c).await;
+        }
+        // (The list is written anew after some hundred, not after each.)
+        for some in old.chunks(500) {
+            let (mut gone, mut res) = (HashSet::new(), Ok(()));
+            for few in some.chunks(25) {
+                // Something else was chosen: not one more.
+                if SAVED.load(Ordering::Relaxed) != saved {
+                    break;
+                }
+                let have = there(&dir, &place);
+                let lines: Vec<String> = few.iter().filter(|l| !stays(&cam.id, &have, l)).cloned().collect();
+                let mut files: HashMap<&str, Vec<String>> = HashMap::new();
+                for l in lines.iter().filter(|l| !l.starts_with('+')) {
+                    files.entry(have.folder_of(l, &cam.id)).or_default().push(l.clone());
+                }
+                for (folder, files) in files {
+                    res = cloud::remove(mgr, c, folder, &files).await;
+                    if res.is_err() {
+                        break;
+                    }
+                    *deleted += files.len();
+                }
+                if res.is_err() {
+                    break;
+                }
+                gone.extend(lines);
+            }
+            if !gone.is_empty() {
+                let (d, p) = (dir.clone(), place.clone());
+                tokio::task::spawn_blocking(move || forget(&d, &p, &gone)).await??;
+            }
+            res?;
+            if SAVED.load(Ordering::Relaxed) != saved {
+                return Ok(());
+            }
+        }
+    }
+    Ok(())
 }
 
 // ---------- ☁ on an alert ----------
@@ -1056,6 +1271,7 @@ pub fn start(mgr: Arc<Manager>, cam: CameraConfig, event_id: String) -> Result<(
 async fn one(mgr: &Arc<Manager>, cfg: &Config, cam: &CameraConfig, id: &str, place: &str, key: &str, job: &crate::jobs::Job) -> Result<usize> {
     let from = Instant::now();
     let mut sent = 0;
+    mark(&cfg.camera_dir(cam), place, "", &[by_hand(id)]);
     cloud::ready(&cfg.cloud).await;
     loop {
         // (The backup by itself has it just now.)
@@ -1127,20 +1343,20 @@ mod tests {
     fn each_place_has_its_own_list() {
         let dir = folder("places");
         let file = dir.join(LIST);
-        mark(&dir, "google 1", &text(&["events/a.jpg", "+hd a"]));
-        mark(&dir, "google 1", &text(&["events/a.jpg", "events/b.jpg"]));
+        mark(&dir, "google 1", "", &text(&["events/a.jpg", "+hd a"]));
+        mark(&dir, "google 1", "", &text(&["events/a.jpg", "events/b.jpg"]));
         assert!(has_alert(&there(&dir, "google 1"), "a") && !has_alert(&there(&dir, "google 1"), "b"));
-        assert!(there(&dir, "nas 2").is_empty(), "another place has nothing yet");
-        mark(&dir, "nas 2", &text(&["events/z.jpg"]));
-        mark(&dir, "google 1", &text(&["+sd b"]));
+        assert!(there(&dir, "nas 2").lines.is_empty(), "another place has nothing yet");
+        mark(&dir, "nas 2", "", &text(&["events/z.jpg"]));
+        mark(&dir, "google 1", "", &text(&["+sd b"]));
         let want = "# google 1\nevents/a.jpg\n+hd a\nevents/b.jpg\n# nas 2\nevents/z.jpg\n# google 1\n+sd b\n";
         assert_eq!(std::fs::read_to_string(&file).unwrap(), want);
-        assert_eq!((there(&dir, "google 1").len(), there(&dir, "nas 2").len()), (4, 1));
+        assert_eq!((there(&dir, "google 1").lines.len(), there(&dir, "nas 2").lines.len()), (4, 1));
         // The camera's folder was moved: the list there was added to this one.
         crate::sync::append(&file, b"# nas 2\nevents/y.jpg\n").unwrap();
-        assert_eq!(there(&dir, "nas 2").len(), 2);
-        mark(&dir, "google 1", &text(&["events/c.jpg"]));
-        assert_eq!((there(&dir, "google 1").len(), there(&dir, "nas 2").len()), (5, 2), "under its own heading again");
+        assert_eq!(there(&dir, "nas 2").lines.len(), 2);
+        mark(&dir, "google 1", "", &text(&["events/c.jpg"]));
+        assert_eq!((there(&dir, "google 1").lines.len(), there(&dir, "nas 2").lines.len()), (5, 2), "under its own heading again");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1157,8 +1373,73 @@ mod tests {
         assert!(has_alert(&have, with_clip) && has_alert(&have, picture) && !has_alert(&have, waiting));
         assert!(have.contains("front_1.mp4") && have.contains(&format!("events/{waiting}.jpg")));
         assert!(std::fs::read_to_string(dir.join(LIST)).unwrap().starts_with(&format!("# google 1\n{old}+hd ")));
-        assert!(there(&dir, "nas 2").is_empty(), "a place chosen later starts anew");
+        assert!(there(&dir, "nas 2").lines.is_empty(), "a place chosen later starts anew");
         assert_eq!(there(&dir, "google 1"), have);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn old_copies_are_told_by_their_names_and_forgotten() {
+        let now = Local::now();
+        let id = |days: i64| format!("ev-{}-123", (now - CDuration::days(days)).format("%Y%m%d-%H%M%S"));
+        let rec = |days: i64| format!("front_{}Z.mp4", (now - CDuration::days(days)).with_timezone(&Utc).format("%Y-%m-%d_%H-%M-%S"));
+        let (old, by, new) = (id(40), id(50), id(30));
+        let lines = [
+            format!("events/{old}.jpg"),
+            format!("events/{old}-face0-0.jpg"),
+            whole("hd", &old),
+            format!("events/{by}.mp4"),
+            whole("hd", &by),
+            by_hand(&by),
+            format!("events/{new}.mp4"),
+            whole("sd", &new),
+            rec(40),
+            format!("timeline/{}", rec(41)),
+            rec(30),
+            // What can't be told, or leads out of the folder, stays.
+            "events/holiday.jpg".to_string(),
+            format!("../{}", rec(60)),
+            format!("events/../../{old}.jpg"),
+            format!("..\\{}", rec(60)),
+        ];
+        let dir = folder("clean");
+        mark(&dir, "ftp a", "", &lines);
+        mark(&dir, "ftp b", "", &lines[..3]);
+        let have = there(&dir, "ftp a");
+        let mut due = too_old(&have, 30, now);
+        assert!(due[0].contains(&by), "the oldest first");
+        due.retain(|l| !stays("clean-test", &have, l));
+        due.sort();
+        let mut want = vec![lines[0].clone(), lines[1].clone(), lines[2].clone(), lines[8].clone(), lines[9].clone()];
+        want.sort();
+        assert_eq!(due, want);
+        forget(&dir, "ftp a", &due.into_iter().collect()).unwrap();
+        for _ in 0..2 {
+            let have = there(&dir, "ftp a");
+            assert_eq!(have.lines.len(), lines.len() - 5);
+            assert!(!has_alert(&have, &old) && has_alert(&have, &by) && has_alert(&have, &new));
+            assert!(has_alert(&there(&dir, "ftp b"), &old), "another place has its own list");
+            // (And once more as it is read from the disk.)
+            LISTS.locked().as_mut().unwrap().remove(&dir);
+        }
+        // More goes on the end, under the right heading.
+        mark(&dir, "ftp a", "", &text(&["events/x.jpg"]));
+        LISTS.locked().as_mut().unwrap().remove(&dir);
+        assert!(there(&dir, "ftp a").contains("events/x.jpg") && !there(&dir, "ftp b").contains("events/x.jpg"));
+        // Each file is where it was put: the camera had another name then.
+        mark(&dir, "ftp a", "Front Door", &text(&["events/y.jpg", "events/x.jpg"]));
+        mark(&dir, "ftp a", "", &text(&["+hd y"]));
+        mark(&dir, "ftp b", "Front Door", &text(&["events/y.jpg"]));
+        mark(&dir, "ftp a", "Porch", &text(&["events/z.jpg"]));
+        mark(&dir, "ftp a", "Porch", &text(&["events/z2.jpg"]));
+        for _ in 0..2 {
+            let have = there(&dir, "ftp a");
+            let at = |l: &str| have.folder_of(l, "cam1").to_string();
+            assert_eq!([at("events/x.jpg"), at("events/y.jpg"), at("events/z.jpg"), at("events/z2.jpg")], ["cam1", "Front Door", "Porch", "Porch"]);
+            LISTS.locked().as_mut().unwrap().remove(&dir);
+        }
+        let written = std::fs::read_to_string(dir.join(LIST)).unwrap();
+        assert!(written.ends_with("# ftp a\n@ Porch\nevents/z.jpg\nevents/z2.jpg\n"), "{written}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1243,8 +1524,14 @@ mod tests {
         assert_eq!(ids(&cfg), ["person", "truck"]);
         cfg.cloud.older = true;
         assert_eq!(ids(&cfg).len(), 4);
+        // What wouldn't be kept there isn't copied.
+        cfg.cloud.keep_days = 1;
+        assert_eq!(ids(&cfg), ["person", "truck", "kite"]);
+        cfg.cloud.keep_days = 2;
+        assert_eq!(ids(&cfg).len(), 4);
+        cfg.cloud.keep_days = 0;
         // What is there isn't copied again, but in another quality.
-        mark(&cfg.camera_dir(&cfg.cameras[0]), &place, &text(&["+hd person", "events/person.jpg", "+hd old", "events/old.jpg"]));
+        mark(&cfg.camera_dir(&cfg.cameras[0]), &place, "", &text(&["+hd person", "events/person.jpg", "+hd old", "events/old.jpg"]));
         assert_eq!(ids(&cfg), ["truck", "kite"]);
         cfg.cloud.quality = vec!["hd".into(), "sd".into()];
         assert_eq!(ids(&cfg).len(), 4);

@@ -2221,8 +2221,16 @@ fn yes() -> bool {
 }
 
 /// Restore a backup: the .zip from Export, or an older settings-only .toml.
-/// Passwords the backup left out are kept from the settings in use.
-async fn import_config(State(m): App, Query(q): Query<ImportQuery>, body: Body) -> Response {
+/// Passwords the backup left out are kept from the settings in use. It can bring accounts along, so it needs the
+/// administrator's password too (in a header, as base64 of UTF-8: the body is the file).
+async fn import_config(State(m): App, Query(q): Query<ImportQuery>, admin: Admin, body: Body) -> Response {
+    let given = admin.headers.get("x-gaze-password").and_then(|v| base64::engine::general_purpose::STANDARD.decode(v).ok()).and_then(|b| String::from_utf8(b).ok());
+    if let Err(res) = admin.password_again(&m, &given.unwrap_or_default()).await {
+        // (Taken to its end: a browser still sending doesn't show the answer.)
+        let mut rest = body.into_data_stream();
+        while let Some(Ok(_)) = futures_util::StreamExt::next(&mut rest).await {}
+        return res;
+    }
     // The upload goes to a file first (a backup with an Evidence Locker can be
     // many gigabytes), and is read from there.
     let tmp = m.data_dir.join("tmp").join(format!("import-{}.zip", Local::now().format("%Y%m%d%H%M%S%3f")));
@@ -3978,8 +3986,12 @@ struct ExportQuery {
 #[derive(Deserialize)]
 struct ExportStart {
     camera: String,
-    from: DateTime<crate::clock::FixedOffset>,
-    to: DateTime<crate::clock::FixedOffset>,
+    from: Option<DateTime<crate::clock::FixedOffset>>,
+    to: Option<DateTime<crate::clock::FixedOffset>>,
+    /// An alert's own video (its file's name) instead of a time range, as it is downloaded: to have the display drawn
+    /// into it as a task.
+    #[serde(default)]
+    file: String,
     /// "main" (HD), "sub", or "mixed" (HD, the sub-stream filling the gaps).
     #[serde(default)]
     quality: String,
@@ -3996,13 +4008,33 @@ async fn export_start(State(m): App, user: Option<axum::Extension<CurrentUser>>,
     if let Some(denied) = camera_denied(&user, &q.camera) {
         return denied;
     }
-    let (from, to) = (q.from.with_timezone(&Local), q.to.with_timezone(&Local));
     // A camera from another GAZE: its own export, through the usual link.
     if crate::remote::find(&m.config(), &q.camera).is_some() {
-        let direct = format!("api/export?camera={}&from={}&to={}", library::enc(&q.camera), library::enc(&q.from.to_rfc3339()), library::enc(&q.to.to_rfc3339()));
+        let direct = match (q.from, q.to) {
+            _ if !q.file.is_empty() => format!("media/{}/events/{}?download=1", library::enc(&q.camera), library::enc(&q.file)),
+            (Some(from), Some(to)) => format!("api/export?camera={}&from={}&to={}", library::enc(&q.camera), library::enc(&from.to_rfc3339()), library::enc(&to.to_rfc3339())),
+            _ => return err(StatusCode::BAD_REQUEST, "the time range is missing"),
+        };
         return Json(json!({"direct": direct})).into_response();
     }
     let c = camera!(m, q.camera);
+    let cfg = m.config();
+    let ffmpeg = cfg.server.ffmpeg_path.clone();
+    let mut alert = None;
+    let (from, to) = if !q.file.is_empty() {
+        let path = match storage::resolve(c.events.dir(), &q.file) {
+            Ok(p) if q.file.ends_with(".mp4") => p,
+            _ => return err(StatusCode::NOT_FOUND, "that alert's video is no longer here"),
+        };
+        let Some(when) = alert_file_time(&c, &q.file) else { return err(StatusCode::NOT_FOUND, "that alert is no longer here") };
+        let Some(secs) = ffmpeg::duration(&ffmpeg, &path).await else { return err(StatusCode::NOT_FOUND, "that alert's video can't be read") };
+        alert = Some(library::ExportPlan { parts: vec![(path, 0.0, secs)], starts: vec![when], mixed: false, hd_file: None });
+        (when, when + crate::clock::Duration::milliseconds((secs * 1000.0) as i64))
+    } else if let (Some(from), Some(to)) = (q.from, q.to) {
+        (from.with_timezone(&Local), to.with_timezone(&Local))
+    } else {
+        return err(StatusCode::BAD_REQUEST, "the time range is missing");
+    };
     if to <= from {
         return err(StatusCode::BAD_REQUEST, "the end must be after the start");
     }
@@ -4011,8 +4043,13 @@ async fn export_start(State(m): App, user: Option<axum::Extension<CurrentUser>>,
     }
     let quality = library::ExportQuality::parse(&q.quality);
     let c2 = c.clone();
-    let Ok(plan) = tokio::task::spawn_blocking(move || library::export_plan(&c2, from, to, quality)).await else {
-        return err(StatusCode::INTERNAL_SERVER_ERROR, "could not list the recordings");
+    let is_alert = alert.is_some();
+    let plan = match alert {
+        Some(p) => p,
+        None => match tokio::task::spawn_blocking(move || library::export_plan(&c2, from, to, quality)).await {
+            Ok(p) => p,
+            Err(_) => return err(StatusCode::INTERNAL_SERVER_ERROR, "could not list the recordings"),
+        },
     };
     if plan.parts.is_empty() {
         let what = match quality {
@@ -4022,8 +4059,6 @@ async fn export_start(State(m): App, user: Option<axum::Extension<CurrentUser>>,
         };
         return err(StatusCode::NOT_FOUND, what);
     }
-    let cfg = m.config();
-    let ffmpeg = cfg.server.ffmpeg_path.clone();
     // Mixed streams: re-encoded to the HD picture's size, on the graphics
     // card when one is set up (Settings → Hardware) and works.
     let size = match (&plan.hd_file, plan.mixed) {
@@ -4036,11 +4071,16 @@ async fn export_start(State(m): App, user: Option<axum::Extension<CurrentUser>>,
     let gpu = if encoding { ffmpeg::gpu_encoder(&ffmpeg, &hw).await } else { None };
     let gpu_reply = gpu.clone();
     let kind = match quality {
+        _ if is_alert => "",
         library::ExportQuality::Main => " HD",
         library::ExportQuality::Sub => " sub-stream",
         library::ExportQuality::Mixed => "",
     };
-    let name = format!("{}{kind} {} to {}.mp4", file_safe(&c.cfg.name), from.format("%Y-%m-%d %H-%M-%S"), to.format("%H-%M-%S"));
+    let name = if is_alert {
+        download_name(&c.cfg.name, Some(from), &q.file)
+    } else {
+        format!("{}{kind} {} to {}.mp4", file_safe(&c.cfg.name), from.format("%Y-%m-%d %H-%M-%S"), to.format("%H-%M-%S"))
+    };
     let total: f64 = plan.parts.iter().map(|p| (p.2 - p.1).max(0.0)).sum();
     let title = format!("Video of {}, {} to {}", c.cfg.name, from.format("%H:%M:%S"), to.format("%H:%M:%S"));
     // Kept in System → Downloads, to download again later.
@@ -4057,10 +4097,11 @@ async fn export_start(State(m): App, user: Option<axum::Extension<CurrentUser>>,
     crate::downloads::progress(&id, 0.0, total);
     let id_reply = id.clone();
     let cam_name = c.cfg.name.clone();
+    let job = crate::jobs::start("export", title);
+    job.can_cancel().total(total.ceil() as u64);
+    crate::downloads::set_job(&id, job.id());
+    let job_reply = job.id();
     tokio::spawn(async move {
-        let job = crate::jobs::start("export", title);
-        job.can_cancel().total(total.ceil() as u64);
-        crate::downloads::set_job(&id, job.id());
         let why = if size.is_some() { "Re-encoding HD and sub-stream into one video" } else { "Drawing the name and time into the video" };
         let what = match &gpu {
             _ if !encoding => "Joining the recordings".to_string(),
@@ -4101,7 +4142,7 @@ async fn export_start(State(m): App, user: Option<axum::Extension<CurrentUser>>,
         }
         crate::downloads::finish(&id, res.map_err(|e| if crate::jobs::was_cancelled(&e) { CANCELLED.to_string() } else { format!("{e:#}") }));
     });
-    Json(json!({"id": id_reply, "encoding": encoding, "mixed": size.is_some(), "gpu": gpu_reply, "seconds": total})).into_response()
+    Json(json!({"id": id_reply, "job": job_reply, "encoding": encoding, "mixed": size.is_some(), "gpu": gpu_reply, "seconds": total})).into_response()
 }
 
 #[derive(Deserialize)]
@@ -5361,6 +5402,12 @@ async fn serve_timeline_file(State(m): App, Path((id, name)): Path<(String, Stri
     }
 }
 
+/// When the video of an alert begins, by its file's name.
+fn alert_file_time(c: &crate::manager::CameraRuntime, name: &str) -> Option<DateTime<Local>> {
+    let id = name.split('.').next().unwrap_or(name).trim_end_matches("-hd");
+    c.events.get(id).map(|e| e.clip_start.unwrap_or(e.start))
+}
+
 async fn serve_event_file(State(m): App, Path((id, name)): Path<(String, String)>, req: Request) -> Response {
     let c = camera!(m, id);
     match storage::resolve(c.events.dir(), &name) {
@@ -5368,16 +5415,17 @@ async fn serve_event_file(State(m): App, Path((id, name)): Path<(String, String)
             // The alert's file: named after the camera and the alert's time
             // (looked up only for a download: pictures are asked for by the
             // hundred).
-            let dl = req.uri().query().is_some_and(|q| q.contains("download")).then(|| {
-                let id = name.split('.').next().unwrap_or(&name).trim_end_matches("-hd");
-                let when = c.events.get(id).map(|e| e.clip_start.unwrap_or(e.start));
+            let [download, plain] = ["download", "plain"].map(|what| req.uri().query().is_some_and(|q| q.contains(what)));
+            let dl = download.then(|| {
+                let when = alert_file_time(&c, &name);
                 (download_name(&c.cfg.name, when, &name), when)
             });
-            // (An alert's video that is downloaded: with the display in it, if that is wanted.)
+            // (An alert's video that is downloaded: with the display in it, if that is wanted. "plain": not this time.)
             if let Some((called, Some(when))) = &dl
                 && name.ends_with(".mp4")
                 && let cfg = m.config()
                 && cfg.display.osd_videos
+                && !plain
                 && let Some(secs) = ffmpeg::duration(&cfg.server.ffmpeg_path, &p).await
                 && let Some(made) = with_display(&cfg, &c, &[(p.clone(), 0.0, secs)], vec![*when], &m.data_dir).await
             {
@@ -8482,10 +8530,13 @@ async fn two_step_off(
 }
 
 /// An admin turns it off for someone who lost their phone and codes.
-async fn two_step_off_admin(State(m): App, Path(name): Path<String>) -> Response {
+async fn two_step_off_admin(State(m): App, Path(name): Path<String>, admin: Admin, r: Option<Json<AdminReq>>) -> Response {
+    if let Err(res) = admin.password_again(&m, &r.unwrap_or_default().your_password).await {
+        return res;
+    }
     match m.users.stop_two_step(&name) {
         Ok(()) => {
-            tracing::info!(target: "access", "two-step sign-in turned off for {name:?} by an admin");
+            tracing::info!(target: "access", "two-step sign-in turned off for {name:?} by {:?}", admin.name);
             Json(json!({ "ok": true })).into_response()
         }
         Err(e) => bad(e),
@@ -8606,6 +8657,42 @@ struct UserReq {
     faces: Option<bool>,
     /// When the account's access ends (RFC 3339; "": never). Left out: unchanged.
     expires: Option<String>,
+    /// The administrator's own password (`admin_again`).
+    #[serde(default)]
+    your_password: String,
+}
+
+/// What only needs the administrator's password.
+#[derive(Deserialize, Default)]
+struct AdminReq {
+    #[serde(default)]
+    your_password: String,
+}
+
+/// An administrator's own password, asked for again before accounts are made, changed or deleted: an administrator's
+/// session that somebody else got hold of must not make a way in that outlasts it.
+struct Admin {
+    name: String,
+    addr: std::net::SocketAddr,
+    headers: axum::http::HeaderMap,
+}
+
+impl axum::extract::FromRequestParts<Arc<Manager>> for Admin {
+    type Rejection = Response;
+    async fn from_request_parts(p: &mut axum::http::request::Parts, _: &Arc<Manager>) -> Result<Self, Response> {
+        let user = p.extensions.get::<CurrentUser>().map(|u| u.0.username.clone());
+        let addr = p.extensions.get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|a| a.0);
+        match user.zip(addr) {
+            Some((name, addr)) => Ok(Admin { name, addr, headers: p.headers.clone() }),
+            None => Err(err(StatusCode::UNAUTHORIZED, "sign in first")),
+        }
+    }
+}
+
+impl Admin {
+    async fn password_again(&self, m: &Arc<Manager>, password: &str) -> Result<(), Response> {
+        password_again(m, self.addr, &self.headers, &self.name, password, "that isn't your password").await
+    }
 }
 
 /// `UserReq::expires` read: Some(None) clears it, Some(Some(t)) sets it.
@@ -8617,7 +8704,10 @@ fn expiry_of(r: &UserReq) -> Result<Option<Option<crate::clock::DateTime<crate::
     }
 }
 
-async fn users_create(State(m): App, Json(r): Json<UserReq>) -> Response {
+async fn users_create(State(m): App, admin: Admin, Json(r): Json<UserReq>) -> Response {
+    if let Err(res) = admin.password_again(&m, &r.your_password).await {
+        return res;
+    }
     let expires = match expiry_of(&r) {
         Ok(e) => e.flatten(),
         Err(e) => return err(StatusCode::BAD_REQUEST, e),
@@ -8632,14 +8722,17 @@ async fn users_create(State(m): App, Json(r): Json<UserReq>) -> Response {
             {
                 return bad(e);
             }
-            tracing::info!(target: "access", "user {:?} created ({})", r.username.trim(), r.role.unwrap_or(crate::users::Role::Viewer).name());
+            tracing::info!(target: "access", "user {:?} created ({}) by {:?}", r.username.trim(), r.role.unwrap_or(crate::users::Role::Viewer).name(), admin.name);
             Json(json!({ "ok": true })).into_response()
         }
         Err(e) => bad(e),
     }
 }
 
-async fn users_update(State(m): App, Path(name): Path<String>, Json(r): Json<UserReq>) -> Response {
+async fn users_update(State(m): App, Path(name): Path<String>, admin: Admin, Json(r): Json<UserReq>) -> Response {
+    if let Err(res) = admin.password_again(&m, &r.your_password).await {
+        return res;
+    }
     let expires = match expiry_of(&r) {
         Ok(e) => e,
         Err(e) => return err(StatusCode::BAD_REQUEST, e),
@@ -8664,20 +8757,23 @@ async fn users_update(State(m): App, Path(name): Path<String>, Json(r): Json<Use
     .join(", ");
     match m.users.update(&name, r.role, r.cameras, pw, r.faces) {
         Ok(()) => {
-            tracing::info!(target: "access", "user {name:?} changed ({what})");
+            tracing::info!(target: "access", "user {name:?} changed ({what}) by {:?}", admin.name);
             Json(json!({ "ok": true })).into_response()
         }
         Err(e) => bad(e),
     }
 }
 
-async fn users_delete(State(m): App, Path(name): Path<String>, user: axum::Extension<CurrentUser>) -> Response {
-    if user.0.0.username == name {
+async fn users_delete(State(m): App, Path(name): Path<String>, admin: Admin, r: Option<Json<AdminReq>>) -> Response {
+    if admin.name == name {
         return err(StatusCode::BAD_REQUEST, "you can't delete your own account while signed in with it");
+    }
+    if let Err(res) = admin.password_again(&m, &r.unwrap_or_default().your_password).await {
+        return res;
     }
     match m.users.delete(&name) {
         Ok(()) => {
-            tracing::info!(target: "access", "user {name:?} deleted by {:?}", user.0.0.username);
+            tracing::info!(target: "access", "user {name:?} deleted by {:?}", admin.name);
             StatusCode::NO_CONTENT.into_response()
         }
         Err(e) => bad(e),
@@ -8898,13 +8994,25 @@ mod tests {
     #[test]
     fn new_ways_into_an_account_need_the_password_again() {
         let src = include_str!("web.rs");
-        let makes = ["users.new_token", "users.finish_two_step", "users.stop_two_step", "notifier::package", "users.update", "users.new_password"].map(|n| format!("{n}("));
+        let makes = [
+            "users.new_token",
+            "users.finish_two_step",
+            "users.stop_two_step",
+            "notifier::package",
+            "users.update",
+            "users.new_password",
+            "users.create",
+            "users.delete",
+            "users.set_expiry",
+            "import_config_inner",
+        ]
+        .map(|n| format!("{n}("));
         let mut found = Vec::new();
         for chunk in src.split("\nasync fn ").skip(1) {
             let body = &chunk[..chunk.find("\n}\n").unwrap_or(chunk.len())];
             let name = body.split('(').next().unwrap_or_default();
-            // (Admins changing other accounts are checked by role: users_update, two_step_off_admin.)
-            if name == "users_update" || name == "users_create" || name == "two_step_off_admin" {
+            // (What `import_config` calls, once it has asked.)
+            if name == "import_config_inner" {
                 continue;
             }
             if makes.iter().any(|m| body.contains(m.as_str())) {
@@ -8913,7 +9021,19 @@ mod tests {
             }
         }
         found.sort();
-        assert_eq!(found, ["auth_password", "notifier_download", "tokens_new", "two_step_finish", "two_step_off"]);
+        let all = [
+            "auth_password",
+            "import_config",
+            "notifier_download",
+            "tokens_new",
+            "two_step_finish",
+            "two_step_off",
+            "two_step_off_admin",
+            "users_create",
+            "users_delete",
+            "users_update",
+        ];
+        assert_eq!(found, all);
     }
 
     /// Every route a browser can read, with `{…}` made a sample value.

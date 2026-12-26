@@ -410,7 +410,15 @@ async fn part_of(src: &Path, from: u64, n: u64, size: u64) -> Result<reqwest::Bo
     let mut f = tokio::fs::File::open(src).await?;
     f.seek(std::io::SeekFrom::Start(from)).await?;
     let mut sent = crate::cloud::Meter::of(from, size, true);
-    Ok(reqwest::Body::wrap_stream(tokio_util::io::ReaderStream::with_capacity(f.take(n), 64 << 10).inspect_ok(move |b| sent.more(b.len()))))
+    Ok(reqwest::Body::wrap_stream(tokio_util::io::ReaderStream::with_capacity(f.take(n), 64 << 10).and_then(move |b| {
+        let at = sent.more(b.len());
+        async move {
+            if let Some(t) = at {
+                tokio::time::sleep_until(t.into()).await;
+            }
+            Ok(b)
+        }
+    })))
 }
 
 /// The answer of an upload session, to a piece or to the question what it has.
@@ -436,7 +444,7 @@ async fn session_says(r: reqwest::Response, s: Service) -> Result<Has> {
 async fn in_pieces(c: &reqwest::Client, s: Service, session: &str, src: &Path, size: u64) -> Result<Value> {
     let (mut at, mut breaks) = (0u64, 0u32);
     loop {
-        let n = (size - at).min(PIECE >> breaks.min(3));
+        let n = (size - at).min(PIECE >> breaks.min(3).max(if crate::cloud::slow() { 2 } else { 0 }));
         let send = async {
             // (The session's address carries its own permission: no sign-in header.)
             let put = c.put(session).header("Content-Length", n).header("Content-Range", format!("bytes {at}-{}/{size}", at + n - 1));
@@ -503,7 +511,8 @@ async fn g_find(c: &reqwest::Client, tok: &str, parent: Option<&str>, name: &str
     Ok(v["files"].as_array().and_then(|a| a.first()).cloned())
 }
 
-async fn g_folder(c: &reqwest::Client, tok: &str, path: &[&str]) -> Result<String> {
+/// The folder's ID. One that isn't there is made, or with `make` false: None.
+async fn g_folder(c: &reqwest::Client, tok: &str, path: &[&str], make: bool) -> Result<Option<String>> {
     // One at a time: two uploads that both miss a folder would make it twice.
     static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _one = ONE.lock().await;
@@ -519,6 +528,7 @@ async fn g_folder(c: &reqwest::Client, tok: &str, path: &[&str]) -> Result<Strin
         }
         let id = match g_find(c, tok, parent.as_deref(), part, true).await? {
             Some(f) => f["id"].as_str().unwrap_or_default().to_string(),
+            None if !make => return Ok(None),
             None => {
                 let mut meta = json!({"name": part, "mimeType": "application/vnd.google-apps.folder"});
                 if let Some(p) = &parent {
@@ -540,7 +550,7 @@ async fn g_folder(c: &reqwest::Client, tok: &str, path: &[&str]) -> Result<Strin
         }
         parent = Some(id);
     }
-    parent.context("no folder")
+    parent.context("no folder").map(Some)
 }
 
 fn kind_of(name: &str) -> &'static str {
@@ -572,7 +582,7 @@ fn md5_file(p: &Path) -> Result<String> {
 async fn g_upload(c: &reqwest::Client, tok: &str, src: &Path, size: u64, dest: &str) -> Result<String> {
     let parts: Vec<&str> = dest.split('/').filter(|p| !p.is_empty()).collect();
     let (name, dirs) = parts.split_last().context("no file name")?;
-    let folder = g_folder(c, tok, dirs).await?;
+    let folder = g_folder(c, tok, dirs, true).await?.context("no folder")?;
     let src2 = src.to_path_buf();
     let md5 = tokio::task::spawn_blocking(move || md5_file(&src2)).await??;
     let whole = |v: &Value| v["size"].as_str() == Some(&size.to_string()) && v["md5Checksum"].as_str() == Some(&md5);
@@ -653,15 +663,19 @@ fn out_of_date(e: &anyhow::Error, s: Service) -> bool {
 
 /// `src` to `dest` ("front/events/ev-1.mp4") in GAZE's folder there, as it is. Returns the file's ID.
 async fn put(mgr: &Manager, cfg: &CloudConfig, s: Service, src: &Path, dest: &str) -> Result<String> {
-    put_there(mgr, cfg, s, src, dest).await.map_err(|e| match e.downcast::<reqwest::Error>() {
-        // (Without the long address: this is shown on the page.)
+    put_there(mgr, cfg, s, src, dest).await.map_err(|e| unreached(e, s))
+}
+
+/// A request that got no answer, in words for the page (without the long address).
+fn unreached(e: anyhow::Error, s: Service) -> anyhow::Error {
+    match e.downcast::<reqwest::Error>() {
         Ok(e) => {
             let e = anyhow::Error::from(e.without_url());
             let why = e.chain().last().map(|c| c.to_string()).unwrap_or_default();
             anyhow::anyhow!("{} can't be reached: {why}", s.name())
         }
         Err(e) => e,
-    })
+    }
 }
 
 async fn put_there(mgr: &Manager, cfg: &CloudConfig, s: Service, src: &Path, dest: &str) -> Result<String> {
@@ -687,6 +701,46 @@ pub async fn upload(mgr: &Manager, cfg: &CloudConfig, s: Service, src: &Path, de
     // Alert videos are made playable whatever it takes; 24/7 recordings only where it's cheap.
     let web = WebCopy::make(mgr, src, dest.contains("/events/")).await;
     put(mgr, cfg, s, web.path(src), dest).await.map(|_| ())
+}
+
+/// Delete `dest` ("front/events/ev-1.mp4") in GAZE's folder there. Already gone counts as done.
+pub async fn remove(mgr: &Manager, cfg: &CloudConfig, s: Service, dest: &str) -> Result<()> {
+    let c = client()?;
+    let mut again = true;
+    loop {
+        let tok = access(mgr, cfg, s).await?;
+        match remove_there(&c, &tok, s, dest).await {
+            Err(e) if std::mem::take(&mut again) && out_of_date(&e, s) => debug!("{}: {e:#}; once more", s.name()),
+            r => return r.map_err(|e| unreached(e, s)),
+        }
+    }
+}
+
+async fn remove_there(c: &reqwest::Client, tok: &str, s: Service, dest: &str) -> Result<()> {
+    let url = match s {
+        Service::Google => {
+            let path = format!("{TOP}/{dest}");
+            let parts: Vec<&str> = path.split('/').collect();
+            let (name, dirs) = parts.split_last().context("no file name")?;
+            let Some(folder) = g_folder(c, tok, dirs, false).await? else { return Ok(()) };
+            let Some(f) = g_find(c, tok, Some(&folder), name, false).await? else { return Ok(()) };
+            at(&format!("{GOOGLE_DRIVE}/files/{}", f["id"].as_str().filter(|i| file_id_ok(i)).context("Google Drive gave no file ID")?))
+        }
+        Service::OneDrive => at(&format!("{GRAPH}/me/drive/special/approot:/{}", enc_path(dest))),
+    };
+    deleted(c.delete(url).bearer_auth(tok).send().await?, s).await
+}
+
+fn file_id_ok(id: &str) -> bool {
+    !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || "-_!.".contains(c))
+}
+
+/// The answer to a delete: gone, also if it was already.
+async fn deleted(r: reqwest::Response, s: Service) -> Result<()> {
+    if r.status().is_success() || r.status().as_u16() == 404 {
+        return Ok(());
+    }
+    Err(failed(r, &format!("{}: deleting a file", s.name())).await)
 }
 
 /// Room left for the account's files, in bytes. None: it has no limit, or doesn't say (OneDrive only tells programs that
@@ -781,18 +835,14 @@ pub async fn share(mgr: &Manager, cfg: &CloudConfig, s: Service, src: &Path, des
 /// Delete a file GAZE put there itself, by its ID (a shared copy whose time
 /// is up: `cloud::sweep_shared`). Already gone counts as done.
 pub async fn delete(mgr: &Manager, cfg: &CloudConfig, s: Service, id: &str) -> Result<()> {
-    anyhow::ensure!(!id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || "-_!.".contains(c)), "not a file ID");
+    anyhow::ensure!(file_id_ok(id), "not a file ID");
     let tok = access(mgr, cfg, s).await?;
     let c = client()?;
     let url = match s {
         Service::Google => at(&format!("{GOOGLE_DRIVE}/files/{id}")),
         Service::OneDrive => at(&format!("{GRAPH}/me/drive/items/{id}")),
     };
-    let r = c.delete(url).bearer_auth(&tok).send().await?;
-    if r.status().is_success() || r.status().as_u16() == 404 {
-        return Ok(());
-    }
-    Err(failed(r, &format!("{}: deleting a file", s.name())).await)
+    deleted(c.delete(url).bearer_auth(&tok).send().await?, s).await
 }
 
 #[cfg(test)]

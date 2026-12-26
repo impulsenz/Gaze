@@ -152,6 +152,28 @@ function footage() {
   await until('the ticked video is made', 20000, async () => (await (await ctx.request.get(`${BASE}/api/export/${made.id}`)).json()).state === 'done');
   await saved('ticked', `api/export/${made.id}?download=1`);
   await page.evaluate(() => api('api/settings', {method: 'PUT', json: {display: {...status.display, osd_videos: true}}}));
+  // Clicked on the page: a notice shows how far it is, with the setting and the video as it was recorded at once.
+  await page.evaluate(() => loadStatus && loadStatus()).catch(() => {});
+  await until('the page knows the setting', 8000, () => page.evaluate(() => status.display.osd_videos));
+  const click = () => page.evaluate((u) => { const a = document.createElement('a'); a.href = u; a.download = ''; document.body.append(a); a.click(); a.remove(); }, clipUrl);
+  const got = async (d, what) => { const f = path.join(dir, what + '.mp4'); await d.saveAs(f); return { name: d.suggestedFilename(), data: fs.readFileSync(f) }; };
+  let ready = page.waitForEvent('download', { timeout: 30000 });
+  await click();
+  await page.waitForSelector('.dl-note .bar', { timeout: 3000 });
+  await shot('download-note');
+  must(await page.evaluate(() => document.querySelector('.dl-note').textContent.includes('Settings')), 'the notice does not lead to the setting');
+  const drawn = await got(await ready, 'drawn');
+  must(!drawn.data.equals(original) && /\.mp4$/.test(drawn.name), `the video from the notice is the original (${drawn.name})`);
+  await until('the notice goes away', 6000, () => page.evaluate(() => !document.querySelector('.dl-note')));
+  // (Held back, so it is still being made when "without it" is clicked.)
+  await page.route('**/api/export', async (r) => { await sleep(700); await r.continue(); });
+  const held = page.waitForResponse((r) => /\/api\/export$/.test(r.url()));
+  ready = page.waitForEvent('download', { timeout: 10000 });
+  await click(); await page.click('.dl-note a.primary');
+  must((await got(await ready, 'plain')).data.equals(original), '"Download now without it" is not the original');
+  await held; await page.unroute('**/api/export');
+  await until('its task ends', 8000, async () => !(await (await ctx.request.get(`${BASE}/api/jobs`)).json()).jobs.some((j) => j.kind === 'export' && !j.finished));
+  must(!(await page.$('.dl-note')), 'the notice stayed');
   must(!(await saved('alert', clipUrl)).equals(original), 'with the setting on, a downloaded alert video has no name and time in it');
   await saved('shared', await page.evaluate((t) => fsClipHref('front', t - 5000, t + 8000), ALERT.getTime()));
   must(fs.readFileSync(path.join(rec, 'front', 'events', 'a.mp4')).equals(original), 'the recording itself was changed');
@@ -172,6 +194,17 @@ function footage() {
   await page.mouse.move(1439, 400); await until('they come again', 2000, async () => (await tray()).on);
   await page.mouse.move(600, 310);
   await until('they go away as fast', 2000, async () => !(await tray()).on);
+  // With another monitor on the right the pointer doesn't stop at the edge. Playwright's can't leave the page: told instead.
+  const out = () => page.evaluate(() => document.documentElement.dispatchEvent(new PointerEvent('pointerleave', { clientX: innerWidth + 5 })));
+  await page.mouse.move(1370, 300); await sleep(100); await out(); await sleep(700);
+  must(!(await tray()).on, 'the other cameras came although the pointer went on to the next monitor');
+  await page.mouse.move(1340, 300); await sleep(500);
+  must(!(await tray()).on, 'the other cameras came too far from the edge');
+  await page.mouse.move(1370, 305); await until('they come some way from the edge', 2000, async () => (await tray()).on); await sleep(500);
+  await page.evaluate(() => $('cam-tray').dispatchEvent(new PointerEvent('pointerleave', { clientX: innerWidth }))); await sleep(700);
+  must((await tray()).on, 'they went at once when the pointer went a little too far');
+  await until('they go when it stays away', 2000, async () => !(await tray()).on);
+  await page.mouse.move(600, 320);
   // In full screen, and kept there.
   await page.evaluate(() => document.getElementById('focus-surface').requestFullscreen()); await sleep(400);
   await page.mouse.move(1439, 400); await until('the other cameras come in full screen', 2000, async () => (await tray()).on);

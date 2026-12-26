@@ -3906,9 +3906,10 @@ $('nc-import').onclick = () => { if (!isAdmin()) return toast('Only an admin can
 $('nc-file').onchange = async () => {
   const f = $('nc-file').files[0]; if (!f) return;
   if (!await askOk(`Import cameras and settings from “${f.name}”? Your sign-in stays as it is.`)) return;
+  const pw = await askPassword('to import a setup', 'Import'); if (!pw) return;
   const b = $('nc-import'); b.disabled = true; b.textContent = 'Importing…';
   try {
-    const r = await api('api/config/import?keep_login=true', {method: 'POST', body: f, headers: {'Content-Type': 'application/octet-stream'}});
+    const r = await importSetup(f, true, pw);
     toast(r.message + (r.restart_required ? ' Restart GAZE to use the new web address.' : ''));
     await loadSettings(); await refreshStatus(); await loadKnownPeople().catch(() => {});
   } catch (e) { toast(e.message, true); } finally { b.disabled = false; b.textContent = '⤓ Import settings'; }
@@ -8853,6 +8854,72 @@ function exportVideo(camId, a, b) {
     poll();
   };
 }
+// ---- An alert's video with the name and time drawn into it ----
+// That takes a while (Settings → Live view & display → In saved videos too), so a click on its download makes it as a
+// task, with a notice in the corner showing how far it is; it downloads when it's ready. The notice also offers the
+// video as it was recorded, at once, and (administrators) the way to that setting.
+const dlJobs = new Set();
+window.addEventListener('click', (e) => {
+  const a = e.target.closest && e.target.closest('a[href]'), at = a && /^media\/([^/?]+)\/events\/([^/?]+\.mp4)\?download=1$/.exec(a.getAttribute('href'));
+  if (!at || !status || !status.display.osd_videos) return;
+  const cam = decodeURIComponent(at[1]), info = status.cameras.find(c => c.id === cam);
+  if (!info || info.remote) return;
+  e.preventDefault();
+  drawnDownload(cam, decodeURIComponent(at[2]), info.name, a.getAttribute('href') + '&plain=1');
+}, true);
+async function drawnDownload(cam, file, name, plain) {
+  const key = cam + '/' + file, old = [...document.querySelectorAll('.dl-note')].find(x => x.dataset.key === key);
+  if (old) old.remove();
+  const box = document.createElement('div');
+  box.className = 'dl-note'; box.dataset.key = key; box.setAttribute('role', 'status');
+  if (box.showPopover) box.popover = 'manual';
+  box.innerHTML = `<div class="dn-head"><b>Preparing the video</b><button type="button" class="small" data-x title="Hide this: the video still downloads when it's ready">✕</button></div>
+    <div class="small muted dn-what">Drawing the camera’s name, date and time into the video of ${esc(name)}</div>
+    <div class="bar"><div style="width:0%"></div></div><div class="small dn-pct">Starting…</div>
+    <div class="row"><a class="btn small primary" href="${esc(plain)}" download title="The video as it was recorded, without the name, date and time in the picture">⇩ Download now without it</a>${me && me.role === 'admin' ? '<a class="small" href="#settings/display" title="Settings → Live view & display → In saved videos too: turn it off and every video downloads at once">Settings</a>' : ''}</div>`;
+  const q = (s) => box.querySelector(s);
+  // Over a window that is open (only what is inside that can be clicked), and in full screen.
+  const place = () => {
+    const home = [...document.querySelectorAll('dialog')].filter(d => d.matches(':modal')).pop() || document.fullscreenElement || document.body;
+    if (box.parentElement !== home) { home.append(box); if (box.showPopover) box.showPopover(); }
+  };
+  place();
+  let id = '', over = false, hidden = false;
+  const end = (ms) => { over = true; setTimeout(() => box.remove(), ms); };
+  const cancel = () => { over = true; if (id) api(`api/downloads/${enc(id)}`, {method: 'DELETE'}).catch(() => {}); box.remove(); };
+  q('[data-x]').onclick = () => { hidden = true; box.remove(); };
+  q('a.primary').addEventListener('click', () => setTimeout(cancel, 0));
+  const go = q('a[href^="#"]');
+  if (go) go.onclick = () => { document.querySelectorAll('dialog[open]').forEach(d => d.close()); if (document.fullscreenElement) document.exitFullscreen(); place(); };
+  const failed = (why) => {
+    if (hidden) { toast('The video could not be made: ' + why, true); return; }
+    q('b').textContent = 'The video could not be made'; q('.dn-what').textContent = why; q('.bar').hidden = q('.dn-pct').hidden = true;
+  };
+  let r;
+  try { r = await api('api/export', {method: 'POST', json: {camera: cam, file, osd: true}}); } catch (e) { if (!over) failed(e.message); return; }
+  id = r.id; dlJobs.add(r.job);
+  if (over) { cancel(); return; }
+  const t0 = Date.now();
+  let lost = 0;
+  while (!over) {
+    if (!hidden) place();
+    let st;
+    try { st = await api(`api/export/${enc(id)}`); lost = 0; }
+    catch (e) { if (++lost < 5) { await new Promise(f => setTimeout(f, 2000)); continue; } if (!over) failed(e.message); return; }
+    if (over) return;
+    if (st.state === 'failed') { if (st.error === 'Cancelled') box.remove(); else failed(st.error || ''); return; }
+    if (st.state === 'done') {
+      const l = document.createElement('a'); l.href = `api/export/${enc(id)}?download=1`; l.download = ''; document.body.append(l); l.click(); l.remove();
+      if (hidden) toast('Video ready — downloading');
+      q('b').textContent = 'Ready ✓ — downloading'; q('.bar > div').style.width = '100%'; q('.dn-pct').textContent = st.name; q('.row').hidden = true;
+      return end(4000);
+    }
+    const f = st.seconds ? Math.min(1, st.done / st.seconds) : 0, el = (Date.now() - t0) / 1000;
+    q('.bar > div').style.width = (f * 100).toFixed(1) + '%';
+    q('.dn-pct').textContent = `${Math.round(f * 100)}%` + (f > 0.03 && el > 3 ? ` · about ${fmtDur(el / f - el)} left` : '');
+    await new Promise(f => setTimeout(f, 500));
+  }
+}
 // Every camera again (▦ All cameras, or Recordings clicked again), at the
 // same moment.
 function tlAllCameras() {
@@ -9346,12 +9413,15 @@ function rebuildFsBar() {
   liveFsBar(surf, focusId);
 }
 // ---------- The other cameras, at the side ----------
-// With a camera opened (on the page or in full screen): hold the pointer at the right edge of the screen and the other
+// With a camera opened (on the page or in full screen): hold the pointer near the right edge of the screen and the other
 // cameras' live pictures (stream 2) slide in; it goes away with the pointer unless "Keep on screen" is ticked
 // (remembered in this browser). A click opens that camera in the big picture, in full quality, with its own timeline
-// and controls; full screen stays full screen. Only pictures that can be seen are streamed, and none while it's away.
+// and controls; full screen stays full screen. With another monitor on the right nothing stops the pointer at the edge:
+// so the last 80 pixels count (NEAR; the outermost 10 whatever is there), and going a little too far closes nothing at
+// once. Only pictures that can be seen are streamed, and none while it's away.
 const camTray = {
   el: null, tab: null, on: false, pinned: !!store.get('cam-tray', false), timer: null, live: new Map(), seen: null, list: '',
+  NEAR: 80,
   usable() { return page === 'live' && !!focusId && !POP && !isPhone() && status.cameras.filter(c => c.enabled && c.id !== focusId).length > 0; },
   make() {
     const el = this.el = document.createElement('aside');
@@ -9363,7 +9433,7 @@ const camTray = {
     // (Nothing of the big picture under it hears these: its bottom panel, its zoom, the camera's turning.)
     for (const ev of ['click', 'dblclick', 'pointerdown', 'pointermove', 'wheel']) el.addEventListener(ev, (e) => e.stopPropagation(), {passive: true});
     el.addEventListener('pointerenter', () => { clearTimeout(this.timer); this.timer = null; });
-    el.addEventListener('pointerleave', () => { if (this.on && !this.pinned) this.later(false, 350); });
+    el.addEventListener('pointerleave', (e) => { if (this.on && !this.pinned) this.later(false, e.clientX >= document.documentElement.clientWidth - 2 ? 1500 : 350); });
     this.tab = document.createElement('button');
     this.tab.type = 'button'; this.tab.id = 'cam-tray-tab'; this.tab.title = 'Your other cameras'; this.tab.textContent = '‹';
     this.tab.onclick = (e) => { e.stopPropagation(); this.show(true); };
@@ -9373,9 +9443,17 @@ const camTray = {
       // (By where the pointer is: it may be gone again before the tray has slid in under it.)
       if (this.on) { if (!this.pinned && !this.timer && e.clientX < document.documentElement.clientWidth - this.el.offsetWidth) this.later(false, 350); return; }
       if (!this.usable()) return;
-      const edge = e.clientX >= document.documentElement.clientWidth - 10;
-      if (edge && !e.buttons) { if (!this.timer) this.later(true, 250); } else if (this.timer) { clearTimeout(this.timer); this.timer = null; }
+      // (Further in than the very edge not over something to press or drag there.)
+      const left = document.documentElement.clientWidth - e.clientX;
+      this.near(!e.buttons && (left <= 10 || left <= this.NEAR && !e.target.closest('button:not(#cam-tray-tab), a, input, select, textarea, label, dialog, .ptz-ov, .fspov, #cam-tl')));
     }, true);
+    // On to the next monitor: it was only passing.
+    document.documentElement.addEventListener('pointerleave', () => { if (!this.on) this.near(false); });
+  },
+  // The pointer is where the tray comes from: its handle shows it, and after a moment it comes.
+  near(yes) {
+    this.tab.classList.toggle('near', yes);
+    if (yes) { if (!this.timer) this.later(true, 250); } else if (this.timer) { clearTimeout(this.timer); this.timer = null; }
   },
   later(on, ms) { clearTimeout(this.timer); this.timer = setTimeout(() => { this.timer = null; this.show(on); }, ms); },
   // Another camera opened, or none, or in or out of full screen: the tray goes along.
@@ -9396,6 +9474,7 @@ const camTray = {
     if (this.on && !on) { for (const f of this.live.values()) f(); this.live.clear(); this.seen.disconnect(); this.el.querySelector('.ct-list').innerHTML = ''; this.list = ''; }
     this.on = on;
     this.el.classList.toggle('on', on);
+    if (on) this.tab.classList.remove('near');
     this.room();
   },
   // Kept on screen it has room of its own beside the picture instead of covering it.
@@ -10559,7 +10638,7 @@ async function pollTaskBar() {
   if (me && !document.hidden && !document.body.classList.contains('popout')) {
     try {
       const r = await api('api/jobs');
-      const mine = r.jobs.filter(j => (TASKBAR_KINDS.has(j.kind) || backupQueue(j)) && !/^Downloading GAZE /.test(j.title) && !taskBar.hidden.has(taskKey(j)));
+      const mine = r.jobs.filter(j => (TASKBAR_KINDS.has(j.kind) || backupQueue(j)) && !dlJobs.has(j.id) && !/^Downloading GAZE /.test(j.title) && !taskBar.hidden.has(taskKey(j)));
       // Running ones, and ones that just finished (shown as done for a few seconds).
       const now = Date.now();
       const show = mine.filter(j => !j.finished || (now - new Date(j.finished).getTime() < 6000 && taskBar.shown.includes(taskKey(j))));
@@ -11157,14 +11236,15 @@ async function sbSave() {
     for (const x of SaveBar.scopes.filter(y => y.dirty)) {
       if (!x.btn.isConnected) continue;
       const errs = toastErrors, count = toastCount;
-      if (x.btn.onclick) await x.btn.onclick.call(x.btn, new MouseEvent('click'));
+      let saved = true;
+      if (x.btn.onclick) saved = await x.btn.onclick.call(x.btn, new MouseEvent('click', {cancelable: true}));
       else {
         // A form's submit: its handler doesn't say when it's done, its message does.
         const f = x.btn.form || x.btn.closest('form');
         if (f) f.requestSubmit(x.btn); else x.btn.click();
         for (let i = 0; i < 150 && toastCount === count; i++) await new Promise(r => setTimeout(r, 100));
       }
-      if (toastErrors !== errs) break;
+      if (toastErrors !== errs || saved === false) break; // (false: thought better of, or something is missing)
       x.touched = x.used = false; x.base = x.btn.isConnected ? sbValue(x.cards) : null;
     }
   } catch (e) { toast(e.message, true); }
@@ -13963,7 +14043,7 @@ function renderDisplay(body) {
     <label for="g-fmt">Date &amp; time format</label><div><select id="g-fmt">${CLOCK_FORMATS.map(f => `<option ${f === d.clock_format ? 'selected' : ''}>${f}</option>`).join('')}<option value="custom" ${custom ? 'selected' : ''}>Custom…</option></select>
       <input type="text" id="g-custom" value="${esc(d.clock_format)}" style="margin-top:6px" ${custom ? '' : 'hidden'}>
       <div class="hint">Preview: <b id="g-prev"></b><br>Codes: YYYY YY · MMMM MMM MM M · DD D · dddd ddd · HH H (24 h) hh h (12 h) · mm ss · A a (AM/PM)</div></div>
-    <label for="g-osdvid">In saved videos too${tip('Draws the camera’s name, the date and time and your extra text into the videos you download or share and into alert videos sent by email, so they show in any player. Those videos have to be made anew, which takes the computer some time and changes the picture slightly; the graphics card does it if one is set up. Recordings, the backup and the Evidence Locker always keep the original picture.')}</label><div class="row"><label class="check"><input type="checkbox" id="g-osdvid" ${d.osd_videos ? 'checked' : ''}> Put the name, time and extra text into downloads, shared videos and emailed alert videos</label></div>
+    <label for="g-osdvid">In saved videos too${tip('Draws the camera’s name, the date and time and your extra text into the videos you download or share and into alert videos sent by email, so they show in any player. Those videos have to be made anew, which takes the computer some time (a download shows how far it is, and offers the video without it at once) and changes the picture slightly; the graphics card does it if one is set up. Recordings, the backup and the Evidence Locker always keep the original picture.')}</label><div class="row"><label class="check"><input type="checkbox" id="g-osdvid" ${d.osd_videos ? 'checked' : ''}> Put the name, time and extra text into downloads, shared videos and emailed alert videos</label></div>
   </div></div><div class="disp-right"><div class="surface" id="go-prev" style="aspect-ratio:16/9;width:100%">${status.cameras[0] ? `<img alt="" style="object-fit:fill" src="live/${enc(status.cameras[0].id)}/frame.jpg">` : ''}</div></div></div><div class="actions"><button class="primary">Save</button></div></form>`;
   const fmt = () => val('g-fmt') === 'custom' ? val('g-custom') : val('g-fmt');
   const prev = () => $('g-prev').textContent = fmtDate(new Date(), fmt());
@@ -14273,6 +14353,9 @@ function renderCloud(body) {
   const c = settings.cloud;
   const tick = (id, on, title, more) => `<label class="check"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}> <span><b>${title}</b>${more ? ` <span class="muted small">— ${more}</span>` : ''}</span></label>`;
   const own = cameraCfgs.filter(x => !x.remote), all = !c.cameras.length;
+  // (A number from the settings file that isn't in the list is added to it.)
+  const opts = (list, now, words) => [...new Set([...list, now || 0])].sort((a, b) => a - b).map(n => `<option value="${n}" ${n === (now || 0) ? 'selected' : ''}>${words(n)}</option>`).join('');
+  const keepWords = (n) => !n ? 'For ever' : n === 365 ? '1 year' : plural(n, 'day');
   let method = c.service === 'google' || c.service === 'onedrive' ? c.service : !c.remote ? 'folder' : /^ftp:\/\//.test(c.remote.trim()) ? 'ftp' : (/^([a-zA-Z]:[\\/]|\\\\|\/)/.test(c.remote.trim()) ? 'folder' : 'rclone');
   const ftp = (() => { const m = /^ftp:\/\/([^/:]+)(?::(\d+))?\/?(.*)$/.exec(c.remote.trim()); return m ? {host: m[1], port: m[2] || '21', folder: m[3]} : {host: '', port: '21', folder: 'GAZE'}; })();
   body.innerHTML = `<form class="card" id="f-cloud"><h2>Backup — cloud or NAS</h2>
@@ -14355,7 +14438,11 @@ function renderCloud(body) {
     <h3>3. Turn it on</h3>
     <div class="form"><span></span><div class="cl-ticks">
       <label class="check"><input type="checkbox" id="cl-on" ${c.enabled ? 'checked' : ''}> <span><b>Copy new recordings there automatically</b></span></label>
-      ${tick('cl-older', c.older, 'Also copy what is already here', 'the alerts and recordings from before the backup was turned on; this can take days')}</div></div>
+      ${tick('cl-older', c.older, 'Also copy what is already here', 'the alerts and recordings from before the backup was turned on; this can take days')}</div>
+      <label for="cl-keep">Keep copies${tip('Every hour GAZE deletes copies that are older than this from the backup, to make room. It only deletes files it copied there itself, never anything else you keep there. Alerts you back up yourself with ☁ stay, and so does footage held in an Evidence Locker case. What is on this computer isn’t touched.')}</label>
+        <div class="row"><select id="cl-keep">${opts([0, 7, 14, 30, 60, 90, 180, 365], c.keep_days, n => keepWords(n) + (n ? ', then delete them there' : ''))}</select></div>
+      <label for="cl-limit">Upload speed${tip('The most the backup may use of your upload, all copies together, so there is enough left for video calls and for watching GAZE while you’re away. New alerts still go first. A backup to a drive in this computer isn’t held back.')}</label>
+        <div class="row"><select id="cl-limit">${opts([0, 1, 2, 5, 10, 20, 50, 100], c.limit_mbps, n => n ? `At most ${n} Mbit/s` : 'As fast as it goes')}</select></div></div>
     <div class="actions"><button type="button" id="cl-test">Test</button><button class="primary">Save</button></div><div id="cl-result" style="margin-top:10px"></div></form>`;
   const sync = () => {
     method = document.querySelector('input[name=cl-m]:checked').value;
@@ -14420,7 +14507,7 @@ function renderCloud(body) {
   const ticked = (id) => { const l = [...$(id).querySelectorAll('input')], on = l.filter(i => i.checked).map(i => i.value); return on.length === l.length ? [] : on.length ? on : ['none']; };
   // (Every camera ticked one by one isn't "all cameras": those added later aren't copied then.)
   const cams = () => chk('cl-c-all') ? [] : [...$('cl-cams').querySelectorAll('input:checked')].map(i => i.value).concat($('cl-cams').querySelector('input:checked') ? [] : ['none']);
-  const form = () => ({enabled: chk('cl-on'), remote: remote(), ...login(), rclone_path: val('cl-path').trim() || 'rclone', older: chk('cl-older'),
+  const form = () => ({enabled: chk('cl-on'), remote: remote(), ...login(), rclone_path: val('cl-path').trim() || 'rclone', older: chk('cl-older'), keep_days: +val('cl-keep'), limit_mbps: +val('cl-limit'),
     what: [['cl-w-ai', 'ai'], ['cl-w-motion', 'motion'], ['cl-w-rec', 'recordings']].filter(([id]) => chk(id)).map(([, w]) => w), kinds: ticked('cl-kinds'), quality: ['hd', 'sd'].filter(q => chk('cl-q-' + q)), cameras: cams(),
     service: linked() ? method : '', google_app_id: val('cl-gid').trim(), google_app_secret: val('cl-gsec').trim(), onedrive_app_id: val('cl-oid').trim()});
   const result = (ok, msg) => $('cl-result').innerHTML = `<span class="${ok ? 'ok' : 'err'}">${ok ? '✓' : '✗'} ${esc(msg)}</span>`;
@@ -14432,7 +14519,17 @@ function renderCloud(body) {
     $('cl-acc').innerHTML = '<option value="">Choose the account…</option>' + r.remotes.map(x => `<option ${x === cur ? 'selected' : ''}>${esc(x)}</option>`).join('');
     result(true, r.remotes.length ? `rclone works — ${r.remotes.length} account${r.remotes.length === 1 ? '' : 's'} found. Choose one in step 3.` : 'rclone works, but no account is set up yet — do step 2, then Check again.');
   };
-  $('f-cloud').onsubmit = async (e) => { e.preventDefault(); if (chk('cl-on') && linked() && !(c.connected && c.service === method)) return result(false, `Press Connect ${svcName()} first.`); if (chk('cl-on') && !linked() && !remote()) return result(false, method === 'folder' ? 'Choose the folder first.' : method === 'ftp' ? 'Enter the NAS address first.' : 'Choose the rclone account first.'); await saveSettings({cloud: form()}); paintCloudStatus(); };
+  // (On the button, so the save bar waits for the answer and knows whether it was saved: false = it wasn't.)
+  $('f-cloud').onsubmit = (e) => e.preventDefault();
+  $('f-cloud').querySelector('.actions .primary').onclick = async (e) => {
+    e.preventDefault();
+    const on = chk('cl-on'), no = (msg) => { result(false, msg); return false; };
+    if (on && linked() && !(c.connected && c.service === method)) return no(`Press Connect ${svcName()} first.`);
+    if (on && !linked() && !remote()) return no(method === 'folder' ? 'Choose the folder first.' : method === 'ftp' ? 'Enter the NAS address first.' : 'Choose the rclone account first.');
+    const f = form(), sooner = f.keep_days && (!c.keep_days || f.keep_days < c.keep_days || !c.enabled || f.service !== c.service || f.remote !== c.remote);
+    if (f.enabled && sooner && !await askOk(`Copies older than ${keepWords(f.keep_days)} will be deleted from ${bkPlace({...c, ...f}) || 'the backup'}, now and from then on. They can't be brought back. What is on this computer isn't touched.`, 'Save and delete old copies')) return false;
+    const ok = await saveSettings({cloud: f}); paintCloudStatus(); return ok;
+  };
   $('cl-test').onclick = async () => {
     $('cl-result').innerHTML = '<span class="muted">Testing…</span>';
     const r = await api('api/cloud/test', {method: 'POST', json: form()}).catch(e => ({ok: false, message: e.message}));
@@ -14459,11 +14556,15 @@ async function paintCloudStatus() {
     failing: () => dot('err') + `The backup to ${to} hasn't worked since ${fmtDate(s.failing_since)}${left ? ` · ${left} waiting` : ''}` + more
       + `<div class="err">${esc(s.error)}</div><div>GAZE tries again at ${fmtTime(s.next_try)}. <button type="button" class="small" id="cl-again">Try now</button></div>`,
   }[s.state] || (() => ''))()
-    + (s.given_up ? `<div class="muted small">${plural(s.given_up, 'file')} left out for now, after failing several times: ${esc(s.given_up_why)}. GAZE tries again when it starts.</div>` : '');
+    + (s.given_up ? `<div class="muted small">${plural(s.given_up, 'file')} left out for now, after failing several times: ${esc(s.given_up_why)}. GAZE tries again when it starts.</div>` : '')
+    + (s.clean_error ? `<div class="err small">Old copies couldn't be deleted: ${esc(s.clean_error)}. GAZE tries again within the hour.</div>` : '');
   if ($('cl-again')) $('cl-again').onclick = () => { $('cl-again').disabled = true; $('cl-test').click(); };
 }
 
 // ---------- backup ----------
+// The body is the file, so the password goes in a header (base64: a header can't carry every letter).
+const importSetup = (file, keepLogin, password) => api('api/config/import?keep_login=' + keepLogin, {method: 'POST', body: file,
+  headers: {'Content-Type': 'application/octet-stream', 'X-Gaze-Password': btoa(String.fromCharCode(...new TextEncoder().encode(password)))}});
 function renderBackup(body) {
   body.innerHTML = `<div class="card"><h2>Export setup</h2>
     <p class="muted" style="margin-top:0">One file with everything you've set up, to restore after reinstalling or to copy to another computer: every camera and its settings, zones and masks, modes, notifications, smart-home links, users with their settings, camera access and layouts, People &amp; vehicles with all their face and vehicle recognition data, and which alerts were viewed. Recordings, alerts and Evidence Locker footage are not included (download evidence from its case).</p>
@@ -14506,8 +14607,9 @@ function renderBackup(body) {
     const f = $('bk-file').files[0];
     if (!f) return toast('Choose a setup file first.', true);
     if (!await askOk('Replace all cameras and settings with the imported file?')) return;
+    const pw = await askPassword('to import a setup', 'Import'); if (!pw) return;
     try {
-      const r = await api('api/config/import?keep_login=' + chk('bk-keep'), {method: 'POST', body: f, headers: {'Content-Type': 'application/octet-stream'}});
+      const r = await importSetup(f, chk('bk-keep'), pw);
       $('bk-result').innerHTML = `<div class="ok" style="margin-top:8px">✓ ${esc(r.message)}${r.restart_required ? ' Restart GAZE to use the new web address.' : ''}</div>`;
       toast(r.message);
       await loadSettings(); await refreshStatus(); await loadKnownPeople().catch(() => {});
@@ -15110,7 +15212,8 @@ async function twoStepDialog() {
   };
 };
 // The account's password, asked again before making a way in (an API
-// token, the Windows Notifier's key): null when cancelled.
+// token, the Windows Notifier's key) or changing who can get in (other
+// accounts, importing a setup): null when cancelled.
 function askPassword(why, ok) { return askText(`Your password, ${why}:`, '', {password: true, current: true, ok}); }
 // A new password signs out everywhere else; the account's API tokens keep
 // working unless removed too (another GAZE may record these cameras with one).
@@ -17168,20 +17271,23 @@ async function renderUsers(body) {
   body.querySelectorAll('.u-role').forEach(sel => sel.addEventListener('change', () => { const b = sel.parentElement.querySelector('.u-faces'); if (!b) return; b.disabled = sel.value === 'admin'; if (b.disabled) b.checked = true; }));
   body.querySelectorAll('tr[data-u]').forEach(tr => {
     const name = tr.dataset.u;
-    tr.querySelector('.u-save').onclick = async () => { try { await api(`api/users/${enc(name)}`, {method: 'PUT', json: rowData(tr)}); toast(`Saved ${name}`); renderUsers(body); } catch (e) { toast(e.message, true); } };
+    tr.querySelector('.u-save').onclick = async () => { const pw = await askPassword(`to change ${name}’s account`, 'Save'); if (!pw) return; try { await api(`api/users/${enc(name)}`, {method: 'PUT', json: {...rowData(tr), your_password: pw}}); toast(`Saved ${name}`); renderUsers(body); } catch (e) { toast(e.message, true); } };
     const mine = tr.querySelector('.u-mine'); if (mine) mine.onclick = () => twoStepDialog();
     const tf = tr.querySelector('.u-2fa');
     if (tf) tf.onclick = async () => {
       if (!await askOk(`Turn off two-step sign-in for ${name}? They'll sign in with just their password until they turn it on again.`)) return;
-      try { await api(`api/users/${enc(name)}/two-step-off`, {method: 'POST'}); toast(`Two-step sign-in off for ${name}`); renderUsers(body); } catch (e) { toast(e.message, true); }
+      const pw = await askPassword(`to turn off two-step sign-in for ${name}`, 'Turn off'); if (!pw) return;
+      try { await api(`api/users/${enc(name)}/two-step-off`, {method: 'POST', json: {your_password: pw}}); toast(`Two-step sign-in off for ${name}`); renderUsers(body); } catch (e) { toast(e.message, true); }
     };
     tr.querySelector('.u-pw').onclick = async () => {
       const p = await askText(`New password for ${name} (at least 8 characters):`, '', {password: true}); if (!p) return;
-      try { await api(`api/users/${enc(name)}`, {method: 'PUT', json: {password: p}}); toast(`Password set for ${name} (signed out everywhere)`); } catch (e) { toast(e.message, true); }
+      const pw = await askPassword(`to set ${name}’s new one`, 'Set password'); if (!pw) return;
+      try { await api(`api/users/${enc(name)}`, {method: 'PUT', json: {password: p, your_password: pw}}); toast(`Password set for ${name} (signed out everywhere)`); } catch (e) { toast(e.message, true); }
     };
     tr.querySelector('.u-del').onclick = async () => {
       if (!await askOk(`Delete the user ${name}?`)) return;
-      try { await api(`api/users/${enc(name)}`, {method: 'DELETE'}); renderUsers(body); } catch (e) { toast(e.message, true); }
+      const pw = await askPassword(`to delete ${name}`, 'Delete'); if (!pw) return;
+      try { await api(`api/users/${enc(name)}`, {method: 'DELETE', json: {your_password: pw}}); renderUsers(body); } catch (e) { toast(e.message, true); }
     };
   });
   $('u-signin').onsubmit = async (e) => {
@@ -17192,8 +17298,9 @@ async function renderUsers(body) {
   };
   $('u-new').onsubmit = async (e) => {
     e.preventDefault();
+    const pw = await askPassword(`to add ${val('un-name').trim()}`, 'Add user'); if (!pw) return;
     try {
-      await api('api/users', {method: 'POST', json: {username: val('un-name'), password: $('un-pass').value,
+      await api('api/users', {method: 'POST', json: {your_password: pw, username: val('un-name'), password: $('un-pass').value,
         role: $('un-role').querySelector('select').value, faces: $('un-role').querySelector('.u-faces').checked, cameras: [...$('un-cams').querySelectorAll('input:checked')].map(i => i.value), expires: expOut($('un-exp').value)}});
       toast('User added'); renderUsers(body);
     } catch (err) { toast(err.message, true); }

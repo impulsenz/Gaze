@@ -69,7 +69,7 @@ function open(url, as = {}) {
   // ---- from outside ----
   const live = (as) => [open('api/live/ws?device=desktop', as), open('overview.mjpeg', as), ...['front', 'back'].flatMap((c) => [open(`live/${c}/video?q=main`, as), open(`live/${c}/stream.mjpeg?q=main`, as)])];
   // Somebody else, all the time: nothing of theirs may end.
-  await good('POST', 'api/users', admin, { username: 'wanda', password: PW, role: 'viewer', cameras: [] });
+  await good('POST', 'api/users', admin, { your_password: PW, username: 'wanda', password: PW, role: 'viewer', cameras: [] });
   const wanda = await signIn('wanda');
   const others = await Promise.all([...live(wanda), ...live(admin)]);
   must(others.every((x) => x.open), `not everything opened: ${others.filter((x) => !x.open).map((x) => `${x.url} (${x.status})`).join(', ')}`);
@@ -77,7 +77,7 @@ function open(url, as = {}) {
   /** An account with two sign-ins and a token, all it can open open; `how` takes something away; `ends(way, url)`: what must end by that. */
   async function away(what, how, ends, within = 3000) {
     const name = `vera${away.n = (away.n || 0) + 1}`;
-    await good('POST', 'api/users', admin, { username: name, password: PW, role: 'operator', cameras: [] });
+    await good('POST', 'api/users', admin, { your_password: PW, username: name, password: PW, role: 'operator', cameras: [] });
     const [one, two] = [await signIn(name), await signIn(name)];
     const { id, token } = (await good('POST', 'api/auth/tokens', one, { name: 'another GAZE', password: PW })).json;
     const all = (await Promise.all([['one', one], ['two', two], ['token', { token }]].map(async ([way, as]) => (await Promise.all(live(as))).map((x) => Object.assign(x, { way }))))).flat();
@@ -96,7 +96,7 @@ function open(url, as = {}) {
     console.log(`  ${still.length || wrong.length ? 'WRONG' : 'ok   '} ${what}: ${to.length} of ${all.length} end${to.length ? ` (the last after ${slow} ms)` : ''}`);
     for (const x of all) if (x.close) x.close();
   }
-  const user = (who, change) => good('PUT', `api/users/${who.name}`, admin, change);
+  const user = (who, change) => good('PUT', `api/users/${who.name}`, admin, { your_password: PW, ...change });
   const everything = () => true, several = (url) => /^(api\/live|overview)/.test(url);
   await away('signed out in one browser', (w) => good('POST', 'api/auth/logout', w.one), (way) => way === 'one');
   await away('a new password, chosen by them', (w) => good('POST', 'api/auth/password', w.one, { current: PW, new: PW + '2' }), (way) => way !== 'token');
@@ -106,10 +106,23 @@ function open(url, as = {}) {
   await away('a lower role', (w) => user(w, { role: 'viewer' }), (way, url) => several(url));
   await away('its last day has passed', (w) => user(w, { expires: new Date(Date.now() - 1000).toISOString() }), everything);
   await away('the token removed', (w) => good('DELETE', `api/auth/tokens/${w.id}`, w.one), (way) => way === 'token');
-  await away('the account deleted', (w) => good('DELETE', `api/users/${w.name}`, admin), everything);
+  await away('the account deleted', (w) => good('DELETE', `api/users/${w.name}`, admin, { your_password: PW }), everything);
   await away('nothing taken away (faces, the layout of the page)', async (w) => { await user(w, { faces: false }); await good('PUT', 'api/dashboard?device=desktop', w.one, { tiles: [] }); }, () => false, 0);
   // By the clock, with nothing else changing: it is looked at every 20 s.
   await away('its last day passes', (w) => user(w, { expires: new Date(Date.now() + 1500).toISOString() }), everything, 25000);
+
+  // Accounts are only made, changed or deleted, and a setup imported, with the administrator's own password.
+  const names = async () => (await good('GET', 'api/users', admin)).json.map((u) => `${u.username} ${u.role}`).join(', '), before = await names();
+  for (const [method, url, body] of [['POST', 'api/users', { username: 'mallory', password: PW, role: 'admin', cameras: [] }], ['PUT', 'api/users/wanda', { role: 'admin' }], ['PUT', 'api/users/wanda', { password: PW + '9' }],
+    ['DELETE', 'api/users/wanda', {}], ['DELETE', 'api/users/wanda', null], ['POST', 'api/users/wanda/two-step-off', {}], ['POST', 'api/config/import', {}]]) {
+    const r = await ask(method, url, admin, body);
+    must(r.status === 400 && /password/.test(r.json.error), `${method} ${url} without the password: ${r.status} ${JSON.stringify(r.json)}`);
+  }
+  const wrong = await ask('PUT', 'api/users/wanda', admin, { role: 'admin', your_password: 'not-the-password' });
+  must(wrong.status === 400 && /isn't your password/.test(wrong.json.error), `with a wrong password: ${wrong.status}`);
+  must(await names() === before, `accounts changed without the password: ${await names()}`);
+  await good('POST', 'api/users/wanda/two-step-off', admin, { your_password: PW });
+  console.log('  ok    other accounts and importing a setup need the administrator\'s password');
 
   // The private links.
   const keys = async () => (await good('GET', 'api/overview/key', admin)).json;
@@ -145,6 +158,20 @@ function open(url, as = {}) {
   const carriesOn = (p) => p.evaluate(() => document.getElementById('auth').hidden && Live.connected && Live.statusFresh() && ![...liveVideos].some((v) => v.asleep) && !Live.noMse.size);
   must(!await signedOut(main) && !await signedOut(second), 'a window opened at the sign-in screen');
 
+  // An account made, changed and deleted in the page: it asks for the password each time.
+  const third = await window_('#settings/users');
+  const answer = async (what) => { await third.waitForSelector('.ask-dlg input'); must((await third.locator('.ask-dlg .ask-text').innerText()).startsWith('Your password'), `${what}: it doesn't ask for the password`); await third.fill('.ask-dlg input', PW); await third.click('.ask-dlg button.primary'); };
+  const row = third.locator('tr[data-u="nora"]');
+  await third.fill('#un-name', 'nora'); await third.fill('#un-pass', PW); await third.click('#u-new button.primary');
+  await answer('adding'); await row.waitFor();
+  await row.locator('.u-role').selectOption('operator'); await row.locator('.u-save').click();
+  await answer('changing');
+  must(await until(5000, async () => (await names()).includes('nora operator')), 'the change was not saved');
+  await sleep(500); await row.locator('.u-del').click();
+  await third.locator('dialog [data-k=yes]').click(); await answer('deleting');
+  await row.waitFor({ state: 'detached' });
+  await third.close();
+
   // The password is changed in the page: this browser's windows stay signed in and connect again by themselves.
   await main.evaluate(([a, b]) => api('api/auth/password', { method: 'POST', json: { current: a, new: b } }), [PW, PW + '4']);
   let flashed = false;
@@ -161,7 +188,7 @@ function open(url, as = {}) {
   // Signed out from elsewhere, with a window open in front and a picture in full screen.
   await main.evaluate(() => { const d = document.createElement('dialog'); d.id = 'in-front'; d.textContent = 'Something open'; document.body.append(d); d.showModal(); });
   await second.evaluate(() => document.querySelector('main').requestFullscreen().catch(() => {}));
-  await good('PUT', 'api/users/admin', { cookie: (await signIn('admin', PW + '5')).cookie }, { password: PW });
+  await good('PUT', 'api/users/admin', { cookie: (await signIn('admin', PW + '5')).cookie }, { your_password: PW + '5', password: PW });
   must(await until(8000, async () => await signedOut(main) && await signedOut(second)), 'the sign-in screen did not come up in every window');
   must(await main.evaluate(() => !document.getElementById('in-front').open && document.elementFromPoint(innerWidth / 2, innerHeight / 2).closest('#auth') !== null), 'a window stayed in front of the sign-in screen');
   must(await until(2000, () => second.evaluate(() => !document.fullscreenElement)), 'a full-screen picture stayed in front of the sign-in screen');

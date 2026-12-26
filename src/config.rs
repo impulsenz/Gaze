@@ -1068,6 +1068,10 @@ pub struct CloudConfig {
     pub cameras: Vec<String>,
     /// Also what was here already when the backup was turned on (`since`).
     pub older: bool,
+    /// Copies older than this many days are deleted there again (`backup::clean`). 0: they stay for ever.
+    pub keep_days: u32,
+    /// Copies go over the network no faster than this, in Mbit/s, all together. 0: as fast as it goes.
+    pub limit_mbps: u32,
     /// When the backup was turned on, and to which place (`cloud::place`; both set by GAZE, `backup::begin`).
     pub since: Option<crate::clock::DateTime<crate::clock::Utc>>,
     pub since_place: String,
@@ -1114,6 +1118,8 @@ impl CloudConfig {
         known(&mut self.what, BACKUP_WHAT);
         known(&mut self.kinds, BACKUP_KINDS);
         known(&mut self.quality, &["hd", "sd"]);
+        self.keep_days = self.keep_days.min(3650);
+        self.limit_mbps = self.limit_mbps.min(10_000);
         self.upload = if self.copies("recordings") {
             "all"
         } else if self.copies("motion") {
@@ -1134,6 +1140,8 @@ impl Default for CloudConfig {
             quality: vec!["hd".into()],
             cameras: Vec::new(),
             older: false,
+            keep_days: 0,
+            limit_mbps: 0,
             since: None,
             since_place: String::new(),
             rclone_path: "rclone".into(),
@@ -2477,11 +2485,7 @@ impl Config {
     /// every file system (and different from the other cameras' folders in
     /// the same place).
     pub fn folder_for(&self, name: &str, id: &str, storage_dir: &str) -> String {
-        let mut f: String = name.chars().map(|c| if c.is_alphanumeric() || " -_.()'&".contains(c) { c } else { ' ' }).collect();
-        f = f.split_whitespace().collect::<Vec<_>>().join(" ");
-        let f = f.trim_matches(['.', ' ']).chars().take(60).collect::<String>();
-        let reserved = ["con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "lpt1", "lpt2", "lpt3"];
-        let base = if f.is_empty() || reserved.contains(&f.to_lowercase().as_str()) || !crate::storage::valid_folder(&f) { id.to_string() } else { f };
+        let base = folder_name(name, id);
         let taken = |n: &str| {
             self.cameras.iter().any(|c| {
                 c.id != id && c.storage_dir.trim() == storage_dir.trim() && {
@@ -2498,6 +2502,15 @@ impl Config {
         }
         out
     }
+}
+
+/// A camera's name as a folder can have it; its ID if nothing of it can be used.
+pub fn folder_name(name: &str, id: &str) -> String {
+    let mut f: String = name.chars().map(|c| if c.is_alphanumeric() || " -_.()'&".contains(c) { c } else { ' ' }).collect();
+    f = f.split_whitespace().collect::<Vec<_>>().join(" ");
+    let f = f.trim_matches(['.', ' ']).chars().take(60).collect::<String>();
+    let reserved = ["con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "lpt1", "lpt2", "lpt3"];
+    if f.is_empty() || reserved.contains(&f.to_lowercase().as_str()) || !crate::storage::valid_folder(&f) { id.to_string() } else { f }
 }
 
 pub fn slug(name: &str) -> String {

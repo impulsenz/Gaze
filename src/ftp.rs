@@ -163,8 +163,10 @@ impl Session {
             if n == 0 {
                 break;
             }
+            if let Some(t) = sent.more(n) {
+                tokio::time::sleep_until(t.into()).await;
+            }
             tokio::time::timeout(TIMEOUT, data.write_all(&buf[..n])).await.map_err(|_| anyhow!("the NAS stopped taking the file"))??;
-            sent.more(n);
         }
         data.shutdown().await?;
         drop(data);
@@ -193,6 +195,49 @@ pub async fn upload(t: &Target, user: &str, pass: &str, src: &Path, rel: &str) -
     let (dir, name) = path.rsplit_once('/').unwrap_or(("", &path));
     s.enter(dir).await?;
     s.put(src, name).await?;
+    s.quit().await;
+    Ok(())
+}
+
+/// Delete `<folder>/<cam>/<rel>` of each of these on the NAS. One that isn't there is done.
+pub async fn remove(t: &Target, user: &str, pass: &str, cam: &str, rels: &[String]) -> Result<()> {
+    let mut s = Session::connect(t, user, pass).await?;
+    let mut depth = 0;
+    let mut at = None;
+    for r in rels {
+        let (dir, name) = r.rsplit_once('/').unwrap_or(("", r));
+        if at != Some(dir) {
+            // (Back up by as many folders as it went down: not every NAS begins at "/".)
+            for _ in 0..std::mem::take(&mut depth) {
+                s.ok("CDUP", &[200, 250]).await?;
+            }
+            at = None;
+            let own = t.folder.split('/').filter(|p| !p.is_empty()).count();
+            let path = format!("{}/{cam}/{dir}", t.folder);
+            let mut found = true;
+            for (n, part) in path.split('/').filter(|p| !p.is_empty()).enumerate() {
+                match s.cmd(&format!("CWD {part}")).await? {
+                    (250, _) => depth += 1,
+                    // (No such folder: nothing in it either. But the backup's own folder must be there, or it is
+                    // another disk, or none.)
+                    (550, _) if n >= own => {
+                        found = false;
+                        break;
+                    }
+                    (_, why) => bail!("the NAS doesn't open the folder {part}: {why}"),
+                }
+            }
+            if !found {
+                continue;
+            }
+            at = Some(dir);
+        }
+        let (code, why) = s.cmd(&format!("DELE {name}")).await?;
+        // (550 is "not there" as well as "you may not": the size tells which.)
+        if code != 250 && s.cmd(&format!("SIZE {name}")).await?.0 != 550 {
+            bail!("the NAS doesn't delete {name}: {why}");
+        }
+    }
     s.quit().await;
     Ok(())
 }
