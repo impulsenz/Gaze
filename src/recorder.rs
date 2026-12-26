@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Child;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
@@ -56,6 +56,9 @@ pub struct RecStatus {
     pub gpu_fallback: bool,
     /// Why the GPU failed.
     pub gpu_error: Option<String>,
+    /// When it last couldn't keep up with the camera, and what there was to see of it.
+    #[serde(skip)]
+    pub too_slow: Option<(Instant, String)>,
 }
 
 struct Inner {
@@ -111,6 +114,7 @@ impl Recorder {
                     gpu: None,
                     gpu_fallback: false,
                     gpu_error: None,
+                    too_slow: None,
                 },
                 last_progress: Instant::now(),
                 total: 0.0,
@@ -268,7 +272,7 @@ impl Recorder {
 
     /// Wait until the camera sends video: its beginning (a new connection starts with several seconds at once, all of
     /// them to be recorded), and the rest as it comes. `None`: recording isn't wanted any more.
-    async fn camera_sends(&self, want: &mut watch::Receiver<bool>) -> Option<(Bytes, mpsc::Receiver<Bytes>)> {
+    async fn camera_sends(&self, want: &mut watch::Receiver<bool>) -> Option<(Bytes, crate::relay::Video)> {
         loop {
             // (Being subscribed is what makes the connection try.)
             let mut video = self.spec.relay.subscribe();
@@ -345,7 +349,8 @@ impl Recorder {
             });
             // Feed the camera stream in; closing it makes ffmpeg finish its file.
             let stop_feed = CancellationToken::new();
-            let _feeder = child.stdin.take().map(|stdin| crate::relay::feed_from(first, video, stdin, stop_feed.clone()));
+            let (behind, mut late) = (video.behind(), 0);
+            let _feeder = child.stdin.take().map(|stdin| crate::relay::feed_all(first, video, stdin, stop_feed.clone(), &said));
             self.inner.locked().last_progress = Instant::now();
             if let Some(stdout) = child.stdout.take() {
                 tokio::spawn(self.clone().read_progress(stdout));
@@ -361,6 +366,14 @@ impl Recorder {
                     _ = watchdog.tick() => {
                         if self.inner.locked().last_progress.elapsed() > STALL_TIMEOUT {
                             break Exit::Stalled;
+                        }
+                        // Too slow: it gets no more video, and first has to write what still waits for it.
+                        if let Some(how) = behind.get() {
+                            late += 1;
+                            if late == 2 {
+                                warn!(detail = how, "{tag}: it can't keep up with the camera's video: what comes now is lost, until it has written what waits for it");
+                                self.update(|s| s.too_slow = Some((Instant::now(), format!("{}: {how}", crate::relay::TOO_SLOW))));
+                            }
                         }
                         if moved_off_gpu && back.ready(&format!("{} recording conversion", self.cam.name)) {
                             break Exit::BackToGpu;
@@ -395,26 +408,40 @@ impl Recorder {
                 Exit::Stalled => {
                     // (One that waits for a drive that hangs can't be ended.)
                     stuck = tokio::time::timeout(Duration::from_secs(5), child.kill()).await.is_err();
-                    "no video received for 30s (stream stalled)".to_string()
+                    format!("its ffmpeg wrote nothing for {} s", STALL_TIMEOUT.as_secs())
                 }
             };
+            // It couldn't keep up with the camera?
+            let slow = said.was_cut_off();
             // It recorded, or it was the camera that dropped out (its connection does the waiting then, however short it
-            // was): it goes on as soon as the camera sends again.
-            let dropped = self.spec.relay.dropped(connection);
+            // was): it goes on as soon as the camera sends again. (One that hangs has another reason: when the camera is
+            // gone, ffmpeg ends at once.)
+            let dropped = !stalled && slow.is_none() && self.spec.relay.dropped(connection);
             // Or is it the drive? (ffmpeg's own words hardly say.)
             let place = if dropped { None } else { crate::oswhy::place(&self.spec.dir, &said.text()).await };
             if place.as_ref().is_some_and(|p| p.full) {
                 crate::storage::ROOM_NEEDED.notify_one();
             }
             let place = place.map(|p| p.why);
+            let reason = slow.map_or(reason, |(why, _)| why.to_string());
             let reason = place.as_ref().map_or(reason.clone(), |p| format!("{p} ({reason})"));
+            // (The numbers are for the log's details, and for the page.)
+            let (mut in_full, mut report) = (reason.clone(), said.report());
+            if let Some((_, how)) = slow {
+                in_full = format!("{reason}: {how}");
+                if place.is_none() {
+                    in_full = format!("{in_full}; {}", crate::oswhy::speed(&self.spec.dir).await);
+                }
+                report = format!("{in_full}\n{report}");
+                self.update(|s| s.too_slow = Some((Instant::now(), in_full.clone())));
+            }
             if dropped || self.status().recorded_seconds >= crate::relay::WORKED.as_secs_f64() {
                 backoff = FIRST_BACKOFF;
             }
-            if dropped && !stalled {
+            if dropped {
                 info!("{tag}: the camera's video ended; it goes on when that is back");
             } else {
-                warn!(detail = said.report(), "{tag}: {reason}; retrying in {}s", backoff.as_secs());
+                warn!(detail = report, "{tag}: {reason}; retrying in {}s", backoff.as_secs());
             }
             if stuck {
                 warn!("{tag}: its ffmpeg can't even be ended: it waits for the drive. Recording goes on as soon as the drive answers.");
@@ -451,8 +478,8 @@ impl Recorder {
 
             self.update(|s| {
                 s.restarts += 1;
-                if s.last_error.is_none() || stalled || place.is_some() {
-                    s.last_error = Some(place.unwrap_or(reason));
+                if s.last_error.is_none() || stalled || place.is_some() || slow.is_some() {
+                    s.last_error = Some(place.unwrap_or(in_full));
                 }
             });
             self.set_state(RecState::Retrying);

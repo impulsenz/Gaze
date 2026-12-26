@@ -20,6 +20,7 @@
   - *What Windows noticed.* A power cut or blue screen, a graphics driver that was started again, a drive with errors or an antivirus that stopped GAZE is taken over from Windows' own log.
   - *Files and drives.* Windows' error numbers are explained in plain words, whatever language the computer speaks, and GAZE says what it finds out about them: the drive isn't there, it is full, it gives no answer, the file is in use by another program (and by which). The window for choosing a folder says why GAZE can't save in one. Settings, lists and pictures that can't be saved were passed over in many places; now there is one line when it begins and one when it is over.
   - *Finding and controlling cameras.* What a camera answered that GAZE can't use, and what each stream address it tried answered, is in the details. So is why the network search found nothing.
+  - *Whoever is too slow.* If a recording, detection, live view, sound detection, a broadcast or a browser couldn't keep up with a camera's video, parts of it were lost without a word, and the camera was blamed. The log now says who it was, how far behind, how busy the computer is and how fast its drive writes. What is live goes on with what happens now instead of running late.
   - *The page.* A fault in the page itself, or video that a browser can't play, is now noted with the browser it happened in. A browser that is too old for GAZE says so instead of staying empty.
   - *Passwords, tokens and keys* are taken out of every line. The log is kept in several files, 60 MB at most.
 - **Settings → Logs: click a line** to see its details and everything that happened in the minute before and after. **Download report** puts all that helps to find a fault into one file to send: the log, the computer, the settings, the state of the cameras and drives, and what Windows noted. No passwords are in it.
@@ -35,7 +36,18 @@
   - *Live view* stayed on still pictures afterwards, until the page was loaded again.
   - *The graphics card* was blamed for the missing video: live view, and detection where it uses the graphics card, could then stay on the processor until the next start.
   - *A camera that doesn't tell the size of its picture* was looked at in 16 × 8 dots, so nothing was ever detected.
+  - *Sound detection* stayed deaf for up to 5 minutes and *a live broadcast* paused for up to 2 after several drop-outs. Both now go on as soon as the camera is back.
   - A picture of an offline camera is refused at once and with the reason, instead of after 25 seconds.
+- **A graphics card that hangs without a word** kept detection from working. After two tries GAZE now goes on with the processor.
+- **Cameras of another GAZE (Settings → Other GAZE servers).**
+  - *With sound* they never worked: the video stopped as soon as the first sound came.
+  - *Bringing one in to record it here too,* and changing one that is there, was refused for some weeks ("must be a streaming address").
+  - *When none comes,* the page and the log say why: that GAZE has no picture just now (and why), doesn't know the token, has no such camera, or isn't running. Before, all of that was "Invalid data found when processing input".
+  - *A new token* typed in there counts for its cameras too, at once.
+  - *After a short break of the connection* the video could go on with a wrong clock. Now it starts anew.
+  - The hint to tick **trust its own certificate** never appeared where it was needed. It does now.
+- **Cameras with an encrypted address (`rtsps://`, `https://`).** They nearly always use a certificate they made themselves, and the ffmpeg that GAZE downloads for new installs refuses those. GAZE now tells it to take them, as it always did before. With go2rtc switched on they didn't work under a name instead of an IP address.
+- **An address typed on a phone,** which begins with a capital letter ("Rtsp://…"), couldn't be opened.
 - **An evidence ZIP says when footage is missing in it.** If a video or picture of a case couldn't be read or had never been copied, the ZIP was made without it and nobody was told. Now the page, the log, and the ZIP's own page, notes and list of files say so.
 - **Searching the network for cameras** could end early on Windows, at the first address where nobody answered.
 - **If an update can't be put in place** and the earlier program can't be put back at once either (an antivirus may be looking at it), GAZE tries again several times, and the log says which file to rename by hand if it never works.

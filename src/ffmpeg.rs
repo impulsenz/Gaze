@@ -24,40 +24,73 @@ pub fn gaze_url(url: &str) -> Option<(String, String)> {
     Some((format!("{}://{hostport}/live/{cam}/stream.mp4?q={q}", if tls { "https" } else { "http" }), token))
 }
 
-/// Input options for a camera URL.
-pub fn input_args(url: &str, transport: &str) -> Vec<String> {
+/// What that GAZE sends there: the camera's video and sound as they are, in one MP4 without an end. (In that kind of
+/// MP4 ffmpeg doesn't put the sound in its form for MP4 files by itself: it gave up as soon as some came.)
+pub const FOR_ANOTHER_GAZE: [&str; 15] = [
+    "-map",
+    "0:v:0",
+    "-map",
+    "0:a:0?",
+    "-c",
+    "copy",
+    "-bsf:a",
+    "aac_adtstoasc",
+    "-f",
+    "mp4",
+    "-movflags",
+    "empty_moov+default_base_moof+frag_keyframe",
+    "-frag_duration",
+    "500000",
+    "pipe:1",
+];
+
+/// Input options for a camera address.
+///
+/// An encrypted connection comes with a certificate, and cameras make theirs themselves. From version 9 on ffmpeg takes
+/// only those an authority vouches for: it is told to take any, as it always did. (For another GAZE the settings say
+/// whether its own one will do, see `remote::way`.)
+pub async fn input_args(ffmpeg: &str, url: &str, transport: &str) -> Vec<String> {
+    const ANY_CERTIFICATE: [&str; 2] = ["-tls_verify", "0"];
     let mut args: Vec<String> = Vec::new();
-    if let Some((http, token)) = gaze_url(url) {
-        args.extend(["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5", "-rw_timeout", "15000000"].map(String::from));
-        args.push("-headers".into());
-        args.push(format!("Authorization: Bearer {token}\r\n"));
-        args.push("-i".into());
-        args.push(http);
+    let mut add = |more: &[&str]| args.extend(more.iter().map(|a| a.to_string()));
+    if let Some(way) = crate::remote::way(url) {
+        // (Not to connect again by itself, "-reconnect": it goes on with a new MP4 then, whose clock starts at zero, and
+        // squeezes all of it into no time until that is where the old one was.)
+        add(&["-rw_timeout", "15000000"]);
+        if way.any_certificate {
+            add(&ANY_CERTIFICATE);
+        }
+        add(&["-headers", &format!("Authorization: Bearer {}\r\n", way.token), "-i", &way.url]);
         return args;
     }
-    if url.starts_with("rtsp://") || url.starts_with("rtsps://") {
-        let t = if transport == "udp" { "udp" } else { "tcp" };
-        // Socket timeout in microseconds.
-        args.extend(["-rtsp_transport", t, "-timeout", "10000000"].map(String::from));
-    } else if !url.contains("://") {
+    let url = readable(url);
+    match url.split_once("://").map(|(scheme, _)| scheme) {
+        Some(scheme @ ("rtsp" | "rtsps")) => {
+            // (The timeout of its socket is in microseconds.)
+            add(&["-rtsp_transport", if transport == "udp" { "udp" } else { "tcp" }, "-timeout", "10000000"]);
+            if scheme == "rtsps" && capabilities(ffmpeg).await.rtsp_certificates {
+                add(&ANY_CERTIFICATE);
+            }
+        }
+        Some("https" | "rtmps") => add(&ANY_CERTIFICATE),
+        Some(_) => {}
         // Local file: play it in real time on a loop (test mode).
-        args.extend(["-re", "-stream_loop", "-1"].map(String::from));
+        None => add(&["-re", "-stream_loop", "-1"]),
     }
-    args.push("-i".into());
-    args.push(signing_in(url));
+    add(&["-i", &url]);
     args
 }
 
-/// The address with a colon after a user name on its own. (An empty password, as no-name cameras often have: without
-/// the colon ffmpeg doesn't sign in at all.)
-fn signing_in(url: &str) -> String {
-    match crate::address::parts(url) {
-        Some(p) if matches!(p.scheme, "rtsp" | "rtsps" | "http" | "https") && p.login.is_some_and(|l| !l.is_empty() && !l.contains(':')) => {
-            let login = format!("{}:", p.login.unwrap_or(""));
-            crate::address::Parts { login: Some(&login), ..p }.url()
-        }
-        _ => url.to_string(),
+/// The address as ffmpeg can read it: with its beginning in small letters (phones write "Rtsp://"), and a colon after a
+/// user name on its own. (An empty password, as no-name cameras often have: without the colon it doesn't sign in.)
+fn readable(url: &str) -> String {
+    let Some(p) = crate::address::parts(url) else { return url.to_string() };
+    let scheme = p.scheme.to_ascii_lowercase();
+    let no_password = p.login.filter(|l| matches!(&*scheme, "rtsp" | "rtsps" | "http" | "https") && !l.is_empty() && !l.contains(':')).map(|l| format!("{l}:"));
+    if scheme == p.scheme && no_password.is_none() {
+        return url.to_string();
     }
+    crate::address::Parts { scheme: &scheme, login: no_password.as_deref().or(p.login), ..p }.url()
 }
 
 /// Hardware decoding options (placed before `-i`).
@@ -314,9 +347,12 @@ pub struct Capabilities {
     pub hwaccels: Vec<String>,
     /// H.264 encoders compiled into ffmpeg.
     pub encoders: Vec<String>,
+    /// Its RTSP reader can be told which certificates to take (from version 8 on; an older one takes any).
+    #[serde(skip)]
+    pub rtsp_certificates: bool,
 }
 
-/// What this ffmpeg can do. Asking starts it three times (a good tenth of a second), so the answer is remembered until
+/// What this ffmpeg can do. Asking starts it four times (a good tenth of a second), so the answer is remembered until
 /// ffmpeg itself changes: another path, or a new file there. One that is found by name only (no path to look at) is
 /// asked again after an hour, and one that didn't answer every time.
 pub async fn capabilities(ffmpeg: &str) -> Capabilities {
@@ -349,6 +385,9 @@ async fn ask_capabilities(ffmpeg: &str) -> Capabilities {
         let text = String::from_utf8_lossy(&o.stdout);
         caps.encoders =
             crate::config::ENCODERS.iter().filter(|e| **e != "auto").filter(|e| text.lines().any(|l| l.split_whitespace().nth(1) == Some(**e))).map(|e| e.to_string()).collect();
+    }
+    if let Ok(o) = run(crate::load::cmd(ffmpeg).args(["-hide_banner", "-h", "demuxer=rtsp"]), 10).await {
+        caps.rtsp_certificates = String::from_utf8_lossy(&o.stdout).contains("-tls_verify");
     }
     caps
 }
@@ -585,7 +624,7 @@ pub async fn probe(ffmpeg: &str, url: &str, transport: &str) -> ProbeResult {
     let mut res = ProbeResult::default();
     let mut cmd = crate::load::cmd(ffmpeg);
     cmd.args(["-hide_banner", "-nostdin", "-nostats", "-loglevel", "level+info"])
-        .args(input_args(url, transport))
+        .args(input_args(ffmpeg, url, transport).await)
         .args(["-frames:v", "1", "-an", "-vf", "scale='min(640,iw)':-2", "-q:v", "4", "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -623,7 +662,7 @@ pub async fn probe(ffmpeg: &str, url: &str, transport: &str) -> ProbeResult {
     if picture.is_empty() {
         let seen = res.streams.iter().find(|s| s.kind == "video").map(|v| format!("{} {}×{}", v.codec, v.width.unwrap_or(0), v.height.unwrap_or(0)));
         res.error = Some(match (why, seen) {
-            (Some(e), None) => e,
+            (Some(e), None) => crate::remote::in_words(url, e),
             (Some(e), Some(v)) => format!("connected ({v}), but no picture came: {e}"),
             (None, Some(v)) => format!("connected ({v}), but no picture came within 20 seconds"),
             (None, None) if in_time => "there is no picture in this stream".into(),
@@ -1344,24 +1383,122 @@ mod web_tests {
 }
 
 #[cfg(test)]
-mod gaze_tests {
-    #[test]
-    fn signs_in_with_an_empty_password() {
-        let at = |url: &str| super::input_args(url, "tcp").pop().unwrap();
-        assert_eq!(at("rtsp://admin@10.0.0.5:554/a?x=1@2"), "rtsp://admin:@10.0.0.5:554/a?x=1@2");
-        for as_it_is in ["rtsp://admin:pw@10.0.0.5/a", "rtsp://admin:@10.0.0.5/a", "rtsp://10.0.0.5/user@home", "rtmp://key@10.0.0.5/live", "http://10.0.0.5/v", "clip.mp4"] {
-            assert_eq!(at(as_it_is), as_it_is);
+pub mod gaze_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn gives_ffmpeg_addresses_it_can_read() {
+        let args = |url: &'static str| input_args("no-such-ffmpeg", url, "tcp");
+        for (typed, wanted) in [
+            // An empty password.
+            ("rtsp://admin@10.0.0.5:554/a?x=1@2", "rtsp://admin:@10.0.0.5:554/a?x=1@2"),
+            // Written by a phone.
+            ("Rtsp://Admin:Pw@Cam.local/A", "rtsp://Admin:Pw@Cam.local/A"),
+            ("HTTP://admin@10.0.0.5/v", "http://admin:@10.0.0.5/v"),
+        ] {
+            assert_eq!(args(typed).await.pop().unwrap(), wanted);
         }
+        for as_it_is in ["rtsp://admin:pw@10.0.0.5/a", "rtsp://admin:@10.0.0.5/a", "rtsp://10.0.0.5/user@home", "rtmp://key@10.0.0.5/live", "http://10.0.0.5/v", "clip.mp4"] {
+            assert_eq!(args(as_it_is).await.pop().unwrap(), as_it_is);
+        }
+        assert_eq!(args("RTSP://10.0.0.5/a").await[..2], ["-rtsp_transport", "tcp"]);
+        // Only encrypted ones know the word (and only a newer RTSP reader).
+        for (url, any) in [("https://10.0.0.5/v", true), ("rtmps://10.0.0.5/v", true), ("http://10.0.0.5/v", false), ("rtsps://10.0.0.5/v", false), ("rtsp://10.0.0.5/v", false)] {
+            assert_eq!(args(url).await.contains(&"-tls_verify".to_string()), any, "{url}");
+        }
+    }
+
+    /// What answers here speaks an encrypted connection with a certificate it made itself, as cameras do, and lets
+    /// nobody in.
+    pub fn with_its_own_certificate() -> u16 {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert = rcgen::CertificateParams::new(vec!["camera.local".into()]).unwrap().self_signed(&key).unwrap();
+        let key = rustls::pki_types::PrivateKeyDer::try_from(key.serialize_der()).unwrap();
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert.der().clone()], key)
+            .unwrap();
+        let config = Arc::new(config);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut tcp in listener.incoming().flatten() {
+                let _ = tcp.set_read_timeout(Some(Duration::from_secs(5)));
+                let mut tls = rustls::ServerConnection::new(config.clone()).unwrap();
+                let mut camera = rustls::Stream::new(&mut tls, &mut tcp);
+                let (mut asked, mut piece) = (Vec::new(), [0; 1024]);
+                while !asked.ends_with(b"\r\n\r\n") {
+                    match camera.read(&mut piece) {
+                        Ok(n) if n > 0 => asked.extend_from_slice(&piece[..n]),
+                        _ => break,
+                    }
+                }
+                let speaks = if asked.starts_with(b"GET ") { "HTTP/1.1" } else { "RTSP/1.0" };
+                let _ = write!(camera, "{speaks} 401 Unauthorized\r\nCSeq: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                tls.send_close_notify();
+                let _ = tls.write_tls(&mut tcp);
+            }
+        });
+        port
+    }
+
+    #[tokio::test]
+    async fn takes_the_certificate_a_camera_made_itself() {
+        if !for_tests() {
+            return;
+        }
+        let port = with_its_own_certificate();
+        for scheme in ["rtsps", "https"] {
+            let said = probe("ffmpeg", &format!("{scheme}://127.0.0.1:{port}/cam"), "tcp").await.error.unwrap();
+            assert!(said.contains("401"), "{scheme}: {said}");
+        }
+        // An ffmpeg that takes only those of an authority, unless it is told to take any (from version 9 on): what it
+        // says then is understood.
+        let help = run(Command::new("ffmpeg").args(["-hide_banner", "-h", "protocol=tls"]), 10).await.unwrap();
+        let strict = String::from_utf8_lossy(&help.stdout).lines().any(|l| l.contains("-tls_verify") && l.contains("default true"));
+        let o = run(Command::new("ffmpeg").args(["-v", "error", "-i", &format!("https://127.0.0.1:{port}/cam"), "-f", "null", "-"]), 20).await.unwrap();
+        let said = String::from_utf8_lossy(&o.stderr).into_owned();
+        assert_eq!(said.contains("401"), !strict, "{said}");
+        assert!(!strict || crate::oswhy::explained(&said).contains("certificate"), "{said}");
+    }
+
+    #[tokio::test]
+    async fn another_gaze_gets_picture_and_sound() {
+        if !for_tests() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("gaze-link-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let picture = ["-f", "lavfi", "-i", "testsrc2=size=320x240:rate=15"];
+        let beep = ["-f", "lavfi", "-i", "sine=frequency=440"];
+        // As a camera's connection passes it on.
+        let camera = ["-t", "2", "-c:v", "libx264", "-g", "15", "-c:a", "aac", "-ar", "16000", "-f", "mpegts"];
+        for (sound, wanted) in [(&beep[..], "aac"), (&[], "")] {
+            let (ts, mp4) = (dir.join("camera.ts"), dir.join("link.mp4"));
+            let o = run(Command::new("ffmpeg").args(["-v", "error", "-y"]).args(picture).args(sound).args(camera).arg(&ts), 30).await.unwrap();
+            assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+            let mut link = Command::new("ffmpeg");
+            link.args(["-v", "error"]).args(crate::relay::pipe_input_args()).args(FOR_ANOTHER_GAZE).stdin(std::fs::File::open(&ts).unwrap());
+            let o = link.output().await.unwrap();
+            assert!(o.status.success() && o.stderr.is_empty(), "{}", String::from_utf8_lossy(&o.stderr));
+            std::fs::write(&mp4, &o.stdout).unwrap();
+            assert_eq!(codecs("ffmpeg", &mp4).await, ("h264".to_string(), wanted.to_string()));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn gaze_addresses() {
-        let (u, t) = super::gaze_url("gaze://gaze:abc%2Bdef@192.168.1.9:8080/front?q=sub").unwrap();
+        let (u, t) = gaze_url("gaze://gaze:abc%2Bdef@192.168.1.9:8080/front?q=sub").unwrap();
         assert_eq!(u, "http://192.168.1.9:8080/live/front/stream.mp4?q=sub");
         assert_eq!(t, "abc+def");
-        let (u, _) = super::gaze_url("gazes://gaze:x@cabin.ts.net:8443/drive").unwrap();
+        let (u, _) = gaze_url("gazes://gaze:x@cabin.ts.net:8443/drive").unwrap();
         assert_eq!(u, "https://cabin.ts.net:8443/live/drive/stream.mp4?q=main");
-        assert!(super::gaze_url("rtsp://a/b").is_none());
+        assert!(gaze_url("rtsp://a/b").is_none());
     }
 }
 

@@ -12,7 +12,7 @@ use crate::sync::MutexExt;
 use anyhow::{Context, Result, bail};
 use std::collections::VecDeque;
 use std::process::{ExitStatus, Output, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
@@ -118,6 +118,8 @@ pub struct Said {
     command: String,
     started: Instant,
     lines: Mutex<Lines>,
+    /// Why GAZE gave it no more to do, and the circumstances.
+    cut_off: OnceLock<(&'static str, String)>,
     /// Reads its error output.
     listener: Mutex<Option<Listener>>,
 }
@@ -146,7 +148,16 @@ impl Said {
         let path = std::path::PathBuf::from(cmd.get_program());
         let program = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let who = if what.is_empty() { program.clone() } else { format!("{what}: {program}") };
-        Arc::new(Said { path, program, who, command: command_line(cmd), started: Instant::now(), lines: Default::default(), listener: Default::default() })
+        Arc::new(Said {
+            path,
+            program,
+            who,
+            command: command_line(cmd),
+            started: Instant::now(),
+            lines: Default::default(),
+            cut_off: OnceLock::new(),
+            listener: Default::default(),
+        })
     }
 
     fn log_not_started(&self, e: &std::io::Error) {
@@ -212,6 +223,15 @@ impl Said {
         *self.listener.locked() = Some(Listener::Thread(thread));
     }
 
+    /// It gets no more to do: why, and the circumstances. (It ends well then, and has nothing to say about that itself.)
+    pub fn cut_off(&self, why: &'static str, how: &str) {
+        let _ = self.cut_off.set((why, how.into()));
+    }
+
+    pub fn was_cut_off(&self) -> Option<&(&'static str, String)> {
+        self.cut_off.get()
+    }
+
     /// All that is kept of it.
     pub fn text(&self) -> String {
         let l = self.lines.locked();
@@ -266,22 +286,19 @@ impl Said {
     }
 
     fn log_over(&self, status: Option<ExitStatus>) -> Option<String> {
-        let why = self.first_error();
+        let (why, cut_off) = (self.first_error(), self.was_cut_off());
         match status {
-            Some(s) if s.success() => {
-                if !why.is_empty() {
-                    self.log_end(s);
-                }
-                None
-            }
-            Some(s) => {
-                self.log_end(s);
-                Some(if why.is_empty() { format!("{} {}", self.program, ended(s)) } else { why })
-            }
-            None => {
-                debug!(detail = self.report(), "{} had to be stopped", self.who);
-                Some(if why.is_empty() { format!("{} stopped answering", self.program) } else { why })
-            }
+            Some(s) if !s.success() || !why.is_empty() || cut_off.is_some() => self.log_end(s),
+            Some(_) => {}
+            None => debug!(detail = self.report(), "{} had to be stopped", self.who),
+        }
+        match status {
+            // (That is what ended it, whatever else it said.)
+            _ if cut_off.is_some() => cut_off.map(|(why, _)| why.to_string()),
+            Some(s) if s.success() => None,
+            _ if !why.is_empty() => Some(why),
+            Some(s) => Some(format!("{} {}", self.program, ended(s))),
+            None => Some(format!("{} stopped answering", self.program)),
         }
     }
 
@@ -289,6 +306,9 @@ impl Said {
     pub fn report(&self) -> String {
         let l = self.lines.locked();
         let mut s = format!("after {}, command: {}\n", crate::load::in_words(self.started.elapsed()), self.command);
+        if let Some((_, how)) = self.was_cut_off() {
+            s += &format!("it was cut off: {how}\n");
+        }
         if l.first.is_empty() {
             s += "it said nothing";
         } else {
@@ -507,6 +527,11 @@ mod tests {
         assert_eq!(run("exit 4").await, (Some("sh ended with code 4".into()), String::new()));
         assert_eq!(run("echo 'no such camera' >&2; echo more >&2; exit 1").await, (Some("no such camera".into()), "no such camera\nmore".into()));
         assert_eq!(run("exec sleep 30").await, (Some("sh stopped answering".into()), String::new()));
+        // (It ended well, but only because it was given no more.)
+        let (mut child, said) = start(Command::new("sh").args(["-c", "exit 0"]), "[Garage] test").unwrap();
+        said.cut_off("it was too slow", "a minute behind");
+        assert_eq!(said.over(&mut child).await.as_deref(), Some("it was too slow"));
+        assert!(said.report().ends_with("exit 0\"\nit was cut off: a minute behind\nit said nothing"), "{}", said.report());
         let mut c = std::process::Command::new("sh");
         let (mut child, said) = start_blocking(c.args(["-c", "echo gone >&2; exit 2"]).stderr(Stdio::piped()), "").unwrap();
         said.listen_blocking(child.stderr.take());

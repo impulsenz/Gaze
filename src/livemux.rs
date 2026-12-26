@@ -14,13 +14,13 @@
 //! can't keep up (a slow phone connection) is dropped and reconnects, rather
 //! than holding video in memory or slowing the others down.
 
-use crate::relay::{Relay, RelayState};
+use crate::relay::{Consumer, Relay, RelayState, Video};
 use crate::sync::MutexExt;
 use bytes::{Bytes, BytesMut};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
@@ -38,7 +38,7 @@ const LINGER_SUB: Duration = Duration::from_secs(600);
 const LINGER_MAIN: Duration = Duration::from_secs(60);
 
 struct Shared {
-    viewers: Vec<mpsc::Sender<Bytes>>,
+    viewers: Vec<Consumer>,
     /// `ftyp` + `moov`: what a player needs first.
     init: Option<Bytes>,
     /// Fragments (`moof` + `mdat`) since the latest keyframe.
@@ -79,13 +79,13 @@ impl LiveMux {
 
     /// Viewers watching now.
     pub fn viewers(&self) -> usize {
-        self.shared.locked().viewers.iter().filter(|v| !v.is_closed()).count()
+        self.shared.locked().viewers.iter().filter(|v| !v.gone()).count()
     }
 
     /// Watch: MP4 pieces to pass on to the browser as they are. Ends when
     /// the stream stops (the browser then reconnects).
-    pub fn subscribe(self: &Arc<Self>) -> mpsc::Receiver<Bytes> {
-        let (tx, rx) = mpsc::channel(VIEWER_QUEUE);
+    pub fn subscribe(self: &Arc<Self>) -> Video {
+        let (mut viewer, video) = Consumer::new(VIEWER_QUEUE);
         let mut s = self.shared.locked();
         if let Some(init) = &s.init {
             // The header and the latest keyframe group in one piece.
@@ -94,16 +94,16 @@ impl LiveMux {
             for f in &s.gop {
                 first.extend_from_slice(f);
             }
-            let _ = tx.try_send(first.freeze());
+            viewer.give(&first.freeze());
         }
-        s.viewers.push(tx);
+        s.viewers.push(viewer);
         if !s.running {
             s.running = true;
             tokio::spawn(self.clone().run());
         }
         drop(s);
         self.wake.notify_one();
-        rx
+        video
     }
 
     fn tag(&self) -> &'static str {
@@ -114,7 +114,9 @@ impl LiveMux {
         let name = format!("[{}] {}", self.relay.name, self.relay.label);
         match self.serve().await {
             // (The camera went away, as its connection says, or GAZE closes.)
-            Err(e) if self.relay.closing() || self.relay.status().state != RelayState::Connected => debug!("{name}: live video (browser) stopped: {e:#}"),
+            Err(e) if self.relay.closing() || matches!(self.relay.status().state, RelayState::Retrying | RelayState::Connecting) => {
+                debug!("{name}: live video (browser) stopped: {e:#}")
+            }
             Err(e) => warn!("{name}: live video (browser) stopped: {e:#}"),
             Ok(()) => {}
         }
@@ -156,7 +158,7 @@ impl LiveMux {
         let (mut child, said) = crate::ran::start(&mut cmd, &format!("[{}] {}: live video (browser)", self.relay.name, self.relay.label))?;
         said.listen(child.stderr.take());
         let stop = CancellationToken::new();
-        let _feed = crate::relay::feed(self.relay.subscribe(), child.stdin.take().expect("stdin"), stop.clone());
+        let _feed = crate::relay::feed(self.relay.subscribe(), child.stdin.take().expect("stdin"), stop.clone(), &said);
         let _stop = stop.drop_guard();
         drop(video);
         let mut out = child.stdout.take().expect("stdout");
@@ -223,7 +225,7 @@ impl LiveMux {
             }
         };
         // A viewer that's full (can't keep up) or gone is dropped.
-        s.viewers.retain(|v| v.try_send(bytes.clone()).is_ok());
+        s.viewers.retain_mut(|v| v.give(&bytes));
     }
 }
 

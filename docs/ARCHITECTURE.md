@@ -64,7 +64,8 @@ GAZE runs on hardware, cameras and networks it was never tried on. So whatever f
 * **Other programs** (`ran.rs`). Every ffmpeg, go2rtc, piper … is started through it. If one doesn't start or ends badly, the log has its whole command, how long it ran, what it said (its first 12 and last 30 lines) and what its code means (`0xC0000135`: a DLL is missing).
 * **What Windows says** (`oswhy.rs`). Its error numbers are explained in GAZE's own words, whatever language the computer speaks (`explained`, for every line and every answer to the page). For a file GAZE also looks at what is there (`oswhy::file`, `failed`): is the drive or the folder missing, is it full, is it marked as read-only, which program has the file open. When a recording breaks off and the camera isn't the reason, its folder is looked at the same way (`oswhy::place`, 3 s at most), and all goes into one warning.
 * **What can't be saved** (`sync.rs` `write_atomic`, `write`, `append`). Whatever the caller does with the failure, the log has one warning when it begins and one line when it is over.
-* **Cameras** (`relay.rs`, `whynot.rs`). Each connection leaves an account: how long until the first picture, how much came, what ffmpeg said. After the third failure in a row GAZE looks for the reason itself (`whynot::look`: is the camera there, is the port open, what does it answer, does it want a sign-in ffmpeg doesn't know, TCP or UDP) and says it in plain words in the log, on the page and in the warning that the camera is offline. What a camera answers that GAZE can't use is kept word for word at the detail level: ONVIF (`onvif::unusual`), the search in the network (`discover.rs`), and each address that was tried (`camcheck.rs`).
+* **Cameras** (`relay.rs`, `whynot.rs`). Each connection leaves an account: how long until the first picture, how much came, what ffmpeg said. After the third failure in a row GAZE looks for the reason itself (`whynot::look`: is the camera there, is the port open, what does it answer, does it want a sign-in ffmpeg doesn't know, TCP or UDP) and says it in plain words in the log, on the page and in the warning that the camera is offline. What a camera answers that GAZE can't use is kept word for word at the detail level: ONVIF (`onvif::unusual`), the search in the network (`discover.rs`), and each address that was tried (`camcheck.rs`). For a camera of another GAZE it asks that one for the video itself and passes on what it says (`remote::no_video`).
+* **Who can't keep up** (`relay::Consumer`, `relay::feed`). Whoever takes a camera's video has a queue of 1024 pieces (half a minute to a minute and a half). When it is full the relay lets go of it, not of the camera, and what fed its ffmpeg says so (`relay::TOO_SLOW`, with how far behind it was in the details; `oswhy::speed` measures the drive for a recording). Two kinds: `feed_all` for what is kept (a recording gets all that waits for it), `feed` for what is live (it starts again with what comes now). Before a program is started that needs the video, `Relay::video` waits until there is some, so an offline camera isn't taken for a fault of each of them.
 * **The computer** (`computer.rs`). At every start: Windows, processor, graphics cards with their drivers, drives, networks, antivirus, power, and every setting that isn't the usual one. Later each change of a setting, old and new.
   What looks only (this, a settings file being checked, a backup) must never change anything on the drives: `Config::migrate` changes settings and nothing else; folders get their names in `Config::name_folders`, at the start alone.
 * **How GAZE ended** (`crash.rs`). `running.json` is made at the start, touched every minute and removed when GAZE closes. If it is still there at the next start, GAZE says so, and whether the computer had started again since. A crash writes `crash.txt` in its last moment: what happened, in which DLL, and the calls that led there. A fault in GAZE's own code (a panic) goes into the log with its calls.
@@ -412,6 +413,16 @@ working (`tls::status().on` false: a certificate or port problem), so nobody
 is locked out. Other GAZE servers are asked without following redirects
 (`remote::builder`), so a token never follows one; one to https is reported
 as "change its address to https://…" (`remote::refused`).
+
+**A camera of another GAZE** has the address
+`gazes://gaze:TOKEN@host:port/CAMERA?q=main` (`gaze://` for http), made by
+`remotes_record`. `remote::way` says how to fetch it just now: the MP4 without
+an end at `/live/CAMERA/stream.mp4` (`live_stream_mp4`,
+`ffmpeg::FOR_ANOTHER_GAZE`), with the token and the rule for certificates that
+the settings have for that server today. That GAZE answers once it has the
+camera's video, or after 10 s with 503 and the reason. ffmpeg may not connect
+again by itself (`-reconnect`): it would go on in the middle of one MP4 with
+another, whose clock starts at zero. The relay does it, with a new recording.
 
 axum router → `auth` middleware (origin check, security headers: `harden`,
 including the Content-Security-Policy `CSP`, whose script hash for the inline

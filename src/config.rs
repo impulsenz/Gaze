@@ -1840,7 +1840,7 @@ impl CameraConfig {
     /// camera's speaker (`talk_url_ok`).
     pub fn check_urls(&self) -> Result<()> {
         for (what, u) in [("main stream", &self.url), ("sub-stream", &self.live_url), ("talk address", &self.talk_url)] {
-            if !(stream_url_ok(u) || (what == "talk address" && talk_url_ok(u))) {
+            if !(if what == "talk address" { stream_url_ok(u) || talk_url_ok(u) } else { camera_url_ok(u) }) {
                 bail!("the {what} address must be a streaming address such as rtsp://, rtsps://, http:// or rtmp://");
             }
         }
@@ -2430,6 +2430,17 @@ pub fn stream_url_ok(url: &str) -> bool {
         && !rest.chars().any(|c| c.is_control())
 }
 
+/// … or that of a camera of another GAZE (`gaze://`, see `ffmpeg::gaze_url`), which GAZE makes itself when the user
+/// brings the camera in, and reads itself (never go2rtc).
+pub fn camera_url_ok(url: &str) -> bool {
+    let of_a_gaze = |(http, token): (String, String)| {
+        let there = crate::address::parts(&http).is_some_and(|p| !p.host.is_empty());
+        let camera = http.split("/live/").nth(1).and_then(|c| c.split('/').next()).unwrap_or_default();
+        there && stream_url_ok(&http) && crate::storage::valid_component(camera) && !token.chars().any(char::is_control)
+    };
+    stream_url_ok(url) || crate::ffmpeg::gaze_url(url.trim()).is_some_and(of_a_gaze)
+}
+
 /// A Tapo speaker address (`tapo://admin:PASSWORD@camera`, see `tapo.rs`): only ever opened by `talk::Talk::open`,
 /// which speaks Tapo's own protocol to it, never handed to ffmpeg or go2rtc.
 pub fn talk_url_ok(url: &str) -> bool {
@@ -2845,6 +2856,17 @@ mod tests {
         c.talk_url.clear();
         c.url = "tapo://admin:secret@192.168.5.158".into();
         assert!(c.check_urls().is_err());
+        // A camera brought in from another GAZE. (Saving it said the same.)
+        let of_a_gaze = "gazes://gaze:a%2Bb@cabin.ts.net:8443/front-door?q=main";
+        c.url = of_a_gaze.into();
+        c.live_url = of_a_gaze.replace("main", "sub");
+        assert!(c.check_urls().is_ok());
+        assert!(!stream_url_ok(of_a_gaze), "never for go2rtc");
+        for bad in
+            ["gaze://cabin", "gaze://gaze:x@/front", "gaze://gaze:x@cabin/", "gaze://gaze:x@cabin/..", "gaze://gaze:x%0d%0aCookie:1@cabin/front", "gaze://gaze:x@cab\nin/front"]
+        {
+            assert!(!camera_url_ok(bad), "{bad}");
+        }
     }
 
     #[test]

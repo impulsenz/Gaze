@@ -178,6 +178,10 @@ async fn listen(mgr: &Arc<Manager>, cam: &CameraConfig) -> Result<()> {
     // The stream with sound: the main stream, unless only the sub-stream has it.
     let has = |a: Option<String>| a.is_some_and(|a| !a.is_empty());
     let relay = if rt.relay_main.audio().as_deref() == Some("") && has(rt.relay_sub.audio()) { rt.relay_sub.clone() } else { rt.relay_main.clone() };
+    // (While the camera is offline there is nothing to hear. Its settings changed: it starts anew with them.)
+    set(&cam.id, |s| s.listening = false);
+    let Some(_connected) = relay.video().await else { return Ok(()) };
+    let connection = relay.status().connects;
     let ffmpeg = mgr.config().server.ffmpeg_path;
     let mut cmd = crate::load::cmd(&ffmpeg);
     cmd.args(["-hide_banner", "-loglevel", "error"])
@@ -190,7 +194,7 @@ async fn listen(mgr: &Arc<Manager>, cam: &CameraConfig) -> Result<()> {
     let (mut child, said) = crate::ran::start(&mut cmd, &format!("[{}] listening for sounds", cam.name))?;
     said.listen(child.stderr.take());
     let stop = tokio_util::sync::CancellationToken::new();
-    let _feed = crate::relay::feed(relay.subscribe(), child.stdin.take().context("no stdin")?, stop.clone());
+    let _feed = crate::relay::feed(relay.subscribe(), child.stdin.take().context("no stdin")?, stop.clone(), &said);
     let _stop = stop.drop_guard();
     let mut out = child.stdout.take().context("no stdout")?;
     set(&cam.id, |s| {
@@ -207,6 +211,8 @@ async fn listen(mgr: &Arc<Manager>, cam: &CameraConfig) -> Result<()> {
     loop {
         let n = match tokio::time::timeout(Duration::from_secs(20), out.read(&mut buf)).await {
             Ok(Ok(0)) => match said.over(&mut child).await {
+                // (Its connection says so, and looks for it again.)
+                _ if relay.dropped(connection) => return Ok(()),
                 Some(e) if !e.contains("matches no streams") => anyhow::bail!("the sound can't be read: {e}"),
                 _ => anyhow::bail!("the camera isn't sending sound"),
             },
@@ -294,6 +300,7 @@ pub async fn run(mgr: Arc<Manager>) {
             let h = tokio::spawn(async move {
                 let mut wait = 5u64;
                 loop {
+                    let started = Instant::now();
                     match listen(&m, &cam).await {
                         Ok(()) => return,
                         Err(e) => {
@@ -303,6 +310,10 @@ pub async fn run(mgr: Arc<Manager>) {
                                 s.error = Some(format!("{e:#}"));
                             });
                         }
+                    }
+                    // (It had worked: not a camera without sound, which is asked less and less often.)
+                    if started.elapsed() > Duration::from_secs(300) {
+                        wait = 5;
                     }
                     tokio::time::sleep(Duration::from_secs(wait)).await;
                     wait = (wait * 2).min(300);

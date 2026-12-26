@@ -9,31 +9,33 @@
 use std::borrow::Cow;
 use std::fmt::Display;
 use std::io::{Error, ErrorKind};
-use std::path::Path;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
-/// A text with what the numbers of Windows' errors in it mean: "(os error 64: the connection … was lost)".
+/// A text with what the numbers of Windows' errors in it mean: "(os error 64: the connection … was lost)", and from
+/// ffmpeg's encrypted connections, which Windows makes: "Creating security context failed (0x80090325: …)".
 pub fn explained(text: &str) -> Cow<'_, str> {
     if cfg!(windows) { with_meanings(text) } else { text.into() }
 }
 
 fn with_meanings(text: &str) -> Cow<'_, str> {
-    const BEFORE: &str = "(os error ";
-    let (mut out, mut rest) = (String::new(), text);
-    while let Some(i) = rest.find(BEFORE) {
-        let (head, tail) = rest.split_at(i + BEFORE.len());
-        out.push_str(head);
-        let n = tail.bytes().take_while(u8::is_ascii_digit).count();
-        out.push_str(&tail[..n]);
-        rest = &tail[n..];
-        if rest.starts_with(')')
-            && let Some(m) = tail[..n].parse().ok().and_then(meaning)
-        {
+    let (mut out, mut done) = (String::new(), 0);
+    for (i, _) in text.match_indices('(') {
+        let rest = &text[i + 1..];
+        let number = &rest[..rest.find(')').unwrap_or(0)];
+        let known = match number.strip_prefix("0x") {
+            Some(hex) => u32::from_str_radix(hex, 16).ok().and_then(encrypted),
+            None => number.strip_prefix("os error ").and_then(|n| n.parse().ok()).and_then(meaning),
+        };
+        if let Some(m) = known {
+            let end = i + 1 + number.len();
+            out.push_str(&text[done..end]);
             out.push_str(": ");
             out.push_str(m);
+            done = end;
         }
     }
-    if out.is_empty() { text.into() } else { (out + rest).into() }
+    if out.is_empty() { text.into() } else { (out + &text[done..]).into() }
 }
 
 /// An error in a step with a file or folder, with what this computer tells about that.
@@ -57,6 +59,48 @@ pub fn writable(dir: &Path) -> std::io::Result<()> {
     let r = std::fs::write(&probe, b"ok");
     let _ = std::fs::remove_file(&probe);
     r
+}
+
+/// How fast this folder's drive takes something just now: "its drive takes 43 MB/s". (Of a recording that couldn't keep
+/// up: is it the drive, or the computer?)
+pub async fn speed(dir: &Path) -> String {
+    const SIZE: usize = 4_000_000;
+    const LONGEST: Duration = Duration::from_secs(3);
+    // (One at a time, or they would measure each other. And a drive that is too slow for all cameras has enough to do:
+    // what was found for one of them holds for the others, whose folders are next to it.)
+    static LAST: tokio::sync::Mutex<Option<(PathBuf, Instant, String)>> = tokio::sync::Mutex::const_new(None);
+    let place = dir.parent().unwrap_or(dir);
+    let mut last = LAST.lock().await;
+    if let Some((_, _, said)) = last.as_ref().filter(|(p, at, _)| p == place && at.elapsed() < Duration::from_secs(60)) {
+        return said.clone();
+    }
+    let probe = dir.join(".nvr-write-test");
+    let write = move || {
+        use std::io::Write;
+        // (Not zeros: a compressed folder makes nothing of them.)
+        let mut n = 0x9E37_79B9u32;
+        let data: Vec<u8> = std::iter::repeat_with(|| {
+            n = n.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (n >> 24) as u8
+        })
+        .take(SIZE)
+        .collect();
+        let started = Instant::now();
+        // (On the drive for real, not only in Windows' memory.)
+        let r = std::fs::File::create(&probe).and_then(|mut f| f.write_all(&data).and_then(|()| f.sync_data()));
+        let took = started.elapsed();
+        let _ = std::fs::remove_file(&probe);
+        r.map(|()| SIZE as f64 / 1e6 / took.as_secs_f64())
+    };
+    let said = match tokio::time::timeout(LONGEST, tokio::task::spawn_blocking(write)).await {
+        Ok(Ok(Ok(rate))) => format!("its drive takes {rate:.1} MB/s"),
+        Err(_) => format!("its drive takes less than {:.1} MB/s", SIZE as f64 / 1e6 / LONGEST.as_secs_f64()),
+        // (That goes for this folder alone.)
+        Ok(Ok(Err(e))) => return format!("its drive takes nothing: {}", explained(&e.to_string())),
+        Ok(Err(e)) => return format!("its drive couldn't be measured: {e}"),
+    };
+    *last = Some((place.into(), Instant::now(), said.clone()));
+    said
 }
 
 /// What is wrong with a folder.
@@ -212,9 +256,42 @@ pub fn meaning(code: i32) -> Option<&'static str> {
     })
 }
 
+/// Why no encrypted connection came about (SEC_E_…, CRYPT_E_… and CERT_E_…).
+fn encrypted(code: u32) -> Option<&'static str> {
+    Some(match code {
+        0x8009_0325 | 0x800B_0109 => "its certificate is one it made itself: no authority this computer trusts vouches for it",
+        0x8009_0322 | 0x800B_010F => "its certificate is for another name",
+        0x8009_0327 => "something is wrong with its certificate",
+        0x8009_0328 | 0x800B_0101 => "its certificate has run out, or the clock of this computer is wrong",
+        0x8009_2010 => "its certificate was withdrawn",
+        0x8009_2012 | 0x8009_2013 => {
+            "Windows couldn't find out whether its certificate was withdrawn: this computer has no way to the internet, or the certificate doesn't say where to ask"
+        }
+        0x8009_0331 => "it knows only old kinds of encryption that this Windows doesn't use any more",
+        0x8009_0308 | 0x8009_0326 => "what answers there isn't an encrypted connection: the port may be the one without encryption",
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn measures_what_a_drive_takes() {
+        let drive = std::env::temp_dir().join(format!("gaze-speed-{}", std::process::id()));
+        let dir = drive.join("a");
+        std::fs::create_dir_all(&dir).unwrap();
+        let said = speed(&dir).await;
+        let rate: f64 = said.strip_prefix("its drive takes ").and_then(|r| r.strip_suffix(" MB/s")).and_then(|r| r.parse().ok()).unwrap_or_else(|| panic!("{said}"));
+        assert!(rate > 0.0, "{said}");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "nothing is left there");
+        assert_eq!(speed(&drive.join("b")).await, said, "the folder next to it is on the same drive");
+        std::fs::remove_dir_all(&drive).unwrap();
+        let nowhere = speed(&drive.join("not").join("there")).await;
+        assert!(nowhere.starts_with("its drive takes nothing: "), "{nowhere}");
+        assert_eq!(speed(&drive.join("b")).await, said, "that goes for its folder alone");
+    }
 
     #[test]
     fn says_what_is_missing() {
@@ -252,6 +329,13 @@ mod tests {
         assert_eq!(said, format!("a.txt: Le lecteur est protégé. (os error 19: {what}); again (os error 5), (os error 19: {what})"));
         assert_eq!(with_meanings(&said), said, "once is enough");
         assert_eq!((with_meanings("all is well"), with_meanings("(os error 99999999999)")), ("all is well".into(), "(os error 99999999999)".into()));
+        // (As ffmpeg says it.)
+        let said = with_meanings("Creating security context failed (0x80090325)");
+        assert!(said.starts_with("Creating security context failed (0x80090325: its certificate is one it made itself") && said.ends_with(')'), "{said}");
+        assert_eq!(with_meanings(&said), said, "once is enough");
+        for as_it_is in ["(0x7f3a)", "(0x", "((os error 5)", "no end (os error 19", "é(ü)"] {
+            assert!(matches!(with_meanings(as_it_is), Cow::Borrowed(t) if t == as_it_is));
+        }
     }
 
     #[cfg(windows)]

@@ -237,7 +237,7 @@ impl Live {
         let (mut child, said) = crate::ran::start(&mut cmd, &format!("[{}] {}: a picture", self.cam.name, self.relay.label))?;
         said.listen(child.stderr.take());
         let stop = CancellationToken::new();
-        let _feed = crate::relay::feed(self.relay.subscribe(), child.stdin.take().unwrap(), stop.clone());
+        let _feed = crate::relay::feed(self.relay.subscribe(), child.stdin.take().unwrap(), stop.clone(), &said);
         let mut out = Vec::new();
         let mut stdout = child.stdout.take().unwrap();
         let r = tokio::time::timeout(Duration::from_secs(25), stdout.read_to_end(&mut out)).await;
@@ -287,7 +287,7 @@ impl Live {
                     return;
                 }
             }
-            let connection = self.relay.status().connects;
+            let (started, connection) = (Instant::now(), self.relay.status().connects);
             let use_gpu = self.use_gpu.load(Ordering::SeqCst);
             // Prefer the detector's frames; if it has none (camera starting,
             // detection restarting), decode ourselves for a minute.
@@ -311,7 +311,9 @@ impl Live {
                 Ok(false) => failures += 1,
                 Err(e) => {
                     warn!("[{}] live ({}): {e:#}", self.cam.name, self.q());
-                    failures += 1;
+                    // (Nor is it that when it has given pictures for a while.)
+                    let worked = self.tx.borrow().as_ref().is_some_and(|(at, _)| at.saturating_duration_since(started) > Duration::from_secs(15));
+                    failures = if worked { 0 } else { failures + 1 };
                 }
             }
             if use_gpu && failures >= 2 {
@@ -406,7 +408,7 @@ impl Live {
         let (mut child, said) = crate::ran::start(&mut cmd, &format!("[{}] live ({})", self.cam.name, self.q()))?;
         let mut stdout = child.stdout.take().context("no stdout")?;
         let stop_feed = CancellationToken::new();
-        let _feed = crate::relay::feed(self.relay.subscribe(), child.stdin.take().context("no stdin")?, stop_feed.clone());
+        let _feed = crate::relay::feed(self.relay.subscribe(), child.stdin.take().context("no stdin")?, stop_feed.clone(), &said);
         let _stop_on_exit = stop_feed.drop_guard();
         if let Some(stderr) = child.stderr.take() {
             let (name, said) = (self.cam.name.clone(), said.clone());

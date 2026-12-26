@@ -61,7 +61,9 @@ fn safe(url: &str) -> String {
 async fn stream(mgr: &Arc<Manager>, cam: &CameraConfig) -> anyhow::Result<()> {
     let rt = mgr.camera(&cam.id).ok_or_else(|| anyhow::anyhow!("camera not running"))?;
     let relay = rt.relay_main.clone();
-    let _connect = relay.subscribe();
+    // (While the camera is offline there is nothing to send. The settings changed: it starts anew with them.)
+    let Some(_connected) = relay.video().await else { return Ok(()) };
+    let connection = relay.status().connects;
     let info = relay.wait_info(Duration::from_secs(15)).await;
     let hevc = info.as_ref().is_some_and(|i| i.codec.contains("265") || i.codec.contains("hevc"));
     let has_audio = relay.audio().is_some_and(|a| !a.is_empty());
@@ -96,7 +98,7 @@ async fn stream(mgr: &Arc<Manager>, cam: &CameraConfig) -> anyhow::Result<()> {
     let (mut child, said) = crate::ran::start(&mut cmd, &format!("[{}] live stream", cam.name))?;
     said.listen(child.stderr.take());
     let stop = tokio_util::sync::CancellationToken::new();
-    let _feed = crate::relay::feed(relay.subscribe(), child.stdin.take().unwrap(), stop.clone());
+    let _feed = crate::relay::feed(relay.subscribe(), child.stdin.take().unwrap(), stop.clone(), &said);
     let _stop = stop.drop_guard();
     STATUS.locked().insert(cam.id.clone(), Status { live: true, since: Some(crate::clock::Local::now()), error: None });
     info!(
@@ -126,6 +128,13 @@ async fn stream(mgr: &Arc<Manager>, cam: &CameraConfig) -> anyhow::Result<()> {
         _ = cfg_changed => { return Ok(()); }
     }
     said.over(&mut child).await;
+    if relay.dropped(connection) {
+        STATUS.locked().insert(cam.id.clone(), Status { live: false, since: None, error: Some("the camera's video ended; it goes on when that is back".into()) });
+        return Ok(());
+    }
+    if let Some((why, _)) = said.was_cut_off() {
+        anyhow::bail!("{why} (unless this computer is busy, the upload to the internet is too slow for it)");
+    }
     let err = said.text();
     let last = err.lines().next_back().unwrap_or("the stream stopped").trim().to_string();
     // The graphics card gave up straight away: the processor next time.

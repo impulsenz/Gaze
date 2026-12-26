@@ -19,6 +19,9 @@ Does the page not open at all? The log is `nvr-data\nvr.log` in GAZE's folder, w
 | `… main stream: a closer look: …` | After three failures GAZE looked for the reason itself. This is what it found, its details say everything it tried. |
 | `… main stream: …; retrying in 4s` | One connection ended. The details have the whole command, all that ffmpeg said, and how long the video had been coming. |
 | `… main stream: the camera now sends hevc 2560×1440 (before: …)` | Somebody changed the camera's own settings. |
+| `… main stream: the other GAZE …` | This camera belongs to another GAZE (Settings → Other GAZE servers), and that one says why it sends no video. Look into its log too: `video for another GAZE (address): …` and `GET /live/… failed (503): …` are its side of it. |
+| `… it couldn't keep up with the camera's video and lost some`, for a recording first `it can't keep up …: what comes now is lost` | Not the camera: whoever is named (a recording, detection, `live video for` a browser's address …) took the video slower than it came. The details say how far behind it was, how busy the computer is and, for a recording, how fast its drive writes. |
+| `… the camera's video ended; it goes on when that is back` | Nothing is wrong with this part of GAZE: it waits for the camera. The line about its stream says why. |
 | `… recording: ffmpeg ended with code …` | The recording program failed although the camera was there: its code and its last words say why. |
 | `… recording: the drive is full: …`, `… gives no answer: …`, `GAZE can't save in …` | The same, and GAZE found the reason at the place it records to. The rest of the line is what ffmpeg said. |
 | `D:\Recordings: only 1.2 GB of 931 GB are free after the clean-up, …` | GAZE may not delete more of what it has there. All else on the drive is other files. `there is enough room again` ends it. |

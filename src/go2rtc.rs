@@ -99,13 +99,24 @@ pub fn yaml(cameras: &[crate::config::CameraConfig]) -> String {
 /// (`#backchannel=0`). go2rtc otherwise asks the camera for its talk-back
 /// channel, which some cameras (TP-Link Tapo among them) answer badly — no
 /// picture at all — and GAZE talks through cameras itself anyway.
+/// Encrypted: with any certificate, as cameras make theirs themselves (go2rtc
+/// calls that `rtspx://`; with `rtsps://` it takes such a one only from an
+/// address that is a number, not a name).
 fn source_for(url: &str) -> String {
     let u = url.trim();
     // Only streaming addresses (go2rtc also reads files and runs programs).
     if !crate::config::stream_url_ok(u) {
         return String::new();
     }
-    if (u.starts_with("rtsp://") || u.starts_with("rtsps://")) && !u.contains("#backchannel") { format!("{u}#backchannel=0") } else { u.to_string() }
+    let (scheme, rest) = u.split_once("://").unwrap_or_default();
+    let scheme = match scheme.to_ascii_lowercase().as_str() {
+        "rtsps" => "rtspx".into(),
+        "https" => "httpx".into(),
+        "rtmps" => "rtmpx".into(),
+        plain => plain.to_string(),
+    };
+    let quiet = if scheme.starts_with("rtsp") && !rest.contains("#backchannel") { "#backchannel=0" } else { "" };
+    format!("{scheme}://{rest}{quiet}")
 }
 
 /// Why it had no picture of this camera just now. (To whoever asks for the stream it only answers "404 Not Found".)
@@ -307,7 +318,8 @@ async fn serve(mgr: &Arc<crate::manager::Manager>) -> Result<()> {
         said.over(&mut child).await;
         bail!(how("it didn't answer within 15 s".into()));
     }
-    info!("go2rtc: running ({} stream(s)); cameras now connect through it", text.matches("rtsp://").count() + text.matches("rtsps://").count());
+    let streams = text.split_once("\nstreams:\n").map_or(0, |(_, s)| s.lines().count());
+    info!("go2rtc: running ({streams} stream(s)); cameras now connect through it");
     HEALTHY.store(true, Ordering::Relaxed);
     set_status(format!("running — {}", exe.display()));
     let mut misses = 0;
@@ -377,7 +389,10 @@ mod tests {
         let mut b = CameraConfig { id: "yard".into(), name: "Yard".into(), url: "rtsp://10.0.0.6/s0".into(), ..Default::default() };
         b.enabled = true;
         let off = CameraConfig { id: "off".into(), enabled: false, url: "rtsp://10.0.0.7/x".into(), ..Default::default() };
-        let y = yaml(&[a, b, off]);
+        // (With a certificate it made itself. And one written by a phone.)
+        let own = CameraConfig { id: "gate".into(), url: "rtsps://cam.local:322/s0".into(), live_url: "Rtsp://cam.local/s1".into(), ..Default::default() };
+        let y = yaml(&[a, b, off, own]);
+        assert!(y.contains("  gate_main: \"rtspx://cam.local:322/s0#backchannel=0\"\n  gate_sub: \"rtsp://cam.local/s1#backchannel=0\"\n"), "{y}");
         assert!(y.contains("  front_door_main: \"rtsp://admin:p@ss#1@10.0.0.5/main#backchannel=0\"\n"));
         assert!(y.contains("  front_door_sub: \"rtsp://admin:p@ss#1@10.0.0.5/sub#backchannel=0\"\n"));
         assert!(y.contains("  yard_main:"));

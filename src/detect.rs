@@ -692,7 +692,7 @@ impl Detector {
                 _ = self.relay.video() => {}
                 _ = cancel.cancelled() => {}
             }
-            let (started, connection) = (Instant::now(), self.relay.status().connects);
+            let (started, connection, pictures) = (Instant::now(), self.relay.status().connects, self.frames.subscribe());
             let res = self.clone().run_once(&mut use_gpu, gpu_failed, &cancel, &mut active).await;
             if cancel.is_cancelled() {
                 if let Some(a) = active.take() {
@@ -713,7 +713,8 @@ impl Detector {
                 self.status.locked().error = Some(msg);
             }
             self.status.locked().running = false;
-            if !dropped && started.elapsed() < Duration::from_secs(15) {
+            // (A graphics card that hangs says nothing, and gives no picture.)
+            if !dropped && (started.elapsed() < Duration::from_secs(15) || !pictures.has_changed().unwrap_or(true)) {
                 failures += 1;
                 if use_gpu && failures >= 2 {
                     warn!("[{}] detection: GPU decoding failed, using CPU", self.cam.name);
@@ -760,7 +761,7 @@ impl Detector {
         let (mut child, said) = crate::ran::start(&mut cmd, &format!("[{}] detection", self.cam.name))?;
         let mut stdout = child.stdout.take().context("no stdout")?;
         let stop_feed = CancellationToken::new();
-        let _feed = crate::relay::feed(self.relay.subscribe(), child.stdin.take().context("no stdin")?, stop_feed.clone());
+        let _feed = crate::relay::feed(self.relay.subscribe(), child.stdin.take().context("no stdin")?, stop_feed.clone(), &said);
         let _stop_on_exit = stop_feed.drop_guard();
         // When the decoder reports a damaged frame (lost packets), frames
         // are smeared until the next keyframe: don't use them.

@@ -20,7 +20,8 @@ use tokio::io::AsyncReadExt;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
-/// The same failure of the same camera is looked at once in this time, any other of it once in the second one.
+/// The same failure of the same camera is looked at once in this time, any other of it once in the second one. (Also the
+/// same one, if the camera was just back when it was looked at: that said nothing about the next time.)
 const AGAIN: Duration = Duration::from_secs(3600);
 const ANOTHER: Duration = Duration::from_secs(600);
 /// A look takes this long at most.
@@ -41,27 +42,32 @@ pub struct Look {
 /// Look at a stream that keeps failing with this `error`, and log what is found. (Not again and again: then what the
 /// last look came to.)
 pub async fn look(tag: &str, url: &str, transport: &str, ffmpeg: &str, error: &str, cancel: &CancellationToken) -> Look {
-    type Done = HashMap<(String, String), (Instant, Option<String>)>;
+    type Done = HashMap<(String, String), (Instant, Look)>;
     static DONE: Mutex<Option<Done>> = Mutex::new(None);
-    let what = (address::host(url).to_string(), error.to_string());
+    // (A camera of another GAZE: what that says is about this camera alone, whichever stream.)
+    let who = match crate::ffmpeg::gaze_url(url) {
+        Some((there, _)) => there.split('?').next().unwrap_or_default().to_string(),
+        None => address::host(url).to_string(),
+    };
+    let what = (who, error.to_string());
     {
         let mut done = DONE.locked();
         let done = done.get_or_insert_default();
-        done.retain(|_, (at, _)| at.elapsed() < AGAIN);
-        if let Some((_, why)) = done.get(&what) {
-            return Look { why: why.clone(), works: false };
+        done.retain(|_, (at, look)| at.elapsed() < if look.works { ANOTHER } else { AGAIN });
+        if let Some((_, look)) = done.get(&what) {
+            return Look { works: false, ..look.clone() };
         }
         if done.iter().any(|((host, _), (at, _))| *host == what.0 && at.elapsed() < ANOTHER) {
             return Look::default();
         }
         // (Its other stream, failing the same way, needn't look as well.)
-        done.insert(what.clone(), (Instant::now(), None));
+        done.insert(what.clone(), (Instant::now(), Look::default()));
     }
-    let keep = |why: Option<Option<String>>| {
+    let keep = |look: Option<Look>| {
         let mut done = DONE.locked();
         let done = done.get_or_insert_default();
-        match why {
-            Some(why) => drop(done.insert(what.clone(), (Instant::now(), why))),
+        match look {
+            Some(look) => drop(done.insert(what.clone(), (Instant::now(), look))),
             None => drop(done.remove(&what)),
         }
     };
@@ -72,7 +78,7 @@ pub async fn look(tag: &str, url: &str, transport: &str, ffmpeg: &str, error: &s
             return Look::default();
         }
     };
-    keep(Some(look.why.clone()));
+    keep(Some(look.clone()));
     match &look.why {
         _ if look.works => info!(detail = report, "{tag}: a closer look: this time it gives a picture"),
         Some(why) => warn!(detail = report, "{tag}: a closer look: {why}"),
@@ -117,9 +123,9 @@ impl Steps {
     }
 
     async fn go(&mut self, url: &str, transport: &str, ffmpeg: &str, error: &str) -> Option<String> {
-        let gaze = crate::ffmpeg::gaze_url(url).map(|(u, _)| u);
+        let gaze = crate::remote::way(url);
         let it = if gaze.is_some() { "the other GAZE" } else { "the camera" };
-        let p = parts(gaze.as_deref().unwrap_or(url))?; // (A file: nothing to look at.)
+        let p = parts(gaze.as_ref().map_or(url, |g| &g.url))?; // (A file: nothing to look at.)
         let port = p.port.unwrap_or(match p.scheme.to_ascii_lowercase().as_str() {
             "http" => 80,
             "https" | "rtmps" => 443,
@@ -141,7 +147,17 @@ impl Steps {
                 let (open, pings) = tokio::join!(camcheck::open_ports(&host, &ports), crate::presence::pings(&host));
                 let video = camcheck::video_ports(&host, &open).await;
                 self.note(format!("other ports that are open: {}; answers a ping: {}", listed(&open), if pings { "yes" } else { "no" }));
-                return Some(at_no_port(it, port, &answer, &open, &video, pings, away));
+                return Some(match gaze {
+                    Some(_) => no_gaze_at(port, &answer, pings || !open.is_empty(), away),
+                    None => at_no_port(port, &answer, &open, &video, pings, away),
+                });
+            }
+        }
+        if let Some(g) = &gaze {
+            let said = crate::remote::no_video(g).await;
+            self.note(format!("asked for its video: {}", said.as_deref().unwrap_or("it comes")));
+            if said.is_some() {
+                return said;
             }
         }
         let mut described = None;
@@ -317,7 +333,7 @@ impl Steps {
         let started = Instant::now();
         let mut cmd = crate::load::cmd(ffmpeg);
         cmd.args(["-hide_banner", "-nostdin", "-nostats", "-loglevel", "level+debug"])
-            .args(crate::ffmpeg::input_args(url, transport))
+            .args(crate::ffmpeg::input_args(ffmpeg, url, transport).await)
             .args(["-map", "0:v:0", "-c", "copy", "-frames:v", "25", "-f", "null", "-"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -364,26 +380,41 @@ impl Steps {
 
 const BUSY: &str = "it is busy: too many apps or recorders have its picture open at once, or it has to be started again";
 
+/// The port of another GAZE doesn't let anyone in. (`there`: something else at that address answers.)
+fn no_gaze_at(port: u16, answer: &Knock, there: bool, away: Option<String>) -> String {
+    let away = away.unwrap_or_default();
+    match answer {
+        Knock::Refused => format!("its computer is on, but no GAZE is at port {port}: it isn't running there, or has another port now{away}"),
+        Knock::Other(e) => format!("connecting to it fails on this computer: {e}{away}"),
+        _ if there => format!("its computer is on, but GAZE doesn't answer at port {port}: it isn't running, or the firewall there lets nobody in{away}"),
+        _ => format!("nothing answers at its address: the computer there is off or has another address now, or the way to it (internet, VPN) is interrupted{away}"),
+    }
+}
+
 /// The video port doesn't let anyone in: what does the rest of that address say?
-fn at_no_port(it: &str, port: u16, answer: &Knock, open: &[u16], video: &[u16], pings: bool, away: Option<String>) -> String {
+fn at_no_port(port: u16, answer: &Knock, open: &[u16], video: &[u16], pings: bool, away: Option<String>) -> String {
     let away = away.unwrap_or_default();
     if let Some(p) = video.first() {
         return format!("its video is on port {p}, not on {port}: change the port in the camera's address");
     }
     if open.iter().any(|p| *p != 445) {
         return match answer {
-            Knock::Refused => format!("{it} is on, but its video port {port} is closed: RTSP (sometimes called ONVIF) has to be switched on in the camera's app or web page"),
-            _ => format!("{it} is on, but its video port {port} doesn't answer: RTSP (sometimes called ONVIF) is switched off in the camera, or a firewall is in the way"),
+            Knock::Refused => format!("the camera is on, but its video port {port} is closed: RTSP (sometimes called ONVIF) has to be switched on in the camera's app or web page"),
+            _ => format!("the camera is on, but its video port {port} doesn't answer: RTSP (sometimes called ONVIF) is switched off in it, or a firewall is in the way"),
         };
     }
     if open.contains(&445) {
-        return format!("a computer has this address, not a camera: {it} has another one now");
+        return "a computer has this address, not a camera: the camera has another one now".into();
     }
     match answer {
-        Knock::Refused => format!("something is at this address, but it has no port open that a camera has: {it} is still starting, or something else has its address now{away}"),
-        Knock::Other(e) => format!("connecting to {it} fails on this computer: {e}{away}"),
-        _ if pings => format!("something is at this address, but it lets nobody in: {it} is still starting, a firewall is in the way, or something else has its address now{away}"),
-        _ => format!("nothing answers at this address: {it} is off, has lost its network (Wi-Fi, cable), or has another address now{away}"),
+        Knock::Refused => {
+            format!("something is at this address, but it has no port open that a camera has: the camera is still starting, or something else has its address now{away}")
+        }
+        Knock::Other(e) => format!("connecting to the camera fails on this computer: {e}{away}"),
+        _ if pings => {
+            format!("something is at this address, but it lets nobody in: the camera is still starting, a firewall is in the way, or something else has its address now{away}")
+        }
+        _ => format!("nothing answers at this address: the camera is off, has lost its network (Wi-Fi, cable), or has another address now{away}"),
     }
 }
 
@@ -498,14 +529,19 @@ mod tests {
 
     #[test]
     fn reads_the_rest_of_an_address() {
-        let say = |answer: Knock, open: &[u16], video: &[u16], pings: bool| at_no_port("the camera", 554, &answer, open, video, pings, None);
+        let say = |answer: Knock, open: &[u16], video: &[u16], pings: bool| at_no_port(554, &answer, open, video, pings, None);
         assert!(say(Knock::Silent, &[], &[], false).starts_with("nothing answers at this address: the camera is off"));
         assert!(say(Knock::Silent, &[], &[], true).starts_with("something is at this address, but it lets nobody in"));
         assert!(say(Knock::Refused, &[80], &[], true).contains("its video port 554 is closed"));
         assert!(say(Knock::Silent, &[80, 8000], &[], false).contains("its video port 554 doesn't answer"));
         assert_eq!(say(Knock::Refused, &[80, 8554], &[8554], true), "its video is on port 8554, not on 554: change the port in the camera's address");
         assert!(say(Knock::Refused, &[445], &[], true).starts_with("a computer has this address"));
-        assert!(at_no_port("the camera", 554, &Knock::Silent, &[], &[], false, Some(" (10.0.0.5 is in another network)".into())).ends_with("(10.0.0.5 is in another network)"));
+        assert!(at_no_port(554, &Knock::Silent, &[], &[], false, Some(" (10.0.0.5 is in another network)".into())).ends_with("(10.0.0.5 is in another network)"));
+        // (Another GAZE is on a computer, and never has anything to be switched on in an app.)
+        let gaze = |answer: Knock, there: bool| no_gaze_at(8443, &answer, there, None);
+        assert!(gaze(Knock::Refused, false).contains("isn't running there"));
+        assert!(gaze(Knock::Silent, true).contains("firewall there"));
+        assert!(gaze(Knock::Silent, false).starts_with("nothing answers"));
         let ip = |s: &str| s.parse::<Ipv4Addr>().unwrap();
         assert!(same_network(ip("192.168.1.20"), ip("192.168.1.64"), 24) && !same_network(ip("192.168.1.20"), ip("192.168.0.64"), 24));
         assert!(same_network(ip("10.1.2.3"), ip("10.200.0.1"), 8) && same_network(ip("1.2.3.4"), ip("9.9.9.9"), 0) && !same_network(ip("1.2.3.4"), ip("1.2.3.5"), 32));

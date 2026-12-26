@@ -19,7 +19,7 @@ use crate::sync::MutexExt;
 use bytes::{Bytes, BytesMut};
 use serde::Serialize;
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin};
@@ -28,7 +28,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
 const TS: usize = 188;
-/// Data queued for a slow consumer before it is dropped (it then restarts).
+/// Data queued for a slow consumer before it is dropped (it then restarts, and the log says that it was too slow).
 const QUEUE_CHUNKS: usize = 1024;
 /// Largest keyframe group kept for new consumers.
 const MAX_GOP_BYTES: usize = 24 * 1024 * 1024;
@@ -74,6 +74,9 @@ pub struct RelayStatus {
     pub connects: u32,
     /// Seconds until the next connection attempt while retrying.
     pub retry_in: Option<u64>,
+    /// The last connection (`connects`) that GAZE ended itself, as nobody used the video any more.
+    #[serde(skip)]
+    pub left: Option<u32>,
 }
 
 /// How a connection to the camera ended.
@@ -86,8 +89,71 @@ struct Ended {
     report: String,
 }
 
+/// What is said of one who was too slow. (Without any numbers: the log counts a line that keeps coming if it is the same.)
+pub const TOO_SLOW: &str = "it couldn't keep up with the camera's video and lost some";
+
+/// Video for one who uses it. It ends with the camera's connection, or when they are too slow for it.
+pub struct Video {
+    pieces: mpsc::Receiver<Bytes>,
+    behind: Arc<OnceLock<String>>,
+}
+
+impl Video {
+    pub async fn recv(&mut self) -> Option<Bytes> {
+        self.pieces.recv().await
+    }
+
+    /// They get no more of it because they were too slow: the circumstances.
+    pub fn too_slow(&self) -> Option<&str> {
+        self.behind.get().map(String::as_str)
+    }
+
+    /// To know that too while somebody else takes the video.
+    pub fn behind(&self) -> Arc<OnceLock<String>> {
+        self.behind.clone()
+    }
+}
+
+/// One who uses the video, as seen from where it comes.
+pub struct Consumer {
+    to: mpsc::Sender<Bytes>,
+    /// Set when they couldn't keep up.
+    behind: Arc<OnceLock<String>>,
+    /// When they last had (nearly) all of it, and how much came since.
+    even: Instant,
+    since: u64,
+}
+
+impl Consumer {
+    /// `queue`: so many pieces may wait for them.
+    pub fn new(queue: usize) -> (Consumer, Video) {
+        let (to, pieces) = mpsc::channel(queue);
+        let behind = Arc::new(OnceLock::new());
+        (Consumer { to, behind: behind.clone(), even: Instant::now(), since: 0 }, Video { pieces, behind })
+    }
+
+    pub fn gone(&self) -> bool {
+        self.to.is_closed()
+    }
+
+    /// No: they get no more, as they are gone or too slow.
+    pub fn give(&mut self, data: &Bytes) -> bool {
+        if self.to.capacity() > self.to.max_capacity() / 8 * 7 {
+            (self.even, self.since) = (Instant::now(), 0);
+        }
+        self.since += data.len() as u64;
+        let r = self.to.try_send(data.clone());
+        if matches!(r, Err(mpsc::error::TrySendError::Full(_))) {
+            let behind = self.even.elapsed();
+            let rate = self.since as f64 / 1e6 / behind.as_secs_f64().max(0.1);
+            let _ = self.behind.set(format!("{} behind at {rate:.1} MB/s; {}", crate::load::in_words(behind), crate::load::busy()));
+        }
+        r.is_ok()
+    }
+}
+
 struct Shared {
-    subs: Vec<mpsc::Sender<Bytes>>,
+    subs: Vec<Consumer>,
     /// PAT + PMT packets (needed first by any MPEG-TS reader).
     headers: Vec<u8>,
     /// Packets since the last video keyframe.
@@ -144,7 +210,7 @@ impl Relay {
                 gop_ok: false,
                 connected: false,
                 last_used: Instant::now(),
-                status: RelayStatus { state: RelayState::Idle, consumers: 0, error: None, hint: None, connects: 0, retry_in: None },
+                status: RelayStatus { state: RelayState::Idle, consumers: 0, error: None, hint: None, connects: 0, retry_in: None, left: None },
             }),
             wake: Notify::new(),
             again: Notify::new(),
@@ -178,7 +244,7 @@ impl Relay {
     pub fn status(&self) -> RelayStatus {
         let s = self.shared.locked();
         let mut st = s.status.clone();
-        st.consumers = s.subs.iter().filter(|x| !x.is_closed()).count();
+        st.consumers = s.subs.iter().filter(|x| !x.gone()).count();
         st
     }
 
@@ -228,14 +294,14 @@ impl Relay {
 
     /// Receive the stream as MPEG-TS. Starts the camera connection if needed.
     /// The receiver ends when the camera connection drops.
-    pub fn subscribe(&self) -> mpsc::Receiver<Bytes> {
+    pub fn subscribe(&self) -> Video {
         self.subscribe_with(true)
     }
 
     /// Wait for the camera to send video, before starting a program that has nothing to do until then. (While a camera is
     /// offline each of them would fail in turn, and say so as if that were the fault.) The connection stays as long as
     /// what is returned is kept. None: this connection is closed for good (the camera's settings changed, GAZE closes).
-    pub async fn video(&self) -> Option<mpsc::Receiver<Bytes>> {
+    pub async fn video(&self) -> Option<Video> {
         while !self.closing() {
             let mut rx = self.subscribe();
             tokio::select! {
@@ -264,10 +330,11 @@ impl Relay {
     }
 
     /// Whether the camera itself went away since (`connection`: `status().connects` from before). Then what was fed with
-    /// its video ended without a fault of its own, such as a graphics card that can't do it.
+    /// its video ended without a fault of its own, such as a graphics card that can't do it. (Not when GAZE left the
+    /// camera because nobody used its video any more: the last one who did was too slow for it.)
     pub fn dropped(&self, connection: u32) -> bool {
         let s = self.status();
-        s.state != RelayState::Connected || s.connects != connection
+        (s.state != RelayState::Connected || s.connects != connection) && s.left != Some(connection)
     }
 
     /// For somebody who wanted one picture and got none: why. (`said`: what the program said that was to make it.)
@@ -279,12 +346,12 @@ impl Relay {
     /// Like `subscribe`, but from this moment on: without the last few
     /// seconds kept for a quick picture (live sound would start that far
     /// behind and stay there).
-    pub fn subscribe_now(&self) -> mpsc::Receiver<Bytes> {
+    pub fn subscribe_now(&self) -> Video {
         self.subscribe_with(false)
     }
 
-    fn subscribe_with(&self, gop: bool) -> mpsc::Receiver<Bytes> {
-        let (tx, rx) = mpsc::channel(QUEUE_CHUNKS);
+    fn subscribe_with(&self, gop: bool) -> Video {
+        let (mut consumer, video) = Consumer::new(QUEUE_CHUNKS);
         let mut s = self.shared.locked();
         s.last_used = Instant::now();
         if s.connected && !s.headers.is_empty() {
@@ -292,12 +359,12 @@ impl Relay {
             if gop && s.gop_ok {
                 start.extend_from_slice(&s.gop);
             }
-            let _ = tx.try_send(Bytes::from(start));
+            consumer.give(&Bytes::from(start));
         }
-        s.subs.push(tx);
+        s.subs.push(consumer);
         drop(s);
         self.wake.notify_one();
-        rx
+        video
     }
 
     /// End every consumer: they start again and subscribe anew (keeps their timestamps consistent).
@@ -326,7 +393,7 @@ impl Relay {
             loop {
                 let wanted = {
                     let mut s = self.shared.locked();
-                    s.subs.retain(|x| !x.is_closed());
+                    s.subs.retain(|x| !x.gone());
                     !s.subs.is_empty()
                 };
                 if wanted {
@@ -363,7 +430,7 @@ impl Relay {
             let err = match crate::go2rtc::trouble(&self.stream.0, self.stream.1) {
                 Some(t) if via_go2rtc && !got_data => err.map(|_| format!("go2rtc: {t}")),
                 _ if via_go2rtc => err.map(|e| e.replacen("the camera answered", "go2rtc answered", 1)),
-                _ => err,
+                _ => err.map(|e| crate::remote::in_words(&self.url, e)),
             };
             // go2rtc running but not getting this camera's picture (it can't
             // reach the camera, or the camera refuses it): after two tries,
@@ -397,6 +464,9 @@ impl Relay {
             match err {
                 None => {
                     info!("{tag}: disconnected (not needed)");
+                    let mut s = self.shared.locked();
+                    s.status.left = Some(s.status.connects);
+                    drop(s);
                     (last_fail, failing, fails) = (None, None, 0);
                     backoff = FIRST_BACKOFF;
                 }
@@ -445,7 +515,7 @@ impl Relay {
         let src = self.source();
         let mut cmd = crate::load::cmd(&self.ffmpeg);
         cmd.args(["-hide_banner", "-nostdin", "-nostats", "-loglevel", "level+info", "-fflags", "+genpts"])
-            .args(ffmpeg::input_args(&src, &self.transport))
+            .args(ffmpeg::input_args(&self.ffmpeg, &src, &self.transport).await)
             .args(["-map", "0:v:0", "-map", "0:a:0?", "-c:v", "copy", "-c:a", "aac", "-b:a", "64k", "-ar", "16000"])
             .args(["-f", "mpegts", "-mpegts_flags", "+resend_headers", "-muxdelay", "0", "-muxpreload", "0", "pipe:1"])
             .stdin(Stdio::null())
@@ -527,7 +597,7 @@ impl Relay {
                         break None;
                     }
                     let mut s = self.shared.locked();
-                    s.subs.retain(|x| !x.is_closed());
+                    s.subs.retain(|x| !x.gone());
                     if !s.subs.is_empty() {
                         s.last_used = Instant::now();
                     } else if s.last_used.elapsed() > IDLE_DISCONNECT {
@@ -608,7 +678,7 @@ impl Relay {
             }
         }
         // Slow consumers are dropped (they restart) rather than delaying everyone.
-        s.subs.retain(|tx| tx.try_send(data.clone()).is_ok());
+        s.subs.retain_mut(|x| x.give(&data));
     }
 
     /// `known` is told once ffmpeg has said all about what the camera sends.
@@ -879,23 +949,33 @@ pub fn pipe_input_args_low_delay() -> Vec<String> {
     ["-fflags", "nobuffer", "-flags", "low_delay", "-analyzeduration", "300000", "-probesize", "200000", "-f", "mpegts", "-i", "pipe:0"].map(String::from).to_vec()
 }
 
-/// Feed a relay into a child ffmpeg's stdin until either side stops.
-/// Closing stdin (when the relay ends or `stop` fires) makes ffmpeg finish
-/// its output files cleanly.
-pub fn feed(rx: mpsc::Receiver<Bytes>, stdin: ChildStdin, stop: CancellationToken) -> tokio::task::JoinHandle<()> {
-    feed_from(Bytes::new(), rx, stdin, stop)
+/// Feed the camera's video into a program's input until either side stops, for something live: once it is too slow, it
+/// has no use for what still waits for it. Closing its input (also when `stop` fires) makes ffmpeg end the usual way.
+pub fn feed(video: Video, stdin: ChildStdin, stop: CancellationToken, said: &Arc<Said>) -> tokio::task::JoinHandle<()> {
+    feed_input(Bytes::new(), video, stdin, stop, said, true)
 }
 
-/// Like `feed`, with what was received already.
-pub fn feed_from(first: Bytes, mut rx: mpsc::Receiver<Bytes>, mut stdin: ChildStdin, stop: CancellationToken) -> tokio::task::JoinHandle<()> {
+/// The same for what is kept, with what was received already: if it is too slow, it still gets all that waits for it.
+pub fn feed_all(first: Bytes, video: Video, stdin: ChildStdin, stop: CancellationToken, said: &Arc<Said>) -> tokio::task::JoinHandle<()> {
+    feed_input(first, video, stdin, stop, said, false)
+}
+
+fn feed_input(first: Bytes, mut video: Video, mut stdin: ChildStdin, stop: CancellationToken, said: &Arc<Said>, live: bool) -> tokio::task::JoinHandle<()> {
+    let said = said.clone();
     tokio::spawn(async move {
         if stdin.write_all(&first).await.is_err() {
             return;
         }
         loop {
             tokio::select! {
-                d = rx.recv() => {
-                    let Some(d) = d else { break };
+                d = video.recv() => {
+                    let d = d.filter(|_| !live || video.too_slow().is_none());
+                    let Some(d) = d else {
+                        if let Some(how) = video.too_slow() {
+                            said.cut_off(TOO_SLOW, how);
+                        }
+                        break;
+                    };
                     if stdin.write_all(&d).await.is_err() {
                         break;
                     }
@@ -914,7 +994,7 @@ pub fn feed_from(first: Bytes, mut rx: mpsc::Receiver<Bytes>, mut stdin: ChildSt
 pub async fn grab_rgb_live(relay: &Relay, ffmpeg: &str, w: u32, h: u32) -> anyhow::Result<Vec<u8>> {
     let (mut child, said) = start_grab(relay, ffmpeg, 400, w, h)?;
     let stop = CancellationToken::new();
-    let _feed = feed(relay.subscribe(), child.stdin.take().unwrap(), stop.clone());
+    let _feed = feed(relay.subscribe(), child.stdin.take().unwrap(), stop.clone(), &said);
     let mut stdout = child.stdout.take().unwrap();
     let len = (w * h * 3) as usize;
     let (mut frame, mut got) = (vec![0u8; len], false);
@@ -966,7 +1046,7 @@ fn start_grab(relay: &Relay, ffmpeg: &str, frames: u32, w: u32, h: u32) -> anyho
 pub async fn grab_rgb(relay: &Relay, ffmpeg: &str, w: u32, h: u32) -> anyhow::Result<Vec<u8>> {
     let (mut child, said) = start_grab(relay, ffmpeg, 1, w, h)?;
     let stop = CancellationToken::new();
-    let _feed = feed(relay.subscribe(), child.stdin.take().unwrap(), stop.clone());
+    let _feed = feed(relay.subscribe(), child.stdin.take().unwrap(), stop.clone(), &said);
     let mut out = Vec::new();
     let mut stdout = child.stdout.take().unwrap();
     let r = tokio::time::timeout(Duration::from_secs(25), stdout.read_to_end(&mut out)).await;
@@ -983,6 +1063,121 @@ pub async fn grab_rgb(relay: &Relay, ffmpeg: &str, w: u32, h: u32) -> anyhow::Re
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn who_is_too_slow_gets_no_more_and_learns_why() {
+        let piece = super::Bytes::from(vec![0u8; 1000]);
+        let ((mut quick, mut all), (mut slow, mut late)) = (super::Consumer::new(8), super::Consumer::new(8));
+        for i in 0..20 {
+            assert!(quick.give(&piece) && all.recv().await.is_some());
+            // (After the first "no" it isn't asked again.)
+            assert!(i > 8 || slow.give(&piece) == (i < 8), "{i}");
+        }
+        assert_eq!(all.too_slow(), None);
+        let how = late.too_slow().unwrap().to_string();
+        assert!(how.starts_with("0.0 s behind at 0.1 MB/s; "), "{how}");
+        // What waited for it still comes, and then nothing more.
+        drop(slow);
+        for _ in 0..8 {
+            assert!(late.recv().await.is_some());
+        }
+        assert!(late.recv().await.is_none());
+        // One that has gone away is not slow.
+        let (mut c, video) = super::Consumer::new(8);
+        drop(video);
+        assert!(!c.give(&piece) && c.behind.get().is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn only_what_is_kept_gets_all_that_waits_for_it() {
+        // (More than fits in the pipe, for a program that doesn't look at first.)
+        const PIECE: usize = 200_000;
+        for live in [true, false] {
+            let (mut consumer, video) = super::Consumer::new(8);
+            let mut cmd = tokio::process::Command::new("sh");
+            cmd.args(["-c", "sleep 1; wc -c"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped());
+            let (mut child, said) = crate::ran::start(&mut cmd, "test").unwrap();
+            let (stdin, stop) = (child.stdin.take().unwrap(), super::CancellationToken::new());
+            let _feed = if live { super::feed(video, stdin, stop, &said) } else { super::feed_all(super::Bytes::new(), video, stdin, stop, &said) };
+            let piece = super::Bytes::from(vec![0u8; PIECE]);
+            assert!(consumer.give(&piece));
+            // (It has taken that one, and waits.)
+            while consumer.to.capacity() < 8 {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            while consumer.give(&piece) {}
+            drop(consumer);
+            let mut out = String::new();
+            tokio::io::AsyncReadExt::read_to_string(&mut child.stdout.take().unwrap(), &mut out).await.unwrap();
+            assert_eq!(out.trim().parse::<usize>().unwrap(), if live { 1 } else { 9 } * PIECE);
+            assert_eq!(said.over(&mut child).await.as_deref(), Some(super::TOO_SLOW));
+        }
+    }
+
+    /// (With two stand-ins for ffmpeg: one gets no answer from the camera, the other takes its time with the video.)
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_recording_that_is_too_slow_does_not_blame_the_camera() {
+        use crate::recorder::{RecSpec, RecState, Recorder};
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::Duration;
+        use tracing_subscriber::layer::SubscriberExt;
+        // (What it says goes in the log. This holds for this test's thread alone, on which all of it runs.)
+        let _log = tracing::subscriber::set_default(tracing_subscriber::registry().with(crate::logs::LogLayer));
+        let dir = std::env::temp_dir().join(format!("gaze-too-slow-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = |name: &str, script: &str| {
+            let p = dir.join(name);
+            std::fs::write(&p, format!("#!/bin/sh\n{script}\n")).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p.to_string_lossy().into_owned()
+        };
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let relay = super::Relay::new("t", ("t", false), "main stream", "rtsp://127.0.0.1:1/x", "tcp", &program("waits", "exec sleep 60"), cancel.clone(), 0);
+        let env = crate::manager::RuntimeEnv {
+            ffmpeg_path: program("slow", "echo out_time_us=1000000; sleep 1; exec cat >/dev/null"),
+            segment_seconds: 10,
+            hardware: Default::default(),
+            storage_dir: dir.clone(),
+        };
+        let cam = crate::config::CameraConfig { id: "t".into(), name: "Slow".into(), url: "rtsp://127.0.0.1:1/x".into(), ..Default::default() };
+        let spec = RecSpec { label: "recording", relay: relay.clone(), dir: dir.clone(), prefix: "t".into(), segment_seconds: 10 };
+        let recorder = Recorder::new(cam, spec, env.into(), cancel.clone());
+        tokio::spawn(recorder.clone().run());
+        let until = async |done: &dyn Fn() -> bool| {
+            for _ in 0..500 {
+                if done() {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            panic!("not within 10 s: {:?}", recorder.status());
+        };
+        let video = super::Bytes::from([&[0x47u8][..], &[0; super::TS - 1]].concat().repeat(7));
+        let mut parser = super::TsParser::default();
+        relay.it_sends(super::StreamInfo { codec: "h264".into(), ..Default::default() });
+        // The first of it starts the recording…
+        until(&|| relay.status().consumers == 1).await;
+        relay.forward(&mut parser, video.clone());
+        until(&|| recorder.status().state == RecState::Recording).await;
+        // …then more comes than it takes, and may wait for it.
+        for _ in 0..super::QUEUE_CHUNKS + 200 {
+            relay.forward(&mut parser, video.clone());
+        }
+        assert_eq!(relay.status().consumers, 0);
+        until(&|| recorder.status().state == RecState::Retrying).await;
+        let s = recorder.status();
+        let why = s.too_slow.unwrap().1;
+        assert!(why.starts_with(&format!("{}: ", super::TOO_SLOW)) && why.contains(" behind at ") && why.contains("; its drive takes ") && why.ends_with(" MB/s"), "{why}");
+        let lines = crate::logs::buffer().query(&crate::logs::LogQuery { camera: Some("Slow".into()), ..Default::default() });
+        let said: Vec<_> = lines.iter().map(|l| (l.level, l.message.as_str())).filter(|(_, m)| m.starts_with("[Slow] recording: ")).collect();
+        assert!(said.contains(&("warn", &format!("[Slow] recording: {}; retrying in 2s", super::TOO_SLOW))), "{said:#?}");
+        assert!(!said.iter().any(|(_, m)| m.contains("the camera's video ended")), "{said:#?}");
+        assert_eq!(s.last_error, Some(why));
+        cancel.cancel();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_refused_login_is_said_plainly() {
         let mut kept = None;

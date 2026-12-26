@@ -2783,7 +2783,7 @@ async fn probe(State(m): App, Json(req): Json<StreamReq>) -> Response {
     if req.url.trim().is_empty() {
         return err(StatusCode::BAD_REQUEST, "enter a stream URL first");
     }
-    if !crate::config::stream_url_ok(&req.url) {
+    if !crate::config::camera_url_ok(&req.url) {
         return err(StatusCode::BAD_REQUEST, "that isn't a streaming address (use rtsp://, rtsps://, http:// or rtmp://)");
     }
     let ffmpeg = m.config().server.ffmpeg_path;
@@ -2842,7 +2842,7 @@ async fn start_preview(State(m): App, Json(req): Json<StreamReq>) -> Response {
     if req.url.trim().is_empty() {
         return err(StatusCode::BAD_REQUEST, "enter a stream URL first");
     }
-    if !crate::config::stream_url_ok(&req.url) {
+    if !crate::config::camera_url_ok(&req.url) {
         return err(StatusCode::BAD_REQUEST, "that isn't a streaming address (use rtsp://, rtsps://, http:// or rtmp://)");
     }
     // Already connected: show the NVR's own live stream instead of a new session (also when the connection has failed:
@@ -2863,7 +2863,7 @@ async fn preview_stream(State(m): App, Path(token): Path<String>) -> Response {
     let ffmpeg = m.config().server.ffmpeg_path;
     let mut cmd = crate::load::cmd(&ffmpeg);
     cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error", "-fflags", "nobuffer"])
-        .args(ffmpeg::input_args(&url, &transport))
+        .args(ffmpeg::input_args(&ffmpeg, &url, &transport).await)
         .args(["-an", "-vf", "fps=5,scale='min(640,iw)':-2", "-q:v", "6", "-t", "600", "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1"])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
@@ -6273,7 +6273,7 @@ async fn live_audio(State(m): App, Path(id): Path<String>) -> Response {
     };
     said.listen(child.stderr.take());
     let stop = tokio_util::sync::CancellationToken::new();
-    crate::relay::feed(rx, child.stdin.take().unwrap(), stop.clone());
+    crate::relay::feed(rx, child.stdin.take().unwrap(), stop.clone(), &said);
     let mut stdout = child.stdout.take().unwrap();
     use tokio::io::AsyncReadExt;
     // Wait for the first sound before answering, so a camera without sound
@@ -6902,35 +6902,45 @@ struct LiveVideoQuery {
     q: Option<Quality>,
 }
 
-/// Live view as real video: the camera's own stream, repackaged (not
-/// re-encoded) into small MP4 fragments the browser plays with Media Source
-/// Extensions. Smooth at the camera's full frame rate, decoded by the
-/// viewer's own graphics hardware, and almost no work for this computer.
-/// The first message is the MP4 header; the browser reads the codec from
-/// it. A text message {"error": ..} means: use the picture stream instead.
 /// A camera's video as one endless fragmented MP4 over plain HTTP (the
 /// camera's own video, not converted): for another GAZE that records this
 /// camera as one of its own (its address: gaze://…).
-async fn live_stream_mp4(State(m): App, Path(id): Path<String>, Query(lq): Query<LiveVideoQuery>) -> Response {
+async fn live_stream_mp4(
+    State(m): App,
+    Path(id): Path<String>,
+    Query(lq): Query<LiveVideoQuery>,
+    axum::extract::ConnectInfo(addr): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    headers: axum::http::HeaderMap,
+    user: Option<axum::Extension<CurrentUser>>,
+) -> Response {
     let c = camera!(m, id);
+    let what = format!("[{}] video for another GAZE ({})", c.cfg.name, client_ip(addr, &headers));
     let main = !matches!(lq.q, Some(Quality::Sub)) || !c.cfg.has_sub();
     let relay = if main { c.relay_main.clone() } else { c.relay_sub.clone() };
+    // Without the camera there is no film to begin: the other GAZE is told so. (It waits 15 s for an answer, and asks
+    // again by itself.)
+    let Ok(Some(_connected)) = tokio::time::timeout(Duration::from_secs(10), relay.video()).await else {
+        let s = relay.status();
+        let admin = user.is_none_or(|u| u.0.0.role == crate::users::Role::Admin);
+        let why = s.hint.filter(|_| admin).or(s.error);
+        return err(StatusCode::SERVICE_UNAVAILABLE, why.map_or("the camera sends no video just now".into(), |w| format!("the camera is offline ({w})")));
+    };
     let ffmpeg_path = m.config().server.ffmpeg_path.clone();
     let mut cmd = crate::load::cmd(&ffmpeg_path);
     cmd.args(["-hide_banner", "-loglevel", "error", "-fflags", "+genpts"])
         .args(relay.input_args())
-        .args(["-map", "0:v:0", "-map", "0:a:0?", "-c", "copy"])
-        .args(["-f", "mp4", "-movflags", "empty_moov+default_base_moof+frag_keyframe", "-frag_duration", "500000", "pipe:1"])
+        .args(ffmpeg::FOR_ANOTHER_GAZE)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
-    let Ok((mut child, said)) = crate::ran::start(&mut cmd, &format!("[{}] video for another GAZE", c.cfg.name)) else {
+    let Ok((mut child, said)) = crate::ran::start(&mut cmd, &what) else {
         return err(StatusCode::INTERNAL_SERVER_ERROR, "ffmpeg");
     };
     said.listen(child.stderr.take());
     let stop = tokio_util::sync::CancellationToken::new();
-    let feed = crate::relay::feed(relay.subscribe(), child.stdin.take().unwrap(), stop.clone());
+    // (That one records it: all it can get.)
+    let feed = crate::relay::feed_all(Bytes::new(), relay.subscribe(), child.stdin.take().unwrap(), stop.clone(), &said);
     let out = child.stdout.take().unwrap();
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(8);
     tokio::spawn(async move {
@@ -6943,7 +6953,9 @@ async fn live_stream_mp4(State(m): App, Path(id): Path<String>, Query(lq): Query
         loop {
             match out.read(&mut buf).await {
                 Ok(0) | Err(_) => {
-                    said.over(&mut child).await;
+                    if let Some(why) = said.over(&mut child).await {
+                        tracing::warn!(detail = said.report(), "{what}: {why}");
+                    }
                     break;
                 }
                 Ok(n) => {
@@ -6964,8 +6976,22 @@ async fn live_stream_mp4(State(m): App, Path(id): Path<String>, Query(lq): Query
         .into_response()
 }
 
-async fn live_video_ws(State(m): App, Path(id): Path<String>, Query(lq): Query<LiveVideoQuery>, ws: WebSocketUpgrade) -> Response {
+/// Live view as real video: the camera's own stream, repackaged (not
+/// re-encoded) into small MP4 fragments the browser plays with Media Source
+/// Extensions. Smooth at the camera's full frame rate, decoded by the
+/// viewer's own graphics hardware, and almost no work for this computer.
+/// The first message is the MP4 header; the browser reads the codec from
+/// it. A text message {"error": ..} means: use the picture stream instead.
+async fn live_video_ws(
+    State(m): App,
+    Path(id): Path<String>,
+    Query(lq): Query<LiveVideoQuery>,
+    axum::extract::ConnectInfo(addr): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    headers: axum::http::HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
     let c = camera!(m, id);
+    let from = client_ip(addr, &headers);
     let main = !matches!(lq.q, Some(Quality::Sub)) || !c.cfg.has_sub();
     let mux = if main { c.mux_main.clone() } else { c.mux_sub.clone() };
     let rotated = c.cfg.rotate % 360 != 0 || !c.cfg.privacy.is_empty() || c.cfg.dewarp.enabled;
@@ -6978,10 +7004,20 @@ async fn live_video_ws(State(m): App, Path(id): Path<String>, Query(lq): Query<L
         }
         // One repackaging of the camera's video, shared by every viewer
         // (see livemux.rs): this browser joins it.
-        let mut rx = mux.subscribe();
+        let mut video = mux.subscribe();
         loop {
+            // (What still waits for it is no live video any more: it starts anew at once.)
+            if let Some(how) = video.too_slow() {
+                tracing::info!(
+                    detail = how,
+                    "[{}] live video for {from}: {} (unless this computer is busy, it is that device or the way to it)",
+                    c.cfg.name,
+                    crate::relay::TOO_SLOW
+                );
+                break;
+            }
             tokio::select! {
-                piece = rx.recv() => {
+                piece = video.recv() => {
                     let Some(piece) = piece else { break };
                     if socket.send(Message::Binary(piece)).await.is_err() {
                         break;

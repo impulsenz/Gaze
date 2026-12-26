@@ -87,6 +87,16 @@ fn message(title: String, body: String, tags: &'static str, priority: u8) -> Mes
     Message { title, body, tags, priority, click: None, picture: None, actions: None, clip: None }
 }
 
+/// Much of the last hour is missing. `too_slow`: when its recording last couldn't keep up, and what there was to see of
+/// it (then the camera is fine).
+fn much_is_missing(name: &str, part: f64, now: Instant, too_slow: Option<(Instant, String)>) -> Message<'static> {
+    let (title, why, tags) = match too_slow.filter(|(at, _)| now.duration_since(*at) < Duration::from_secs(3600)) {
+        Some((_, why)) => ("loses recordings", format!("this computer or its recordings drive is too slow for this camera. The last time, {why}."), "warning,floppy_disk"),
+        None => ("keeps dropping out", "the connection to this camera is lost again and again. Check its Wi-Fi or network cable, and its power supply.".into(), "warning,camera"),
+    };
+    message(format!("{name} {title}"), format!("Only {:.0}% of the last hour was recorded: {why}", part * 100.0), tags, 4)
+}
+
 /// A recordings drive with less free space than is to be kept free (or under
 /// 2 GB, but never asking for more than a tenth of the drive).
 pub fn drive_low(min_free_gb: f64, l: &crate::manager::Location) -> bool {
@@ -170,20 +180,9 @@ pub async fn run(mgr: Arc<Manager>) {
                 out.push((c.id.clone(), message(format!("{} is recording again", c.name), format!("Recording again since {}.", wall(now, now)), "white_check_mark,red_circle", 3)));
             }
             // Dropping out again and again.
-            let total = rec.filter(|_| wanted && !offline_told && !w.told).map(|(_, total)| total);
-            if let Some(part) = hours.entry(c.id.clone()).or_default().look(now, total) {
-                out.push((
-                    c.id.clone(),
-                    message(
-                        format!("{} keeps dropping out", c.name),
-                        format!(
-                            "Only {:.0}% of the last hour was recorded: the connection to this camera is lost again and again. Check its Wi-Fi or network cable, and its power supply.",
-                            part * 100.0
-                        ),
-                        "warning,camera",
-                        4,
-                    ),
-                ));
+            let rec = rec.filter(|_| wanted && !offline_told && !w.told);
+            if let Some(part) = hours.entry(c.id.clone()).or_default().look(now, rec.as_ref().map(|(_, total)| *total)) {
+                out.push((c.id.clone(), much_is_missing(&c.name, part, now, rec.and_then(|(s, _)| s.too_slow))));
             }
         }
         // The recordings drive: free space below what's to be kept free (the
@@ -244,6 +243,19 @@ mod tests {
         // Fine for a while, then the same again: told again.
         assert!(watch(&mut h, t + hour * 5, 120, 60.0, 60.0, &mut total).is_empty());
         assert_eq!(watch(&mut h, t + hour * 7, 120, 20.0, 60.0, &mut total).len(), 1);
+    }
+
+    #[test]
+    fn a_computer_that_is_too_slow_is_not_the_cameras_fault() {
+        let now = Instant::now() + Duration::from_secs(7200);
+        let m = much_is_missing("Yard", 0.4, now, None);
+        assert_eq!(m.title, "Yard keeps dropping out");
+        assert!(m.body.starts_with("Only 40% of the last hour was recorded: the connection to this camera is lost"), "{}", m.body);
+        let slow = |ago: u64| Some((now - Duration::from_secs(ago), "it couldn't keep up".to_string()));
+        let m = much_is_missing("Yard", 0.4, now, slow(60));
+        assert_eq!(m.title, "Yard loses recordings");
+        assert!(m.body.contains("its recordings drive is too slow for this camera. The last time, it couldn't keep up."), "{}", m.body);
+        assert_eq!(much_is_missing("Yard", 0.4, now, slow(4000)).title, "Yard keeps dropping out", "that was long ago");
     }
 
     #[test]

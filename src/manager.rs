@@ -346,6 +346,7 @@ impl Manager {
         crate::infer::set_use_gpu(config.ai.device != "cpu");
         crate::tracks::set_tuning(crate::plan::PlanStore::open(&data_dir).tuning());
         crate::picturelog::configure(&config.storage);
+        crate::remote::configure(&config.remotes);
         crate::load::set_balance(config.hardware.balance);
         crate::users::set_sign_in_policy(config.server.remember_days, config.server.idle_minutes, config.server.admin_idle_minutes);
         let _ = std::fs::create_dir_all(data_dir.join("tmp"));
@@ -460,6 +461,7 @@ impl Manager {
         crate::removed::drop_used(&mut new);
         new.save(&self.cfg_path)?;
         crate::picturelog::configure(&new.storage);
+        crate::remote::configure(&new.remotes);
         let old = std::mem::replace(&mut *self.config.writer(), new.clone());
         let changes = crate::computer::changes(&old, &new);
         if let Some(first) = changes.first() {
