@@ -2851,12 +2851,16 @@ async fn probe(State(m): App, Json(req): Json<StreamReq>) -> Response {
 /// What the camera can do, asked at the camera itself (camera window, after Test connection).
 async fn camera_check(Json(r): Json<crate::camcheck::CheckReq>) -> Response {
     match r.camera.check_urls() {
+        Ok(()) if r.look => {
+            let signs = crate::camcheck::signs(crate::camcheck::host(&r.camera)).await;
+            Json(json!({ "signs": signs })).into_response()
+        }
         Ok(()) => Json(crate::camcheck::check(&r.camera, r.channel).await).into_response(),
         Err(e) => bad(e),
     }
 }
 
-/// Try stream addresses until the camera has one (camera window, Find the streams).
+/// Try stream addresses until the camera has one (camera window, Detect camera).
 async fn camera_find(Json(r): Json<crate::camcheck::FindReq>) -> Response {
     if r.tries.len() > 200 {
         return err(StatusCode::BAD_REQUEST, "too many addresses at once");

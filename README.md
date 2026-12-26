@@ -85,10 +85,10 @@ recordings.
 Open <https://localhost:8443> (or `https://<computer-ip>:8443`) and create the admin account. GAZE
 is always opened on this secure address; the browser warns once about GAZE's own certificate
 (*Advanced → Continue*), or use a Tailscale certificate (Settings → System) for no warning. Then
-**Settings → Cameras → Add camera** (or *Scan network*): pick the brand, enter the address
-and login, and **Test connection**. The brand fills in the stream addresses and what pan / tilt / zoom
-and two-way audio need. If it isn't in the list, or there is no picture, **Find the streams** asks the
-camera for its addresses and then tries every one GAZE knows.
+**Settings → Cameras → Add camera** (or *Scan network*): enter the address
+and login and press **Detect camera**. GAZE finds out what camera it is, fills in its stream addresses and
+what pan / tilt / zoom and two-way audio need, and shows its picture. You can also pick the brand yourself
+and press **Test connection**.
 
 A good start for most homes:
 1. Give each camera its main stream and sub-stream.

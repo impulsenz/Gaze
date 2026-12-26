@@ -118,8 +118,8 @@ async fn ws_discovery_from(ip: Ipv4Addr, wait: Duration) -> Vec<Found> {
     out
 }
 
-/// The port one camera says its ONVIF service is on (asked at the camera itself).
-pub async fn announced_port(host: &str) -> Option<u16> {
+/// What one camera says of itself (asked at the camera itself; it needs no login).
+pub async fn announced(host: &str) -> Option<Found> {
     let failed = |e: &std::io::Error| debug!("asking {host} for its ONVIF port: {e}");
     let sock = UdpSocket::bind(("0.0.0.0", 0)).await.inspect_err(failed).ok()?;
     let msg = probe_message();
@@ -127,7 +127,7 @@ pub async fn announced_port(host: &str) -> Option<u16> {
     for _ in 0..2 {
         sock.send_to(msg.as_bytes(), (host, 3702)).await.inspect_err(failed).ok()?;
         if let Ok(Ok((n, _))) = tokio::time::timeout(Duration::from_millis(700), sock.recv_from(&mut buf)).await {
-            return parse_match(&String::from_utf8_lossy(&buf[..n])).map(|f| f.onvif_port).filter(|p| *p > 0);
+            return parse_match(&String::from_utf8_lossy(&buf[..n]));
         }
     }
     None

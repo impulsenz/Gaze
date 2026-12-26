@@ -114,6 +114,43 @@ const address = (b, t, ch) => {
   await open('own');
   same([await now(), await page.inputValue('#q-brand')], [{ main: 'rtsp://admin:old@10.0.0.9:8554/my/path?x=1', sub: '', port: 81, via: 'tcp', talk: '' }, 'a-brand-of-before'], 'a brand and an address GAZE does not know');
 
+  // Told by what a camera shows without a login. (The camera's part is a stand-in here; asking a real one: `signs` in src/camcheck.rs.)
+  for (const [f, want] of [
+    [{ signs: ['web server: App-webs/', 'web title: index'] }, 'hikvision'],
+    [{ signs: ['video server: Hipcam RealServer/V1.0'], onvif_port: 80 }, 'camhi'],
+    [{ signs: ['maker: Amcrest', 'video server: Dahua Rtsp Server'] }, 'amcrest'],
+    [{ manufacturer: 'ONVIF', signs: ['video realm: BC Streaming Media'] }, 'reolink'],
+    [{ signs: ['web title: AXIS M1065-L'] }, 'axis'],
+    [{ signs: ['video server: LIVE555 Streaming Media', 'web title: Network Camera', 'web server: nginx'] }, ''],
+    [{ manufacturer: 'TP-Link', hardware: 'Tapo C200', onvif_port: 2020 }, 'tapo'],
+  ]) same(await page.evaluate((x) => guessBrand(x), f), want, 'the brand of ' + JSON.stringify(f));
+  let shows = [], asked = [];
+  const none = { control_port: 0, control_error: 'refused', maker: '', model: '', pan: false, zoom: false, channels: 0, streams: [], main: '', sub: '', talk: false, talk_url: '', talk_codec: '', talk_error: null, refused: true };
+  await page.route('**/api/discover', (r) => r.fulfill({ json: [] }));
+  await page.route('**/api/camera-check', (r) => { const b = r.request().postDataJSON(); asked.push({ look: !!b.look, host: b.camera.ptz.host, login: !!(b.camera.ptz.password || b.camera.url) }); return r.fulfill({ json: b.look ? { signs: shows } : { ...none, signs: shows } }); });
+  await page.route('**/api/camera-find', (r) => r.fulfill({ json: { ports: [554], tried: 1, main: '', sub: '', codec: '', any: false, other: '', error: 'the camera refused the user name or password' } }));
+  const typed = async (ip) => { await open(); await type('#q-ip', ip); await page.keyboard.press('Tab'); await page.waitForFunction(() => !document.querySelector('#q-who .spinner')); };
+  shows = ['video server: Dahua Rtsp Server'];
+  await typed(IP);
+  same([await page.inputValue('#q-brand'), asked, (await now()).main], ['dahua', [{ look: true, host: IP, login: false }], `rtsp://admin:old@${IP}:554/cam/realmonitor?channel=1&subtype=0`], 'an address typed: its brand, without a login (the boxes begin with that of the other cameras)');
+  if (!/looks like a Dahua camera/.test(await page.innerText('#q-who'))) problems.push('does not say what camera it looks like: ' + await page.innerText('#q-who'));
+  // Nothing can be told without the login: with it, and refused, the brand and the reason show.
+  shows = [];
+  await typed('10.0.0.6');
+  same([await page.inputValue('#q-brand'), await page.isVisible('#q-who')], ['', false], 'a camera that shows nothing');
+  shows = ['video realm: BC Streaming Media'];
+  await page.fill('#q-user', USER); await page.fill('#q-pass', PASS);
+  await page.click('#c-find');
+  await page.waitForSelector('#c-probe .err');
+  same([await page.inputValue('#q-brand'), (await now()).port], ['reolink', 8000], 'Detect camera: its brand and control port');
+  if (!/refused the user name/.test(await page.innerText('#c-probe'))) problems.push('does not say that the login was refused: ' + await page.innerText('#c-probe'));
+  // A brand that was chosen stays, and nobody is asked.
+  asked = [];
+  await open();
+  await page.selectOption('#q-brand', 'axis');
+  await type('#q-ip', IP); await page.keyboard.press('Tab'); await page.waitForTimeout(300);
+  same([await page.inputValue('#q-brand'), asked], ['axis', []], 'a brand chosen by hand');
+
   console.log(`${brands.length} brands, ${types} types tried`);
   for (const p of problems.slice(0, 20)) console.error('FAIL: ' + p);
   if (problems.length > 20) console.error(`… and ${problems.length - 20} more`);

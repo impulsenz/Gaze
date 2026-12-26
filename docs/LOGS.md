@@ -33,7 +33,7 @@ Does the page not open at all? The log is `nvr-data\nvr.log` in GAZE's folder, w
 | `go2rtc: …` | go2rtc doesn't run: another program has its port, or it ended. The cameras are connected to directly meanwhile. |
 | `… (os error 32: another program is using it) (in use by OneDrive (process 4711))` | Windows refused something: its number, what it means, and what GAZE found out about it. |
 | `… can't be saved: …`, later `… can be saved again` | GAZE couldn't write one of its own files. It says so once, and once more when it is over. |
-| `camera at …: found its stream`, `no stream at 12 addresses …` | The camera window's **Find the streams**. The details have every address that was tried and what the camera answered. |
+| `camera at …: found its stream`, `no stream at 12 addresses …` | The camera window's **Detect camera**. The details have every address that was tried and what the camera answered. |
 | `…, but footage is missing in it: …` | An evidence ZIP was made without something that belongs in it, and why. The ZIP says so too. |
 | `GAZE crashed the last time (…): … at nvwgf2umx.dll+0x1a2b` | The whole program ended, in this part. A name such as `nvwgf2umx.dll`, `atidxx64.dll` or `igd…` is a graphics driver: update it, or choose the processor (CPU) for video under Settings → GPU acceleration. For `nvr.exe+0x…` see below. |
 | `GAZE wasn't closed the last time (…)` | There was no crash that left a trace: a power cut, or something ended it. A line from Windows' own log may say more. |

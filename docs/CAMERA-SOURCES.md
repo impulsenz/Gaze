@@ -50,6 +50,13 @@ reports that an entry is wrong, the log says what the camera answered.
 * [Home Assistant: EZVIZ](https://www.home-assistant.io/integrations/ezviz/)
 * [Homebridge: Eufy streaming settings](https://github.com/homebridge-eufy-security/plugin/wiki/Streaming-Settings)
 
+## How cameras answer without a login (`signs` in the table)
+
+Read in published answers of such cameras; not tried on the cameras themselves.
+
+* [IPCameraScanner](https://uithub.com/andy521/IPCameraScanner), [RTSP sign-in of many cameras](https://yurichev.com/blog/RTSP_auth/), nmap's service list (facts only)
+* [Axis](https://developer.axis.com/video-streaming-and-recording/video-streaming/how-to-guides/rtsp/); Reolink: [go2rtc 331](https://github.com/AlexxIT/go2rtc/issues/331), [Monocle forum](https://forum.monoclecam.com/topic/1133/reolink-e1-outdoor-401-unauthorized); Tapo: [Scrypted 327](https://github.com/koush/scrypted/issues/327); Hikvision: [Media3 357](https://github.com/androidx/media/issues/357), [ExoPlayer 9800](https://github.com/google/ExoPlayer/issues/9800); [VIVOTEK](https://live-devel.live555.narkive.com/72EOarGA/vivatek-digest-authentication)
+
 ## Published lists
 
 * iSpyConnect: [Hikvision](https://www.ispyconnect.com/camera/hikvision), [Avigilon](https://www.ispyconnect.com/camera/avigilon), [TVT](https://www.ispyconnect.com/camera/tvt), [DoorBird](https://www.ispyconnect.com/camera/doorbird), [Tenda](https://www.ispyconnect.com/camera/tenda), [GeoVision](https://www.ispyconnect.com/camera/geovision), [YCC365](https://www.ispyconnect.com/camera/ycc365-plus), [Tiandy](https://www.ispyconnect.com/camera/tiandy)

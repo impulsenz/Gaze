@@ -305,7 +305,7 @@ impl Steps {
         self.note(format!("DESCRIBE with the login: {}", answer(&d)));
         match d.status {
             200 => {}
-            404 | 454 => return Err(format!("it has no stream at this address (it answers {}): press Find the streams in the camera's settings", d.said())),
+            404 | 454 => return Err(format!("it has no stream at this address (it answers {}): press Detect camera in the camera's settings", d.said())),
             403 => return Err(format!("it doesn't let this account have the video (it answers {}): give the account that right in the camera's own settings", d.said())),
             453 | 500 | 503 => return Err(BUSY.into()),
             _ => return Err(format!("it answers {} when it is asked for this stream", d.said())),

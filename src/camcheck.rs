@@ -1,5 +1,5 @@
 //! What a camera can do, asked at the camera itself while it is being set up
-//! (the camera window: Test connection and Find the streams).
+//! (the camera window: Test connection and Detect camera).
 //!
 //! - `check`: the port its ONVIF service answers on, its make and model, the
 //!   addresses of its streams, whether it can pan, tilt and zoom, and whether
@@ -7,7 +7,10 @@
 //! - `find`: tries stream addresses (the page sends those of
 //!   `static/camera-brands.json`) until the camera has one.
 //!
-//! Both only ask: nothing is changed on the camera, and nothing is saved.
+//! - `signs`: what tells whose camera it is, without a login (its announcement
+//!   on the network, its web page, its video server).
+//!
+//! They only ask: nothing is changed on the camera, and nothing is saved.
 
 use crate::address::{self, Parts, parts};
 use crate::config::CameraConfig;
@@ -35,6 +38,9 @@ pub struct CheckReq {
     /// The lens, or the recorder's channel (from 1).
     #[serde(default)]
     pub channel: usize,
+    /// Only find out whose camera it is, without the login.
+    #[serde(default)]
+    pub look: bool,
 }
 
 /// What `check` found out.
@@ -62,6 +68,8 @@ pub struct Report {
     pub talk_error: Option<String>,
     /// It refused the user name or password.
     pub refused: bool,
+    /// What it shows to anyone (`signs`), if it didn't say over ONVIF who made it.
+    pub signs: Vec<String>,
 }
 
 /// Ask the camera what it can do.
@@ -83,6 +91,9 @@ pub async fn check(cam: &CameraConfig, channel: usize) -> Report {
             }
         }
         Err(e) => r.control_error = Some(format!("{e:#}")),
+    }
+    if !known_maker(&r.maker) {
+        r.signs = signs(host(cam)).await;
     }
     ask_speaker(cam, &raw_main, &mut r).await;
     let control = match &r.control_error {
@@ -109,7 +120,7 @@ async fn control_port(onvif: &Onvif, t: &Target) -> Option<u16> {
     if t.port > 0 && answers(t.port).await {
         return Some(t.port);
     }
-    let announced = crate::discover::announced_port(&t.host).await;
+    let announced = crate::discover::announced(&t.host).await.map(|f| f.onvif_port).filter(|p| *p > 0);
     let open = open_ports(&t.host, &CONTROL_PORTS).await;
     for port in announced.into_iter().chain(open.iter().copied()) {
         if port != t.port && answers(port).await {
@@ -124,6 +135,109 @@ async fn control_port(onvif: &Onvif, t: &Target) -> Option<u16> {
         tell(announced)
     );
     None
+}
+
+/// Where the camera is: its stream's address, or the control address typed.
+pub fn host(cam: &CameraConfig) -> &str {
+    if parts(&cam.url).is_some() { address::host(&cam.url) } else { cam.ptz.host.trim() }
+}
+
+/// Is this maker in the table of brands? (Many no-name cameras say "ONVIF", "IPCamera" or "General".)
+fn known_maker(maker: &str) -> bool {
+    static NAMES: LazyLock<Vec<String>> = LazyLock::new(|| {
+        let table: Value = serde_json::from_str(BRANDS).unwrap_or_default();
+        let brands = table["groups"].as_array().cloned().unwrap_or_default().into_iter().flat_map(|g| g["brands"].as_array().cloned().unwrap_or_default());
+        let names = brands.filter_map(|b| b["name"].as_str().map(|n| n.split('(').next().unwrap_or(n).to_lowercase()));
+        names.flat_map(|n| n.split('/').map(|w| w.trim().to_string()).collect::<Vec<_>>()).filter(|w| w.len() > 2).collect()
+    });
+    let maker = maker.to_lowercase();
+    NAMES.iter().any(|n| maker.contains(n.as_str()))
+}
+
+/// Whose camera is it? What it shows anyone who asks, a line for each: "maker: …", "name: …", "hardware: …" (announced
+/// over ONVIF), "web server: …", "web realm: …", "web title: …", "web page: …" (where its first page sends a browser),
+/// "video server: …", "video realm: …". `signs` in the table of brands says which brand has which.
+pub async fn signs(host: &str) -> Vec<String> {
+    signs_at(host, &[80, 8080, 81, 88, 8000], &[554, 8554, 10554, 88]).await
+}
+
+async fn signs_at(host: &str, web: &[u16], video: &[u16]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if host.is_empty() {
+        return out;
+    }
+    let mut say = |what: &str, v: &str| {
+        let v: String = v.split_whitespace().collect::<Vec<_>>().join(" ").chars().filter(|c| !c.is_control()).take(120).collect();
+        let line = format!("{what}: {v}");
+        if !v.is_empty() && !out.contains(&line) {
+            out.push(line);
+        }
+    };
+    let ports: Vec<u16> = web.iter().chain(video).copied().collect::<BTreeSet<_>>().into_iter().collect();
+    let (announced, open) = tokio::join!(crate::discover::announced(host), open_ports(host, &ports));
+    if let Some(f) = announced {
+        say("maker", &f.manufacturer);
+        say("name", &f.name);
+        say("hardware", &f.hardware);
+    }
+    let of = |list: &[u16]| list.iter().copied().filter(|p| open.contains(p)).collect::<Vec<_>>();
+    let pages = futures_util::future::join_all(of(web).into_iter().map(|p| web_signs(host, p)));
+    let servers = futures_util::future::join_all(of(video).into_iter().map(|p| video_signs(host, p)));
+    let (servers, pages) = tokio::join!(servers, pages);
+    for (what, v) in servers.into_iter().chain(pages).flatten() {
+        say(what, &v);
+    }
+    debug!(detail = out.join("\n"), "camera at {host}: {} sign(s) of who made it", out.len());
+    out
+}
+
+/// What the web page at this port shows before anyone signs in.
+async fn web_signs(host: &str, port: u16) -> Vec<(&'static str, String)> {
+    let mut out = Vec::new();
+    let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(4)).no_proxy().build();
+    let url = Parts { scheme: "http", login: None, host, port: Some(port), path: "/" }.url();
+    let Ok(mut r) = client.unwrap_or_default().get(url).send().await else { return out };
+    for (what, header) in [("web server", "server"), ("web page", "location"), ("web realm", "www-authenticate")] {
+        for v in r.headers().get_all(header).iter().map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned()) {
+            out.extend(match what {
+                "web realm" => rtsp::param(&v, "realm").map(|v| (what, v)),
+                // (The path: the address itself says nothing.)
+                "web page" => Some((what, parts(&v).map_or(v.clone(), |p| p.path.to_string()))),
+                _ => Some((what, v)),
+            });
+        }
+    }
+    // (The title stands at the beginning, if it has one.)
+    let mut page = Vec::new();
+    while page.len() < 16_384
+        && let Ok(Some(more)) = r.chunk().await
+    {
+        page.extend_from_slice(&more);
+    }
+    let page = String::from_utf8_lossy(&page);
+    let lower = page.to_ascii_lowercase();
+    if let Some(title) = lower.find("<title").and_then(|i| Some((i + lower[i..].find('>')? + 1, i + lower[i..].find("</title")?))).and_then(|(a, b)| page.get(a..b)) {
+        out.push(("web title", title.to_string()));
+    }
+    out
+}
+
+/// What the video server at this port shows before anyone signs in.
+async fn video_signs(host: &str, port: u16) -> Vec<(&'static str, String)> {
+    let url = Parts { scheme: "rtsp", login: None, host, port: Some(port), path: "/" }.url();
+    let t = rtsp::Target { url: url.clone(), host: host.to_string(), port, user: String::new(), pass: String::new() };
+    let mut out = Vec::new();
+    let ask = async {
+        let mut conn = Rtsp::connect(t, None).await?;
+        for method in ["OPTIONS", "DESCRIBE"] {
+            let a = conn.ask(method, &url, &[]).await?;
+            out.extend(a.header("server").map(|v| ("video server", v.to_string())));
+            out.extend(a.headers("www-authenticate").filter_map(|v| rtsp::param(v, "realm")).map(|v| ("video realm", v)));
+        }
+        anyhow::Ok(())
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(4), ask).await;
+    out
 }
 
 /// Every port cameras usually have something on.
@@ -578,7 +692,7 @@ pub mod tests {
         let table: Value = serde_json::from_str(BRANDS).unwrap();
         let brands: Vec<&Value> = table["groups"].as_array().unwrap().iter().flat_map(|g| g["brands"].as_array().unwrap()).collect();
         let text = |b: &Value, k: &str| b[k].as_str().unwrap_or("").to_string();
-        let (mut ids, mut names) = (HashSet::new(), HashSet::new());
+        let (mut ids, mut names, mut signs) = (HashSet::new(), HashSet::new(), HashSet::new());
         for b in &brands {
             let id = text(b, "id");
             assert!(!id.is_empty() && ids.insert(id.clone()), "{id} twice");
@@ -620,7 +734,7 @@ pub mod tests {
         for b in &brands {
             let id = text(b, "id");
             for key in b.as_object().unwrap().keys() {
-                assert!(["id", "was", "name", "streams", "port", "onvif", "udp", "talk", "as", "words", "note"].contains(&key.as_str()), "{id}: {key}?");
+                assert!(["id", "was", "name", "streams", "port", "onvif", "udp", "talk", "as", "words", "signs", "note"].contains(&key.as_str()), "{id}: {key}?");
             }
             let base = b["as"].as_str().map_or(&Value::Null, |other| brands.iter().find(|x| x["id"] == other).unwrap_or_else(|| panic!("{id}: no {other}")));
             assert!(base["as"].is_null(), "{id}: {} is like another one itself", base["id"]);
@@ -631,6 +745,15 @@ pub mod tests {
             assert!(of("port") != 554 && of("onvif") != 80, "{id}: says what goes without saying");
             for w in b["words"].as_array().into_iter().flatten() {
                 assert!(w.as_str().is_some_and(|w| w.len() > 2 && *w == w.to_lowercase()), "{id}: {w}");
+            }
+            for s in b["signs"].as_array().into_iter().flatten().map(|s| s.as_str().unwrap()) {
+                let (kind, what) = s.split_once(": ").unwrap_or_else(|| panic!("{id}: {s}"));
+                assert!(
+                    ["web server", "web realm", "web title", "web page", "video server", "video realm"].contains(&kind) && what.len() > 2 && s == s.to_lowercase(),
+                    "{id}: {s}"
+                );
+                assert!(!what.contains("live555") && !what.contains("gstreamer") && !signs.contains(s), "{id}: {s} says nothing, or is another one's too");
+                signs.insert(s.to_string());
             }
             let port = of("port").as_u64().unwrap_or(554);
             let check = |t: &str| {
@@ -690,6 +813,8 @@ pub mod tests {
         /// Its addresses, and what each holds.
         pub streams: Vec<(&'static str, &'static str)>,
         pub login: Option<(&'static str, &'static str)>,
+        /// What its servers call themselves.
+        pub server: &'static str,
         /// It wants to be signed in to with SHA-256 instead of MD5.
         pub sha256: bool,
         /// Its clock is so many seconds ahead, and the time it shows so many ahead of UTC (`tz`: as it was told).
@@ -769,6 +894,13 @@ pub mod tests {
                 } else {
                     Some(self.onvif(method, uri, of("authorization"), &body, port))
                 };
+                let answer = match method {
+                    "GET" => {
+                        Some("HTTP/1.1 200 OK\r\nWWW-Authenticate: Basic realm=\"web of it\"\r\nContent-Length: 41\r\n\r\n<html><TITLE>\n  The Camera</TITLE></html>".to_string())
+                    }
+                    _ => answer,
+                };
+                let answer = answer.map(|a| if self.server.is_empty() { a } else { a.replacen("\r\n", &format!("\r\nServer: {}\r\n", self.server), 1) });
                 match answer {
                     Some(a) if s.write_all(a.as_bytes()).await.is_ok() => {}
                     _ => return,
@@ -923,6 +1055,17 @@ pub mod tests {
             // At most two logins were refused on the way.
             assert!(*cam.wrong.locked() <= 2, "{what}: {} wrong logins", *cam.wrong.locked());
         }
+    }
+
+    #[tokio::test]
+    async fn tells_whose_it_is_without_a_login() {
+        let (cam, port) = Cam { server: "Dahua Rtsp Server", ..whole() }.on().await;
+        let s = signs_at("127.0.0.1", &[port], &[port]).await;
+        let own: Vec<&str> = s.iter().map(String::as_str).filter(|s| s.starts_with("web") || s.starts_with("video")).collect();
+        assert_eq!(own, ["video server: Dahua Rtsp Server", "video realm: camera", "web server: Dahua Rtsp Server", "web realm: web of it", "web title: The Camera"]);
+        assert_eq!(*cam.wrong.locked(), 0, "no login was tried");
+        assert!(signs_at("127.0.0.1", &[1], &[1]).await.iter().all(|s| !s.starts_with("web") && !s.starts_with("video")));
+        assert!(known_maker("HIKVISION") && known_maker("Dahua Technology") && !known_maker("IPCamera") && !known_maker("ONVIF") && !known_maker(""));
     }
 
     #[tokio::test]
