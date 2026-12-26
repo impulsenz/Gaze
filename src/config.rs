@@ -556,11 +556,14 @@ pub struct DisplayConfig {
     pub clock_format: String,
     /// The on-screen display of every camera without its own.
     pub osd: OsdConfig,
+    /// Drawn into videos that leave GAZE too: alert videos downloaded, shared or sent, and ticked at first in the
+    /// download window. (That makes those videos anew; recordings themselves are never touched.)
+    pub osd_videos: bool,
 }
 
 impl Default for DisplayConfig {
     fn default() -> Self {
-        Self { clock_format: "DD/MM/YYYY HH:mm:ss".into(), osd: OsdConfig::default() }
+        Self { clock_format: "DD/MM/YYYY HH:mm:ss".into(), osd: OsdConfig::default(), osd_videos: false }
     }
 }
 

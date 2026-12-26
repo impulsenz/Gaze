@@ -530,7 +530,8 @@ pub(crate) const CLIP_MAX_BYTES: u64 = 17 * 1024 * 1024;
 /// The alert as a short video for email: HD if it was recorded, else the
 /// sub-stream. `Err` with a reason when there is none to send; `Ok(None)`
 /// when the recording isn't finished yet (try again later).
-async fn alert_clip(rt: &Arc<CameraRuntime>, ffmpeg: &str, tmp: &std::path::Path, e: &Event) -> Result<Option<Vec<u8>>> {
+async fn alert_clip(rt: &Arc<CameraRuntime>, cfg: &crate::config::Config, tmp: &std::path::Path, e: &Event) -> Result<Option<Vec<u8>>> {
+    let ffmpeg = cfg.server.ffmpeg_path.as_str();
     let from = e.start - crate::clock::Duration::seconds(2);
     let to = (e.end + crate::clock::Duration::seconds(2)).min(from + crate::clock::Duration::seconds(60));
     let want = (to - from).num_milliseconds() as f64 / 1000.0;
@@ -553,7 +554,9 @@ async fn alert_clip(rt: &Arc<CameraRuntime>, ffmpeg: &str, tmp: &std::path::Path
             return Ok(None);
         }
         let out = tmp.join(format!("alert-{}-{}-{quality:?}.mp4", rt.cfg.id, e.id));
-        if let Err(err) = crate::ffmpeg::export_progress(ffmpeg, &plan.parts, &out, None, None, |_| {}).await {
+        let osd = cfg.display.osd_videos.then(|| crate::osd::Osd::new(&cfg.display, &rt.cfg, plan.starts.clone())).flatten();
+        let gpu = if osd.is_some() { crate::ffmpeg::gpu_encoder(ffmpeg, &cfg.hardware).await } else { None };
+        if let Err(err) = crate::ffmpeg::export_progress(ffmpeg, &plan.parts, &out, None, gpu.as_deref().map(|g| (&cfg.hardware, g)), osd.as_ref(), |_| {}).await {
             let _ = std::fs::remove_file(&out);
             last_err = Some(err);
             continue;
@@ -884,7 +887,7 @@ impl Notifier {
                 let phone = news && to_phone;
                 // By email: the same, and the HD video.
                 let clip = if clip_wanted {
-                    match alert_clip(&rt, &cfg.server.ffmpeg_path, &mgr.data_dir.join("tmp"), &e).await {
+                    match alert_clip(&rt, &cfg, &mgr.data_dir.join("tmp"), &e).await {
                         Ok(Some(c)) => Some(c),
                         // The recording isn't in a finished file yet.
                         Ok(None) if waited < 600 => continue,

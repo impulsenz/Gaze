@@ -1,0 +1,205 @@
+// One camera, opened from Live: on the page and in full screen, in a browser.
+//
+// - The controls on the picture (turning, zoom, talk, say, siren) are the same on the grid, opened and in full screen,
+//   at the same place, and the camera stops turning wherever the mouse button is let go.
+// - The picture over the timeline leaves the timeline readable. An alert plays in full quality, and the recording goes on
+//   from there in standard quality. The time-lapse is there before anyone points at the timeline.
+// - The other cameras come in at the right edge, go away or stay, and a click changes the camera, also in full screen,
+//   with its own timeline and controls. Nothing goes on streaming behind.
+// - The camera's name and the time are drawn into saved videos where that is ticked, and only there.
+//
+//   cargo build && node tools/e2e/camera-view.js          # GAZE_BIN, GAZE_PORT (18220, and the next one); about 40 s, needs ffmpeg
+const { chromium } = require('playwright');
+const { spawn, spawnSync, execFileSync } = require('child_process');
+const fs = require('fs'), http = require('http'), os = require('os'), path = require('path');
+const BIN = process.env.GAZE_BIN || path.join(__dirname, '..', '..', 'target', 'debug', process.platform === 'win32' ? 'nvr.exe' : 'nvr');
+const PORT = +(process.env.GAZE_PORT || 18220), CAMERA = PORT + 1, BASE = `http://127.0.0.1:${PORT}`;
+const problems = [], must = (ok, what) => { if (!ok) problems.push(what); }, sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const until = async (what, ms, f) => { for (const t = Date.now(); Date.now() - t < ms; await sleep(100)) if (await f()) return true; problems.push(`${what}: not within ${ms / 1000} s`); return false; };
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gaze-view-')), rec = path.join(dir, 'footage');
+const ffmpeg = (args) => { const r = spawnSync('ffmpeg', ['-v', 'error', '-y', ...args]); if (r.status !== 0) throw new Error(`ffmpeg ${args.join(' ')}: ${r.stderr || r.error}`); };
+const x264 = '-c:v libx264 -preset ultrafast -pix_fmt yuv420p'.split(' ');
+
+/** Stand-in cameras: /<name>/<main or sub>, each name in its own colour. */
+function cameras() {
+  const file = (n, q) => path.join(dir, `${n}-${q}.ts`);
+  for (const [n, colour] of [['front', 'steelblue'], ['back', 'olive'], ['gate', 'sienna']]) for (const [q, size] of [['main', '1280x720'], ['sub', '320x180']])
+    ffmpeg(['-f', 'lavfi', '-i', `color=${colour}:size=${size}:rate=10:duration=10`, ...x264, '-g', '10', file(n, q)]);
+  http.createServer((q, r) => {
+    const [, n, s] = q.url.split('/'), f = spawn('ffmpeg', ['-v', 'error', '-re', '-stream_loop', '-1', '-i', file(n, s), '-c', 'copy', '-f', 'mpegts', 'pipe:1'], { stdio: ['ignore', 'pipe', 'ignore'] });
+    r.writeHead(200, { 'Content-Type': 'video/mp2t' });
+    f.stdout.pipe(r); r.on('close', () => f.kill()).on('error', () => f.kill()); process.on('exit', () => f.kill());
+  }).listen(CAMERA, '127.0.0.1');
+}
+const p2 = (n) => String(n).padStart(2, '0');
+const utc = (d) => `${d.getUTCFullYear()}-${p2(d.getUTCMonth() + 1)}-${p2(d.getUTCDate())}_${p2(d.getUTCHours())}-${p2(d.getUTCMinutes())}-${p2(d.getUTCSeconds())}Z`;
+const ALERT = new Date(Math.floor(Date.now() / 1000) * 1000 - 20 * 60000); // (when the alert began)
+/** Standard quality of the last hour or so, and one alert with a clip of 12 seconds in full quality, from 4 s before it. */
+function footage() {
+  const at = path.join(rec, 'front'), ev = path.join(at, 'events');
+  fs.mkdirSync(ev, { recursive: true });
+  const one = path.join(dir, 'ten-minutes.mp4');
+  ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=2:duration=600', ...x264, '-g', '2', '-movflags', '+faststart', one]);
+  for (let i = 0; i < 6; i++) {
+    const from = new Date(ALERT.getTime() - 45 * 60000 + i * 600000), f = path.join(at, `front_${utc(from)}.mp4`), end = new Date(from.getTime() + 600000);
+    fs.copyFileSync(one, f); fs.utimesSync(f, end, end);
+  }
+  ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=10:duration=12', ...x264, '-g', '10', '-movflags', '+faststart', path.join(ev, 'a.mp4')]);
+  ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=size=320x180', '-frames:v', '1', path.join(ev, 'a.jpg')]);
+  fs.writeFileSync(path.join(ev, 'events.jsonl'), `${JSON.stringify({ id: 'a', camera: 'front', start: ALERT, end: new Date(ALERT.getTime() + 5000), motion: true, labels: [{ label: 'person', score: 0.9 }], thumb: 'a.jpg', clip: 'a.mp4', clip_start: new Date(ALERT.getTime() - 4000) })}\n`);
+}
+
+(async () => {
+  cameras(); footage();
+  fs.mkdirSync(path.join(dir, 'nvr-data'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'nvr-data', 'watchdog-dont-ask'), '');
+  const url = (n, q) => `http://127.0.0.1:${CAMERA}/${n}/${q}`;
+  const cam = (n, more = '') => `\n[[cameras]]\nid = "${n}"\nname = "${n}"\nurl = "${url(n, 'main')}"\nlive_url = "${url(n, 'sub')}"\nrecord_mode = "off"\n${more}`;
+  const ptz = '[cameras.ptz]\nenabled = true\nhost = "127.0.0.1"\nport = 1\n';
+  fs.writeFileSync(path.join(dir, 'nvr.toml'), `[server]\nlisten = "127.0.0.1:${PORT}"\nhttps_port = 0\n[hardware]\nauto = false\nencoder = "libx264"\nhwaccel = "none"\n[storage]\ndir = ${JSON.stringify(rec)}\nmin_free_gb = 0.0\ntimelapse_seconds = 10\n`
+    + cam('front', `talk = true\n${ptz}`) + cam('back', 'talk = true\n') + cam('gate'));
+  const server = spawn(BIN, ['--dir', dir], { stdio: 'ignore' });
+  // (On Windows the programs GAZE started are ended with it, and only while it runs: a finished program's number can be another's.)
+  const stop = () => { try { if (server.exitCode === null && server.signalCode === null) { if (process.platform === 'win32') execFileSync('taskkill', ['/pid', String(server.pid), '/t', '/f'], { stdio: 'ignore' }); else server.kill(); } } catch {} };
+  process.on('exit', stop);
+  if (!await until('GAZE starts', 60000, () => fetch(`${BASE}/api/auth/state`).then((r) => r.ok, () => false))) { console.error('GAZE did not start'); process.exit(2); }
+  // (The browser's own H.264 is needed for the clip; where it has none the pictures come another way and the rest is still tested.)
+  const browser = await chromium.launch(), ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  await ctx.request.post(`${BASE}/api/auth/setup`, { data: { username: 'admin', password: 'view-test-password-1' } });
+  const page = await ctx.newPage(), asked = [];
+  page.setDefaultTimeout(10000);
+  page.on('pageerror', (e) => problems.push('script error: ' + e.message));
+  page.on('request', (r) => asked.push(`${r.method()} ${r.url().slice(BASE.length)}`));
+  const shot = async (n) => { if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, `view-${n}.png`) }); };
+  const count = (re) => asked.filter((x) => re.test(x)).length;
+
+  // ---- the controls ----
+  /** What is on the picture `sel`: the buttons that can be seen, and where the panel is (its middle, across and down). */
+  const panel = (sel) => page.evaluate((s) => {
+    const surf = document.querySelector(s), p = surf.querySelector(':scope > .ptz-ov');
+    if (!p || getComputedStyle(p).opacity < 0.9) return null;
+    const a = surf.getBoundingClientRect(), b = p.getBoundingClientRect(), seen = (x) => x.offsetWidth > 0;
+    return { buttons: [...p.querySelectorAll('button, select')].filter(seen).map((x) => x.title.split(':')[0]).join(' | '), right: Math.round(a.right - b.right), middle: Math.round((b.top + b.bottom - a.top - a.bottom) / 2), shape: (b.width / b.height).toFixed(1) };
+  }, sel);
+  const same = async (id) => {
+    await page.goto(`${BASE}/#live`);
+    const tile = `.tile[data-id=${id}]`;
+    await page.hover(tile, { position: { x: 30, y: 60 } }); await sleep(300);
+    const grid = await panel(tile);
+    await shot(`grid-${id}`);
+    await page.click(tile, { position: { x: 30, y: 60 } });
+    await page.waitForFunction((i) => location.hash === `#live/${i}`, id);
+    await page.hover('#focus-surface', { position: { x: 30, y: 60 } }); await sleep(3000); // (what the camera didn't answer has gone)
+    const open = await panel('#focus-surface');
+    await shot(`open-${id}`);
+    await page.evaluate(() => document.getElementById('focus-surface').requestFullscreen()); await sleep(500);
+    await page.mouse.move(200, 200); await page.mouse.move(210, 210); await sleep(300);
+    const full = await panel('#focus-surface');
+    await shot(`full-${id}`);
+    for (const [what, x] of [['on the grid', grid], ['opened', open], ['in full screen', full]]) {
+      if (!x) { problems.push(`${id}: no controls ${what}`); continue; }
+      if (x.buttons !== open.buttons) problems.push(`${id}: other buttons ${what}: ${x.buttons}`);
+      if (Math.abs(x.right - 12) > 3 || Math.abs(x.middle) > 3) problems.push(`${id}: at another place ${what}: ${JSON.stringify(x)}`);
+      if (!/talk/i.test(x.buttons)) problems.push(`${id}: no talk button ${what}`);
+    }
+    await page.evaluate(() => document.exitFullscreen()); await sleep(300);
+  };
+  await same('back');
+  await same('front');
+  // Held down, moved off the button and let go there.
+  await page.hover('#focus-surface', { position: { x: 60, y: 60 } });
+  await page.hover('#focus-surface [data-ptz="1,0,0"]'); await page.mouse.down(); await sleep(150);
+  must(count(/^POST \/api\/cameras\/front\/ptz\/move/) === 1, 'pressing an arrow did not turn the camera');
+  await page.mouse.move(300, 300); await page.mouse.up(); await sleep(150);
+  must(count(/^POST \/api\/cameras\/front\/ptz\/stop/) >= 1, 'let go beside the button, the camera went on turning');
+  must(await page.evaluate(() => !document.fullscreenElement && location.hash === '#live/front'), 'using the controls did something to the picture under them');
+
+  // ---- the timeline ----
+  await until('the time-lapse is loaded without being asked for', 45000, () => count(/^GET \/media\/front\/scrub\/\d+\/\d+/) > 0);
+  must(!count(/^GET \/media\/gate\/scrub/), 'the time-lapse of a camera that was never opened was loaded');
+  const surf = await page.locator('#focus-surface').boundingBox();
+  await page.mouse.move(surf.x + 300, surf.y + surf.height - 20); await sleep(400);
+  const lane = await page.locator('#ctl-lane').boundingBox();
+  await page.mouse.move(lane.x + lane.width * 0.9, lane.y + 20); await sleep(500);
+  const over = await page.evaluate(() => { const p = document.querySelector('#ctl-lane .preview'); return { hidden: p.hidden, gap: document.getElementById('ctl-axis').getBoundingClientRect().top - p.getBoundingClientRect().bottom }; });
+  must(!over.hidden && over.gap >= 0, `the picture over the timeline covers it: ${JSON.stringify(over)}`);
+  await shot('preview');
+  // An alert: its clip, then the recording from where the clip ends.
+  await page.click('#ctl-lane .evt');
+  const playing = () => page.evaluate(() => { const p = focusPlayer, i = p && p.item; return i && { kind: i.kind, name: i.name, at: p.wallAt(p.cur()).getTime(), moving: !p.video.paused && p.video.readyState > 2, err: p.video.error && p.video.error.message }; });
+  await until('the alert plays', 15000, async () => { const p = await playing(); return p && p.moving; });
+  const clip = await playing();
+  must(clip && clip.kind === 'clip', `an alert with a full-quality clip plays ${JSON.stringify(clip)}`);
+  await shot('alert');
+  await until('the recording goes on after the clip', 25000, async () => { const p = await playing(); return p && p.kind !== 'clip' && p.moving; });
+  const sd = await playing(), ends = ALERT.getTime() + 8000;
+  must(sd && sd.at >= ends - 1500 && sd.at < ends + 6000, `after the clip it went on ${sd && (sd.at - ends) / 1000} s from its end`);
+
+  // ---- the on-screen display in saved videos ----
+  const saved = async (what, url, call) => {
+    const r = call ? await call() : await ctx.request.get(`${BASE}/${url}`), f = path.join(dir, `${what}.mp4`);
+    if (!r.ok()) { problems.push(`${what}: ${r.status()} ${(await r.text()).slice(0, 200)}`); return; }
+    fs.writeFileSync(f, await r.body());
+    const p = spawnSync('ffmpeg', ['-v', 'error', '-ss', '1', '-i', f, '-frames:v', '1', '-y', path.join(process.env.SHOTS || dir, `saved-${what}.png`)]);
+    if (p.status !== 0) problems.push(`${what}: not a video: ${p.stderr}`);
+    return fs.readFileSync(f);
+  };
+  const clipUrl = 'media/front/events/a.mp4?download=1', original = fs.readFileSync(path.join(rec, 'front', 'events', 'a.mp4'));
+  must((await saved('as-recorded', clipUrl)).equals(original), 'a downloaded alert video is not the original');
+  const cut = { camera: 'front', from: new Date(ALERT.getTime() - 60000).toISOString(), to: new Date(ALERT.getTime() - 50000).toISOString(), quality: 'sub', osd: true };
+  const made = await (await ctx.request.post(`${BASE}/api/export`, { data: cut })).json();
+  must(made.encoding && !made.mixed, `the download window's tick: ${JSON.stringify(made)}`);
+  await until('the ticked video is made', 20000, async () => (await (await ctx.request.get(`${BASE}/api/export/${made.id}`)).json()).state === 'done');
+  await saved('ticked', `api/export/${made.id}?download=1`);
+  await page.evaluate(() => api('api/settings', {method: 'PUT', json: {display: {...status.display, osd_videos: true}}}));
+  must(!(await saved('alert', clipUrl)).equals(original), 'with the setting on, a downloaded alert video has no name and time in it');
+  await saved('shared', await page.evaluate((t) => fsClipHref('front', t - 5000, t + 8000), ALERT.getTime()));
+  must(fs.readFileSync(path.join(rec, 'front', 'events', 'a.mp4')).equals(original), 'the recording itself was changed');
+
+  // ---- the other cameras ----
+  const tray = () => page.evaluate(() => { const t = document.getElementById('cam-tray'); return { on: t.classList.contains('on'), cams: [...t.querySelectorAll('.ct-cam')].map((b) => b.dataset.tray).join(' '), pictures: [...t.querySelectorAll('.ct-cam')].filter((b) => b.querySelector('.msg').hidden).length }; });
+  await page.evaluate(() => stopFocusPlayback());
+  await page.mouse.move(1439, 400); await sleep(100);
+  must(!(await tray()).on, 'the other cameras came at a touch of the edge');
+  await until('the other cameras come', 2000, async () => (await tray()).on);
+  must((await tray()).cams === 'back gate', `other cameras: ${(await tray()).cams}`);
+  await until('their pictures', 15000, async () => (await tray()).pictures === 2);
+  await shot('tray');
+  await page.mouse.move(600, 300);
+  await until('they go away with the pointer', 2000, async () => !(await tray()).on);
+  must(await page.evaluate(() => liveExtra.size === 0), 'their pictures were still asked for');
+  // Gone again while it is still sliding in.
+  await page.mouse.move(1439, 400); await until('they come again', 2000, async () => (await tray()).on);
+  await page.mouse.move(600, 310);
+  await until('they go away as fast', 2000, async () => !(await tray()).on);
+  // In full screen, and kept there.
+  await page.evaluate(() => document.getElementById('focus-surface').requestFullscreen()); await sleep(400);
+  await page.mouse.move(1439, 400); await until('the other cameras come in full screen', 2000, async () => (await tray()).on);
+  const wide = await page.evaluate(() => $('focus-img').clientWidth);
+  await page.check('#cam-tray input'); await page.mouse.move(500, 300); await sleep(700);
+  must((await tray()).on, '"Keep on screen" did not keep them');
+  must(await page.evaluate((w) => $('focus-img').clientWidth < w - 200, wide), 'kept on screen, they cover the picture');
+  await shot('tray-full');
+  await page.click('.ct-cam[data-tray=back]');
+  await until('the clicked camera opens', 3000, () => page.evaluate(() => focusId === 'back' && camTl.id === 'back'));
+  await sleep(600);
+  must(await page.evaluate(() => document.fullscreenElement === $('focus-surface')), 'full screen ended with the change of camera');
+  must((await tray()).cams === 'front gate', `other cameras after the change: ${(await tray()).cams}`);
+  must(await page.evaluate(() => { const b = document.querySelectorAll('#focus-surface > .fspov'); return b.length === 1 && b[0].dataset.cam === 'back' && b[0].querySelectorAll('#cam-tl').length === 1; }), 'the bottom panel is not the new camera\'s');
+  await until('its picture in full quality', 15000, () => page.evaluate(() => mainReady('back')));
+  await page.mouse.move(600, 880); await sleep(500);
+  must(await page.locator('#focus-surface > .fspov #ctl-lane').isVisible(), 'the bottom panel does not come up any more');
+  await shot('tray-switched');
+  // Out of full screen and away: the timeline is back in its place, and nothing streams.
+  await page.evaluate(() => document.exitFullscreen()); await sleep(500);
+  must((await tray()).on && await page.evaluate(() => $('cam-tray').parentElement === document.body && document.querySelectorAll('#cam-tl').length === 1), 'leaving full screen lost the other cameras or the timeline');
+  await shot('tray-page');
+  await page.goto(`${BASE}/#system`); await sleep(500);
+  must(!(await tray()).on && await page.evaluate(() => liveExtra.size === 0 && !document.body.classList.contains('tray-on')), 'the other cameras stayed on another page');
+
+  for (const p of problems) console.error('FAIL: ' + p);
+  await browser.close(); stop(); await sleep(500);
+  try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+  console.log(problems.length ? `${problems.length} problem(s)` : 'camera view e2e ok');
+  process.exit(problems.length ? 1 : 0);
+})().catch((e) => { console.error(problems.join('\n')); console.error(e); process.exit(1); });

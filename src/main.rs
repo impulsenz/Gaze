@@ -63,6 +63,7 @@ mod notify;
 mod onvif;
 mod onvif_device;
 mod onvif_events;
+mod osd;
 mod oswhy;
 mod overview;
 mod parcel;

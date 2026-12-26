@@ -738,6 +738,8 @@ struct Piece {
 #[derive(Debug, Default)]
 pub struct ExportPlan {
     pub parts: Vec<(PathBuf, f64, f64)>,
+    /// When each part begins.
+    pub starts: Vec<DateTime<Local>>,
     pub mixed: bool,
     /// A main-stream file in it (its picture size is the export's when mixed).
     pub hd_file: Option<PathBuf>,
@@ -836,18 +838,20 @@ pub fn export_plan(rt: &Arc<CameraRuntime>, from: DateTime<Local>, to: DateTime<
         ExportQuality::Mixed => fill(hd(), cover(sub.clone(), from, to)),
     };
     let secs = |a: DateTime<Local>, b: DateTime<Local>| (b - a).num_milliseconds() as f64 / 1000.0;
+    let parts: Vec<_> = pieces.iter().map(|p| ((p.path.clone(), secs(p.file_start, p.from).max(0.0), secs(p.file_start, p.to)), p.from)).filter(|p| p.0.2 > p.0.1).collect();
     ExportPlan {
         mixed: pieces.iter().any(|p| p.main) && pieces.iter().any(|p| !p.main),
         hd_file: pieces.iter().find(|p| p.main).map(|p| p.path.clone()),
-        parts: pieces.iter().map(|p| (p.path.clone(), secs(p.file_start, p.from).max(0.0), secs(p.file_start, p.to))).filter(|p| p.2 > p.1).collect(),
+        starts: parts.iter().map(|p| p.1).collect(),
+        parts: parts.into_iter().map(|p| p.0).collect(),
     }
 }
 
 /// HD where there is any (no mixing of picture sizes: those pieces that
 /// can be joined as they are), for the Evidence Locker and alert videos.
-pub fn export_parts(rt: &Arc<CameraRuntime>, from: DateTime<Local>, to: DateTime<Local>) -> Vec<(PathBuf, f64, f64)> {
+pub fn export_best(rt: &Arc<CameraRuntime>, from: DateTime<Local>, to: DateTime<Local>) -> ExportPlan {
     let hd = export_plan(rt, from, to, ExportQuality::Main);
-    if hd.parts.is_empty() { export_plan(rt, from, to, ExportQuality::Sub).parts } else { hd.parts }
+    if hd.parts.is_empty() { export_plan(rt, from, to, ExportQuality::Sub) } else { hd }
 }
 
 /// New (not yet viewed) alerts in the last week. Plain motion (nothing

@@ -622,7 +622,8 @@ button.save-bad { animation: savebad .6s ease; border-color: var(--red, #e74c3c)
 .ctl-lane .seg.clip { background: #5b3f8f; }
 .ctl-lane .ic { position: absolute; top: 2px; transform: translateX(-50%); font-size: 16px; line-height: 20px; cursor: pointer; }
 .ctl-lane .head { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: #fff; pointer-events: none; z-index: 3; box-shadow: 0 0 4px rgba(0,0,0,.6); }
-.ctl-lane .preview { bottom: 52px; }
+/* (Clear of the alert pictures and the hours above them, which it is read by.) */
+.ctl-lane .preview { bottom: calc(100% + 42px); }
 .tl-row .ev { position: absolute; top: 12%; height: 76%; min-width: 3px; background: rgba(167,139,250,.55); border-radius: 2px; cursor: pointer; }
 /* Merged: one tall line, the footage along its bottom and big alert pictures above it.
    Looks like the vertical line turned on its side: the same green footage bar, the same coloured
@@ -841,11 +842,13 @@ dialog.alert-dlg .head h2 { margin: 0; font-size: 15px; }
 
 /* Pan / tilt / zoom on the picture */
 /* PTZ: one frosted panel — joystick pad, zoom pill, presets */
-.ptz-ov { position: absolute; right: 12px; bottom: 12px; z-index: 4; display: flex; flex-direction: column; gap: 10px; padding: 12px;
+.ptz-ov { position: absolute; left: 0; top: 0; transform-origin: 0 0; z-index: 6; display: flex; flex-direction: column; gap: 10px; padding: 12px;
   border-radius: 18px; background: linear-gradient(180deg, rgba(22,26,34,.5), rgba(10,12,17,.55)); border: 1px solid rgba(255,255,255,.1);
-  box-shadow: 0 10px 30px rgba(0,0,0,.45); backdrop-filter: blur(10px); opacity: 0; transition: opacity .2s; }
-#focus-surface:hover .ptz-ov, .ptz-ov:focus-within { opacity: 1; }
-@media (hover: none) { .ptz-ov { opacity: .95; } }
+  box-shadow: 0 10px 30px rgba(0,0,0,.45); backdrop-filter: blur(10px); opacity: 0; pointer-events: none; transition: opacity .2s; overflow-y: auto; overscroll-behavior: contain; }
+.surface:hover > .ptz-ov, .ptz-ov:focus-within, .ptz-ov.dragging { opacity: 1; pointer-events: auto; }
+.surface > .ptz-ov.rest { opacity: 0; pointer-events: none; }
+/* A finger can't point: the opened camera shows them always; on a tile, tapping it opens the camera. */
+@media (hover: none) { .tile > .ptz-ov { display: none; } #focus-surface > .ptz-ov:not(.rest) { opacity: .95; pointer-events: auto; } }
 #focus-surface.ptz-dragging { cursor: grabbing; }
 .ptz-main { display: flex; align-items: center; gap: 12px; }
 .ptz-ring { position: relative; width: 118px; height: 118px; border-radius: 50%;
@@ -869,6 +872,18 @@ dialog.alert-dlg .head h2 { margin: 0; font-size: 15px; }
   font-size: 18px; justify-content: center; touch-action: none; transition: background .15s; }
 .ptz-zoom button:hover { background: rgba(255,255,255,.12); }
 .ptz-zoom button:active { background: var(--accent); }
+.ptz-talk { display: flex; flex-direction: column; justify-content: space-between; gap: 4px; align-self: stretch; }
+.ptz-talk button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; width: 52px; flex: 1; min-height: 0 !important; height: 36px; padding: 0; border-radius: 10px; font-weight: 400;
+  background: rgba(0,0,0,.35); border: 1px solid rgba(255,255,255,.16); color: #fff; touch-action: none; }
+.ptz-talk button:hover { background: rgba(255,255,255,.12); }
+.ptz-talk b { font-size: 14px; line-height: 1.1; } .ptz-talk span { font-size: 10px; line-height: 1.1; color: rgba(255,255,255,.8); }
+.ptz-talk .talking, .ptz-talk .siren-on { background: #dc2626; border-color: #dc2626; }
+.ptz-talk .connecting { background: rgba(217,119,6,.7); }
+.no-ptz .ptz-talk { flex-direction: row; } .no-ptz .ptz-talk button { flex: none; width: 56px; height: 42px; }
+.ptz-more { display: flex; gap: 6px; } .ptz-more .ptz-presets { flex: 1; min-width: 0; }
+.ptz-ov.few .ptz-more { display: none; }
+/* On a phone, held upright: talking has its own big buttons right under the picture, and the picture is small. */
+@media (max-width: 640px) { #focus-surface:not(:fullscreen) > .ptz-ov .ptz-talk, #focus-surface:not(:fullscreen) > .ptz-ov.no-ptz { display: none; } }
 .ptz-presets { display: flex; gap: 6px; align-items: center; }
 .ptz-presets select { flex: 1; min-width: 0; height: 32px; min-height: 0; padding: 0 8px; border-radius: 9px; font-size: 12.5px;
   background: rgba(0,0,0,.4); color: #fff; border: 1px solid rgba(255,255,255,.16); }
@@ -876,7 +891,6 @@ dialog.alert-dlg .head h2 { margin: 0; font-size: 15px; }
   border: 1px solid rgba(255,255,255,.16); color: #fbbf24; font-size: 15px; justify-content: center; }
 .ptz-presets button:hover { background: rgba(251,191,36,.18); }
 .ptz-presets button svg { display: block; margin: auto; }
-#ptz-pad { overflow-y: auto; overscroll-behavior: contain; }
 .ptz-msg { font-size: 10.5px; color: rgba(255,255,255,.55); text-align: center; line-height: 1.35;
   /* as wide as the controls (a long message wraps instead of widening the panel) */
   width: 0; min-width: 100%; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
@@ -1391,6 +1405,7 @@ dialog.wn-dlg ul { margin: 0; padding-left: 20px; display: grid; gap: 8px; line-
 .ex-opt:has(input:checked) { border-color: var(--accent); background: var(--panel2); }
 .ex-opt:has(input:disabled) { opacity: .55; cursor: default; }
 .ex-opt input { margin-top: 3px; }
+.ex-osd { margin-top: 12px; align-items: flex-start; }
 .ex-cov { font-size: 12px; margin-left: 6px; }
 .ex-cov.full { color: var(--green); }
 .ex-cov.part { color: var(--amber); }
@@ -1598,7 +1613,6 @@ dialog.wn-dlg ul { margin: 0; padding-left: 20px; display: grid; gap: 8px; line-
 .fspov .p-golive { color: #fca5a5; }
 /* Camera view in full screen with the timeline panel: one toolbar */
 .surface.fs-panel > .pov:not(.fspov) { display: none !important; }
-.surface.fs-panel .ptz-ov { bottom: auto; top: 56px; }
 .surface.fs-panel.pov-idle .fspov { opacity: 1; pointer-events: auto; }
 .fspov.livebar .play-only { display: none; }
 .fspov.livebar.playing .play-only { display: inline-flex; }
@@ -1702,6 +1716,8 @@ table.modes tr.mode-on td { border-bottom: 1px solid var(--border); }
 /* PTZ controls only on the live picture: not while a recording plays or the
    time-lapse is being scrubbed. */
 #focus-surface.pb .ptz-ov, #focus-surface.scrubbing .ptz-ov { display: none !important; }
+/* (The picture over the timeline comes up where the controls are.) */
+#focus-surface:has(.ctl-lane .preview:not([hidden])) > .ptz-ov { opacity: 0; pointer-events: none; }
 
 .fc-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
 .fc { display: flex; flex-direction: column; gap: 4px; padding: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel2); }
@@ -1843,12 +1859,12 @@ dialog.copy-dlg .hint { margin-top: 12px; }
 .say-pop .say-msg:empty { display: none; }
 
 /* Roaming / tracking mode, delete, and the drag grip (PTZ overlay) */
-.ptz-mode { display: flex; align-items: center; justify-content: center; gap: 6px; height: 30px; min-height: 0 !important; padding: 0 10px; border-radius: 9px;
+.ptz-mode { display: flex; align-items: center; justify-content: center; gap: 6px; height: 32px; min-height: 0 !important; padding: 0 9px; border-radius: 9px; white-space: nowrap;
   background: rgba(0,0,0,.4); color: #cfd6e2; border: 1px solid rgba(255,255,255,.14); font-size: 12.5px; }
 .ptz-mode.on { background: rgba(34,197,94,.3); border-color: rgba(34,197,94,.7); color: #fff; }
 .ptz-mode.on b { display: inline-block; animation: ptzspin 2.4s linear infinite; }
 @keyframes ptzspin { to { transform: rotate(360deg); } }
-.ptz-presets #ptz-del:hover { background: rgba(239,68,68,.25); }
+.ptz-presets .ptz-del:hover { background: rgba(239,68,68,.25); }
 .ptz-grip { height: 10px; margin: -6px 30% 0; border-radius: 6px; cursor: grab; touch-action: none;
   background: repeating-linear-gradient(90deg, rgba(255,255,255,.35) 0 2px, transparent 2px 5px); background-size: 100% 3px; background-repeat: no-repeat; background-position: center; }
 .ptz-ov.dragging, .ptz-ov.dragging .ptz-grip { cursor: grabbing; opacity: 1 !important; }
@@ -2067,12 +2083,29 @@ body.has-hw-bar main { padding-bottom: 52px; --hw-h: 36px; }
 
 /* Camera view on the page: the timeline panel over the bottom of the picture */
 .surface.inl-panel .fspov.tl-panel { padding: 8px 10px 10px; }
-.surface.inl-panel .fspov .p-talk, .surface.inl-panel .fspov .p-say, .surface.inl-panel .fspov .p-snap, .surface.inl-panel .fspov .p-siren { display: none; }
-.surface.inl-panel .ptz-ov { top: auto; bottom: 12px; }
+.surface.inl-panel .fspov .p-snap, .surface.inl-panel .fspov .snd-wrap { display: none; }
 .surface.inl-panel.has-pov:not(.pov-idle) .pov-osdbox .ov.bl, .surface.inl-panel.has-pov:not(.pov-idle) .pov-osdbox .ov.br, .surface.inl-panel.has-pov:not(.pov-idle) .pov-osdbox .ov.bc { bottom: 8px; }
-/* Full screen: a mini pan / tilt / zoom pad */
-#focus-surface:fullscreen .ptz-ov { zoom: .72; right: 14px; top: 64px; bottom: auto; padding: 8px; gap: 6px; opacity: .9; }
-#focus-surface:fullscreen .ptz-ov .ptz-roam, #focus-surface:fullscreen .ptz-ov .ptz-mode { display: none; }
+/* The other cameras, at the side of an opened one */
+:root { --tray: 248px; }
+#cam-tray { position: fixed; right: 0; top: 0; bottom: 0; width: var(--tray); z-index: 40; display: flex; flex-direction: column; background: var(--panel); color: var(--text); border-left: 1px solid var(--border);
+  box-shadow: -8px 0 28px rgba(0,0,0,.35); transform: translateX(100%); visibility: hidden; transition: transform .18s ease, visibility 0s .18s; }
+#cam-tray.on { transform: none; visibility: visible; transition: transform .18s ease; }
+.tray-on #cam-tray { box-shadow: none; }
+.ct-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 2px 10px; padding: 10px 12px 8px; border-bottom: 1px solid var(--border); font-size: 13px; }
+.ct-head label { margin: 0; font-size: 12.5px; }
+.ct-list { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+.ct-cam { flex: none; width: 100%; aspect-ratio: 16 / 9; height: auto; min-height: 0; padding: 0; cursor: pointer; }
+.ct-cam:hover, .ct-cam:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ct-cam .ct-name { position: absolute; left: 6px; bottom: 6px; z-index: 2; font-size: 12px; max-width: calc(100% - 12px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ct-cam .msg small { display: none; }
+#cam-tray-tab { position: fixed; right: 0; top: 50%; transform: translateY(-50%); z-index: 39; width: 12px; height: 64px; min-height: 0; padding: 0; justify-content: center; border-radius: 8px 0 0 8px; border-right: 0; opacity: .55; font-size: 13px; }
+#cam-tray-tab:hover { opacity: 1; }
+.tray-on #cam-tray-tab { display: none; }
+/* On the page: between the top bar and the readings. */
+body > #cam-tray { top: 52px; bottom: 28px; }
+.tray-on main { margin-right: var(--tray); }
+/* In full screen the picture gives way by a border as wide as the tray: everything on it follows by itself. */
+.tray-on #focus-surface:fullscreen { border-right: var(--tray) solid var(--panel); }
 
 /* Evidence Locker: notes typed in place */
 .ev-notes { margin: 6px 0; }
@@ -2694,19 +2727,6 @@ dialog.wn-dlg.sp-dlg .actions { justify-content: flex-end; margin-top: 12px; }
 .dr-install code { background: var(--panel3); padding: 1px 6px; border-radius: 4px; }
 
 /* Controls on a live tile: pan / tilt / zoom, siren, say something */
-.tile-ctl { position: absolute; left: 50%; bottom: clamp(8px, 16%, 70px); transform: translateX(-50%); z-index: 6; display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; max-width: calc(100% - 16px); opacity: 0; pointer-events: none; transition: opacity .15s; }
-.tile:hover .tile-ctl, .tile-ctl:focus-within, .tile-ctl.drag { opacity: 1; pointer-events: auto; }
-.tile-ctl .tc-grip { align-self: center; cursor: grab; color: rgba(255,255,255,.75); background: rgba(10, 12, 16, .78); border-radius: 8px; padding: 6px 7px; font-size: 14px; line-height: 1; touch-action: none; user-select: none; }
-.tile-ctl.drag .tc-grip { cursor: grabbing; }
-@media (hover: none) { .tile-ctl { opacity: 1; pointer-events: auto; } }
-.tile-ctl > div { display: flex; align-items: center; gap: 4px; padding: 4px 6px; border-radius: 10px; background: rgba(10, 12, 16, .78); backdrop-filter: blur(4px); }
-.tile-ctl button, .tile-ctl select, .tile-ctl input { font-size: 12px; padding: 3px 7px; min-height: 0; background: rgba(255,255,255,.12); color: #fff; border: 1px solid rgba(255,255,255,.22); border-radius: 6px; }
-.tile-ctl .tc-ud { display: flex; flex-direction: column; gap: 2px; }
-.tile-ctl .tc-ud button { padding: 0 8px; line-height: 14px; }
-.tile-ctl .tc-text { width: 170px; }
-.tile-ctl .tc-text::placeholder { color: rgba(255,255,255,.6); }
-.tile-ctl select option { background-color: var(--panel); color: var(--text); }
-.tile-ctl .siren-on { background: #dc2626; border-color: #dc2626; }
 
 /* Evidence Locker: the cases on the left, the open case on the right */
 .ev-how { margin: 0 0 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); padding: 8px 14px; }

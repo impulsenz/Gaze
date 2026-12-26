@@ -3979,6 +3979,9 @@ struct ExportStart {
     /// "main" (HD), "sub", or "mixed" (HD, the sub-stream filling the gaps).
     #[serde(default)]
     quality: String,
+    /// The camera's name and the time drawn into the picture (osd.rs): the whole video is made anew.
+    #[serde(default)]
+    osd: bool,
 }
 
 /// Start making a video of a time range in the chosen quality, as a task
@@ -4024,7 +4027,9 @@ async fn export_start(State(m): App, user: Option<axum::Extension<CurrentUser>>,
         _ => None,
     };
     let hw = cfg.hardware.clone();
-    let gpu = if size.is_some() { ffmpeg::gpu_encoder(&ffmpeg, &hw).await } else { None };
+    let osd = if q.osd { crate::osd::Osd::new(&cfg.display, &c.cfg, plan.starts.clone()) } else { None };
+    let encoding = size.is_some() || osd.is_some();
+    let gpu = if encoding { ffmpeg::gpu_encoder(&ffmpeg, &hw).await } else { None };
     let gpu_reply = gpu.clone();
     let kind = match quality {
         library::ExportQuality::Main => " HD",
@@ -4052,10 +4057,11 @@ async fn export_start(State(m): App, user: Option<axum::Extension<CurrentUser>>,
         let job = crate::jobs::start("export", title);
         job.can_cancel().total(total.ceil() as u64);
         crate::downloads::set_job(&id, job.id());
-        let what = match (&size, &gpu) {
-            (Some(_), Some(enc)) => format!("Re-encoding HD and sub-stream into one video (graphics card: {enc})"),
-            (Some(_), None) => "Re-encoding HD and sub-stream into one video (processor)".to_string(),
-            _ => "Joining the recordings".to_string(),
+        let why = if size.is_some() { "Re-encoding HD and sub-stream into one video" } else { "Drawing the name and time into the video" };
+        let what = match &gpu {
+            _ if !encoding => "Joining the recordings".to_string(),
+            Some(enc) => format!("{why} (graphics card: {enc})"),
+            None => format!("{why} (processor)"),
         };
         job.step(what.clone());
         crate::downloads::step(&id, what);
@@ -4063,14 +4069,23 @@ async fn export_start(State(m): App, user: Option<axum::Extension<CurrentUser>>,
         let mut setter = job.setter();
         // (Cancelled in Tasks or Downloads: ffmpeg is stopped; `downloads::finish` removes what it left.)
         let res = job
-            .unless_cancelled(ffmpeg::export_progress(&ffmpeg, &plan.parts, &path, size, gpu.as_deref().map(|e| (&hw, e)), |d| {
+            .unless_cancelled(ffmpeg::export_progress(&ffmpeg, &plan.parts, &path, size, gpu.as_deref().map(|e| (&hw, e)), osd.as_ref(), |d| {
                 set(d);
                 setter(d as u64);
             }))
             .await
             .unwrap_or_else(|c| Err(c.into()));
         match &res {
-            Ok(()) => tracing::info!("[{cam_name}] exported clip {name}{}", if size.is_some() { " (re-encoded: HD and sub-stream)" } else { "" }),
+            Ok(()) => tracing::info!(
+                "[{cam_name}] exported clip {name}{}",
+                if size.is_some() {
+                    " (re-encoded: HD and sub-stream)"
+                } else if osd.is_some() {
+                    " (re-encoded: name and time in the picture)"
+                } else {
+                    ""
+                }
+            ),
             Err(e) if crate::jobs::was_cancelled(e) => {
                 tracing::info!("[{cam_name}] export of {name} cancelled");
                 job.fail("cancelled");
@@ -4082,7 +4097,7 @@ async fn export_start(State(m): App, user: Option<axum::Extension<CurrentUser>>,
         }
         crate::downloads::finish(&id, res.map_err(|e| if crate::jobs::was_cancelled(&e) { CANCELLED.to_string() } else { format!("{e:#}") }));
     });
-    Json(json!({"id": id_reply, "encoding": size.is_some(), "gpu": gpu_reply, "seconds": total})).into_response()
+    Json(json!({"id": id_reply, "encoding": encoding, "mixed": size.is_some(), "gpu": gpu_reply, "seconds": total})).into_response()
 }
 
 #[derive(Deserialize)]
@@ -4184,18 +4199,53 @@ async fn export_clip(State(m): App, user: Option<axum::Extension<CurrentUser>>, 
     if (to - from).num_hours() > 24 {
         return err(StatusCode::BAD_REQUEST, "exports are limited to 24 hours");
     }
-    let parts = library::export_parts(&c, from, to);
-    if parts.is_empty() {
+    let plan = library::export_best(&c, from, to);
+    if plan.parts.is_empty() {
         return err(StatusCode::NOT_FOUND, "no recordings in that time range");
     }
     let name = format!("{} {} to {}.mp4", file_safe(&c.cfg.name), from.format("%Y-%m-%d %H-%M-%S"), to.format("%H-%M-%S"));
     let out = m.data_dir.join("tmp").join(&name);
-    let ffmpeg = m.config().server.ffmpeg_path;
-    if let Err(e) = ffmpeg::export(&ffmpeg, &parts, &out).await {
-        return bad(e);
+    let cfg = m.config();
+    match with_display(&cfg, &c, &plan.parts, plan.starts, &m.data_dir).await {
+        Some(out) => return serve_file(out, req, Some(name), true).await,
+        None => {
+            if let Err(e) = ffmpeg::export(&cfg.server.ffmpeg_path, &plan.parts, &out).await {
+                return bad(e);
+            }
+        }
     }
     tracing::info!("[{}] exported clip {name}", c.cfg.name);
     serve_file(out, req, Some(name), true).await
+}
+
+/// Longest video the name and time are drawn into while the browser waits for its download (the download window makes
+/// longer ones, as a task).
+const DISPLAY_WAIT_SECS: f64 = 600.0;
+
+/// A video that is downloaded or shared with the on-screen display in it, where that is wanted (Settings → Live view &
+/// display): a file in GAZE's own temporary folder. None: as it was recorded, also when it couldn't be drawn.
+async fn with_display(
+    cfg: &crate::config::Config,
+    c: &crate::manager::CameraRuntime,
+    parts: &[(PathBuf, f64, f64)],
+    starts: Vec<DateTime<Local>>,
+    data: &std::path::Path,
+) -> Option<PathBuf> {
+    static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if !cfg.display.osd_videos || parts.iter().map(|p| (p.2 - p.1).max(0.0)).sum::<f64>() > DISPLAY_WAIT_SECS {
+        return None;
+    }
+    let osd = crate::osd::Osd::new(&cfg.display, &c.cfg, starts)?;
+    let n = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let out = data.join("tmp").join(format!("display-{}-{n}.mp4", Local::now().format("%Y%m%d%H%M%S")));
+    let gpu = ffmpeg::gpu_encoder(&cfg.server.ffmpeg_path, &cfg.hardware).await;
+    match ffmpeg::export_progress(&cfg.server.ffmpeg_path, parts, &out, None, gpu.as_deref().map(|g| (&cfg.hardware, g)), Some(&osd), |_| {}).await {
+        Ok(()) => Some(out),
+        Err(e) => {
+            tracing::warn!("[{}] the name and time couldn't be drawn into a video, so it is sent as recorded: {e:#}", c.cfg.name);
+            None
+        }
+    }
 }
 
 // ---------- the watchdog ----------
@@ -4686,8 +4736,8 @@ async fn cases_add_item(State(m): App, user: Option<axum::Extension<CurrentUser>
     // at once (the copying itself happens in the background).
     let alert_clip = r.kind == Kind::Alert && ev.as_ref().is_some_and(|e| e.clip.is_some());
     let parts = match r.kind {
-        Kind::Alert | Kind::Clip => library::export_parts(&c, from, to),
-        Kind::Image if ev.as_ref().is_none_or(|e| e.thumb.is_none()) => library::export_parts(&c, from, from + crate::clock::Duration::seconds(2)),
+        Kind::Alert | Kind::Clip => library::export_best(&c, from, to).parts,
+        Kind::Image if ev.as_ref().is_none_or(|e| e.thumb.is_none()) => library::export_best(&c, from, from + crate::clock::Duration::seconds(2)).parts,
         Kind::Image => Vec::new(),
     };
     if parts.is_empty() {
@@ -5317,9 +5367,19 @@ async fn serve_event_file(State(m): App, Path((id, name)): Path<(String, String)
             let dl = req.uri().query().is_some_and(|q| q.contains("download")).then(|| {
                 let id = name.split('.').next().unwrap_or(&name).trim_end_matches("-hd");
                 let when = c.events.get(id).map(|e| e.clip_start.unwrap_or(e.start));
-                download_name(&c.cfg.name, when, &name)
+                (download_name(&c.cfg.name, when, &name), when)
             });
-            serve_file(p, req, dl, false).await
+            // (An alert's video that is downloaded: with the display in it, if that is wanted.)
+            if let Some((called, Some(when))) = &dl
+                && name.ends_with(".mp4")
+                && let cfg = m.config()
+                && cfg.display.osd_videos
+                && let Some(secs) = ffmpeg::duration(&cfg.server.ffmpeg_path, &p).await
+                && let Some(made) = with_display(&cfg, &c, &[(p.clone(), 0.0, secs)], vec![*when], &m.data_dir).await
+            {
+                return serve_file(made, req, Some(called.clone()), true).await;
+            }
+            serve_file(p, req, dl.map(|d| d.0), false).await
         }
         Err(e) => err(StatusCode::NOT_FOUND, e),
     }

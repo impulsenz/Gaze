@@ -460,7 +460,7 @@ async fn copy_alert(mgr: &Manager, cfg: &Config, cam: &CameraConfig, id: &str, p
                     Footage::Parts(parts) => {
                         crate::load::wait_for_cpu(90, Duration::from_secs(30)).await;
                         let out = work_file(mgr)?;
-                        match crate::ffmpeg::export_progress(&cfg.server.ffmpeg_path, &parts, &out.0, None, None, |_| {}).await {
+                        match crate::ffmpeg::export_progress(&cfg.server.ffmpeg_path, &parts, &out.0, None, None, None, |_| {}).await {
                             Ok(()) => todo.extend(ToSend::of(rel, out.0.clone(), Some(out))),
                             Err(e) => wrong = Some(anyhow::Error::new(Broken(format!("its video couldn't be cut from the recordings: {e:#}")))),
                         }

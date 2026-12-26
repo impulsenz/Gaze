@@ -1198,81 +1198,6 @@ function osdFor(c) {
 // screen. `opts.rec`: a recording (the clock shows its time; no live state
 // tag: the outline says loading / loaded / time-lapse); `opts.tools`: that view's own
 // sound button(s) instead of the live one; `opts.extra`: a class for the boxes.
-// ---------- Controls on each live tile ----------
-// A camera that pans / tilts / zooms gets its controls on its tile (and in full
-// screen), and one with a speaker gets Siren and a box to type what it should
-// say, with the ready phrases: the same things the opened camera has, one
-// click nearer. They show when the pointer is over the tile (always on a touch screen).
-function wireTileControls(el, c) {
-  const canPtz = !!c.ptz && me && me.role !== 'viewer', canSay = !!c.talk && me && me.role !== 'viewer';
-  if (!canPtz && !canSay) return;
-  const phrases = (status && status.say_phrases) || [];
-  const box = document.createElement('div');
-  box.className = 'tile-ctl';
-  box.innerHTML = `<div class="tc-grip" title="Drag to move these controls (double-click to put them back)">⠿</div>${canPtz ? `<div class="tc-ptz"><button type="button" data-ptz="-1,0,0" title="Pan left">◀</button><span class="tc-ud"><button type="button" data-ptz="0,1,0" title="Tilt up">▲</button><button type="button" data-ptz="0,-1,0" title="Tilt down">▼</button></span><button type="button" data-ptz="1,0,0" title="Pan right">▶</button>
-        <button type="button" data-ptz="0,0,1" title="Zoom in">＋</button><button type="button" data-ptz="0,0,-1" title="Zoom out">－</button>
-        <select class="tc-presets" title="Go to a saved position"><option value="">Presets…</option></select></div>` : ''}
-    ${canSay ? `<div class="tc-say"><button type="button" class="tc-siren siren-btn" title="Sound a loud siren with spoken warnings through the camera's speaker">🚨 Siren</button>
-        <input type="text" class="tc-text" maxlength="400" placeholder="Type what ${esc(c.name)} should say…" autocomplete="off">
-        <button type="button" class="tc-send primary" title="Say it through the camera's speaker">🔊</button>
-        ${phrases.length ? `<select class="tc-phr" title="Ready phrases"><option value="">Phrases…</option>${phrases.map(t => `<option>${esc(t)}</option>`).join('')}</select>` : ''}</div>` : ''}`;
-  el.appendChild(box);
-  // Dragged by the grip to wherever suits (the resource bar slides up from the bottom edge, so they start
-  // above it); the place is kept for each camera, on this device, as a fraction of the tile.
-  const place = () => {
-    const pos = (store.get('tile-ctl-pos', {}) || {})[c.id];
-    if (!pos) { box.style.left = box.style.top = box.style.bottom = box.style.transform = ''; return; }
-    const W = el.clientWidth, H = el.clientHeight, bw = box.offsetWidth, bh = box.offsetHeight;
-    const cx = Math.min(Math.max(pos[0] * W, bw / 2 + 4), Math.max(bw / 2 + 4, W - bw / 2 - 4)), cy = Math.min(Math.max(pos[1] * H, bh / 2 + 4), Math.max(bh / 2 + 4, H - bh / 2 - 4));
-    Object.assign(box.style, {left: cx + 'px', top: cy + 'px', bottom: 'auto', transform: 'translate(-50%, -50%)'});
-  };
-  const grip = box.querySelector('.tc-grip');
-  grip.onpointerdown = (e) => {
-    e.preventDefault(); grip.setPointerCapture(e.pointerId); box.classList.add('drag');
-    const move = (m) => {
-      const r = el.getBoundingClientRect();
-      const all = store.get('tile-ctl-pos', {}) || {};
-      all[c.id] = [Math.min(1, Math.max(0, (m.clientX - r.left) / r.width)), Math.min(1, Math.max(0, (m.clientY - r.top) / r.height))];
-      store.set('tile-ctl-pos', all); place();
-    };
-    const up = () => { grip.removeEventListener('pointermove', move); grip.removeEventListener('pointerup', up); grip.removeEventListener('pointercancel', up); box.classList.remove('drag'); };
-    grip.addEventListener('pointermove', move); grip.addEventListener('pointerup', up); grip.addEventListener('pointercancel', up);
-  };
-  grip.ondblclick = () => { const all = store.get('tile-ctl-pos', {}) || {}; delete all[c.id]; store.set('tile-ctl-pos', all); place(); };
-  if (window.ResizeObserver) new ResizeObserver(place).observe(el);
-  place();
-  // The tile itself must not take these clicks (it opens the camera, or goes full screen).
-  for (const ev of ['click', 'dblclick', 'pointerdown', 'wheel']) box.addEventListener(ev, (e) => e.stopPropagation());
-  const err = (e) => toast(e.message, true);
-  if (canPtz) {
-    box.querySelectorAll('[data-ptz]').forEach(b => {
-      const v = b.dataset.ptz.split(',').map(Number);
-      let held = false;
-      b.onpointerdown = (e) => { e.preventDefault(); held = true; b.setPointerCapture(e.pointerId); api(`api/cameras/${enc(c.id)}/ptz/move`, {method: 'POST', json: {pan: v[0], tilt: v[1], zoom: v[2]}}).catch(err); };
-      b.onpointerup = b.onpointercancel = b.onlostpointercapture = () => { if (held) { held = false; api(`api/cameras/${enc(c.id)}/ptz/stop`, {method: 'POST'}).catch(() => {}); } };
-    });
-    const sel = box.querySelector('.tc-presets');
-    let loaded = false;
-    el.addEventListener('pointerenter', async () => {
-      if (loaded) return; loaded = true;
-      try { const p = await api(`api/cameras/${enc(c.id)}/ptz/presets`); sel.innerHTML = `<option value="">Presets (${p.length})…</option>` + p.map(x => `<option value="${esc(x.token)}">${esc(x.name)}</option>`).join(''); } catch (_) { loaded = false; }
-    });
-    sel.onchange = () => { const t = sel.value; sel.value = ''; if (t) api(`api/cameras/${enc(c.id)}/ptz/goto`, {method: 'POST', json: {token: t}}).catch(err); };
-  }
-  if (canSay) {
-    setupSirenButton(c, box.querySelector('.tc-siren'));
-    const inp = box.querySelector('.tc-text');
-    const send = async (text) => {
-      text = text.trim(); if (!text) return;
-      inp.value = '';
-      try { await api(`api/cameras/${enc(c.id)}/say`, {method: 'POST', json: {text}}); toast(`${c.name}: “${text.length > 40 ? text.slice(0, 40) + '…' : text}”`); } catch (e) { err(e); }
-    };
-    box.querySelector('.tc-send').onclick = () => send(inp.value);
-    inp.onkeydown = (e) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); send(inp.value); } };
-    const phr = box.querySelector('.tc-phr');
-    if (phr) phr.onchange = () => { const t = phr.value; phr.value = ''; if (t) send(t); };
-  }
-}
 function overlayHtml(c, q, noFs, opts = {}) {
   const d = status.display, o = osdFor(c), rec = !!opts.rec;
   const parts = Object.fromEntries(SPOTS.map(([k]) => [k, []]));
@@ -2296,6 +2221,7 @@ function route() {
   if (page !== 'plan') { stopPlanPoll(); planUI.edit = false; planUI.tool = null; planUI.scalePts = []; }
   if (page !== 'live' || sub) dropGrid();
   if (page !== 'live' && typeof livePlayers !== 'undefined' && livePlayers.size) stopSound();
+  if (page !== 'live') { stopTalk(); camTray.follow(); }
   if (page !== 'recordings') pauseAllPlayback();
   // (Recordings playing stop: they went on playing on the other page, out of sight.)
   if (page !== 'recordings' && tl.playing) tlPlay(false);
@@ -2951,9 +2877,10 @@ function pumpScrub() {
 }
 // The pages of everything in view (a..b ms) nearest to T are the ones fetched ahead of time. A phone, often on mobile
 // data, only fetches those within 5 minutes of T, and the page still being filled (a new version every 15 seconds)
-// at most every 5 minutes: any other page comes when scrubbing reaches it.
+// at most every 5 minutes: any other page comes when scrubbing reaches it. `most`: how many (the opened camera, alone
+// on the page, has all of them).
 const SCRUB_PHONE_MS = 300000;
-function scrubWarm(cam, a, b, T) {
+function scrubWarm(cam, a, b, T, most = SCRUB_WARM_PER_CAM) {
   const e = scrub.cams.get(cam); if (!e) return;
   const list = [], phone = isPhone(), now = Date.now();
   const lately = (url) => { const p = url.slice(0, url.indexOf('?') + 1); for (const [u, im] of scrub.pages) if (u !== url && u.startsWith(p) && now - im._use < SCRUB_PHONE_MS) return true; return false; };
@@ -2967,7 +2894,7 @@ function scrubWarm(cam, a, b, T) {
     }
   }
   list.sort((x, y) => x[0] - y[0]);
-  scrub.want.set(cam, list.slice(0, SCRUB_WARM_PER_CAM));
+  scrub.want.set(cam, list.slice(0, most));
   // A new place to look (not the same view asked again): a fresh allowance.
   const key = Math.round(T / 600000);
   if (scrub.warmKey !== key) { scrub.warmKey = key; scrub.fetched = 0; }
@@ -3322,18 +3249,37 @@ class Player {
   }
   setHidden(h) { for (const v of [this.video, this.alt]) v.hidden = h; }
   // In the last seconds of a file, find and load the next one in the hidden player.
+  // What plays after this file: {seg, off} (`off`: seconds into it). The camera's next file of the same kind, else what
+  // there is; after an alert's full-quality clip (item.goOn: the opened camera, not the alert window) the recording of
+  // that same moment, in standard quality if it has that.
+  async following() {
+    const it = this.item, clip = it.kind === 'clip', end = new Date(it.file_start).getTime() + this.dur() * 1000;
+    const [t] = await api(`api/timeline?cameras=${enc(it.camera)}&from=${enc(new Date(end - 2000).toISOString())}&to=${enc(new Date(end + 86400000).toISOString())}`);
+    const at = (iso) => new Date(iso).getTime(), segs = ((t && t.segments) || []).filter(s => s.kind !== 'clip' && s.name !== it.name);
+    const kinds = clip ? ['sub', 'recording'] : [it.kind, 'recording', 'sub'];
+    if (clip) for (const k of kinds) {
+      const s = segs.find(x => x.kind === k && at(x.start) <= end && (isGrowing(x) || at(x.end) > end + 1000));
+      if (s) return {seg: s, off: (end - at(s.start)) / 1000};
+    }
+    for (const k of kinds) { const s = segs.find(x => x.kind === k && at(x.start) >= end - 7000); if (s) return {seg: s, off: 0}; }
+    return null;
+  }
+  // The next file is got ready in the hidden player shortly before this one ends.
   async prepareNext() {
-    if (!this.item || this.item.kind === 'clip' || this.tc || this.preparing) return;
-    const left = this.dur() - this.cur();
+    if (!this.item || (this.item.kind === 'clip' && !this.item.goOn) || this.tc || this.preparing) return;
+    const left = this.dur() - this.cur(), of = this.item;
     if (!(left > 0 && left < 8)) return;
-    if (this.nextSeg && this.nextSeg.after === this.item.name) return;
+    if (this.nextSeg && this.nextSeg.after === of.name) return;
     this.preparing = true;
     try {
-      const end = new Date(new Date(this.item.file_start).getTime() + this.dur() * 1000 - 2000);
-      const [t] = await api(`api/timeline?cameras=${enc(this.item.camera)}&from=${enc(end.toISOString())}&to=${enc(new Date(end.getTime() + 86400000).toISOString())}`);
-      const seg = t && t.segments.find(x => x.kind === 'recording' && x.name !== this.item.name && new Date(x.start) >= end - 5000);
-      this.nextSeg = {after: this.item.name, seg};
-      if (seg) { this.alt.preload = 'auto'; this.alt.src = seg.url; this.alt.dataset.url = seg.url; }
+      const n = await this.following();
+      if (this.item !== of) return;
+      this.nextSeg = {after: of.name, seg: n && n.seg, off: n ? n.off : 0};
+      if (n) {
+        const alt = this.alt;
+        alt.preload = 'auto'; alt.src = n.seg.url; alt.dataset.url = n.seg.url;
+        if (n.off) alt.addEventListener('loadedmetadata', () => { if (alt.dataset.url === n.seg.url) alt.currentTime = n.off; }, {once: true});
+      }
     } catch (e) {} finally { this.preparing = false; }
   }
   build() {
@@ -3686,29 +3632,28 @@ class Player {
   }
   // Continue with the camera's next recording when a file ends.
   async next() {
-    if (!this.item || this.item.kind === 'clip') return;
+    if (!this.item || (this.item.kind === 'clip' && !this.item.goOn)) return;
     // Ready in the hidden player: swap players without a gap.
-    const pre = this.nextSeg && this.nextSeg.after === this.item.name && this.nextSeg.seg;
-    if (pre && !this.tc && this.alt.dataset.url === pre.url && this.alt.readyState >= 2) {
+    const ready = this.nextSeg && this.nextSeg.after === this.item.name ? this.nextSeg : null, pre = ready && ready.seg;
+    if (pre && !this.tc && this.alt.dataset.url === pre.url && this.alt.readyState >= 2 && !this.alt.seeking) {
       const old = this.video;
       this.dropHls();  // the player left behind
       [this.video, this.alt] = [this.alt, old];
       this.video.style.visibility = ''; old.style.visibility = 'hidden';
       this.video.playbackRate = old.playbackRate; this.video.muted = old.muted;
-      this.item = {...this.item, url: pre.url, name: pre.name, file_start: pre.start, offset: 0};
-      this.inT = this.outT = null; this.base = 0;
-      this.video.currentTime = 0;
+      this.item = {...this.item, kind: pre.kind, url: pre.url, name: pre.name, file_start: pre.start, offset: ready.off};
+      this.inT = this.outT = null; this.base = 0; this.marks = [];
+      if (Math.abs(this.video.currentTime - ready.off) > 0.5) this.video.currentTime = ready.off;
       this.video.play().catch(() => {});
       old.pause();
       this.dl.href = pre.url + '?download=1';
       this.paint();
       return;
     }
-    const end = new Date(new Date(this.item.file_start).getTime() + this.dur() * 1000 - 2000);
+    const of = this.item;
     try {
-      const [t] = await api(`api/timeline?cameras=${enc(this.item.camera)}&from=${enc(end.toISOString())}&to=${enc(new Date(end.getTime() + 86400000).toISOString())}`);
-      const seg = t && t.segments.find(s => s.kind === 'recording' && s.name !== this.item.name && new Date(s.start) >= end - 5000);
-      if (seg) this.load({...this.item, url: seg.url, name: seg.name, file_start: seg.start, offset: 0});
+      const n = await this.following();
+      if (n && this.item === of) this.load({...of, kind: n.seg.kind, url: n.seg.url, name: n.seg.name, file_start: n.seg.start, offset: n.off, marks: []});
     } catch (e) {}
   }
 }
@@ -3935,7 +3880,7 @@ function renderDash() {
     unbinders.set(c.id, bindLive(img, c.id, q));
     offlineAfter(el.querySelector('.msg'), img, c.id);
     wireOverlay(el);
-    if (!editing) wireTileControls(el, c);
+    if (!editing) cameraControls(el, c);
     el.onclick = singleClick(() => {
       if (editing || document.fullscreenElement === el) return;
       // (Full screen and pop-out windows: the camera fills the grid; click again to go back.)
@@ -4472,6 +4417,7 @@ function showLive(id) {
     document.body.appendChild(a); a.click(); a.remove();
     toast('Snapshot saved');
   };
+  if (talk && talk.cam !== c.id) stopTalk();
   setupTalkButton(c);
   setupSayButton(c);
   setupSirenButton(c);
@@ -4491,6 +4437,8 @@ function showLive(id) {
   setupPtz(c);
   camTl.open(c.id);
   buildInlineBar();
+  rebuildFsBar();
+  camTray.follow();
   updateFocus();
   loadActivity();
 }
@@ -4539,8 +4487,8 @@ function bindFocusImage(c) {
 }
 // Is the camera's full-quality picture already coming in (smooth video
 // playing, or pictures in the last few seconds)?
-function mainReady(id) {
-  const k = Live.key(id, 'main'), st = Live.stats.get(k), vs = Live.vstats.get(k), now = performance.now();
+function mainReady(id, q = 'main') {
+  const k = Live.key(id, q), st = Live.stats.get(k), vs = Live.vstats.get(k), now = performance.now();
   return (Live.mse.has(k) && vs && now - vs.last < 3000) || (st && now - st.last < 3000);
 }
 let loadingPoll = null;
@@ -4556,155 +4504,200 @@ function showFocusLoading() {
 }
 function hideFocusLoading() { clearTimeout(loadingTimer); clearInterval(loadingPoll); $('focus-loading').hidden = true; }
 
-// ---------- PTZ controls ----------
-// Pan / tilt / zoom on the picture: the pad and zoom buttons (press and
-// hold), dragging on the picture (direction and speed follow the drag),
-// the mouse wheel to zoom, and the arrow / + / - keys.
-let ptzCam = null;
-function setupPtz(c) {
-  const pad = $('ptz-pad'), surf = $('focus-surface');
-  ptzCam = c.ptz ? c.id : null;
-  ptzPresets = []; ptzGoto = null;
-  pad.hidden = !c.ptz;
-  surf.classList.toggle('has-ptz', !!c.ptz);
-  if (!c.ptz) return;
-  const id = c.id, msg = (t, bad) => { const m = $('ptz-msg'); m.textContent = t; m.classList.toggle('err', !!bad); clearTimeout(m._t); if (!bad) m._t = setTimeout(() => { m.textContent = ''; }, 3000); };
-  const move = (v) => api(`api/cameras/${enc(id)}/ptz/move`, {method: 'POST', json: {pan: v[0], tilt: v[1], zoom: v[2]}}).catch(e => msg(e.message, true));
-  const stop = () => api(`api/cameras/${enc(id)}/ptz/stop`, {method: 'POST'}).catch(() => {});
-  ptzMove = move; ptzStop = stop;
-  pad.querySelectorAll('[data-ptz]').forEach(b => {
-    const v = b.dataset.ptz.split(',').map(Number);
-    let held = false;
-    b.onpointerdown = (e) => { e.preventDefault(); e.stopPropagation(); held = true; b.setPointerCapture(e.pointerId); move(v); };
-    b.onpointerup = b.onpointercancel = b.onlostpointercapture = () => { if (held) { held = false; stop(); } };
-    b.ondblclick = (e) => e.stopPropagation();
-  });
-  pad.querySelector('[data-ptz-home]').onclick = stop;
-  pad.onpointerdown = (e) => e.stopPropagation();
-  pad.ondblclick = (e) => e.stopPropagation();
-  const loadPresets = async () => {
-    try {
-      const p = await api(`api/cameras/${enc(id)}/ptz/presets`);
-      if (ptzCam !== id) return;
-      ptzPresets = p;
-      // Numbered: keys 1–9 (and 0 for the tenth) go to them.
-      $('ptz-presets').innerHTML = `<option value="">Presets (${p.length})…</option>` + p.map((x, i) => `<option value="${esc(x.token)}">${i < 10 ? ((i + 1) % 10) + ' · ' : ''}${esc(x.name)}</option>`).join('');
-    } catch (e) { msg(e.message, true); }
+// ---------- Controls on the picture ----------
+// One panel, made here for every live picture: on its tile, opened and in full screen it looks the same, has the same
+// buttons and is in the same place. Pan / tilt / zoom with the presets, roaming and tracking for a camera that moves;
+// Talk, Say and Siren for one with a speaker. It is sized to its picture; dragged by the grip on top it stays where it
+// is put (remembered per camera, on this device; double-click the grip to put it back).
+const CTL_ICON = {
+  add: '<path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" fill="none"/>',
+  del: '<path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13M10 11v6M14 11v6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
+};
+const ctlArrow = (deg) => `<svg viewBox="0 0 24 24" width="18" height="18" style="transform:rotate(${deg}deg)"><path d="M6 15l6-6 6 6" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+const ctlIcon = (k) => `<svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">${CTL_ICON[k]}</svg>`;
+const PTZ_MODES = {off: 'Off', roam: 'Roam', track: 'Track', both: 'Roam + track'};
+function cameraControls(surf, c) {
+  const old = surf.querySelector(':scope > .ptz-ov'); if (old) old.remove();
+  const canPtz = !!c.ptz && me && me.role !== 'viewer', canTalk = !!c.talk && me && me.role !== 'viewer';
+  if (!canPtz && !canTalk) return null;
+  const id = c.id, pad = document.createElement('div');
+  pad.className = 'ptz-ov' + (canPtz ? '' : ' no-ptz');
+  pad.innerHTML = `<div class="ptz-grip" title="Drag to move these controls (double-click to put them back)"></div>
+    <div class="ptz-main">${canPtz ? `<div class="ptz-ring">
+        <button type="button" class="u" data-ptz="0,1,0" title="Tilt up (↑)">${ctlArrow(0)}</button>
+        <button type="button" class="l" data-ptz="-1,0,0" title="Pan left (←)">${ctlArrow(-90)}</button>
+        <button type="button" class="c" title="Stop"><i></i></button>
+        <button type="button" class="r" data-ptz="1,0,0" title="Pan right (→)">${ctlArrow(90)}</button>
+        <button type="button" class="d" data-ptz="0,-1,0" title="Tilt down (↓)">${ctlArrow(180)}</button>
+      </div>
+      <div class="ptz-zoom"><button type="button" data-ptz="0,0,1" title="Zoom in (+ or scroll)">＋</button><span>ZOOM</span><button type="button" data-ptz="0,0,-1" title="Zoom out (− or scroll)">－</button></div>` : ''}
+      ${canTalk ? `<div class="ptz-talk">
+        <button type="button" class="p-talk" data-short="1" title="Hold to talk through the camera's speaker (tap to keep talking)"><b>🎙️</b><span>Talk</span></button>
+        <button type="button" class="p-say" title="Type words for the camera's speaker to say, or choose a ready phrase"><b>💬</b><span>Say…</span></button>
+        <button type="button" class="p-siren siren-btn" data-short="1" title="Sound a loud siren with spoken warnings through the camera's speaker"><b>🚨</b><span>Siren</span></button></div>` : ''}</div>
+    ${canPtz ? `<div class="ptz-more"><div class="ptz-presets"><select title="Go to a saved position (or press its number)"><option value="">Presets…</option></select><button type="button" class="ptz-save" title="Add the current position as a preset" aria-label="Add preset">${ctlIcon('add')}</button><button type="button" class="ptz-del" title="Delete the chosen preset" aria-label="Delete preset">${ctlIcon('del')}</button></div>
+      <button type="button" class="ptz-mode" title="Roaming and tracking: click to change"><b>⟲</b> <span>Off</span></button></div>
+      <div class="ptz-roam" hidden>
+        <div class="ptz-seg">${Object.entries(PTZ_MODES).map(([k, l]) => `<button type="button" data-m="${k}">${l}</button>`).join('')}</div>
+        <div class="hint"></div><div class="ptz-roam-list"></div>
+        <div class="row ptz-stay"><span>Stay</span><input type="number" min="0" max="3600" value="30"><span>s at each (0 = keep moving)</span></div>
+        <div class="row"><span class="spacer"></span><button type="button" class="ptz-roam-no">Cancel</button><button type="button" class="primary ptz-roam-ok">Save</button></div>
+      </div>` : ''}
+    <div class="ptz-msg"></div>`;
+  surf.appendChild(pad);
+  const q = (s) => pad.querySelector(s);
+  // The picture under it must not take these clicks (it opens the camera, goes full screen, turns or zooms it).
+  for (const ev of ['click', 'dblclick', 'pointerdown', 'wheel']) pad.addEventListener(ev, (e) => e.stopPropagation(), {passive: true});
+  const msg = (t, bad) => { const m = q('.ptz-msg'); m.textContent = t; m.classList.toggle('err', !!bad); clearTimeout(m._t); m._t = setTimeout(() => { m.textContent = ''; }, bad ? 8000 : 3000); };
+  wireControlsPlace(surf, pad, id);
+  if (canTalk) { setupTalkButton(c, q('.p-talk')); setupSayButton(c, q('.p-say')); setupSirenButton(c, q('.p-siren')); }
+  if (!canPtz) return null;
+  const ctl = {
+    presets: [],
+    move: (v) => api(`api/cameras/${enc(id)}/ptz/move`, {method: 'POST', json: {pan: v[0], tilt: v[1], zoom: v[2]}}).catch(e => msg(e.message, true)),
+    stop: () => api(`api/cameras/${enc(id)}/ptz/stop`, {method: 'POST'}).catch(() => {}),
+    go: (t) => { sel.value = t; return api(`api/cameras/${enc(id)}/ptz/goto`, {method: 'POST', json: {token: t}}).catch(e => msg(e.message, true)); },
   };
-  ptzGoto = (t) => api(`api/cameras/${enc(id)}/ptz/goto`, {method: 'POST', json: {token: t}}).catch(e => msg(e.message, true));
-  $('ptz-presets').onchange = () => { const t = $('ptz-presets').value; if (t) ptzGoto(t); };
-  // Roaming and tracking: Off / Roam / Track / Roam + track.
-  const box = $('ptz-roam-box');
-  box.hidden = true;
-  box.onpointerdown = (e) => e.stopPropagation(); box.ondblclick = (e) => e.stopPropagation();
-  const MODES = {off: 'Off', roam: 'Roam', track: 'Track', both: 'Roam + track'};
+  // Press and hold. (Let go anywhere: the tile may have been drawn anew under the finger, and the camera must stop.)
+  pad.querySelectorAll('[data-ptz]').forEach(b => b.addEventListener('pointerdown', (e) => {
+    e.preventDefault(); ctl.move(b.dataset.ptz.split(',').map(Number));
+    whenLetGo(ctl.stop);
+  }));
+  q('.ptz-ring .c').onclick = ctl.stop;
+  const sel = q('.ptz-presets select'), box = q('.ptz-roam'), modeBtn = q('.ptz-mode');
+  sel.onchange = () => { if (sel.value) ctl.go(sel.value); };
+  const loadPresets = async () => {
+    const p = ctl.presets = await api(`api/cameras/${enc(id)}/ptz/presets`);
+    // Numbered: keys 1–9 (and 0 for the tenth) go to them in the opened camera.
+    sel.innerHTML = `<option value="">Presets (${p.length})…</option>` + p.map((x, i) => `<option value="${esc(x.token)}">${i < 10 ? ((i + 1) % 10) + ' · ' : ''}${esc(x.name)}</option>`).join('');
+  };
   const modeOf = (r) => r.roam && r.follow ? 'both' : r.roam ? 'roam' : r.follow ? 'track' : 'off';
-  const paintMode = (m) => { const b = $('ptz-roam'); b.querySelector('span').textContent = MODES[m]; b.classList.toggle('on', m !== 'off'); };
+  const paintMode = (m) => { modeBtn.querySelector('span').textContent = PTZ_MODES[m]; modeBtn.classList.toggle('on', m !== 'off'); };
+  // What the camera has to say is asked for when the controls are first looked at (the opened camera: at once).
+  let asked = false;
+  ctl.load = () => {
+    if (asked) return; asked = true;
+    loadPresets().catch(e => { asked = false; msg(e.message, true); });
+    api(`api/cameras/${enc(id)}/ptz/patrol`).then(r => paintMode(modeOf(r))).catch(() => {});
+  };
+  if (surf.id === 'focus-surface') ctl.load(); else surf.addEventListener('pointerenter', ctl.load);
+  // Roaming and tracking: Off / Roam / Track / Roam + track.
   let mode = 'off';
   const pick = (m) => {
     mode = m;
-    $('ptz-mode-seg').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.m === m));
-    const roams = m === 'roam' || m === 'both';
-    $('ptz-roam-list').hidden = !roams; box.querySelector('.ptz-stay').hidden = !roams;
-    $('ptz-mode-hint').textContent = {off: 'The camera stays where it is.', roam: 'Visits the ticked presets in turn.',
+    pad.querySelectorAll('.ptz-seg button').forEach(b => b.classList.toggle('on', b.dataset.m === m));
+    q('.ptz-roam-list').hidden = q('.ptz-stay').hidden = !(m === 'roam' || m === 'both');
+    q('.ptz-roam .hint').textContent = {off: 'The camera stays where it is.', roam: 'Visits the ticked presets in turn.',
       track: 'Turns to follow a person the AI finds, then goes back.', both: 'Roams; when the AI finds a person it stops and follows them, then carries on roaming.'}[m]
       + (m !== 'off' ? ' Pauses 2 minutes after you steer it.' : '');
   };
-  $('ptz-mode-seg').querySelectorAll('button').forEach(b => b.onclick = () => pick(b.dataset.m));
-  api(`api/cameras/${enc(id)}/ptz/patrol`).then(r => paintMode(modeOf(r))).catch(() => {});
-  $('ptz-roam').onclick = async (e) => {
-    e.stopPropagation();
+  pad.querySelectorAll('.ptz-seg button').forEach(b => b.onclick = () => pick(b.dataset.m));
+  modeBtn.onclick = async () => {
     if (!box.hidden) { box.hidden = true; return; }
     let cur = {patrol: [], patrol_seconds: 30, roam: false, follow: false};
     try { cur = await api(`api/cameras/${enc(id)}/ptz/patrol`); } catch (_) {}
-    $('ptz-roam-s').value = cur.patrol_seconds ?? 30;
-    $('ptz-roam-list').innerHTML = ptzPresets.length ? ptzPresets.map((p, i) => `<label class="check"><input type="checkbox" value="${esc(p.token)}" ${!cur.patrol.length || cur.patrol.includes(p.token) ? 'checked' : ''}> ${i < 10 ? ((i + 1) % 10) + ' · ' : ''}${esc(p.name)}</label>`).join('')
+    q('.ptz-stay input').value = cur.patrol_seconds ?? 30;
+    q('.ptz-roam-list').innerHTML = ctl.presets.length ? ctl.presets.map((p, i) => `<label class="check"><input type="checkbox" value="${esc(p.token)}" ${!cur.patrol.length || cur.patrol.includes(p.token) ? 'checked' : ''}> ${i < 10 ? ((i + 1) % 10) + ' · ' : ''}${esc(p.name)}</label>`).join('')
       : '<span class="muted small">No presets yet: add some with ＋ first.</span>';
     pick(modeOf(cur));
     box.hidden = false;
   };
-  $('ptz-roam-cancel').onclick = () => { box.hidden = true; };
-  $('ptz-roam-save').onclick = async () => {
-    const list = [...$('ptz-roam-list').querySelectorAll('input:checked')].map(i => i.value);
+  q('.ptz-roam-no').onclick = () => { box.hidden = true; };
+  q('.ptz-roam-ok').onclick = async () => {
+    const list = [...pad.querySelectorAll('.ptz-roam-list input:checked')].map(i => i.value);
     const roam = mode === 'roam' || mode === 'both', follow = mode === 'track' || mode === 'both';
     if (roam && list.length < 2) return msg('Tick at least two presets to roam between', true);
     try {
-      await api(`api/cameras/${enc(id)}/ptz/patrol`, {method: 'PUT', json: {patrol: list, patrol_seconds: Math.max(0, Math.round(+$('ptz-roam-s').value) || 0), roam, follow}});
+      await api(`api/cameras/${enc(id)}/ptz/patrol`, {method: 'PUT', json: {patrol: list, patrol_seconds: Math.max(0, Math.round(+q('.ptz-stay input').value) || 0), roam, follow}});
       paintMode(mode); box.hidden = true; msg('');
     } catch (e) { msg(e.message, true); }
   };
-  $('ptz-del').onclick = async () => {
-    const t = $('ptz-presets').value, p = ptzPresets.find(x => x.token === t);
+  q('.ptz-del').onclick = async () => {
+    const t = sel.value, p = ctl.presets.find(x => x.token === t);
     if (!p) return msg('Choose the preset to delete first', true);
     if (!await askOk(`Delete the preset “${p.name}”?`)) return;
-    try { await api(`api/cameras/${enc(id)}/ptz/presets/${enc(t)}`, {method: 'DELETE'}); loadPresets(); msg(''); }
+    try { await api(`api/cameras/${enc(id)}/ptz/presets/${enc(t)}`, {method: 'DELETE'}); msg(''); await loadPresets(); }
     catch (e) { msg(e.message, true); }
   };
-  placePtzPad(id);
-  $('ptz-save').onclick = async () => {
+  q('.ptz-save').onclick = async () => {
     const name = (await askText('Name for this position (e.g. Driveway, Gate):') || '').trim();
     if (!name) return;
-    try { await api(`api/cameras/${enc(id)}/ptz/presets`, {method: 'POST', json: {name}}); toast('Preset saved'); loadPresets(); }
+    try { await api(`api/cameras/${enc(id)}/ptz/presets`, {method: 'POST', json: {name}}); toast('Preset saved'); await loadPresets(); }
     catch (e) { msg(e.message, true); }
   };
-  loadPresets();
+  return ctl;
 }
-let ptzMove = null, ptzStop = null, ptzGoto = null, ptzPresets = [];
-// The PTZ controls can be dragged anywhere on the picture (by the grip on
-// top); where is remembered per camera, on this device.
-function placePtzPad(id) {
-  const pad = $('ptz-pad'), surf = $('focus-surface');
-  const pos = store.get('ptz-pos', {})[id];
-  const apply = () => {
-    if (!pos) { pad.style.left = pad.style.top = ''; pad.style.right = pad.style.bottom = ''; return; }
-    const W = surf.clientWidth - pad.offsetWidth, H = surf.clientHeight - pad.offsetHeight;
-    Object.assign(pad.style, {left: Math.max(0, pos.x * W) + 'px', top: Math.max(0, pos.y * H) + 'px', right: 'auto', bottom: 'auto'});
+// Once, when the mouse button or finger that is down now is let go, wherever that is.
+function whenLetGo(f) {
+  const up = () => { window.removeEventListener('pointerup', up, true); window.removeEventListener('pointercancel', up, true); f(); };
+  window.addEventListener('pointerup', up, true); window.addEventListener('pointercancel', up, true);
+}
+// Where the controls are on their picture and how big: the right edge, half way up, until they are dragged elsewhere.
+// Always whole inside the picture and the window, also when they grow (roaming's choices) or the page scrolls. On a
+// small tile they get smaller, and leave out the presets if there still isn't room.
+function wireControlsPlace(surf, pad, id) {
+  const EDGE = 12;
+  const place = () => {
+    const W = surf.clientWidth, H = surf.clientHeight;
+    if (!pad.isConnected || !W || !H || pad.classList.contains('dragging')) return;
+    const s0 = surf.getBoundingClientRect();
+    // (The part of the picture that is on the screen; hardly any of it: nothing to place.)
+    const top = Math.max(0, -s0.top), bottom = Math.min(H, innerHeight - s0.top), room = bottom - top - 2 * EDGE;
+    if (room < 50) return;
+    const touch = matchMedia('(hover: none)').matches;
+    const scale = Math.max(touch ? .8 : .55, Math.min(1, W / 820, H / 430));
+    pad.style.transform = `scale(${scale})`; pad.style.maxHeight = '';
+    pad.classList.remove('few');
+    if (pad.offsetHeight * scale > room && !pad.querySelector('.ptz-roam:not([hidden])')) pad.classList.add('few');
+    pad.style.maxHeight = room / scale + 'px';
+    const w = pad.offsetWidth * scale, h = pad.offsetHeight * scale, pos = store.get('ptz-pos', {})[id] || {x: 1, y: .5};
+    const at = (f, size, len, from, to) => Math.max(from + EDGE, Math.min(to - EDGE - size, EDGE + f * (len - 2 * EDGE - size)));
+    pad.style.left = at(pos.x, w, W, 0, W) + 'px';
+    pad.style.top = at(pos.y, h, H, top, bottom) + 'px';
   };
-  apply(); pad._place = apply;
-  const grip = $('ptz-grip');
+  pad._place = place;
+  const watch = new ResizeObserver(() => { if (pad.isConnected) place(); else watch.disconnect(); });
+  watch.observe(surf); watch.observe(pad);
+  const grip = pad.querySelector('.ptz-grip');
   grip.onpointerdown = (e) => {
-    e.preventDefault(); e.stopPropagation(); grip.setPointerCapture(e.pointerId);
+    e.preventDefault(); grip.setPointerCapture(e.pointerId);
     const r0 = pad.getBoundingClientRect(), s0 = surf.getBoundingClientRect(), dx = e.clientX - r0.left, dy = e.clientY - r0.top;
+    const W = surf.clientWidth - r0.width - 2 * EDGE, H = surf.clientHeight - r0.height - 2 * EDGE;
+    let pos = null;
     pad.classList.add('dragging');
-    grip.onpointermove = (ev) => {
-      const W = s0.width - r0.width, H = s0.height - r0.height;
-      const x = Math.min(W, Math.max(0, ev.clientX - s0.left - dx)), y = Math.min(H, Math.max(0, ev.clientY - s0.top - dy));
-      Object.assign(pad.style, {left: x + 'px', top: y + 'px', right: 'auto', bottom: 'auto'});
+    grip.onpointermove = (m) => {
+      const x = Math.max(0, Math.min(W, m.clientX - s0.left - dx - EDGE)), y = Math.max(0, Math.min(H, m.clientY - s0.top - dy - EDGE));
+      pad.style.left = EDGE + x + 'px'; pad.style.top = EDGE + y + 'px';
+      pos = {x: W > 0 ? x / W : 1, y: H > 0 ? y / H : .5};
     };
-    grip.onpointerup = grip.onpointercancel = () => {
-      grip.onpointermove = grip.onpointerup = grip.onpointercancel = null; pad.classList.remove('dragging');
-      const W = surf.clientWidth - pad.offsetWidth, H = surf.clientHeight - pad.offsetHeight;
-      const all = store.get('ptz-pos', {});
-      all[id] = {x: W > 0 ? pad.offsetLeft / W : 1, y: H > 0 ? pad.offsetTop / H : 1};
-      store.set('ptz-pos', all);
-      placePtzPad(id);
-    };
+    whenLetGo(() => {
+      grip.onpointermove = null; pad.classList.remove('dragging');
+      if (pos) store.set('ptz-pos', {...store.get('ptz-pos', {}), [id]: pos});
+      place();
+    });
   };
-  grip.ondblclick = (e) => { e.stopPropagation(); const all = store.get('ptz-pos', {}); delete all[id]; store.set('ptz-pos', all); placePtzPad(id); };
+  grip.ondblclick = () => { const all = store.get('ptz-pos', {}); delete all[id]; store.set('ptz-pos', all); place(); };
+  // In full screen the pointer can't leave the picture: they fade while it rests, like everything else on it.
+  let rest = null;
+  surf.addEventListener('pointermove', () => {
+    pad.classList.remove('rest'); clearTimeout(rest);
+    if (document.fullscreenElement) rest = setTimeout(() => { if (document.fullscreenElement && !pad.matches(':hover, :focus-within') && !pad.querySelector('.talking, .connecting')) pad.classList.add('rest'); }, 3000);
+  });
+  place();
 }
-// Keep the controls fully on screen: when they grow (Track / Roam opens
-// its options) or the page scrolls, they move back inside the picture and
-// the window, and scroll inside themselves if there still isn't room.
-function clampPtzPad() {
-  const pad = $('ptz-pad'), surf = $('focus-surface');
-  if (!pad || pad.hidden || !surf.isConnected) return;
-  const s = surf.getBoundingClientRect();
-  const minX = Math.max(s.left, 0), minY = Math.max(s.top, 0), maxX = Math.min(s.right, window.innerWidth), maxY = Math.min(s.bottom, window.innerHeight);
-  if (maxY - minY < 60 || maxX - minX < 60) return; // the picture is (almost) off screen
-  pad.style.maxHeight = Math.max(120, maxY - minY - 12) + 'px';
-  const r = pad.getBoundingClientRect();
-  let dx = 0, dy = 0;
-  if (r.right > maxX - 6) dx = maxX - 6 - r.right;
-  if (r.left + dx < minX + 6) dx = minX + 6 - r.left;
-  if (r.bottom > maxY - 6) dy = maxY - 6 - r.bottom;
-  if (r.top + dy < minY + 6) dy = minY + 6 - r.top;
-  if (dx || dy) Object.assign(pad.style, {left: pad.offsetLeft + dx + 'px', top: pad.offsetTop + dy + 'px', right: 'auto', bottom: 'auto'});
+function placeControls() { document.querySelectorAll('.ptz-ov').forEach(p => p._place && p._place()); }
+window.addEventListener('resize', placeControls);
+window.addEventListener('scroll', placeControls, {passive: true});
+document.addEventListener('fullscreenchange', () => { document.querySelectorAll('.ptz-ov.rest').forEach(p => p.classList.remove('rest')); setTimeout(placeControls, 100); });
+
+// The opened camera can also be moved by dragging on the picture (direction and speed follow the drag), with the mouse
+// wheel (zoom) and with the arrow, + / - and number keys.
+let ptzCam = null, ptzCtl = null;
+function setupPtz(c) {
+  ptzCtl = cameraControls($('focus-surface'), c);
+  ptzCam = ptzCtl ? c.id : null;
+  $('focus-surface').classList.toggle('has-ptz', !!ptzCtl);
 }
-function replacePtzPad() { const p = $('ptz-pad'); if (p && p._place) p._place(); clampPtzPad(); }
-window.addEventListener('resize', replacePtzPad);
-window.addEventListener('scroll', clampPtzPad, {passive: true});
-if (window.ResizeObserver) new ResizeObserver(replacePtzPad).observe($('ptz-pad'));
-document.addEventListener('fullscreenchange', () => setTimeout(replacePtzPad, 100));
 // Drag on the picture to pan / tilt.
 (function wirePtzDrag() {
   const surf = $('focus-surface');
@@ -4714,26 +4707,26 @@ document.addEventListener('fullscreenchange', () => setTimeout(replacePtzPad, 10
     start = {x: e.clientX, y: e.clientY}; last = ''; moving = false;
   });
   surf.addEventListener('pointermove', (e) => {
-    if (!start || !ptzMove) return;
+    if (!start || !ptzCtl) return;
     const dx = e.clientX - start.x, dy = e.clientY - start.y, d = Math.hypot(dx, dy);
     if (d < 18) return;
     if (!moving) { moving = true; surf.setPointerCapture(e.pointerId); surf.classList.add('ptz-dragging'); }
     // Speed grows with the drag distance; snap tiny sideways components away.
     const k = 0.35 + 0.65 * Math.min(1, (d - 18) / 150), px = Math.abs(dx) / d > 0.3 ? Math.sign(dx) * k : 0, py = Math.abs(dy) / d > 0.3 ? -Math.sign(dy) * k : 0;
     const key = px.toFixed(1) + ',' + py.toFixed(1);
-    if (key !== last && performance.now() - t > 150) { last = key; t = performance.now(); ptzMove([px, py, 0]); }
+    if (key !== last && performance.now() - t > 150) { last = key; t = performance.now(); ptzCtl.move([px, py, 0]); }
   });
-  const end = () => { if (moving && ptzStop) ptzStop(); start = null; moving = false; surf.classList.remove('ptz-dragging'); };
+  const end = () => { if (moving && ptzCtl) ptzCtl.stop(); start = null; moving = false; surf.classList.remove('ptz-dragging'); };
   surf.addEventListener('pointerup', end); surf.addEventListener('pointercancel', end);
   // Mouse wheel: a short zoom burst per notch.
   let zt = null;
   surf.addEventListener('wheel', (e) => {
     // (Ctrl + wheel zooms the picture instead, as on every picture, and once zoomed into it the wheel
     // moves around it: digitalZoom.)
-    if (!ptzCam || focusPlayback || !ptzMove || zoomKey(e) || surf._zoom) return;
+    if (!ptzCam || focusPlayback || !ptzCtl || zoomKey(e) || surf._zoom) return;
     e.preventDefault();
-    ptzMove([0, 0, e.deltaY < 0 ? 0.6 : -0.6]);
-    clearTimeout(zt); zt = setTimeout(() => ptzStop && ptzStop(), 350);
+    ptzCtl.move([0, 0, e.deltaY < 0 ? 0.6 : -0.6]);
+    clearTimeout(zt); zt = setTimeout(() => ptzCtl && ptzCtl.stop(), 350);
   }, {passive: false});
   // Arrow keys and + / - while the camera view is open.
   const held = new Set();
@@ -4741,15 +4734,15 @@ document.addEventListener('fullscreenchange', () => setTimeout(replacePtzPad, 10
   document.addEventListener('keydown', (e) => {
     if (!ptzCam || page !== 'live' || focusId !== ptzCam || focusPlayback || e.target.closest('input, select, textarea, dialog')) return;
     // 1–9 (and 0): go to that preset.
-    if (/^[0-9]$/.test(e.key) && !e.ctrlKey && !e.altKey && !e.metaKey && ptzGoto) {
-      const p = ptzPresets[(+e.key + 9) % 10];
-      if (p) { e.preventDefault(); ptzGoto(p.token); $('ptz-presets').value = p.token; }
+    if (/^[0-9]$/.test(e.key) && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      const p = ptzCtl.presets[(+e.key + 9) % 10];
+      if (p) { e.preventDefault(); ptzCtl.go(p.token); }
       return;
     }
     if (!keyVec[e.key] || held.has(e.key)) return;
-    e.preventDefault(); held.add(e.key); ptzMove(keyVec[e.key]);
+    e.preventDefault(); held.add(e.key); ptzCtl.move(keyVec[e.key]);
   });
-  document.addEventListener('keyup', (e) => { if (held.delete(e.key) && ptzStop) ptzStop(); });
+  document.addEventListener('keyup', (e) => { if (held.delete(e.key) && ptzCtl) ptzCtl.stop(); });
 })();
 
 // ---------- per-camera timeline (camera view) ----------
@@ -4983,7 +4976,17 @@ const camTl = {
     await scrubLoad(id, a, b);
     if (gen !== this.pfGen || id !== this.id) return;
     this.paintStrip();
-    scrubWarm(id, a, b, b);
+    // The live picture comes first: once it has been coming in steadily, all that is in view is loaded, the newest
+    // first, before anyone reaches for the timeline. (No picture after 20 seconds: nothing to hold up.)
+    for (let good = 0, n = 0; good < 4 && n < 40; n++) {
+      const c = cam(id);
+      good = focusPlayback || (c && mainReady(id, feedQ(c, 'focus'))) ? good + 1 : 0;
+      await new Promise(r => setTimeout(r, 500));
+      if (gen !== this.pfGen || id !== this.id || page !== 'live') return;
+    }
+    // (Zoomed out: the small overview of each day, which stands in for its pages.)
+    if (b - a > 6 * HOUR_MS) for (let d = Math.floor(b / DAY_MS) * DAY_MS; d > a - DAY_MS; d -= DAY_MS) ovAsk(id, d, true);
+    scrubWarm(id, a, b, b, SCRUB_WARM_TOTAL);
   },
   // The white line: where the drag is, or what's playing.
   paintHead(T) {
@@ -5012,9 +5015,16 @@ const camTl = {
     if (this.scrubQueued) return; this.scrubQueued = true;
     requestAnimationFrame(() => { this.scrubQueued = false; if (this.dragging) this.scrubTo(this.scrubT); });
   },
-  // Play the camera's footage at time T in the camera view.
-  playAt(T) {
-    const sg = this.segAt(T);
+  // An alert that starts at T, from a little before it: in full quality where there is any (its own clip, or an HD
+  // recording); when that runs out the recording goes on from there in standard quality.
+  playAlert(T) {
+    const at = (iso) => new Date(iso).getTime(), segs = (this.data && this.data.segments) || [];
+    const over = (sg) => at(sg.start) <= T && (isGrowing(sg) || T < at(sg.end));
+    const hd = segs.find(x => x.kind === 'clip' && over(x)) || segs.find(x => x.kind !== 'clip' && streamOf(x) === 'main' && over(x));
+    this.playAt(hd ? Math.max(at(hd.start), T - 3000) : T - 3000, hd);
+  },
+  // Play the camera's footage at time T in the camera view (`sg`: from this file).
+  playAt(T, sg = this.segAt(T)) {
     if (!sg) { toast('No recorded footage at that time (camera offline or not recording).'); $('focus-sprite').hidden = true; return; }
     playInFocus({camera: this.id, play: {url: sg.url, name: sg.name, kind: sg.kind, file_start: sg.start, offset: (T - new Date(sg.start).getTime()) / 1000}});
     // Keep the time-lapse picture up until the video shows the new time.
@@ -5053,8 +5063,8 @@ $('ctl-now').onclick = () => { camTl.end = null; stopFocusPlayback(); camTl.load
     if (pic && camTl.groups) {
       e.preventDefault();
       const g = camTl.groups[+pic.dataset.g];
-      if (g.evs.length === 1) camTl.playAt(new Date(g.evs[0].start).getTime() - 3000);
-      else openAlertPicker(pic, g, (ev) => camTl.playAt(new Date(ev.start).getTime() - 3000));
+      if (g.evs.length === 1) camTl.playAlert(new Date(g.evs[0].start).getTime());
+      else openAlertPicker(pic, g, (ev) => camTl.playAlert(new Date(ev.start).getTime()));
       return;
     }
     if (!camTl.data || markAt(e)) return;
@@ -5091,7 +5101,7 @@ $('ctl-now').onclick = () => { camTl.end = null; stopFocusPlayback(); camTl.load
   lane.addEventListener('pointerleave', () => { lane.querySelector('.preview').hidden = true; });
   lane.addEventListener('click', (e) => {
     const m = !e.target.closest('.stm') && markAt(e);
-    if (m) camTl.playAt(+m.dataset.t - 3000);
+    if (m) camTl.playAlert(+m.dataset.t);
   });
   // The wheel: earlier / later; Ctrl + wheel zooms about the pointer (wheelTimeline, as on Recordings).
   const wheel = (e) => {
@@ -5117,7 +5127,7 @@ $('ctl-now').onclick = () => { camTl.end = null; stopFocusPlayback(); camTl.load
 // and the line follows what's playing.
 setInterval(() => { if (page === 'live' && focusId && !camTl.end && !camTl.dragging) camTl.load(); }, 30000);
 setInterval(() => { if (page === 'live' && focusId && !camTl.dragging) camTl.paintHead(); }, 500);
-function stopFocus() { dropInlineBar(); if (focusUnbind) { focusUnbind(); focusUnbind = null; } stopFocusPlayback(false); stopTalk(); }
+function stopFocus() { camTray.follow(); dropInlineBar(); if (focusUnbind) { focusUnbind(); focusUnbind = null; } stopFocusPlayback(false); stopTalk(); }
 
 // ---------- live sound ----------
 // The live picture is JPEGs (no sound): the camera's audio comes as its own
@@ -5310,11 +5320,13 @@ const TALK_WORKLET = `class Mic extends AudioWorkletProcessor {
   process(inputs) { const ch = inputs[0][0]; if (ch) this.port.postMessage(ch.slice(0)); return true; }
 }
 registerProcessor('gaze-mic', Mic);`;
-function talkLabel(text, cls) {
-  document.querySelectorAll('#focus-talk, .p-talk').forEach(b => {
-    b.querySelector('span').textContent = text;
-    b.classList.toggle('talking', cls === 'talking'); b.classList.toggle('connecting', cls === 'connecting');
-  });
+// Every talk button of the camera that is talked through says so; the others stay as they are.
+let talkSays = ['Push to talk', ''];
+function talkLabel(text, cls) { talkSays = [text, cls]; document.querySelectorAll('#focus-talk, .p-talk').forEach(paintTalk); }
+function paintTalk(b) {
+  const [text, cls] = talk && b.dataset.cam === talk.cam ? talkSays : ['Push to talk', ''];
+  b.querySelector('span').textContent = b.dataset.short ? ({talking: 'Talking', connecting: 'Wait…'}[cls] || 'Talk') : text;
+  b.classList.toggle('talking', cls === 'talking'); b.classList.toggle('connecting', cls === 'connecting');
 }
 function stopTalk() {
   if (!talk) return;
@@ -5447,7 +5459,7 @@ function setupSirenButton(c, b = $('focus-siren')) {
     b.classList.toggle('siren-on', on);
     // (A button with its own symbol, 🚨 in front, gets the words alone.)
     const sp = b.querySelector('span');
-    (sp || b).textContent = sp ? (on ? 'Stop Siren' : 'Start Siren') : on ? '⏹ Stop Siren' : '🚨 Start Siren';
+    (sp || b).textContent = sp ? (b.dataset.short ? (on ? 'Stop' : 'Siren') : on ? 'Stop Siren' : 'Start Siren') : on ? '⏹ Stop Siren' : '🚨 Start Siren';
   };
   paint(); b._paint = paint;
   b.onclick = async (e) => {
@@ -5481,7 +5493,9 @@ function openSay(c, anchor) {
     <datalist id="say-recent">${recent.map(t => `<option value="${esc(t)}">`).join('')}</datalist>
     <div class="say-quick">${((status && status.say_phrases) || []).map(t => `<button type="button" class="small">${esc(t)}</button>`).join('')}</div>
     <div class="hint say-msg"></div>`;
-  (anchor.closest('dialog, .fspov, body') || document.body).appendChild(pop);
+  // (In full screen only what is inside that picture is shown; its own clicks aren't the picture's.)
+  (anchor.closest('dialog, :fullscreen') || document.body).appendChild(pop);
+  for (const ev of ['click', 'dblclick', 'pointerdown', 'wheel']) pop.addEventListener(ev, (e) => e.stopPropagation(), {passive: true});
   const r = anchor.getBoundingClientRect(), w = Math.min(420, innerWidth - 16);
   Object.assign(pop.style, {left: Math.max(8, Math.min(innerWidth - w - 8, r.left)) + 'px', width: w + 'px'});
   if (r.top > 200) pop.style.bottom = (innerHeight - r.top + 6) + 'px'; else pop.style.top = (r.bottom + 6) + 'px';
@@ -5509,32 +5523,31 @@ function openSay(c, anchor) {
 }
 function setupTalkButton(c, b = $('focus-talk')) {
   b.hidden = !c.talk;
-  if (talk && talk.cam !== c.id) stopTalk();
   if (!c.talk) return;
-  talkLabel(talk ? (talk.latch ? 'Talking — tap to stop' : 'Talking…') : 'Push to talk', talk ? 'talking' : '');
-  let downAt = 0;
+  b.dataset.cam = c.id; paintTalk(b);
   b.onclick = null;
   b.oncontextmenu = (e) => e.preventDefault();
   b.onpointerdown = (e) => {
     e.preventDefault();
-    if (talk && talk.latch) { stopTalk(); downAt = 0; return; }
-    downAt = Date.now();
-    try { b.setPointerCapture(e.pointerId); } catch (_) {}
+    const latched = talk && talk.latch, same = talk && talk.cam === c.id;
+    if (talk) stopTalk();
+    if (latched && same) return;
+    const downAt = Date.now();
     startTalk(c.id, false);
+    // (Let go anywhere: the button may have been drawn anew meanwhile, and the microphone must not stay open.)
+    whenLetGo(() => {
+      if (!talk || talk.cam !== c.id) return;
+      if (Date.now() - downAt < 350) { talk.latch = true; talkLabel(talk.ready ? 'Talking — tap to stop' : 'Connecting…', talk.ready ? 'talking' : 'connecting'); }
+      else stopTalk();
+    });
   };
-  const up = () => {
-    if (!downAt || !talk) return;
-    const held = Date.now() - downAt; downAt = 0;
-    if (held < 350) { talk.latch = true; talkLabel(talk.ready ? 'Talking — tap to stop' : 'Connecting…', talk.ready ? 'talking' : 'connecting'); }
-    else stopTalk();
-  };
-  b.onpointerup = up; b.onpointercancel = up;
 }
 
 function updateFocus() {
   const c = cam(focusId);
   if (!c) { location.hash = '#live'; return; }
   updateOverlay($('focus-surface'), c, feedQ(c, 'focus'));
+  if (camTray.on) camTray.fill();
   const r = c.recorder || c.buffer;
   const btn = $('focus-rec');
   btn.hidden = !r || !c.enabled;
@@ -5616,7 +5629,8 @@ function playInFocus(it) {
   if (!focusPlayer) focusPlayer = new Player($('focus-video'), $('focus-player-controls'), $('focus-msg'));
   focusPlayer.setHidden(false);
   $('focus-player-controls').hidden = false;
-  focusPlayer.load({...it.play, camera: it.camera, marks: alertMarks(it.event)});
+  // (After an alert's full-quality clip the recording goes on: Player.following.)
+  focusPlayer.load({...it.play, camera: it.camera, marks: alertMarks(it.event), goOn: true});
   $('focus-live').hidden = false;
   whenHd(it, () => focusPlayback === it, focusPlayer);
   recBoxesStart();
@@ -8783,6 +8797,7 @@ function exportVideo(camId, a, b) {
       <p class="ex-len">The video will be <b>${exLen(len)}</b> long${all != null && all < len - 1500 ? ` (recordings cover ${exLen(all)} of it)` : ''}.</p>
       <div class="ex-opts">${opts.map(([v, t, d, ms]) => `<label class="ex-opt"><input type="radio" name="ex-q" value="${v}" ${v === q ? 'checked' : ''} ${ms === 0 ? 'disabled' : ''}>
         <span><b>${t}</b>${ms != null ? ` <span class="ex-cov ${ms === 0 ? 'none' : ms >= len - 1500 ? 'full' : 'part'}">${part(ms)}</span>` : ''}<br><span class="muted small">${d}</span></span></label>`).join('')}</div>
+      ${info && !info.remote ? `<label class="check ex-osd"><input type="checkbox" id="ex-osd" ${status.display.osd_videos ? 'checked' : ''}><span>Show the camera’s name, date and time in the picture <span class="muted small">— the video is made anew, which takes longer</span></span></label>` : ''}
       <div class="actions"><button type="button" data-x>Cancel</button><button type="button" class="primary" id="ex-go">⇩ Make the video</button></div>
     </div>`;
   (document.fullscreenElement || document.body).appendChild(dlg); dlg.showModal();
@@ -8795,15 +8810,16 @@ function exportVideo(camId, a, b) {
   dlg.addEventListener('cancel', close);
   $('ex-go').onclick = async () => {
     const quality = (dlg.querySelector('input[name="ex-q"]:checked') || {}).value || 'mixed';
+    const osd = !!$('ex-osd') && chk('ex-osd');
     $('ex-go').disabled = true; $('ex-go').textContent = 'Starting…';
     let r;
-    try { r = await api('api/export', {method: 'POST', json: {camera: camId, from: new Date(a).toISOString(), to: new Date(b).toISOString(), quality}}); }
+    try { r = await api('api/export', {method: 'POST', json: {camera: camId, from: new Date(a).toISOString(), to: new Date(b).toISOString(), quality, osd}}); }
     catch (e) { $('ex-go').disabled = false; $('ex-go').textContent = '⇩ Make the video'; toast(e.message, true); return; }
     if (r.direct) { location.href = r.direct; toast('Making the video — it downloads in a moment'); close(); return; }
-    dlg.querySelector('.body').innerHTML = `<p style="margin-top:0"><b id="ex-what">${r.encoding ? `Re-encoding HD and sub-stream into one video${r.gpu ? ' on the graphics card' : ''}` : 'Joining the recordings into one video'}</b></p>
+    dlg.querySelector('.body').innerHTML = `<p style="margin-top:0"><b id="ex-what">${r.encoding ? `${r.mixed ? 'Re-encoding HD and sub-stream into one video' : 'Drawing the name and time into the video'}${r.gpu ? ' on the graphics card' : ''}` : 'Joining the recordings into one video'}</b></p>
       <div class="bar ex-bar"><div style="width:0%"></div></div>
       <p class="muted small" id="ex-pct">Starting…</p>
-      <p class="hint">${r.encoding ? `Mixing the two streams means re-encoding the video: this takes a while${r.gpu ? '' : ' (on the processor: set up the graphics card in Settings → Hardware to make it faster)'}. It runs gently, so recording and live view carry on. ` : ''}You can close this window: it carries on (System → Tasks), downloads when it's ready, and stays in <b>System → Downloads</b> to download again.</p>
+      <p class="hint">${r.encoding ? `${r.mixed ? 'Mixing the two streams' : 'Drawing into the picture'} means re-encoding the video: this takes a while${r.gpu ? '' : ' (on the processor: set up the graphics card in Settings → Hardware to make it faster)'}. It runs gently, so recording and live view carry on. ` : ''}You can close this window: it carries on (System → Tasks), downloads when it's ready, and stays in <b>System → Downloads</b> to download again.</p>
       <div class="actions"><button type="button" id="ex-stop" title="Stop making this video">✕ Cancel the video</button><button type="button" data-x>Close</button></div>`;
     dlg.querySelectorAll('[data-x]').forEach(x => x.onclick = close);
     $('ex-stop').onclick = async () => {
@@ -9201,6 +9217,7 @@ function liveFsBar(el, camId, inline = false) {
   const bar = document.createElement('div');
   const inView = el.id === 'focus-surface';
   bar.className = 'pov fspov livebar' + (inView ? ' tl-panel' : '');
+  bar.dataset.cam = camId;
   // Two sets of buttons in the camera view: live (snapshot, talk) and, while
   // something recorded plays, the player's (its own bar is hidden: one
   // toolbar for everything).
@@ -9210,7 +9227,7 @@ function liveFsBar(el, camId, inline = false) {
       <button type="button" class="p-pback play-only" title="Back one frame">−1 frame</button><button type="button" class="p-pfwd play-only" title="Forward one frame">+1 frame</button>
       <select class="p-pspeed play-only">${[0.5, 1, 2, 4, 8, 16].map(x => `<option value="${x}" ${x === 1 ? 'selected' : ''}>${x}×</option>`).join('')}</select>
       <span class="timecode p-time"></span><span class="spacer"></span>
-      ${c.talk && me && me.role !== 'viewer' ? '<button type="button" class="p-talk live-only" title="Hold to talk through the camera (tap to keep talking)"><span>Push to talk</span></button><button type="button" class="p-say live-only" title="Type words for the camera to say">💬 Say…</button><button type="button" class="p-siren siren-btn live-only" title="Sound the siren">🚨 Siren</button>' : ''}
+      ${c.sound === false ? '' : `<span class="snd-wrap live-only"><button type="button" class="snd" data-cam="${esc(camId)}" title="Sound on/off">🔇</button><input type="range" class="snd-vol" min="0" max="1" step="0.05" title="Volume"></span>`}
       <button type="button" class="p-stream live-only"></button>
       <a class="btn p-snap live-only" title="Save a full-quality picture">📷 Snapshot</a>
       <button type="button" class="live-boxes-btn${liveBoxesOn ? ' on' : ''}" aria-pressed="${liveBoxesOn}" title="Draw a box around each person, vehicle or animal the AI sees (on a recording: where it saw them)">▢ AI boxes</button>
@@ -9254,12 +9271,14 @@ function liveFsBar(el, camId, inline = false) {
   const sw = q('.p-stream');
   sw.onclick = () => switchStream(inView ? $('focus-surface') : el);
   paintStreamBtns(c);
+  if (q('.snd')) {
+    q('.snd').onclick = () => toggleSound(camId);
+    q('.snd-vol').value = soundVolume(); q('.snd-vol').oninput = (e) => setSoundVolume(+e.target.value);
+    paintSound();
+  }
   const snap = q('.p-snap');
   snap.href = 'snapshot/' + enc(camId);
   snap.onclick = () => { snap.download = `${c.name} ${stamp(new Date())}.jpg`; };
-  if (q('.p-talk')) setupTalkButton(c, q('.p-talk'));
-  if (q('.p-say')) { const sb = q('.p-say'), hid = sb.hidden; setupSayButton(c, sb); sb.hidden = hid; }
-  if (q('.p-siren')) { const sb = q('.p-siren'), hid = sb.hidden; setupSirenButton(c, sb); sb.hidden = hid; }
   // Clip marks: of what's playing (the player's), or of the live picture
   // (from the recording, between the marks). The live picture's are the
   // camera timeline's clip (`camTl.inT/outT`): shown on it, and also set
@@ -9276,7 +9295,7 @@ function liveFsBar(el, camId, inline = false) {
     }
     const a = marks().inT, b = marks().outT;
     clip.hidden = !(a && b);
-    if (a && b) { clip.href = fsClipHref(camId, a, b); clip.textContent = `⇩ Download clip (${fmtClock((b - a) / 1000)})`; }
+    if (a && b) { clip.href = fsClipHref(camId, a, b); clip.onclick = (e) => { e.preventDefault(); exportVideo(camId, a, b); }; clip.textContent = `⇩ Download clip (${fmtClock((b - a) / 1000)})`; }
     q('.p-in').classList.toggle('on', !!a && !b);
   };
   const mark = (a, b) => { const m = marks(); m.inT = a; m.outT = b; if (m === camTl) camTl.draw(); paintClip(); };
@@ -9315,6 +9334,109 @@ function buildInlineBar() {
   surf.dataset.inlCam = focusId;
   liveFsBar(surf, focusId, true);
 }
+// Another camera opened while in full screen (the side tray): its timeline and buttons instead of the last one's.
+function rebuildFsBar() {
+  const surf = $('focus-surface'), bar = document.fullscreenElement === surf && surf.querySelector(':scope > .fspov');
+  if (!bar || bar.dataset.cam === focusId) return;
+  const ctl = bar.querySelector('#cam-tl'), i = fsLent.findIndex(([el]) => el === ctl);
+  if (i >= 0) { fsLent[i][1].replaceWith(ctl); fsLent.splice(i, 1); }
+  bar.remove();
+  liveFsBar(surf, focusId);
+}
+// ---------- The other cameras, at the side ----------
+// With a camera opened (on the page or in full screen): hold the pointer at the right edge of the screen and the other
+// cameras' live pictures (stream 2) slide in; it goes away with the pointer unless "Keep on screen" is ticked
+// (remembered in this browser). A click opens that camera in the big picture, in full quality, with its own timeline
+// and controls; full screen stays full screen. Only pictures that can be seen are streamed, and none while it's away.
+const camTray = {
+  el: null, tab: null, on: false, pinned: !!store.get('cam-tray', false), timer: null, live: new Map(), seen: null, list: '',
+  usable() { return page === 'live' && !!focusId && !POP && !isPhone() && status.cameras.filter(c => c.enabled && c.id !== focusId).length > 0; },
+  make() {
+    const el = this.el = document.createElement('aside');
+    el.id = 'cam-tray'; el.setAttribute('aria-label', 'Other cameras');
+    el.innerHTML = `<div class="ct-head"><b>Other cameras</b><label class="check" title="Off: it goes away when the pointer leaves it"><input type="checkbox"> Keep on screen</label></div><div class="ct-list"></div>`;
+    const box = el.querySelector('input');
+    box.checked = this.pinned;
+    box.onchange = () => { this.pinned = box.checked; store.set('cam-tray', this.pinned); this.room(); };
+    // (Nothing of the big picture under it hears these: its bottom panel, its zoom, the camera's turning.)
+    for (const ev of ['click', 'dblclick', 'pointerdown', 'pointermove', 'wheel']) el.addEventListener(ev, (e) => e.stopPropagation(), {passive: true});
+    el.addEventListener('pointerenter', () => { clearTimeout(this.timer); this.timer = null; });
+    el.addEventListener('pointerleave', () => { if (this.on && !this.pinned) this.later(false, 350); });
+    this.tab = document.createElement('button');
+    this.tab.type = 'button'; this.tab.id = 'cam-tray-tab'; this.tab.title = 'Your other cameras'; this.tab.textContent = '‹';
+    this.tab.onclick = (e) => { e.stopPropagation(); this.show(true); };
+    this.seen = new IntersectionObserver((es) => es.forEach(x => this.stream(x.target, x.isIntersecting)), {root: el.querySelector('.ct-list')});
+    document.addEventListener('pointermove', (e) => {
+      if (e.pointerType === 'touch') return;
+      // (By where the pointer is: it may be gone again before the tray has slid in under it.)
+      if (this.on) { if (!this.pinned && !this.timer && e.clientX < document.documentElement.clientWidth - this.el.offsetWidth) this.later(false, 350); return; }
+      if (!this.usable()) return;
+      const edge = e.clientX >= document.documentElement.clientWidth - 10;
+      if (edge && !e.buttons) { if (!this.timer) this.later(true, 250); } else if (this.timer) { clearTimeout(this.timer); this.timer = null; }
+    }, true);
+  },
+  later(on, ms) { clearTimeout(this.timer); this.timer = setTimeout(() => { this.timer = null; this.show(on); }, ms); },
+  // Another camera opened, or none, or in or out of full screen: the tray goes along.
+  follow() {
+    if (!status) return;
+    const usable = this.usable();
+    if (!this.el) { if (!usable) return; this.make(); }
+    // (In full screen only what is inside the picture is shown.)
+    const home = document.fullscreenElement === $('focus-surface') ? $('focus-surface') : document.body;
+    if (this.el.parentElement !== home) { home.append(this.tab, this.el); }
+    this.tab.hidden = !usable;
+    this.show(usable && (this.pinned || (this.on && this.el.matches(':hover'))));
+  },
+  show(on) {
+    clearTimeout(this.timer); this.timer = null;
+    if (on && !this.usable()) on = false;
+    if (on) this.fill();
+    if (this.on && !on) { for (const f of this.live.values()) f(); this.live.clear(); this.seen.disconnect(); this.el.querySelector('.ct-list').innerHTML = ''; this.list = ''; }
+    this.on = on;
+    this.el.classList.toggle('on', on);
+    this.room();
+  },
+  // Kept on screen it has room of its own beside the picture instead of covering it.
+  room() {
+    const yes = this.on && this.pinned;
+    if (document.body.classList.contains('tray-on') === yes) return;
+    document.body.classList.toggle('tray-on', yes);
+    window.dispatchEvent(new Event('resize'));
+    requestAnimationFrame(() => camTl.draw());
+  },
+  fill() {
+    const cams = status.cameras.filter(c => c.enabled && c.id !== focusId), list = cams.map(c => c.id + ':' + c.name).join('|');
+    if (list === this.list) return;
+    this.list = list;
+    const box = this.el.querySelector('.ct-list'), had = new Map([...box.children].map(b => [b.dataset.tray, b]));
+    // (A camera that stays in the list keeps its picture.)
+    for (const c of cams) {
+      let b = had.get(c.id); had.delete(c.id);
+      if (!b) {
+        b = document.createElement('button');
+        b.type = 'button'; b.className = 'surface ct-cam'; b.dataset.tray = c.id;
+        b.innerHTML = '<img alt=""><div class="msg">Connecting…</div><span class="ovtext ct-name"></span>';
+        b.onclick = () => { location.hash = '#live/' + enc(c.id); };
+        this.seen.observe(b);
+      }
+      b.title = `Open ${c.name}`; b.querySelector('.ct-name').textContent = c.name;
+      box.appendChild(b);
+    }
+    for (const [id, b] of had) { this.stream(b, false); this.seen.unobserve(b); b.remove(); this.live.delete(id); }
+  },
+  stream(b, yes) {
+    const id = b.dataset.tray, have = this.live.get(id);
+    if (!yes) { if (have) { have(); this.live.delete(id); } return; }
+    if (have) return;
+    const img = b.querySelector('img'), msg = b.querySelector('.msg');
+    img.onload = () => { msg.hidden = true; };
+    const last = Live.urls.get(Live.key(id, 'sub')); if (last) msg.hidden = true;
+    const off = bindLive(img, id, 'sub'), release = wantLive(id);
+    offlineAfter(msg, img, id);
+    this.live.set(id, () => { clearInterval(msg._off); off(); release(); });
+  },
+};
+document.addEventListener('fullscreenchange', () => camTray.follow());
 // The clip buttons, named the same on every player and timeline.
 const CLIP_IN = '[ Clip start', CLIP_OUT = 'Clip end ]';
 // A grid camera shown full screen as its camera view: leaving full screen
@@ -13803,6 +13925,7 @@ function renderDisplay(body) {
     <label for="g-fmt">Date &amp; time format</label><div><select id="g-fmt">${CLOCK_FORMATS.map(f => `<option ${f === d.clock_format ? 'selected' : ''}>${f}</option>`).join('')}<option value="custom" ${custom ? 'selected' : ''}>Custom…</option></select>
       <input type="text" id="g-custom" value="${esc(d.clock_format)}" style="margin-top:6px" ${custom ? '' : 'hidden'}>
       <div class="hint">Preview: <b id="g-prev"></b><br>Codes: YYYY YY · MMMM MMM MM M · DD D · dddd ddd · HH H (24 h) hh h (12 h) · mm ss · A a (AM/PM)</div></div>
+    <label for="g-osdvid">In saved videos too${tip('Draws the camera’s name, the date and time and your extra text into the videos you download or share and into alert videos sent by email, so they show in any player. Those videos have to be made anew, which takes the computer some time and changes the picture slightly; the graphics card does it if one is set up. Recordings, the backup and the Evidence Locker always keep the original picture.')}</label><div class="row"><label class="check"><input type="checkbox" id="g-osdvid" ${d.osd_videos ? 'checked' : ''}> Put the name, time and extra text into downloads, shared videos and emailed alert videos</label></div>
   </div></div><div class="disp-right"><div class="surface" id="go-prev" style="aspect-ratio:16/9;width:100%">${status.cameras[0] ? `<img alt="" style="object-fit:fill" src="live/${enc(status.cameras[0].id)}/frame.jpg">` : ''}</div></div></div><div class="actions"><button class="primary">Save</button></div></form>`;
   const fmt = () => val('g-fmt') === 'custom' ? val('g-custom') : val('g-fmt');
   const prev = () => $('g-prev').textContent = fmtDate(new Date(), fmt());
@@ -13826,7 +13949,7 @@ function renderDisplay(body) {
     e.preventDefault();
     saveSettings({
       live: {fps: num('l-fps'), width: num('l-width'), quality: num('l-q'), hd_fps: num('l-hd')},
-      display: {clock_format: fmt() || 'DD/MM/YYYY HH:mm:ss',
+      display: {clock_format: fmt() || 'DD/MM/YYYY HH:mm:ss', osd_videos: chk('g-osdvid'),
         osd: {...readOsdItems('go'), custom: false, clock_format: ''}},
     }, 'Saved').then(() => renderDash());
   };
