@@ -298,6 +298,9 @@ async fn a_camera_with_an_unusable_format_says_so() {
     let e = relay.outcome(Duration::from_secs(25)).await.unwrap_err();
     assert_eq!(e, "the camera sends MJPEG video, which GAZE can't record: choose H.264 or H.265 in its own settings");
     assert_eq!(seen.locked().len(), 1);
+    // The same is said where such a camera is added (Test connection), under its picture.
+    let test = crate::ffmpeg::probe("ffmpeg", &url, "tcp").await;
+    assert!(test.ok && test.snapshot.is_some() && test.unusable.as_ref() == Some(&e), "{test:?}");
 }
 
 /// Its microphone is switched off or hangs, though it goes on announcing sound: nothing was recorded at all.

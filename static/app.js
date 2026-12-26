@@ -12607,12 +12607,10 @@ async function testCamera(said, run = camRun()) {
         say(busy(r.error) ? '<div class="hint">The camera refused another connection — it may allow only a few at once. Once saved, GAZE uses one connection per stream.</div>' : '');
         continue;
       }
-      const v = video(r), a = r.streams.find(s => s.kind === 'audio');
-      // (What the camera's connection can hand on: can_take in relay.rs.)
-      r.unusable = !!v && !/^(h264|hevc|mpeg4|mpeg[12]video)$/.test(v.codec);
+      const v = video(r), a = r.streams.find(s => s.kind === 'audio'), sentence = (t) => esc(t[0].toUpperCase() + t.slice(1).replace(/[^?.]$/, '$&.'));
       info.innerHTML = `<b>${label}</b> <span class="ok">✓ connected</span><br>${v ? `${esc(String(v.codec).toUpperCase())} ${+v.width || 0}×${+v.height || 0}${v.fps ? ' @ ' + v.fps + ' fps' : ''}` : ''}${r.no_sound ? '' : a ? ' · audio ' + esc(a.codec) : ' · no audio'}`
-        + (r.no_sound ? `<br><span class="warnc">${esc(r.no_sound[0].toUpperCase() + r.no_sound.slice(1).replace(/[^?.]$/, '$&.'))}</span>` : '')
-        + (r.unusable ? `<br><span class="errc">GAZE can’t record ${esc(v.codec.toUpperCase())}: choose H.264 or H.265 in the camera’s own settings.</span>` : '')
+        + (r.no_sound ? `<br><span class="warnc">${sentence(r.no_sound)}</span>` : '')
+        + (r.unusable ? `<br><span class="errc">${sentence(r.unusable)}</span>` : '')
         + (v && /hevc|h265|^mpeg/i.test(v.codec) && i === 0 ? `<br><span class="warnc">${/^mpeg/.test(v.codec) ? 'This old format plays in no browser' : 'H.265: many browsers cannot play it'}. Consider “Convert recordings to H.264” or setting the camera to H.264.</span>` : '');
       if (r.snapshot) { $('pv-' + i).src = r.snapshot; msg.hidden = true; } else live(i);
     }

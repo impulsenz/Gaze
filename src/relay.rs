@@ -219,14 +219,15 @@ impl SoundPlan {
     }
 }
 
-/// Can video of this kind be handed on? (There is no place for MJPEG, VP9 or AV1 in MPEG-TS.)
-fn can_take(codec: &str) -> bool {
-    ["h264", "hevc", "mpeg4", "mpeg2video", "mpeg1video"].contains(&codec)
-}
-
-/// What is said of video that can't be.
-fn cant_take(what: &str) -> String {
-    format!("the camera sends {what}{CANT_TAKE}: choose H.264 or H.265 in its own settings")
+/// Why GAZE can't use the video at this address, if it can't: `codec` is what ffmpeg calls it. (There is no place for
+/// MJPEG, VP9 or AV1 in MPEG-TS, in which it is handed on.)
+pub async fn cant_take(codec: &str, url: &str) -> Option<String> {
+    if ["h264", "hevc", "mpeg4", "mpeg2video", "mpeg1video"].contains(&codec) {
+        return None;
+    }
+    // (An ffmpeg that doesn't know it either has no name for it.)
+    let name = if codec == "none" { crate::whynot::name_of("video", url).await } else { Some(codec.to_uppercase()) };
+    Some(format!("the camera sends {}{CANT_TAKE}: choose H.264 or H.265 in its own settings", name.as_deref().unwrap_or("another kind of")))
 }
 const CANT_TAKE: &str = " video, which GAZE can't record";
 
@@ -792,10 +793,10 @@ impl Relay {
                 }
                 _ = idle_check.tick() => {
                     let video = told.locked().video.clone();
-                    if let Some(v) = video.as_ref().filter(|v| !can_take(v)) {
-                        // (An ffmpeg that doesn't know it either has no name for it.)
-                        let name = if v == "none" { crate::whynot::name_of("video", &self.url).await } else { Some(v.to_uppercase()) };
-                        break Some(cant_take(name.as_deref().unwrap_or("another kind of")));
+                    if let Some(v) = video
+                        && let Some(why) = cant_take(&v, &self.url).await
+                    {
+                        break Some(why);
                     }
                     let silent = if got { SILENT } else { SILENT_AT_FIRST };
                     if last.elapsed() > silent {

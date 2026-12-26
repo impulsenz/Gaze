@@ -629,6 +629,8 @@ pub struct ProbeResult {
     pub ok: bool,
     pub error: Option<String>,
     pub streams: Vec<StreamInfo>,
+    /// Why GAZE can't use its video, if it can't (it may have a picture all the same).
+    pub unusable: Option<String>,
     /// Why there is no sound, if the camera announces some.
     pub no_sound: Option<String>,
     /// JPEG preview as a data: URL.
@@ -675,15 +677,20 @@ pub async fn probe(ffmpeg: &str, url: &str, transport: &str) -> ProbeResult {
             _ => {}
         }
     }
+    let video = res.streams.iter().find(|s| s.kind == "video");
+    if let Some(v) = video {
+        res.unusable = crate::relay::cant_take(&v.codec, url).await;
+    }
     if picture.is_empty() {
-        let seen = res.streams.iter().find(|s| s.kind == "video").map(|v| format!("{} {}×{}", v.codec, v.width.unwrap_or(0), v.height.unwrap_or(0)));
-        res.error = Some(match (why, seen) {
+        let seen = video.map(|v| format!("{} {}×{}", v.codec, v.width.unwrap_or(0), v.height.unwrap_or(0)));
+        let error = match (why, seen) {
             (Some(e), None) => crate::remote::in_words(url, e),
             (Some(e), Some(v)) => format!("connected ({v}), but no picture came: {e}"),
             (None, Some(v)) => format!("connected ({v}), but no picture came within 20 seconds"),
             (None, None) if in_time => "there is no picture in this stream".into(),
             (None, None) => "the camera did not answer within 20 seconds (timed out)".into(),
-        });
+        };
+        res.error = Some(res.unusable.clone().unwrap_or(error));
         tracing::debug!(detail = lines.report(), "{} gives no picture: {}", crate::address::mask_url(url), res.error.as_deref().unwrap_or_default());
     } else {
         res.ok = true;
