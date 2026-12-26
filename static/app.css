@@ -1707,8 +1707,14 @@ table.modes tr.mode-on td { border-bottom: 1px solid var(--border); }
 .fc { display: flex; flex-direction: column; gap: 4px; padding: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel2); }
 .fc.fc-done { border-color: color-mix(in srgb, var(--green) 55%, var(--border)); }
 .fc img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 6px; display: block; }
-.fc .row { gap: 6px; flex-wrap: wrap; align-items: center; }
-.fc select { max-width: 100%; }
+.fc-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Right and Discard side by side, always in the same place; someone else below them. */
+.fc-acts { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; align-items: center; margin-top: 2px; }
+.fc-acts > * { min-width: 0; width: 100%; height: 30px; padding: 0 6px; white-space: nowrap; }
+.fc-acts button { justify-content: center; text-align: center; }
+.fc-acts > span { line-height: 30px; overflow: hidden; text-overflow: ellipsis; }
+.fc-acts .fc-unk { grid-column: 2; }
+.fc-acts .fc-fix { grid-column: 1 / -1; }
 
 .lay-dlg { width: min(860px, 96vw); }
 .lay-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }

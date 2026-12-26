@@ -134,11 +134,7 @@ impl EventBuffer {
             }
             match self.build_clip(&job.event_id, &parts).await {
                 Ok(name) => {
-                    if let Some(mut e) = self.store.get(&job.event_id) {
-                        e.clip = Some(name);
-                        e.clip_start = Some(parts[0].start);
-                        self.store.save(e);
-                    }
+                    self.store.edit(&job.event_id, |e| (e.clip, e.clip_start) = (Some(name), Some(parts[0].start)));
                 }
                 Err(e) => warn!("[{}] could not save event clip: {e:#}", self.name),
             }

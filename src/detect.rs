@@ -1650,10 +1650,7 @@ impl Detector {
                 self.store.save_detected(a.event.clone());
             }
             None => {
-                if let Some(mut e) = self.store.get(&event) {
-                    add(&mut e);
-                    self.store.save(e);
-                }
+                self.store.edit(&event, add);
             }
         }
     }

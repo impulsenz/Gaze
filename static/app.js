@@ -11472,7 +11472,11 @@ function renderScan(out, found) {
   });
 }
 // A name for a camera found on the network.
-function scanName(f) { return f.name || `${(f.manufacturer || 'Camera')} ${f.ip.split('.').pop()}`; }
+function scanName(f) { return freeName(f.name || `${(f.manufacturer || 'Camera')} ${f.ip.split('.').pop()}`); }
+// The camera that is called this already, other than `id` (capitals and spaces don't make a name different; see
+// Config::camera_called, which refuses it), and a name that is free: "Garden 2".
+const nameTaken = (name, id) => { const plain = (s) => (s || '').trim().replace(/\s+/g, ' ').toLowerCase(); return name.trim() && cameraCfgs.find(c => c.id !== id && plain(c.name) === plain(name)); };
+function freeName(name) { let n = name; for (let i = 2; nameTaken(n); i++) n = `${name} ${i}`; return n; }
 // The cameras found on the network: the last scan, or a quiet scan the first
 // time (null if it fails). One scan at a time.
 let foundScan = null;
@@ -11615,7 +11619,7 @@ async function openCameraDialog(id, clone) {
     view: {grid_quality: 'auto', grid_fps: 0, hd_fps: 0},
     ptz: {enabled: false, host: '', port: 80, username: '', password: '', speed: 0.5, invert_pan: false, invert_tilt: false},
     detect: {motion: true, min_contrast: 24, min_object_px: 300, make_time_ms: 500, min_travel_px: 0, mask: '', ai: false, objects: ['person','vehicle'], min_confidence: 0.7, trigger: 'objects', pre_seconds: 3, post_seconds: 15, join_seconds: 120, fps: 5, ai_interval: 0.5, hd_frames: 8, ignore_parked: true, ignore_animals: true, ai_ignores_mask: true, parked_seconds: 60}};
-  if (clone) c.name = c.name + ' (copy)';
+  if (clone) c.name = freeName(c.name + ' (copy)');
   const q = parseUrl(c.url) || {};
   // A new camera: the login of the camera added last (most cameras in one
   // home share it) — change it if this one's is different.
@@ -11640,7 +11644,7 @@ async function openCameraDialog(id, clone) {
     <div class="body">
       <div class="tabs" id="c-tabs">${CAM_GROUPS.filter(([k]) => k !== 'log' || (id && !clone)).map(([k, t, , title], i) => `<button type="button" data-t="${k}" class="${i ? '' : 'active'}"${title ? ` title="${title}"` : ''}>${t}</button>`).join('')}</div>
       <div data-tab="general" class="form">
-        <label for="c-name">Name</label><div><input type="text" id="c-name" required value="${esc(c.name)}" placeholder="Front door"></div>
+        <label for="c-name">Name</label><div><input type="text" id="c-name" required value="${esc(c.name)}" placeholder="Front door"><div class="err small" id="c-name-err" hidden></div></div>
         <span></span><label class="check"><input type="checkbox" id="c-enabled" ${c.enabled ? 'checked' : ''}> Camera enabled</label>
         <span class="c-restart" hidden></span><div class="c-restart row" hidden><button type="button" id="c-restart">⟳ Restart camera</button><span class="hint" id="c-restart-info"></span></div>
         <h3>Camera address and login</h3>
@@ -11898,6 +11902,12 @@ async function openCameraDialog(id, clone) {
   if ($('c-copy')) $('c-copy').onclick = () => copyToCameras(id);
   if ($('c-copy-from')) $('c-copy-from').onclick = () => copyFromCamera(clone ? null : id);
   // The title is the camera's name, as it's typed.
+  // A name another camera has can't be saved, and that is said while it is typed.
+  $('c-name').addEventListener('input', () => {
+    const own = id && !clone ? id : null, other = !(own && val('c-name').trim() === c.name) && nameTaken(val('c-name'), own);
+    const why = other ? `Another camera is already called “${other.name}”: give this one a different name.` : '';
+    $('c-name').setCustomValidity(why); $('c-name-err').textContent = why; $('c-name-err').hidden = !why;
+  });
   if (id && !clone) $('c-name').addEventListener('input', () => { $('c-title').textContent = val('c-name').trim() || c.name; });
   wireSoundDetect(c.id);
   f.querySelectorAll('#c-tabs button').forEach(b => b.onclick = () => {
@@ -12854,6 +12864,8 @@ async function saveCamera(ev) {
   const objects = [...document.querySelectorAll('#d-objs input:checked')].map(i => i.value);
   const body = collectCamera();
   const err = (m) => { $('c-err').hidden = false; $('c-err').textContent = m; };
+  // (Also when it is saved on the way to another camera, where the browser doesn't check the fields.)
+  if (!$('c-name').checkValidity()) { toast(`Camera not saved: ${$('c-name').validationMessage}`, true); return err($('c-name').validationMessage); }
   if (body.schedule_enabled && !days.length) return err('Choose at least one day for the schedule.');
   if (body.detect.ai && !objects.length) return err('Choose at least one object to alert on.');
   // The camera's own settings (ONVIF tab): changes still on their way sent
@@ -15033,53 +15045,78 @@ function renderReview(box, d, refresh) {
   } else {
     const shown = all.filter(f => (v.show === 'check' ? f.name && !f.confirmed : v.show === 'done' ? f.confirmed && f.name : true) && (!v.who || f.name === v.who));
     const names = [...new Set(all.map(f => f.name).filter(Boolean).concat(v.who ? [v.who] : []))].sort();
+    // (Every card is as high as the others, with its buttons in the same place: when one goes, the next one's are under the
+    // pointer. `data-i`: which of `shown`.)
+    const faceCard = (f, i) => { const where = `${f.camera_name} · ${fmtAgo(f.time)}`; return `<div class="fc ${f.confirmed ? 'fc-done' : ''}" data-i="${i}">
+        <a href="${alertHref(f)}" class="fc-open" title="Open the alert (◀ ▶: the alerts of the other faces shown here)"><img src="${esc(f.picture)}" alt="" loading="lazy"></a>
+        <b class="fc-line" title="${esc(f.name || '')}">${f.name ? esc(f.name) : '<span class="muted">Not named</span>'}</b>
+        <div class="fc-line muted small" title="${esc(where)}">${esc(where)}</div>
+        <div class="fc-acts op-only">${f.name && !f.confirmed ? '<button type="button" class="small fc-ok">✓ Right</button>' : f.confirmed ? '<span class="muted small">✓ confirmed</span>' : ''}
+          <button type="button" class="small fc-unk" title="A face you can't tell, or a bad picture: ignored from now on">Discard</button>
+          <select class="small fc-fix" aria-label="Someone else"><option value="">${f.name ? '✎ Wrong?' : 'Who is this?'}</option>${people.filter(p => p.name !== f.name).map(p => `<option value="${esc(p.id)}">${f.name ? "It's " : ''}${esc(p.name)}</option>`).join('')}<option value="+">New person…</option>${f.name ? '<option value="none">Not anyone I know</option>' : ''}</select></div></div>`; };
     box.innerHTML = head + `<div class="row" style="flex-wrap:wrap;gap:8px;margin-bottom:8px">
         <select id="fc-who"><option value="">Everyone</option>${names.map(n => `<option ${n === v.who ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>
         <select id="fc-days">${[[1, 'Today and yesterday'], [7, 'Last 7 days'], [30, 'Last 30 days'], [90, 'Last 90 days']].map(([dd, t]) => `<option value="${dd}" ${dd === v.days ? 'selected' : ''}>${t}</option>`).join('')}</select>
         ${v.show === 'check' && shown.length ? `<button type="button" class="op-only" id="fc-all" title="Confirm every face shown here is who GAZE says">✓ All ${shown.length} are right</button>` : ''}</div>
       ${shown.length ? '' : `<div class="hint">${v.show === 'check' ? 'Nothing to check — every named face here has been confirmed.' : 'No faces for these choices.'}</div>`}
-      <div class="fc-grid">${shown.slice(0, 600).map((f, i) => `<div class="fc ${f.confirmed ? 'fc-done' : ''}" data-i="${i}">
-        <a href="${alertHref(f)}" class="fc-open" title="Open the alert (◀ ▶: the alerts of the other faces shown here)"><img src="${esc(f.picture)}" alt="" loading="lazy"></a>
-        <b>${f.name ? esc(f.name) : '<span class="muted">Not named</span>'}</b>
-        <div class="muted small">${esc(f.camera_name)} · ${esc(fmtAgo(f.time))}</div>
-        <div class="row op-only">${f.name && !f.confirmed ? '<button type="button" class="small fc-ok">✓ Right</button>' : f.confirmed ? '<span class="muted small">✓ confirmed</span>' : ''}
-          <select class="small fc-fix"><option value="">${f.name ? '✎ Wrong?' : 'Who is this?'}</option>${people.filter(p => p.name !== f.name).map(p => `<option value="${esc(p.id)}">${f.name ? "It's " : ''}${esc(p.name)}</option>`).join('')}<option value="+">New person…</option>${f.name ? '<option value="none">Not anyone I know</option>' : ''}</select>
-          <button type="button" class="small fc-unk" title="A face you can't tell, or a bad picture: ignored from now on">? Discard</button></div></div>`).join('')}</div>
+      <div class="fc-grid">${shown.slice(0, 600).map(faceCard).join('')}</div>
       ${shown.length > 600 ? `<div class="hint">Showing the newest 600 of ${shown.length}: choose fewer days or one person to see the rest.</div>` : ''}`;
     $('fc-who').onchange = () => { v.who = val('fc-who'); store.set('faces-who', v.who); renderReview(box, d, refresh); };
     $('fc-days').onchange = () => { v.days = +val('fc-days'); store.set('faces-days', v.days); refresh(); };
-    box.querySelectorAll('.fc-open').forEach(a => a.onclick = (e) => {
-      if (!plainClick(e)) return;
-      e.preventDefault();
-      openAlertsHere(shown.slice(0, 600).map(f => ({camera: f.camera, event: f.event})), +a.closest('.fc').dataset.i, refresh);
-    });
+    const grid = box.querySelector('.fc-grid'), faceOf = (el) => shown[+el.dataset.i];
     const learn = (f, id) => api(`api/known/${enc(id)}/learn`, {method: 'POST', json: {camera: f.camera, event: f.event, face: f.face}});
     const idOf = (name) => (people.find(p => p.name === name) || {}).id;
-    box.querySelectorAll('.fc').forEach(el => {
-      const f = shown[+el.dataset.i];
-      const ok = el.querySelector('.fc-ok');
-      if (ok) ok.onclick = async () => {
-        const id = idOf(f.name); if (!id) { toast(`${f.name} isn't in People & vehicles any more`, true); return; }
-        try { await learn(f, id); f.confirmed = true; el.classList.add('fc-done'); ok.outerHTML = '<span class="muted small">✓ confirmed</span>'; if (v.show === 'check') setTimeout(() => el.remove(), 400); }
-        catch (e) { toast(e.message, true); }
-      };
-      el.querySelector('.fc-unk').onclick = async () => {
-        try { await learn(f, 'discard'); el.remove(); f.confirmed = true; } catch (e) { toast(e.message, true); }
-      };
-      el.querySelector('.fc-fix').onchange = async (ev) => {
-        let id = ev.target.value; if (!id) return;
-        if (id === '+') {
-          const name = (await askText('Name of this person:') || '').trim(); if (!name) { ev.target.value = ''; return; }
-          try { id = (await api('api/known', {method: 'POST', json: {kind: 'person', name}})).id; } catch (e) { toast(e.message, true); return; }
-        }
-        try { const r = await learn(f, id); toast(r.message); await loadKnownPeople().catch(() => {}); refresh(); } catch (e) { toast(e.message, true); }
-      };
-    });
+    const counts = () => {
+      const n = all.filter(f => f.name && !f.confirmed).length, tab = box.querySelector('#rv-tabs [data-v=check]'), all1 = $('fc-all');
+      tab.innerHTML = `To check${n ? ` <span class="rv-n">${n}</span>` : ''}`;
+      if (all1 && !all1.disabled) all1.textContent = `✓ All ${shown.filter(f => f.name && !f.confirmed).length} are right`;
+    };
+    // What was said about a face shows at once; it is sent behind that, one after the other. If it can't be saved, the face
+    // is back, and why.
+    const said = (el, how, id, now) => {
+      const f = faceOf(el), was = {...f}, at = all.indexOf(f);
+      Object.assign(f, now, {confirmed: true});
+      if (id === 'discard') all.splice(at, 1);
+      if (v.show === 'check' || id === 'discard') {
+        const next = el.nextElementSibling;
+        // (The page doesn't get shorter meanwhile: at its end everything would move down.)
+        if (!grid.style.minHeight) grid.style.minHeight = grid.offsetHeight + 'px';
+        el.remove();
+        if (next && next.querySelector(how)) next.querySelector(how).focus({preventScroll: true});
+        else if (!grid.children.length) renderReview(box, d, refresh);
+      } else el.outerHTML = faceCard(f, +el.dataset.i);
+      if (grid.isConnected) counts();
+      return facesView.sending = (facesView.sending || Promise.resolve()).then(() => learn(was, id)).catch(e => {
+        Object.assign(f, was); if (!all.includes(f)) all.splice(at, 0, f);
+        toast(`${was.name || 'This face'}: not saved — ${e.message}`, true);
+        if (box.isConnected) renderReview(box, d, refresh);
+      });
+    };
+    grid.onclick = (e) => {
+      const el = e.target.closest('.fc'); if (!el) return;
+      if (e.target.closest('.fc-open')) {
+        if (!plainClick(e)) return;
+        e.preventDefault();
+        const cards = [...grid.children];
+        openAlertsHere(cards.map(c => faceOf(c)).map(f => ({camera: f.camera, event: f.event})), cards.indexOf(el), refresh);
+      } else if (e.target.closest('.fc-ok')) {
+        const f = faceOf(el), id = idOf(f.name);
+        if (!id) toast(`${f.name} isn't in People & vehicles any more`, true); else said(el, '.fc-ok', id, {});
+      } else if (e.target.closest('.fc-unk')) said(el, '.fc-unk', 'discard', {});
+    };
+    grid.onchange = async (e) => {
+      const sel = e.target.closest('.fc-fix'), el = e.target.closest('.fc'); if (!sel || !sel.value) return;
+      if (sel.value !== '+') { said(el, '.fc-fix', sel.value, {name: (people.find(p => p.id === sel.value) || {}).name || null}); return; }
+      const name = (await askText('Name of this person:') || '').trim(); if (!name) { sel.value = ''; return; }
+      let id; try { id = (await api('api/known', {method: 'POST', json: {kind: 'person', name}})).id; } catch (err) { toast(err.message, true); return; }
+      // (There is someone new to choose on every card.)
+      await said(el, '.fc-fix', id, {name}); await loadKnownPeople().catch(() => {}); refresh();
+    };
     const all1 = $('fc-all');
     if (all1) all1.onclick = async () => {
-      if (!await askOk(`Confirm all ${shown.length} faces shown are who GAZE says? Each is added to that person's faces.`)) return;
+      if (!await askOk(`Confirm all ${shown.filter(x => x.name && !x.confirmed).length} faces shown are who GAZE says? Each is added to that person's faces.`)) return;
       all1.disabled = true; let n = 0;
-      for (const f of shown) { const id = idOf(f.name); if (!id) continue; try { await learn(f, id); n++; all1.textContent = `✓ ${n} of ${shown.length}…`; } catch (_) {} }
+      for (const f of shown.filter(x => x.name && !x.confirmed)) { const id = idOf(f.name); if (!id) continue; try { await learn(f, id); n++; all1.textContent = `✓ ${n} of ${shown.length}…`; } catch (_) {} }
       toast(`Saved — ${n} face${n === 1 ? '' : 's'} confirmed`); refresh();
     };
   }
@@ -15608,6 +15645,8 @@ async function pkgStatus(id, force) {
 }
 
 async function renderKnown(body) {
+  // (What was just said about faces is saved first.)
+  await facesView.sending;
   const [list, inbox, faces] = await Promise.all([api('api/known').catch(() => []), api('api/known-inbox').catch(() => ({faces: [], plates: []})), api('api/faces?days=' + facesView.days).catch(() => [])]);
   if (section !== 'known') return;
   const a = settings.ai;

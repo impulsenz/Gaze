@@ -761,15 +761,14 @@ impl Notifier {
             }
             if !cfg.modes.notifies(&mode, &rt.cfg.id) || snoozed_until(&rt.cfg.id).is_some() {
                 // Not wanted in this mode: these alerts are never sent later.
-                for mut e in rt.events.between(now - crate::clock::Duration::minutes(15), now) {
+                for e in rt.events.between(now - crate::clock::Duration::minutes(15), now) {
                     if e.notified != DONE {
-                        e.notified = DONE;
-                        rt.events.save(e);
+                        rt.events.edit(&e.id, |x| x.notified = DONE);
                     }
                 }
                 continue;
             }
-            for mut e in rt.events.between(now - crate::clock::Duration::minutes(15), now) {
+            for e in rt.events.between(now - crate::clock::Duration::minutes(15), now) {
                 if e.notified == DONE {
                     continue;
                 }
@@ -798,14 +797,12 @@ impl Notifier {
                     if !looked {
                         // Faces and plates not looked for yet: wait (a few minutes at most).
                         if (now - e.start).num_seconds() > 300 {
-                            e.notified = DONE;
-                            rt.events.save(e);
+                            rt.events.edit(&e.id, |x| x.notified = DONE);
                         }
                         continue;
                     }
                     if !(to_phone || to_mail) {
-                        e.notified = DONE;
-                        rt.events.save(e);
+                        rt.events.edit(&e.id, |x| x.notified = DONE);
                         continue;
                     }
                 }
@@ -819,8 +816,7 @@ impl Notifier {
                 if e.notified == 0 {
                     if (now - e.start).num_minutes() >= if by_kind { 3 } else { 6 } {
                         // Too old (GAZE was just started): don't flood the phone.
-                        e.notified = DONE;
-                        rt.events.save(e);
+                        rt.events.edit(&e.id, |x| x.notified = DONE);
                         continue;
                     }
                     let Some(pic) = picture(&rt, &e) else {
@@ -830,8 +826,7 @@ impl Notifier {
                     if sus.is_none() && !self.may_send(n, &rt.cfg.id, now) {
                         // Within the quiet time: maybe later, if it turns
                         // out to be suspicious.
-                        e.notified = HELD;
-                        rt.events.save(e);
+                        rt.events.edit(&e.id, |x| x.notified = HELD);
                         continue;
                     }
                     let time = e.start.format("%H:%M:%S");
@@ -861,8 +856,7 @@ impl Notifier {
                         // A follow-up comes when it can still say who it
                         // was, or bring the HD video.
                         let more = (n.summary && by_kind && !e.identified) || clip_wanted;
-                        e.notified = if more { PICTURE_SENT } else { DONE };
-                        rt.events.save(e);
+                        rt.events.edit(&e.id, |x| x.notified = if more { PICTURE_SENT } else { DONE });
                     }
                     continue;
                 }
@@ -880,8 +874,7 @@ impl Notifier {
                 // Held back and nothing suspicious after all: stay quiet.
                 // (Suspicious activity is sent even within the gap.)
                 if e.notified == HELD && sus.is_none() {
-                    e.notified = DONE;
-                    rt.events.save(e);
+                    rt.events.edit(&e.id, |x| x.notified = DONE);
                     continue;
                 }
                 let held = e.notified == HELD;
@@ -906,8 +899,7 @@ impl Notifier {
                 };
                 let mail = to_mail && (news || clip.is_some());
                 if !phone && !mail {
-                    e.notified = DONE;
-                    rt.events.save(e);
+                    rt.events.edit(&e.id, |x| x.notified = DONE);
                     continue;
                 }
                 let head = headline(&names, &e);
@@ -932,8 +924,7 @@ impl Notifier {
                 let key = format!("{}~{}", rt.cfg.id, e.id);
                 if self.report(send_to(n, msg, phone, mail, Some(key.clone()), Some(key)).await) {
                     self.last.insert(rt.cfg.id.clone(), now);
-                    e.notified = DONE;
-                    rt.events.save(e);
+                    rt.events.edit(&e.id, |x| x.notified = DONE);
                 }
             }
         }

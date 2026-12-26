@@ -2423,6 +2423,18 @@ impl Config {
     }
 
     /// A unique, file-name-safe id derived from the camera name.
+    /// The camera that is called this already (other than `id`). "Front door", "front  DOOR" and "Front door " are one name.
+    pub fn camera_called(&self, name: &str, id: &str) -> Option<&CameraConfig> {
+        let plain = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+        let name = plain(name);
+        self.cameras.iter().find(|c| c.id != id && !name.is_empty() && plain(&c.name) == name)
+    }
+
+    /// This name if no camera has it, else with a number: "Garden 2".
+    pub fn free_camera_name(&self, name: &str) -> String {
+        (1..).map(|n| if n == 1 { name.to_string() } else { format!("{name} {n}") }).find(|n| self.camera_called(n, "").is_none()).unwrap_or_default()
+    }
+
     pub fn new_camera_id(&self, name: &str) -> String {
         let base = slug(name);
         let mut id = base.clone();
@@ -3018,6 +3030,20 @@ mod tests {
         cfg.cameras.push(CameraConfig { id: "front-door".into(), ..Default::default() });
         assert_eq!(cfg.new_camera_id("Front Door!"), "front-door-2");
         assert_eq!(slug("  %% "), "camera");
+    }
+
+    #[test]
+    fn no_two_cameras_have_one_name() {
+        let mut cfg = Config::default();
+        for (id, name) in [("a", "Front Door"), ("b", "Garden"), ("c", "Garden 2"), ("d", "Кухня")] {
+            cfg.cameras.push(CameraConfig { id: id.into(), name: name.into(), ..Default::default() });
+        }
+        let called = |n: &str, id: &str| cfg.camera_called(n, id).map(|c| c.id.clone());
+        assert_eq!(called(" front  door ", ""), Some("a".into()));
+        assert_eq!(called("КУХНЯ", ""), Some("d".into()));
+        assert_eq!(called("Front Door", "a"), None, "its own name");
+        assert_eq!((called("Front Door 2", ""), called("", "")), (None, None));
+        assert_eq!((cfg.free_camera_name("Garden"), cfg.free_camera_name("Shed")), ("Garden 3".into(), "Shed".into()));
     }
 
     #[test]

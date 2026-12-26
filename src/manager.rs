@@ -334,6 +334,14 @@ pub struct Manager {
     pub onvif: Mutex<HashMap<String, Arc<crate::onvif::Onvif>>>,
 }
 
+/// Alerts, notifications and recordings name a camera: two with one name couldn't be told apart.
+fn name_is_free(cfg: &Config, cam: &CameraConfig) -> Result<()> {
+    match cfg.camera_called(&cam.name, &cam.id) {
+        Some(c) => bail!("another camera is already called \"{}\": give this one a different name", c.name),
+        None => Ok(()),
+    }
+}
+
 impl Manager {
     /// The object detector loads again if it now belongs elsewhere (on the graphics card, or on the processor).
     pub fn move_models(&self) {
@@ -477,6 +485,7 @@ impl Manager {
         let _g = self.edit.lock().await;
         let mut cfg = self.config();
         cam.name = cam.name.trim().to_string();
+        name_is_free(&cfg, &cam)?;
         cam.id = cfg.new_camera_id(&cam.name);
         // Its recordings go in a folder called like the camera.
         cam.folder = cfg.folder_for(&cam.name, &cam.id, &cam.storage_dir);
@@ -501,6 +510,10 @@ impl Manager {
         change(&mut cam)?;
         cam.id = id.to_string();
         cam.name = cam.name.trim().to_string();
+        // (Two that had one name before that was refused can be saved, as long as they keep it.)
+        if cam.name != old_cam.name {
+            name_is_free(&old_cfg, &cam)?;
+        }
         // The folder isn't for the page to change: it follows the name when the camera is renamed (if it was named after it).
         cam.folder = old_cam.folder.clone();
         // (Nor where an imported camera's footage is.)

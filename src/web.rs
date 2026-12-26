@@ -1718,10 +1718,17 @@ async fn known_photo(State(m): App, Path(id): Path<String>, body: Bytes) -> Resp
 /// A person has new faceprints: name the faces of the last 30 days of alerts
 /// again (in the background; no AI is run, the faceprints are already stored).
 /// Faces someone confirmed or corrected are never changed.
+/// Once, when nothing more was said about faces for two seconds: many are often confirmed one after the other.
 fn recheck_faces_soon(m: &Arc<Manager>) {
+    static ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let mine = ASKED.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
     let m = m.clone();
-    tokio::task::spawn_blocking(move || {
-        let n = crate::identify::recheck_recent(&m, 30);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        if ASKED.load(std::sync::atomic::Ordering::SeqCst) != mine {
+            return;
+        }
+        let n = tokio::task::spawn_blocking(move || crate::identify::recheck_recent(&m, 30)).await.unwrap_or(0);
         if n > 0 {
             tracing::info!("faces: {n} alert(s) named again with what GAZE knows now");
         }
@@ -1753,8 +1760,8 @@ async fn known_learn(State(m): App, user: Option<axum::Extension<CurrentUser>>, 
         let discard = id == "discard";
         let k = if id == "none" || discard { None } else { Some(m.known.get(&id).ok_or_else(|| anyhow::anyhow!("not found"))?) };
         let c = m.camera(&r.camera).ok_or_else(|| anyhow::anyhow!("camera not found"))?;
-        let mut e = c.events.get(&r.event).ok_or_else(|| anyhow::anyhow!("alert not found"))?;
-        let f = e.faces.get_mut(r.face).ok_or_else(|| anyhow::anyhow!("face not found"))?;
+        let e = c.events.get(&r.event).ok_or_else(|| anyhow::anyhow!("alert not found"))?;
+        let f = e.faces.get(r.face).ok_or_else(|| anyhow::anyhow!("face not found"))?;
         let print = crate::known::unpack(&f.print);
         let new_name = k.as_ref().map(|k| k.name.clone());
         // Wrongly named before: that person no longer matches this face.
@@ -1772,13 +1779,14 @@ async fn known_learn(State(m): App, user: Option<axum::Extension<CurrentUser>>, 
             let photo = std::fs::read(c.events.dir().join(&f.file)).ok();
             m.known.add(&k.id, Some(&print), None, photo.as_deref())?;
         }
-        f.confirmed = true;
-        f.ignored = discard;
-        f.name = new_name.clone();
-        // The alert's notes: who was recognised, and whether a face is unknown.
-        crate::identify::face_notes(&mut e);
-        let notes = e.notes.clone();
-        c.events.save(e);
+        let notes = c.events.edit(&r.event, |e| {
+            if let Some(f) = e.faces.iter_mut().find(|x| x.file == f.file) {
+                (f.confirmed, f.ignored, f.name) = (true, discard, new_name.clone());
+            }
+            // The alert's notes: who was recognised, and whether a face is unknown.
+            crate::identify::face_notes(e);
+            e.notes.clone()
+        });
         anyhow::Ok((
             notes,
             match (new_name, old) {
@@ -1922,16 +1930,17 @@ async fn inbox_assign(State(m): App, Json(r): Json<InboxReq>) -> Response {
             // Alerts with this plate now say whose it is.
             let mut n = 0;
             for c in m.cameras() {
-                for mut e in c.events.between(Local::now() - crate::clock::Duration::days(30), Local::now()) {
+                for e in c.events.between(Local::now() - crate::clock::Duration::days(30), Local::now()) {
                     if !e.plates.iter().any(|p| crate::recog::plate_matches(p, &r.plate)) {
                         continue;
                     }
                     let note = format!("Plate {} — {}", r.plate, k.name);
-                    e.notes.retain(|x| !x.ends_with(&format!(" plate {}", r.plate)));
-                    if !e.notes.contains(&note) {
-                        e.notes.push(note);
-                    }
-                    c.events.save(e);
+                    c.events.edit(&e.id, |e| {
+                        e.notes.retain(|x| !x.ends_with(&format!(" plate {}", r.plate)));
+                        if !e.notes.contains(&note) {
+                            e.notes.push(note);
+                        }
+                    });
                     n += 1;
                 }
             }
@@ -1946,25 +1955,22 @@ async fn inbox_assign(State(m): App, Json(r): Json<InboxReq>) -> Response {
             let Some(c) = m.camera(&f.camera) else {
                 continue;
             };
-            let Some(mut e) = c.events.get(&f.event) else {
+            let Some(e) = c.events.get(&f.event) else {
                 continue;
             };
-            let Some(face) = e.faces.get_mut(f.face) else {
+            let Some(face) = e.faces.get(f.face) else {
                 continue;
             };
             prints.push(crate::known::unpack(&face.print));
             if photo.is_none() {
                 photo = std::fs::read(c.events.dir().join(&face.file)).ok();
             }
-            face.name = Some(k.name.clone());
-            if !e.faces.iter().any(|x| x.name.is_none()) {
-                e.notes.retain(|n| n != "Unknown face");
-            }
-            let note = format!("Recognized {}", k.name);
-            if !e.notes.contains(&note) {
-                e.notes.push(note);
-            }
-            c.events.save(e);
+            c.events.edit(&f.event, |e| {
+                if let Some(x) = e.faces.iter_mut().find(|x| x.file == face.file) {
+                    x.name = Some(k.name.clone());
+                }
+                crate::identify::face_notes(e);
+            });
         }
         anyhow::ensure!(!prints.is_empty(), "those alerts are gone");
         for (i, p) in crate::inbox::learn_set(&prints).iter().enumerate() {
@@ -6903,7 +6909,8 @@ async fn remotes_record(State(m): App, Json(q): Json<RemoteRecord>) -> Response 
     let cam_url = |stream: &str| format!("{}://gaze:{enc_token}@{hostport}/{}?q={stream}", if tls { "gazes" } else { "gaze" }, q.camera);
     let name = if q.name.trim().is_empty() { format!("{} – {}", r.name, q.camera) } else { q.name.trim().to_string() };
     let cam = CameraConfig {
-        name,
+        // (Two servers may be called the same, or have cameras with one name.)
+        name: m.config().free_camera_name(&name),
         url: cam_url("main"),
         live_url: if q.has_sub { cam_url("sub") } else { String::new() },
         record_mode: if q.footage_there { crate::config::RecordMode::Off } else { Default::default() },

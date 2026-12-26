@@ -221,8 +221,8 @@ pub fn recheck_recent(mgr: &Manager, days: i64) -> usize {
     let mut n = 0;
     for c in mgr.cameras() {
         for mut e in c.events.between(now - crate::clock::Duration::days(days), now) {
-            if !e.faces.is_empty() && rematch(&mut e, &mgr.known) {
-                c.events.save(e);
+            // (A face that is confirmed at this moment stays as it is: looked at again when it is saved.)
+            if !e.faces.is_empty() && rematch(&mut e, &mgr.known) && c.events.edit(&e.id, |e| rematch(e, &mgr.known)) == Some(true) {
                 n += 1;
             }
         }
@@ -258,8 +258,7 @@ async fn identify(mgr: &Manager, rt: &CameraRuntime, store: &EventStore, mut e: 
     // Faces and plates only from full-quality video: the small stream 2
     // picture isn't sharp enough and gives wrong names.
     let Some((file, off)) = hd_source(rt, &e, t) else {
-        e.identified = true;
-        store.save(e);
+        store.edit(&e.id, |x| x.identified = true);
         return Ok(());
     };
     let frame = grab(&cfg.server.ffmpeg_path, &file, off).await?;
@@ -322,8 +321,15 @@ async fn identify(mgr: &Manager, rt: &CameraRuntime, store: &EventStore, mut e: 
     if !notes.is_empty() {
         info!(target: "event", alert = %format!("{}~{}", rt.cfg.id, e.id), "[{}] {}", rt.cfg.name, notes.join("; "));
     }
-    e.identified = true;
-    store.save(e);
+    // (It took a while: what else has changed since, such as what was notified, stays.)
+    store.edit(&e.id, |x| {
+        (x.faces, x.plates, x.identified) = (e.faces, e.plates, true);
+        for n in e.notes {
+            if !x.notes.contains(&n) {
+                x.notes.push(n);
+            }
+        }
+    });
     // The pictures a better look took the place of.
     for f in replaced {
         let _ = std::fs::remove_file(store.dir().join(f));
@@ -357,7 +363,7 @@ pub async fn refresh_pictures(mgr: Arc<Manager>, days: i64) {
         job.step(format!("{} — {}", rt.cfg.name, e.start.format("%d/%m %H:%M:%S")));
         job.done_one();
         if sharpen(&ffmpeg, &rt, &mut e).await {
-            rt.events.save(e);
+            rt.events.edit(&e.id, |x| x.thumb = e.thumb);
             done += 1;
         } else {
             skipped += 1;
@@ -518,10 +524,7 @@ async fn sharpen_new(mgr: &Manager, tries: &mut std::collections::HashMap<String
             crate::load::wait_for_cpu(90, Duration::from_secs(30)).await;
             if sharpen(&ffmpeg, &rt, &mut e).await {
                 // Keep what was added meanwhile (faces, notes).
-                if let Some(mut cur) = rt.events.get(&e.id) {
-                    cur.thumb = e.thumb;
-                    rt.events.save(cur);
-                }
+                rt.events.edit(&e.id, |x| x.thumb = e.thumb);
             }
         }
     }
@@ -580,9 +583,7 @@ pub async fn run(mgr: Arc<Manager>) {
                         *mgr.recog.error.locked() = Some(msg.clone());
                         // Don't try the same alert forever.
                         job.problem(&msg);
-                        let mut done = e;
-                        done.identified = true;
-                        store.save(done);
+                        store.edit(&e.id, |x| x.identified = true);
                     }
                 }
             }

@@ -585,14 +585,20 @@ impl EventStore {
         }
     }
 
+    /// Change something of an alert as it is now, and save it. (Not `get`, change and `save`: what others changed in
+    /// between would be lost.) It holds up everything else that is done with alerts: no slow work in `f`.
+    pub fn edit<T>(&self, id: &str, f: impl FnOnce(&mut Event) -> T) -> Option<T> {
+        let mut ev = self.shared.events.writer();
+        let slot = ev.iter_mut().find(|x| x.id == id)?;
+        let r = f(slot);
+        self.append_line(slot);
+        Some(r)
+    }
+
     /// Store an alert's meaning (description search) without touching the
     /// rest of it (the alert may be changing meanwhile).
     pub fn set_meaning(&self, id: &str, m: Meaning) {
-        let mut ev = self.shared.events.writer();
-        if let Some(slot) = ev.iter_mut().find(|x| x.id == id) {
-            slot.meaning = Some(m);
-            self.append_line(slot);
-        }
+        self.edit(id, |e| e.meaning = Some(m));
     }
 
     pub fn get(&self, id: &str) -> Option<Event> {
@@ -702,6 +708,27 @@ mod tests {
         // GAZE's own sounds and packages also have 1.
         assert!(!with("labels", serde_json::json!([{"label": "sound", "score": 1.0}])).by_camera());
         assert!(!with("labels", serde_json::json!([{"label": "package", "score": 1.0}])).by_camera());
+    }
+
+    #[test]
+    fn what_several_change_at_once_is_all_kept() {
+        let dir = std::env::temp_dir().join(format!("nvr-ev-edit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let s = EventStore::open(&dir);
+        let e: Event = serde_json::from_value(serde_json::json!({"id": "e", "camera": "c", "start": Local::now(), "end": Local::now()})).unwrap();
+        s.save_detected(e);
+        std::thread::scope(|t| {
+            for k in 0..4 {
+                let s = &s;
+                t.spawn(move || (0..50).for_each(|i| assert!(s.edit("e", |e| e.notes.push(format!("{k}-{i}"))).is_some())));
+            }
+            t.spawn(|| s.edit("e", |e| e.notified = 9));
+        });
+        assert_eq!(s.edit("not there", |_| ()), None);
+        s.flush();
+        let e = EventStore::open(&dir).get("e").unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!((e.notes.len(), e.notified), (200, 9));
     }
 
     #[test]

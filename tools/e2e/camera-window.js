@@ -47,7 +47,7 @@ const UNUSUAL = {
   fs.mkdirSync(path.join(dir, 'nvr-data'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'nvr-data', 'watchdog-dont-ask'), '');
   const cam = (id) => `\n[[cameras]]\nid = "${id}"\nname = "${id}"\nenabled = false\nurl = "rtsp://127.0.0.1:1/${id}"\n`;
-  fs.writeFileSync(path.join(dir, 'nvr.toml'), `[server]\nlisten = "127.0.0.1:${PORT}"\nhttps_port = 0\n[hardware]\nauto = false\nencoder = "libx264"\nhwaccel = "none"\n` + ['plain', 'special', 'by-server', 'by-page'].map(cam).join(''));
+  fs.writeFileSync(path.join(dir, 'nvr.toml'), `[server]\nlisten = "127.0.0.1:${PORT}"\nhttps_port = 0\n[hardware]\nauto = false\nencoder = "libx264"\nhwaccel = "none"\n` + ['plain', 'special', 'by-server', 'by-page', 'twin', 'twin-2'].map(cam).join('').replace('name = "twin-2"', 'name = "twin"'));
   const server = spawn(BIN, ['--dir', dir], { stdio: 'ignore' });
   // (On Windows the ffmpeg programs GAZE started are ended with it: left running, they keep its folder in use.
   // Only while it runs: a finished program's number can be given to another.)
@@ -171,6 +171,26 @@ const UNUSUAL = {
   const { brand, enabled, ...copied } = own(await by_server(groups)), fresh = await camera('brand-new');
   if (!fresh) problems.push('the new camera was not saved');
   else { const { brand: b, enabled: e, ...rest } = own(fresh); check('a new camera with all of another one\'s settings', copied, rest); }
+
+  // Two cameras can't have one name: said while it's typed, not saved, and refused by the server too. Two that had one
+  // before that (an older version) go on, and can be saved.
+  await open('plain');
+  await page.fill('#c-name', ' Special ');
+  if (!/already called “special”/.test(await page.locator('#c-name-err').innerText())) problems.push('a name that is taken: not said while it is typed');
+  await page.click('#c-save-stay');
+  if (!/already called/.test(await page.locator('#c-err').innerText()) || (await camera('plain')).name !== 'plain') problems.push('a name that is taken was saved, or it isn\'t said that it wasn\'t');
+  if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
+  await page.fill('#c-name', 'Plain');
+  await save();
+  if ((await camera('plain')).name !== 'Plain') problems.push('its own name in capitals was not saved');
+  const again = await req.post(`${BASE}/api/cameras`, { data: { name: 'SPECIAL', url: 'rtsp://127.0.0.1:1/z' } });
+  if (again.status() !== 400) problems.push(`the server took a second camera called special (${again.status()})`);
+  await open('twin-2');
+  await page.fill('#c-url', 'rtsp://127.0.0.1:1/changed');
+  await save();
+  if ((await camera('twin-2')).url !== 'rtsp://127.0.0.1:1/changed') problems.push('one of two that had the same name before can\'t be saved');
+  await open('special', true);
+  if (await page.inputValue('#c-name') !== 'special (copy) 2') problems.push(`a second clone is called "${await page.inputValue('#c-name')}"`);
 
   for (const p of problems) console.error('FAIL: ' + p);
   await browser.close();
