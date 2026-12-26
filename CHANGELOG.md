@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## Unreleased
+## 1.0.56 — December 2026
 - **Adding a camera: 184 brands and types instead of 25, and the brand sets all that goes with it.**
   - *Streams.* GAZE knows 303 different stream addresses (it was 37), also of less usual cameras: no-name ones, listed by the app they come with (XMeye / iCSee, CamHi, V380, Yoosee, VStarcam, Tuya …), doorbells and intercoms, recorders, and a phone used as a camera. A brand whose models differ has a **Model or type** to choose from; recorders and cameras with several lenses have a **Channel**. The addresses were compared with the makers' own pages and published lists, and those filled in for Reolink, EZVIZ, Eufy, Bosch, Panasonic / i-PRO and INSTAR were changed to what their current models use (the earlier ones are still there to choose).
   - *Pan / tilt / zoom and two-way audio.* Choosing a brand also sets the control port (8000 for Reolink, 2020 for Tapo, 8899, 8080 or 5000 for many no-name cameras …), video over TCP or UDP, and the address of the speaker where that isn't the main stream's. What you changed by hand stays, and cameras that are set up already aren't touched.
@@ -11,7 +11,6 @@
   - *With a wrong clock, or that want the login in another way (HTTP Digest):* pan / tilt / zoom, the camera's own alerts and its settings now work with them.
   - *Of a recorder, or with several lenses:* the arrows moved the first one, whichever was watched. Now they move the one that is shown.
 - **Clearer reasons when a camera doesn't connect.** The camera window and the log say what the camera answered (wrong login, no stream at this address, another connection type wanted) and what to do about it. A password that stands further on in a stream address, as some no-name cameras want it, is now hidden like the one at its beginning.
-
 - **The log now says why something failed, also on a computer or with a camera nobody has tried before.**
   - *Cameras.* After three failures in a row GAZE looks for the reason itself: is the camera there, is the port open, what does it answer, which sign-in does it want? The camera window, **Test connection**, the log and the warning that a camera is offline say what it found, in plain words.
   - *ffmpeg, go2rtc and the other programs.* If one doesn't start or ends badly, the log has its whole command, everything it said, how long it ran, and what its code means. go2rtc's own lines never reached the log before, though GAZE pointed to them.
