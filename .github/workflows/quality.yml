@@ -92,13 +92,14 @@ jobs:
           check "AUS Eastern Standard Time" "2026-01-15T12:00:00Z=2026-01-15T23:00:00+11:00 2026-07-15T12:00:00Z=2026-07-15T22:00:00+10:00"
           tzutil //s "$before"
       # (These print what they recorded too, or they were skipped.)
-      - name: Recording a camera that is steady, drops out, falls silent, changes its format
+      - name: Recording a camera that is steady, drops out, falls silent, changes its format, or whose sound is missing
         env:
           GAZE_TEST_RECORDING: ${{ runner.temp }}/gaze-ffmpeg/ffmpeg.exe
         run: |
           set -o pipefail
-          cargo test --locked recording_tests -- --nocapture 2>&1 | tee "$RUNNER_TEMP/recording.txt"
-          test "$(grep -c "recorded for" "$RUNNER_TEMP/recording.txt")" = 5
+          # (All at once: they mostly wait.)
+          cargo test --locked recording_tests -- --nocapture --test-threads 8 2>&1 | tee "$RUNNER_TEMP/recording.txt"
+          test "$(grep -c "recorded for" "$RUNNER_TEMP/recording.txt")" = 8
       # The engine GAZE downloads for its users (ONNX Runtime, from NuGet) against the built-in one.
       - name: The AI engine gives the same answers as the built-in one
         env:

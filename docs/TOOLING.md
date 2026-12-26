@@ -63,7 +63,7 @@ release. (Not on Windows: the new program is put in place by hand.)
 
 | Variable | Test | Needs |
 |---|---|---|
-| `GAZE_TEST_RECORDING=<ffmpeg>` | `recording_tests`: records a stand-in camera for about a minute | ffmpeg |
+| `GAZE_TEST_RECORDING=<ffmpeg>` | `recording_tests`: records eight stand-in cameras for about a minute (with `-- --test-threads 8`, or they take their turns) | ffmpeg |
 | `GAZE_TEST_DOWNLOAD_FFMPEG=<folder>` | `downloaded_ffmpeg_names_files_in_utc` | Windows, a 200 MB download |
 | `NVR_TEST_MODELS=<folder>` | the tests with real AI models, `every_engine_gives_the_same_answers` (with `GAZE_ORT_DYLIB` where GAZE can't download ONNX Runtime, `GAZE_TEST_DIRECTML` for the graphics card) | the model files |
 | `GAZE_TEST_ZONE="<utc>=<local> …"` | `the_computers_time_zone` (`-- --ignored`) | the computer set to that time zone |
@@ -75,7 +75,7 @@ release. (Not on Windows: the new program is put in place by hand.)
 |---|---|
 | `release.yml` | Builds `GAZE.exe`, `GAZE-Watchdog.exe` (+ `GAZE-Watchdog.version`) and `GAZE-Windows-Notifier.exe` on Windows and publishes the release (pushes to `main` and `v*` tags) once `quality.yml`, run at the same time, has passed |
 | `security.yml` | `cargo audit` when `main`'s dependencies change, and weekly |
-| `quality.yml` | Pushes to `main`, pull requests, by hand, and before a release is published, **on Windows**: formatting, recordings named in UTC with the ffmpeg GAZE downloads (all that follows uses that ffmpeg: the newest build, which can behave differently from one day to the next), tests, local times in four of Windows' time zones, a stand-in camera recorded (steady, dropping out, falling silent, its format changed: `src/recording_tests.rs`), the AI engines' answers compared, clippy correctness lints, the page tests in `tools/e2e/` (smoke, timeline scroll, evidence export, floor plan, camera brands, update wipe), the Settings search list and, in a job of its own, the program test |
+| `quality.yml` | Pushes to `main`, pull requests, by hand, and before a release is published, **on Windows**: formatting, recordings named in UTC with the ffmpeg GAZE downloads (all that follows uses that ffmpeg: the newest build, which can behave differently from one day to the next), tests, local times in four of Windows' time zones, stand-in cameras recorded (steady, dropping out, falling silent, set to another format, with sound that comes late or stops: `src/recording_tests.rs`), the AI engines' answers compared, clippy correctness lints, the page tests in `tools/e2e/` (smoke, timeline scroll, evidence export, floor plan, camera brands, update wipe), the Settings search list and, in a job of its own, the program test |
 
 ## Considered, not installed
 

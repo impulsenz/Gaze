@@ -20,7 +20,8 @@ const fail = (m) => { console.error('FAIL: ' + m); process.exitCode = 1; };
   // Not offered the watchdog (as if its "Don't ask me again" was ticked): its box would cover the page.
   fs.mkdirSync(path.join(dir, 'nvr-data'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'nvr-data', 'watchdog-dont-ask'), '');
-  fs.writeFileSync(path.join(dir, 'nvr.toml'), `[server]\nlisten = "127.0.0.1:${PORT}"\nhttps_port = 0\n\n[[cameras]]\nid = "front"\nname = "Front"\nurl = "rtsp://127.0.0.1:1/front"\n`);
+  // (Nothing kept free: on a drive that is nearly full GAZE would delete the older recordings.)
+  fs.writeFileSync(path.join(dir, 'nvr.toml'), `[server]\nlisten = "127.0.0.1:${PORT}"\nhttps_port = 0\n\n[storage]\nmin_free_gb = 0.0\n\n[[cameras]]\nid = "front"\nname = "Front"\nurl = "rtsp://127.0.0.1:1/front"\n`);
   const cam = path.join(dir, 'recordings', 'front');
   fs.mkdirSync(path.join(cam, '.scrub'), { recursive: true });
   // The recording: the last 100 minutes (a short real video, its time stretched by the file's dates).

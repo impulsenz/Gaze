@@ -17,8 +17,9 @@ pub enum Check {
     Ok,
     /// Incomplete data after `good_len` bytes.
     Truncated { good_len: u64 },
-    /// A header and no video at all (the power failed, or ffmpeg died, before
-    /// the first piece was written): nothing to play and nothing to lose.
+    /// Nothing, or a header and no video at all (the power failed, or ffmpeg
+    /// died, before the first piece was written): nothing to play and nothing
+    /// to lose.
     Empty,
     /// Not an MP4 we can repair (or nothing usable).
     Unrecognized,
@@ -76,11 +77,11 @@ pub fn check(path: &Path) -> std::io::Result<Check> {
             _ => good = pos,
         }
     }
+    if len == 0 || seen_moov && !media {
+        return Ok(Check::Empty);
+    }
     if !seen_moov {
         return Ok(Check::Unrecognized);
-    }
-    if !media {
-        return Ok(Check::Empty);
     }
     Ok(if good == len { Check::Ok } else { Check::Truncated { good_len: good } })
 }
@@ -109,7 +110,7 @@ pub fn repair(path: &Path) -> bool {
         // stopped: at start-up, and after a recorder's ffmpeg has ended.)
         Ok(Check::Empty) => match std::fs::remove_file(path) {
             Ok(()) => {
-                info!("removed {} (it held no video, only the file header)", path.display());
+                info!("removed {} (it held no video)", path.display());
                 true
             }
             Err(e) => {
@@ -233,9 +234,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let header = [bx(b"ftyp", 16), bx(b"moov", 100)].concat();
-        // The header alone; the header and a piece's index with no data; the
-        // header and junk: all hold no video.
+        // Nothing; the header alone; the header and a piece's index with no
+        // data; the header and junk: all hold no video.
         for (name, data) in [
+            ("0.mp4", vec![]),
             ("a.mp4", header.clone()),
             ("b.mp4", [header.clone(), bx(b"moof", 50)].concat()),
             ("c.mp4", [header.clone(), vec![0u8; 40]].concat()),

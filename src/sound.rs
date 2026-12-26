@@ -214,7 +214,7 @@ async fn listen(mgr: &Arc<Manager>, cam: &CameraConfig) -> Result<()> {
                 // (Its connection says so, and looks for it again.)
                 _ if relay.dropped(connection) => return Ok(()),
                 Some(e) if !e.contains("matches no streams") => anyhow::bail!("the sound can't be read: {e}"),
-                _ => anyhow::bail!("the camera isn't sending sound"),
+                _ => anyhow::bail!(relay.no_sound().unwrap_or_else(|| "the camera isn't sending sound".into())),
             },
             Ok(Ok(n)) => n,
             Ok(Err(e)) => return Err(e.into()),

@@ -609,11 +609,20 @@ pub struct StreamInfo {
     pub fps: Option<f64>,
 }
 
+impl StreamInfo {
+    /// Of sound, as ffmpeg describes it ("pcm_mulaw, 8000 Hz").
+    pub fn sound(a: &str) -> Self {
+        StreamInfo { kind: "audio".into(), codec: a.split(',').next().unwrap_or("").into(), ..Default::default() }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct ProbeResult {
     pub ok: bool,
     pub error: Option<String>,
     pub streams: Vec<StreamInfo>,
+    /// Why there is no sound, if the camera announces some.
+    pub no_sound: Option<String>,
     /// JPEG preview as a data: URL.
     pub snapshot: Option<String>,
 }
@@ -647,8 +656,7 @@ pub async fn probe(ffmpeg: &str, url: &str, transport: &str) -> ProbeResult {
             // (What follows is the preview picture's own stream.)
             "info" if msg.contains("Output #0") => break,
             "info" => {
-                let sound =
-                    crate::relay::parse_audio_line(&msg).map(|a| StreamInfo { kind: "audio".into(), codec: a.split(',').next().unwrap_or("").into(), ..Default::default() });
+                let sound = crate::relay::parse_audio_line(&msg).map(|a| StreamInfo::sound(&a));
                 res.streams.extend(crate::relay::parse_stream_line(&msg).or(sound));
             }
             "error" | "fatal" | "panic" => {
@@ -672,6 +680,10 @@ pub async fn probe(ffmpeg: &str, url: &str, transport: &str) -> ProbeResult {
     } else {
         res.ok = true;
         res.snapshot = Some(format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(&picture)));
+        // (A format that ffmpeg has no name for.)
+        if res.streams.iter().any(|s| *s == StreamInfo::sound("none")) {
+            res.no_sound = Some(crate::relay::unreadable(crate::whynot::name_of_sound(url).await.as_deref().unwrap_or("an unknown format")));
+        }
     }
     res
 }

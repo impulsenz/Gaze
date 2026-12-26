@@ -87,6 +87,7 @@ mod scrub;
 mod secrets;
 mod seen;
 mod signing;
+mod silence;
 mod siren;
 mod smart;
 mod sound;

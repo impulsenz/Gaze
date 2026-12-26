@@ -3474,7 +3474,7 @@ class Player {
     });
     h.loadSource(url);
   }
-  dropHls() { if (this._hls) { const h = this._hls; this._hls = null; h.destroy(); } }
+  dropHls() { if (this._hls) { const h = this._hls; this._hls = null; letHlsGo(h); } }
   // While dragging: the time-lapse picture of moment `t` over the whole
   // video (the full-quality video is loaded there on release).
   showTimelapse(t) {
@@ -6540,7 +6540,7 @@ function stopHoverPreview(th) {
   const p = HOVER_PV.cur; if (!p || (th && p.th !== th)) return;
   HOVER_PV.cur = null;
   if (p.back) p.back();
-  if (p.hls) p.hls.destroy();
+  if (p.hls) letHlsGo(p.hls);
   p.v.pause(); p.v.removeAttribute('src'); p.v.load();
   p.v.remove(); p.bar.remove(); p.tag.remove(); p.th.querySelector(':scope > .scrub-guide')?.remove(); if (p.ctl) p.ctl.remove(); p.th.classList.remove('pv');
   if (p.tap) {
@@ -7572,7 +7572,7 @@ function tlOverlay(c) {
 function buildTimelineVideos() {
   const box = $('tl-videos');
   tlLeaveLive();
-  box.querySelectorAll('.surface').forEach(el => { if (el._h) { el._h.hls.destroy(); el._h = null; } });
+  box.querySelectorAll('.surface').forEach(el => { if (el._h) { letHlsGo(el._h.hls); el._h = null; } });
   box.innerHTML = tl.data.length ? '' : '<div class="empty">No cameras selected.</div>';
   for (const c of tl.data) {
     const el = document.createElement('div');
@@ -7709,6 +7709,7 @@ function hlsFor(el, cam) {
   for (const e of [hlsLib.Events.FRAG_LOADED, hlsLib.Events.LEVEL_LOADED, hlsLib.Events.FRAG_BUFFERED]) hls.on(e, () => { h.netAt = Date.now(); });
   hls.on(hlsLib.Events.FRAG_BUFFERED, () => { h.fragAt = 0; });
   hls.on(hlsLib.Events.ERROR, (_, d) => {
+    if (el._h !== h) return;  // (Let go already: what follows from the first error.)
     if (d.frag) h.fragAt = 0;
     // (What the browser refused, for the log: its format.)
     const why = d.mimeType ? ` [${d.mimeType}]` : d.error && d.error.message ? ` [${String(d.error.message).slice(0, 150)}]` : '';
@@ -7717,7 +7718,7 @@ function hlsFor(el, cam) {
     if (d.fatal && d.frag && d.frag.url) { const n = playbackNotes.get(cam); if (n) n.file = String(d.frag.url).replace(/^.*?(media\/)/, 'media/'); }
     if (!d.fatal) return;
     console.warn('continuous playback off for', cam, d.details);
-    hls.destroy(); el._h = null;
+    el._h = null; letHlsGo(hls);
     // The browser can't take this camera's recordings as they are (their
     // picture or sound format): converted by GAZE from now on — only the
     // sound for an H.264 camera. Before, it went back and forth every
@@ -7738,6 +7739,11 @@ function hlsFor(el, cam) {
   });
   return h;
 }
+// A stream's player that isn't needed any more: stopped and let go of its video
+// at once, destroyed a moment later. Otherwise a piece still being unpacked in
+// its worker arrives at a destroyed player, and one that is let go because of an
+// error it reports can't get to the end of that ("reading 'trigger'").
+function letHlsGo(hls) { hls.stopLoad(); hls.detachMedia(); setTimeout(() => hls.destroy(), 3000); }
 // What went wrong while playing recordings, per camera, sent to GAZE's log
 // once a minute (Settings → Logs: "playback"), to find out why a camera
 // struggles: holes in its recordings, slow loading, its video format.
@@ -7803,9 +7809,7 @@ function freeVideo(v) {
 // Every recording player of the timeline (Live on Recordings, the page left or
 // the window hidden): asked for again by tlSync when they're shown again.
 function freeSurface(el) {
-  // (Stopped and let go of its video first, destroyed a moment later: a piece
-  // still being unpacked in its worker otherwise arrives at a destroyed player.)
-  if (el._h) { const old = el._h.hls; el._h = null; old.stopLoad(); old.detachMedia(); setTimeout(() => old.destroy(), 3000); }
+  if (el._h) { const old = el._h.hls; el._h = null; letHlsGo(old); }
   el._mode = 'file'; el._hlsBehind = false;
   for (const v of [...(el._vids || []), el._hlsV]) freeVideo(v);
 }
@@ -12621,7 +12625,8 @@ async function testCamera(said, run = camRun()) {
         continue;
       }
       const v = video(r), a = r.streams.find(s => s.kind === 'audio');
-      info.innerHTML = `<b>${label}</b> <span class="ok">✓ connected</span><br>${v ? `${esc(String(v.codec).toUpperCase())} ${+v.width || 0}×${+v.height || 0}${v.fps ? ' @ ' + v.fps + ' fps' : ''}` : ''}${a ? ' · audio ' + esc(a.codec) : ' · no audio'}`
+      info.innerHTML = `<b>${label}</b> <span class="ok">✓ connected</span><br>${v ? `${esc(String(v.codec).toUpperCase())} ${+v.width || 0}×${+v.height || 0}${v.fps ? ' @ ' + v.fps + ' fps' : ''}` : ''}${r.no_sound ? '' : a ? ' · audio ' + esc(a.codec) : ' · no audio'}`
+        + (r.no_sound ? `<br><span class="warnc">${esc(r.no_sound[0].toUpperCase() + r.no_sound.slice(1).replace(/[^?.]$/, '$&.'))}</span>` : '')
         + (v && /jpe?g/i.test(v.codec) ? '<br><span class="errc">GAZE can’t record MJPEG: choose H.264 or H.265 in the camera’s own settings.</span>' : '')
         + (v && /hevc|h265/i.test(v.codec) && i === 0 ? '<br><span class="warnc">H.265: many browsers cannot play it. Consider “Convert recordings to H.264” or setting the camera to H.264.</span>' : '');
       if (r.snapshot) { $('pv-' + i).src = r.snapshot; msg.hidden = true; } else live(i);

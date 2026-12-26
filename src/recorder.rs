@@ -227,24 +227,18 @@ impl Recorder {
         }
         cmd.args(["-fflags", "+genpts"]).args(self.spec.relay.input_args()).args(["-map", "0:v:0"]);
         if cam.record_audio {
-            // Sound kept as it comes when it's AAC; otherwise (G.711, G.726 …,
-            // common on cameras) made AAC — light work — so the recordings
-            // stream in the browser: it can't play other sound in them, and
-            // refused the whole recording ("codec" errors, black cameras).
-            let aac = self.spec.relay.audio().is_some_and(|a| a.is_empty() || a.trim_start().starts_with("aac"));
-            if aac {
-                cmd.args(["-map", "0:a:0?", "-c:a", "copy"]);
-            } else {
-                cmd.args(["-map", "0:a:0?", "-c:a", "aac", "-b:a", "64k"]);
-            }
+            // (The camera's connection has made it AAC already, the only sound that browsers play in a recording.)
+            cmd.args(["-map", "0:a:0?", "-c:a", "copy"]);
         } else {
             cmd.arg("-an");
         }
         cmd.args(out_args)
             .args(["-f", "segment", "-segment_time", &spec.segment_seconds.to_string()])
             .args(["-segment_atclocktime", "1", "-segment_format", "mp4"])
-            // Fragmented MP4: files stay playable even if power is lost mid-recording.
-            .args(["-segment_format_options", "movflags=+frag_keyframe+empty_moov+default_base_moof"])
+            // Fragmented MP4: files stay playable even if power is lost mid-recording. The header is written with the first
+            // piece of video ("delay_moov"): before that, ffmpeg doesn't know how the sound is encoded, and a header
+            // without it makes browsers refuse the recording. (Without an "edit list", which it would add then.)
+            .args(["-segment_format_options", "movflags=+frag_keyframe+empty_moov+default_base_moof+delay_moov:use_editlist=0"])
             .args(["-reset_timestamps", "1", "-strftime", "1"])
             .arg(pattern)
             .stdin(Stdio::piped())

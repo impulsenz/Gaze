@@ -2807,8 +2807,12 @@ async fn probe(State(m): App, Json(req): Json<StreamReq>) -> Response {
     }
     if let Some(relay) = running.as_ref().filter(|r| r.offline().is_none()) {
         let _connect = relay.subscribe();
-        return Json(match relay.outcome(Duration::from_secs(20)).await {
-            Ok(i) => ffmpeg::ProbeResult { ok: true, streams: vec![i], ..Default::default() },
+        // (One whose sound never comes takes 21 s the first time.)
+        return Json(match relay.outcome(Duration::from_secs(30)).await {
+            Ok(i) => {
+                let sound = relay.audio().filter(|a| !a.is_empty()).map(|a| ffmpeg::StreamInfo::sound(&a));
+                ffmpeg::ProbeResult { ok: true, streams: [Some(i), sound].into_iter().flatten().collect(), no_sound: relay.no_sound(), ..Default::default() }
+            }
             Err(e) => ffmpeg::ProbeResult { error: Some(e), ..Default::default() },
         })
         .into_response();
@@ -6241,13 +6245,17 @@ async fn live_mjpeg(State(m): App, Path(id): Path<String>, Query(q): Query<Quali
     mjpeg_response(futures_util::stream::poll_fn(move |cx| out.poll_recv(cx)))
 }
 
+/// What to tell the user when a camera sends no sound.
+const NO_SOUND: &str = "The camera isn't sending sound. In the camera's own settings, turn on audio for this stream (on Hikvision: Video/Audio → Video → Stream Type \"Video&Audio\", for both the main and sub-stream), then try again.";
+
+fn no_sound(relay: &crate::relay::Relay) -> String {
+    relay.no_sound().map_or_else(|| NO_SOUND.into(), |why| crate::notify::cap(&why))
+}
+
 /// The camera's sound, live, as an MP3 stream for an <audio> element (the
 /// live picture comes as JPEGs, which carry no sound). Taken from the shared
 /// camera connection, which already carries the audio; ends when the page
 /// stops listening.
-/// What to tell the user when a camera sends no sound.
-const NO_SOUND: &str = "The camera isn't sending sound. In the camera's own settings, turn on audio for this stream (on Hikvision: Video/Audio → Video → Stream Type \"Video&Audio\", for both the main and sub-stream), then try again.";
-
 async fn live_audio(State(m): App, Path(id): Path<String>) -> Response {
     let c = camera!(m, id);
     let ffmpeg = m.config().server.ffmpeg_path;
@@ -6255,7 +6263,7 @@ async fn live_audio(State(m): App, Path(id): Path<String>) -> Response {
     let has = |a: Option<String>| a.is_some_and(|a| !a.is_empty());
     let relay = if c.relay_main.audio().as_deref() == Some("") && has(c.relay_sub.audio()) { c.relay_sub.clone() } else { c.relay_main.clone() };
     if relay.audio().as_deref() == Some("") && !has(c.relay_sub.audio()) && c.relay_sub.audio().is_some() {
-        return err(StatusCode::NOT_FOUND, NO_SOUND);
+        return err(StatusCode::NOT_FOUND, no_sound(&relay));
     }
     let rx = relay.subscribe_now();
     let mut cmd = crate::load::cmd(&ffmpeg);
@@ -6288,7 +6296,7 @@ async fn live_audio(State(m): App, Path(id): Path<String>) -> Response {
             let e = said.text();
             let audio = relay.audio();
             let msg = if audio.as_deref() == Some("") || e.contains("matches no streams") {
-                NO_SOUND.to_string()
+                no_sound(&relay)
             } else if other.is_err() {
                 "The camera didn't send any sound within 15 seconds.".to_string()
             } else if let Some(l) = e.lines().rev().find(|l| !l.trim().is_empty()) {

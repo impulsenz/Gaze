@@ -32,6 +32,11 @@
 - **Live view says why a camera is offline,** as soon as GAZE knows. Before, the picture said "Connecting…" for 30 seconds and then only that there is no picture.
 - **A camera whose own video format is changed** (H.264 to H.265 or back) had no live view from then on, until GAZE was started again. What was recorded after a change to H.265 didn't play on Apple's devices.
 - **With go2rtc switched on:** if another program has its port, GAZE notices at once, says so, and connects to the cameras directly. Before, every camera was sent to that other program again every ten minutes, with a gap in its recording each time. A wrong password is also tried less often, as many cameras lock the account after a few tries.
+- **A camera's sound no longer holds up its video.**
+  - *A camera that announces sound but sends none* (its microphone is switched off or broken), or that sends it in a format GAZE can't read, had no picture and was never recorded. It is recorded now, without sound. The log, the speaker button and **Test connection** say why there is none, and as soon as some comes it is taken along.
+  - *Sound that stops later:* live view and detection ran 10 seconds late, and a recording that had to start again meanwhile failed every time. Now silence takes its place.
+  - *Video that stops while the sound goes on* was waited for without end. Now GAZE connects to the camera again after 20 seconds, as it does when nothing comes at all.
+- **The first recording after each start** of a camera with sound couldn't be played as it is: the browser refused it, and GAZE had to convert that camera's recordings for a day, which costs processor time. New ones play directly; older ones are converted as before.
 - **A camera that was offline for a while comes back fully.**
   - *Live view* stayed on still pictures afterwards, until the page was loaded again.
   - *The graphics card* was blamed for the missing video: live view, and detection where it uses the graphics card, could then stay on the processor until the next start.
