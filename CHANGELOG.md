@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## Unreleased
+## 1.0.60 — December 2026
 
 * **Phone: an opened camera fits on one screen.** Pan, tilt, zoom, the presets, *Push to talk*, *Say…* and *Siren* are buttons under the picture instead of a panel over it. The name and the notifications choice are one line at the top, Sound, Snapshot and Recordings one row, and the camera's alerts fill what is left. In full screen and with the phone turned sideways the controls are on the picture as before.
 
