@@ -8876,7 +8876,7 @@ async function drawnDownload(cam, file, name, plain) {
   box.innerHTML = `<div class="dn-head"><b>Preparing the video</b><button type="button" class="small" data-x title="Hide this: the video still downloads when it's ready">✕</button></div>
     <div class="small muted dn-what">Drawing the camera’s name, date and time into the video of ${esc(name)}</div>
     <div class="bar"><div style="width:0%"></div></div><div class="small dn-pct">Starting…</div>
-    <div class="row"><a class="btn small primary" href="${esc(plain)}" download title="The video as it was recorded, without the name, date and time in the picture">⇩ Download now without it</a>${me && me.role === 'admin' ? '<a class="small" href="#settings/display" title="Settings → Live view & display → In saved videos too: turn it off and every video downloads at once">Settings</a>' : ''}</div>`;
+    <div class="row"><a class="btn small primary" href="${esc(plain)}" download title="The video as it was recorded, without the name, date and time in the picture">⇩ Download now without it</a>${me && me.role === 'admin' && !isPhone() ? '<a class="small" href="#settings/display" title="Settings → Live view & display → In saved videos too: turn it off and every video downloads at once">Settings</a>' : ''}</div>`;
   const q = (s) => box.querySelector(s);
   // Over a window that is open (only what is inside that can be clicked), and in full screen.
   const place = () => {
