@@ -265,14 +265,14 @@ function footage() {
   must(/Back to live/.test((await under()).says) && !await ph.locator('#focus-dock .ptz-ring').isVisible() && await ph.locator('#focus-dock .p-talk').isVisible(), 'the wrong buttons while an alert plays on a phone');
   await ph.tap('#focus-live');
   const where = () => ph.evaluate(() => document.querySelector('.ptz-ov').parentElement.id);
-  await ph.setViewportSize({ width: 730, height: 412 }); await sleep(300);
-  must(await where() === 'focus-surface', 'turned sideways, the controls are not on the picture');
-  await ph.setViewportSize({ width: 412, height: 730 }); await sleep(300);
-  must(await where() === 'focus-dock', 'held upright again, the controls are not under the picture');
-  await ph.evaluate(() => document.getElementById('focus-surface').requestFullscreen()); await sleep(500);
-  must(await where() === 'focus-surface', 'in full screen a phone has no controls');
-  await ph.evaluate(() => document.exitFullscreen()); await sleep(500);
-  must(await where() === 'focus-dock' && (await under()).scroll <= 0, 'after full screen the controls are not under the picture');
+  await ph.setViewportSize({ width: 730, height: 412 });
+  await until('turned sideways, the controls are on the picture', 5000, async () => await where() === 'focus-surface');
+  await ph.setViewportSize({ width: 412, height: 730 });
+  await until('held upright again, the controls are under the picture', 5000, async () => await where() === 'focus-dock');
+  await ph.evaluate(() => document.getElementById('focus-surface').requestFullscreen());
+  await until('in full screen a phone has the controls on the picture', 5000, async () => await where() === 'focus-surface');
+  await ph.evaluate(() => document.exitFullscreen());
+  await until('after full screen the controls are under the picture', 5000, async () => await where() === 'focus-dock' && (await under()).scroll <= 0);
   await phone.close();
 
   for (const p of problems) console.error('FAIL: ' + p);
