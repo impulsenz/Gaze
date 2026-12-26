@@ -747,7 +747,7 @@ function paintSnooze(c) {
   const sel = $('focus-snooze'); if (!sel || !c) return;
   sel.hidden = !!c.there; // (that GAZE sends its notifications)
   const until = c.snoozed_until && new Date(c.snoozed_until) > new Date() ? new Date(c.snoozed_until) : null;
-  sel.innerHTML = (until ? `<option value="" selected>🔕 Snoozed until ${fmtTime(until).slice(0, 5)}</option><option value="0">🔔 Notify again now</option>` : '<option value="" selected>🔔 Notifications on</option>')
+  sel.innerHTML = (until ? `<option value="" selected>🔕 ${narrow() ? 'Until' : 'Snoozed until'} ${fmtTime(until).slice(0, 5)}</option><option value="0">🔔 Notify again now</option>` : `<option value="" selected>🔔 ${narrow() ? 'On' : 'Notifications on'}</option>`)
     + [[30, '30 minutes'], [60, '1 hour'], [240, '4 hours'], [-1, 'Until tomorrow morning']].map(([m, t]) => `<option value="${m}">🔕 Snooze ${t}</option>`).join('');
 }
 
@@ -4569,7 +4569,8 @@ function hideFocusLoading() { clearTimeout(loadingTimer); clearInterval(loadingP
 // One panel, made here for every live picture: on its tile, opened and in full screen it looks the same, has the same
 // buttons and is in the same place. Pan / tilt / zoom with the presets, roaming and tracking for a camera that moves;
 // Talk, Say and Siren for one with a speaker. It is sized to its picture; dragged by the grip on top it stays where it
-// is put (remembered per camera, on this device; double-click the grip to put it back).
+// is put (remembered per camera, on this device; double-click the grip to put it back). On a phone held upright the
+// opened camera's are under the picture instead, which they would cover (dockControls).
 const CTL_ICON = {
   add: '<path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" fill="none"/>',
   del: '<path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13M10 11v6M14 11v6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
@@ -4579,10 +4580,11 @@ const ctlIcon = (k) => `<svg viewBox="0 0 24 24" width="17" height="17" aria-hid
 const PTZ_MODES = {off: 'Off', roam: 'Roam', track: 'Track', both: 'Roam + track'};
 function cameraControls(surf, c) {
   const old = surf.querySelector(':scope > .ptz-ov'); if (old) old.remove();
+  if (surf.id === 'focus-surface') $('focus-dock').replaceChildren();
   const canPtz = !!c.ptz && me && me.role !== 'viewer', canTalk = !!c.talk && me && me.role !== 'viewer';
   if (!canPtz && !canTalk) return null;
   const id = c.id, pad = document.createElement('div');
-  pad.className = 'ptz-ov' + (canPtz ? '' : ' no-ptz');
+  pad.className = 'ptz-ov' + (canPtz ? '' : ' no-ptz') + (canTalk ? '' : ' no-talk');
   pad.innerHTML = `<div class="ptz-grip" title="Drag to move these controls (double-click to put them back)"></div>
     <div class="ptz-main">${canPtz ? `<div class="ptz-ring">
         <button type="button" class="u" data-ptz="0,1,0" title="Tilt up (↑)">${ctlArrow(0)}</button>
@@ -4609,7 +4611,7 @@ function cameraControls(surf, c) {
   const q = (s) => pad.querySelector(s);
   // The picture under it must not take these clicks (it opens the camera, goes full screen, turns or zooms it).
   for (const ev of ['click', 'dblclick', 'pointerdown', 'wheel']) pad.addEventListener(ev, (e) => e.stopPropagation(), {passive: true});
-  const msg = (t, bad) => { const m = q('.ptz-msg'); m.textContent = t; m.classList.toggle('err', !!bad); clearTimeout(m._t); m._t = setTimeout(() => { m.textContent = ''; }, bad ? 8000 : 3000); };
+  const msg = (t, bad) => { if ($('focus-dock').contains(pad)) return t && toast(t, bad); /* (no room for it there) */ const m = q('.ptz-msg'); m.textContent = t; m.classList.toggle('err', !!bad); clearTimeout(m._t); m._t = setTimeout(() => { m.textContent = ''; }, bad ? 8000 : 3000); };
   wireControlsPlace(surf, pad, id);
   if (canTalk) { setupTalkButton(c, q('.p-talk')); setupSayButton(c, q('.p-say')); setupSirenButton(c, q('.p-siren')); }
   if (!canPtz) return null;
@@ -4638,7 +4640,7 @@ function cameraControls(surf, c) {
   let asked = false;
   ctl.load = () => {
     if (asked) return; asked = true;
-    loadPresets().catch(e => { asked = false; msg(e.message, true); });
+    loadPresets().catch(e => { asked = false; if ($('focus-dock').contains(pad)) sel.innerHTML = '<option value="">No answer</option>'; else msg(e.message, true); });
     api(`api/cameras/${enc(id)}/ptz/patrol`).then(r => paintMode(modeOf(r))).catch(() => {});
   };
   if (surf.id === 'focus-surface') ctl.load(); else surf.addEventListener('pointerenter', ctl.load);
@@ -4700,6 +4702,7 @@ function wireControlsPlace(surf, pad, id) {
   const EDGE = 12;
   const place = () => {
     const W = surf.clientWidth, H = surf.clientHeight;
+    if (pad.parentElement !== surf) return; // (under the picture)
     if (!pad.isConnected || !W || !H || pad.classList.contains('dragging')) return;
     const s0 = surf.getBoundingClientRect();
     // (The part of the picture that is on the screen; hardly any of it: nothing to place.)
@@ -4746,6 +4749,20 @@ function wireControlsPlace(surf, pad, id) {
   });
   place();
 }
+// The opened camera's controls: under the picture on a phone held upright (always in sight, in the page's own colours,
+// with room for whole words on the talk buttons), on it everywhere else and in full screen.
+const uprightPhone = matchMedia('(max-width: 760px) and (min-height: 501px)');
+function dockControls() {
+  const surf = $('focus-surface'), dock = $('focus-dock'), pad = surf.querySelector(':scope > .ptz-ov') || dock.firstElementChild;
+  const home = uprightPhone.matches && !document.fullscreenElement ? dock : surf;
+  if (!pad || pad.parentElement === home) return;
+  if (home === dock) { pad.classList.remove('few', 'rest'); pad.style.cssText = ''; }
+  home.appendChild(pad);
+  pad.querySelectorAll('.p-talk, .p-siren').forEach(b => { if (home === dock) delete b.dataset.short; else b.dataset.short = 1; });
+  pad.querySelectorAll('.p-talk').forEach(paintTalk); paintSirens();
+}
+uprightPhone.addEventListener('change', dockControls);
+document.addEventListener('fullscreenchange', dockControls);
 function placeControls() { document.querySelectorAll('.ptz-ov').forEach(p => p._place && p._place()); }
 window.addEventListener('resize', placeControls);
 window.addEventListener('scroll', placeControls, {passive: true});
@@ -4758,6 +4775,7 @@ function setupPtz(c) {
   ptzCtl = cameraControls($('focus-surface'), c);
   ptzCam = ptzCtl ? c.id : null;
   $('focus-surface').classList.toggle('has-ptz', !!ptzCtl);
+  dockControls();
 }
 // Drag on the picture to pan / tilt.
 (function wirePtzDrag() {
@@ -5677,7 +5695,7 @@ async function loadActivity() {
     const dur = (new Date(it.end) - new Date(it.start)) / 1000;
     row.innerHTML = `<img loading="lazy" src="${esc(it.thumb || '')}" alt="" data-err="hide">
       <div class="meta"><div>${labelTags(it.event.labels, it.event.motion)}</div>
-      <div class="muted">${fmtDate(it.start)} · ${fmtDur(dur)}</div></div>`;
+      <div class="muted">${narrow() ? fmtTime(it.start) : fmtDate(it.start)}<span> · ${fmtDur(dur)}</span></div></div>`;
     row.onclick = () => { box.querySelectorAll('.act').forEach(a => a.classList.remove('active')); row.classList.add('active'); playInFocus(it); };
     if (!it.play && !it.pending) row.style.opacity = .5;
     if (actSrc && it.thumb === actSrc) row.classList.add('active');

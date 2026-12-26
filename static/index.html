@@ -151,6 +151,7 @@ addEventListener('load', function () {
             <div id="focus-motion-info" class="ovtext" style="position:absolute;left:50%;bottom:8px;transform:translateX(-50%);z-index:2" hidden></div>
           </div>
           <div id="focus-player-controls"></div>
+          <div id="focus-dock"></div>
           <div class="row focus-actions" style="margin-top:10px">
             <button id="focus-back"><i class="bi">←</i><span>All cameras</span></button>
             <button id="focus-live" class="primary" hidden>● Back to live</button>
@@ -181,14 +182,14 @@ addEventListener('load', function () {
           </div>
         </div>
         <div>
-          <div class="card">
-            <div class="row" style="margin-bottom:6px"><h2 id="focus-title" style="margin:0;flex:1;text-transform:none;letter-spacing:0;font-size:16px;color:var(--text, inherit)">Camera</h2>
+          <div class="card focus-head">
+            <div class="row" style="margin-bottom:6px"><a class="btn phone-only" id="focus-up" href="#live" aria-label="All cameras">‹</a><h2 id="focus-title" style="margin:0;flex:1;text-transform:none;letter-spacing:0;font-size:16px;color:var(--text, inherit)">Camera</h2>
               <select id="focus-snooze" class="small op-only" title="Pause this camera's notifications for a while (it still records and keeps alerts)"></select>
               <button id="focus-edit" class="small admin-only" title="Change this camera's settings">✎ Edit</button></div>
             <dl id="focus-info"></dl>
             <div class="err" id="focus-err" style="margin-top:8px" hidden></div>
           </div>
-          <div class="card">
+          <div class="card focus-alerts">
             <div class="row" style="margin-bottom:6px"><h2 style="margin:0;flex:1">Recent alerts</h2>
               <select id="focus-filter"><option value="">All alerts</option><option value="ai">Recognized objects</option><option value="motion">Motion only</option></select></div>
             <div class="side-list" id="focus-activity"></div>

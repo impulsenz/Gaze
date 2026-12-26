@@ -1,5 +1,9 @@
 # What's new in GAZE
 
+## Unreleased
+
+* **Phone: an opened camera fits on one screen.** Pan, tilt, zoom, the presets, *Push to talk*, *Say…* and *Siren* are buttons under the picture instead of a panel over it. The name and the notifications choice are one line at the top, Sound, Snapshot and Recordings one row, and the camera's alerts fill what is left. In full screen and with the phone turned sideways the controls are on the picture as before.
+
 ## 1.0.59 — December 2026
 - **Fixed: one old backup copy that couldn't be deleted kept all the others there.** With **Settings → Backup (cloud / NAS) → Keep copies** set to a number of days, the tidying stopped at the first file that couldn't be deleted (locked, or without permission), for every camera, every hour. Now it goes on with the rest and still tells you about that one.
 - **Unused parts removed.** The data saver for playback and live pictures, and three settings nothing used any more (the resolution readout on the picture with its corner, and the grid picture's quality). Your settings file loads as before; these entries are left out the next time it's saved.

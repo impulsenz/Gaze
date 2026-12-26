@@ -1886,6 +1886,88 @@ dialog.copy-dlg .hint { margin-top: 12px; }
 .ptz-seg { display: flex; border-radius: 8px; overflow: hidden; border: 1px solid rgba(255,255,255,.18); }
 .ptz-seg button { flex: 1; border: 0; border-radius: 0 !important; background: transparent; color: #cfd6e2; padding: 0 6px !important; font-size: 12px; }
 .ptz-seg button.on { background: var(--accent); color: #fff; }
+/* The opened camera on a phone held upright: one screen, nothing to scroll (but on a very short one). The name on top, the picture, a row of buttons,
+   the camera's controls (the same panel as on the picture elsewhere: dockControls) and its alerts in the room left. */
+#focus-dock:empty { display: none; }
+@media (max-width: 760px) and (min-height: 501px) {
+  #live-focus .two { display: flex; flex-direction: column; align-items: stretch; gap: 6px; min-height: calc(100vh - 80px - env(safe-area-inset-bottom)); min-height: calc(100dvh - 80px - env(safe-area-inset-bottom)); }
+  #live-focus .two > div { display: contents; }
+  #live-focus :where(.two > div > *) { order: 3; flex: none; margin-bottom: 0; }
+  #live-focus .focus-head { order: 0; margin: -8px -8px -6px; padding: 2px 8px; border: 0; border-radius: 0; background: none; box-shadow: none; }
+  .focus-head .row { margin: 0 !important; flex-wrap: nowrap; }
+  #focus-up { display: inline-flex; align-items: center; justify-content: center; width: 40px; min-height: 40px; padding: 0 0 4px; border: 0; background: none; font-size: 30px; line-height: 1; }
+  #focus-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #focus-snooze { min-height: 36px; width: auto; max-width: 132px; flex: none; field-sizing: content; }
+  #focus-err { margin: 0 0 6px !important; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  #focus-err[hidden] { display: none; }
+  #live-focus #focus-surface { order: 1; margin: 0 -8px; }
+  #live-focus #focus-player-controls { order: 2; }
+  #focus-loading { top: 38px; } #focus-loading .spinner { flex: none; }
+  .focus-actions { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
+  .focus-actions > * { min-height: 46px; padding: 3px 4px; gap: 0; }
+  #focus-back, #focus-talk, #focus-say, #focus-siren, #focus-pop, .focus-snd-wrap .snd-vol { display: none !important; }
+  .focus-snd-wrap { padding: 0; }
+  .focus-snd-wrap #focus-sound { width: 100%; height: 46px; padding: 3px 4px; display: flex; flex-direction: column; align-items: center; justify-content: center; font-size: 20px; line-height: 1; }
+  #focus-sound::after { content: 'Sound'; font-size: 12px; line-height: 1.3; }
+  #focus-dock .ptz-ov { position: static; opacity: 1; pointer-events: auto; overflow: visible; gap: 8px; padding: 8px; border-radius: 10px; background: var(--panel); border-color: var(--border); box-shadow: none; backdrop-filter: none; }
+  #focus-dock .ptz-grip { display: none; }
+  #focus-dock .ptz-ring { flex: none; width: 130px; height: 130px; background: var(--panel2); border-color: var(--border); box-shadow: none; }
+  #focus-dock .ptz-ring button { width: 46px; height: 46px; color: var(--text); }
+  #focus-dock .ptz-ring :is(.u, .d) { left: 41px; } #focus-dock .ptz-ring :is(.l, .r) { top: 41px; }
+  #focus-dock .ptz-ring .c { left: 45px; top: 45px; width: 38px; height: 38px; background: var(--panel3); border-color: var(--border); box-shadow: none; }
+  #focus-dock .ptz-ring .c i { background: var(--text); }
+  #focus-dock .ptz-zoom { flex: none; align-self: stretch; background: var(--panel2); border-color: var(--border); }
+  #focus-dock .ptz-zoom button { width: 48px; flex: 1; color: var(--text); font-size: 20px; }
+  #focus-dock .ptz-zoom span { color: var(--muted); border-color: var(--border); }
+  #focus-dock :is(.ptz-ring, .ptz-zoom) button:active { background: var(--accent); color: #fff; }
+  #focus-dock .ptz-talk { flex: 1; min-width: 0; gap: 6px; }
+  #focus-dock .ptz-talk button { flex: 1; flex-direction: row; justify-content: flex-start; gap: 8px; width: auto; min-width: 0; min-height: 36px !important; height: auto; padding: 0 8px; background: var(--panel2); border-color: var(--border); color: var(--text); user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+  #focus-dock .ptz-talk b { font-size: 18px; } #focus-dock .ptz-talk span { min-width: 0; font-size: 13px; line-height: 1.15; color: inherit; text-align: left; }
+  #focus-dock .ptz-talk .talking { background: var(--red); border-color: var(--red); color: #fff; }
+  #focus-dock .ptz-talk .connecting { border-color: var(--amber); }
+  #focus-dock :is(.ptz-presets select, .ptz-presets button, .ptz-mode) { height: 40px; background: var(--panel2); border-color: var(--border); color: var(--text); }
+  #focus-dock .ptz-presets button { width: 40px; } #focus-dock .ptz-presets select { font-size: 14px; }
+  #focus-dock .ptz-mode.on { border-color: var(--green); }
+  /* Without a speaker the presets stand beside the ring; without turning, or while a recording plays, the talk buttons are a row. */
+  #focus-dock .no-talk { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; column-gap: 12px; }
+  #focus-dock .no-talk .ptz-more { flex-direction: column; } #focus-dock .no-talk .ptz-presets { flex-wrap: wrap; }
+  #focus-dock .no-talk .ptz-presets select { flex: 1 0 100%; } #focus-dock .no-talk .ptz-presets button { flex: 1; }
+  #focus-dock .no-talk .ptz-roam { grid-column: 1 / -1; }
+  #focus-surface.pb ~ #focus-dock :is(.ptz-ring, .ptz-zoom, .ptz-more, .ptz-roam, .no-talk) { display: none; }
+  #focus-dock .no-ptz .ptz-talk, #focus-surface.pb ~ #focus-dock .ptz-talk { flex-direction: row; }
+  #focus-dock .no-ptz .ptz-talk button, #focus-surface.pb ~ #focus-dock .ptz-talk button { flex: 1; width: auto; flex-direction: column; justify-content: center; gap: 2px; min-height: 50px !important; padding: 4px; }
+  #focus-dock .no-ptz .ptz-talk span, #focus-surface.pb ~ #focus-dock .ptz-talk span { font-size: 12px; text-align: center; }
+  /* Choosing roaming and tracking takes the panel's place meanwhile. */
+  #focus-dock .ptz-ov:has(.ptz-roam:not([hidden])) > :is(.ptz-main, .ptz-more) { display: none; }
+  #focus-dock .ptz-roam:not([hidden]) { max-width: none; padding: 0; background: none; color: var(--text); font-size: 14px; }
+  #focus-dock .ptz-roam button { height: 40px; justify-content: center; } #focus-dock .ptz-roam .hint { color: var(--muted); }
+  #focus-dock .ptz-seg { border-color: var(--border); } #focus-dock .ptz-seg button:not(.on) { color: var(--text); }
+  /* Alerts: a list where there is room, else a row of pictures to swipe along. */
+  #live-focus .focus-alerts { flex: 1 0 106px; min-height: 0; padding: 6px 10px; display: flex; flex-direction: column; container: alerts / size; }
+  .focus-alerts > .row { margin-bottom: 4px !important; }
+  #focus-filter { min-height: 34px; height: 34px; padding: 0 6px; font-size: 14px; width: auto; }
+  .focus-alerts #focus-activity { flex: 1; min-height: 0; max-height: none; margin: 0 -4px; }
+  @container alerts (max-height: 170px) {
+    .focus-alerts > .row { display: none; }
+    #focus-activity { display: flex; gap: 4px; overflow: auto hidden; }
+    #focus-activity .act { flex: 0 0 auto; flex-direction: column; align-items: stretch; gap: 3px; padding: 4px; }
+    #focus-activity .act img { flex: 1 1 0; min-height: 0; height: auto; width: 128px; }
+    #focus-activity .act .meta { flex: none; width: 128px; font-size: 11.5px; white-space: nowrap; overflow: hidden; display: flex; align-items: center; gap: 4px; }
+    #focus-activity .act .meta .muted { order: -1; } #focus-activity .act .meta .muted span { display: none; }
+    #focus-activity .act .tag { margin: 0; }
+  }
+}
+/* A short one: everything a little tighter. */
+@media (max-width: 760px) and (min-height: 501px) and (max-height: 700px) {
+  #focus-up, #focus-snooze { min-height: 34px; }
+  #focus-dock .ptz-ring { width: 112px; height: 112px; }
+  #focus-dock .ptz-ring button { width: 38px; height: 38px; }
+  #focus-dock .ptz-ring :is(.u, .d) { left: 36px; } #focus-dock .ptz-ring :is(.l, .r) { top: 36px; }
+  #focus-dock .ptz-ring .c { left: 36px; top: 36px; }
+  #focus-dock .ptz-talk { gap: 4px; } #focus-dock .ptz-talk button { min-height: 34px !important; }
+  #focus-dock :is(.ptz-presets select, .ptz-presets button, .ptz-mode) { height: 36px; }
+  #live-focus .focus-alerts { flex-basis: 84px; }
+}
 
 /* 🚨 Siren */
 .siren-btn.siren-on { background: var(--red) !important; color: #fff !important; border-color: var(--red) !important; animation: sirenpulse 1s ease-in-out infinite; }

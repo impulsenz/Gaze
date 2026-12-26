@@ -6,6 +6,7 @@
 //   from there in standard quality. The time-lapse is there before anyone points at the timeline.
 // - The other cameras come in at the right edge, go away or stay, and a click changes the camera, also in full screen,
 //   with its own timeline and controls. Nothing goes on streaming behind.
+// - On a phone held upright everything is on one screen, with the controls under the picture.
 // - The camera's name and the time are drawn into saved videos where that is ticked, and only there.
 //
 //   cargo build && node tools/e2e/camera-view.js          # GAZE_BIN, GAZE_PORT (18220, and the next one); about 40 s, needs ffmpeg
@@ -229,6 +230,50 @@ function footage() {
   await shot('tray-page');
   await page.goto(`${BASE}/#system`); await sleep(500);
   must(!(await tray()).on && await page.evaluate(() => liveExtra.size === 0 && !document.body.classList.contains('tray-on')), 'the other cameras stayed on another page');
+
+  // ---- on a phone held upright ----
+  const phone = await browser.newContext({ viewport: { width: 412, height: 730 }, isMobile: true, hasTouch: true, storageState: await ctx.storageState() });
+  const ph = await phone.newPage(), sent = [];
+  ph.setDefaultTimeout(10000);
+  ph.on('pageerror', (e) => problems.push('script error on a phone: ' + e.message));
+  ph.on('request', (r) => sent.push(`${r.method()} ${r.url().slice(BASE.length)}`));
+  /** What can be tapped under the picture, whether anything of it lies on the picture, and how far the page scrolls. */
+  const under = () => ph.evaluate(() => {
+    const seen = (x) => x.getClientRects().length > 0, pic = $('focus-surface').getBoundingClientRect(), bar = document.querySelector('header').getBoundingClientRect().top;
+    const b = [...document.querySelectorAll('.focus-head a, .focus-head select, #focus-dock button, #focus-dock select, .focus-actions button, .focus-actions a, #focus-activity')].filter(seen).map((x) => ({ x, r: x.getBoundingClientRect() }));
+    return { on: document.querySelectorAll('#focus-surface > .ptz-ov').length, says: b.map(({ x }) => x.textContent.trim()).join(' | '),
+      over: b.filter(({ r }) => r.bottom > pic.top + 1 && r.top < pic.bottom - 1).length, out: b.filter(({ r }) => r.bottom > bar || r.right > innerWidth || r.left < 0).length,
+      small: b.filter(({ r }) => r.height < 34 || r.width < 34).length, scroll: document.documentElement.scrollHeight - innerHeight, turn: document.querySelectorAll('#focus-dock .ptz-ring').length };
+  });
+  await ph.goto(`${BASE}/#live`);
+  for (const [id, turn, talks] of [['front', 1, true], ['back', 0, true], ['gate', 0, false]]) {
+    await ph.evaluate((i) => { location.hash = '#live/' + i; }, id);
+    await until(`${id} opens on a phone`, 5000, () => ph.evaluate((i) => focusId === i, id)); await sleep(700);
+    const u = await under();
+    must(!u.on && !u.over, `${id} on a phone: controls on the picture: ${JSON.stringify(u)}`);
+    must(!u.out && u.scroll <= 0, `${id} on a phone does not fit on the screen: ${JSON.stringify(u)}`);
+    must(!u.small, `${id} on a phone: buttons too small to tap: ${JSON.stringify(u)}`);
+    must(u.turn === turn && /Push to talk.*Say….*Start Siren/.test(u.says) === talks, `${id} on a phone: other controls than the camera has: ${JSON.stringify(u)}`);
+    if (process.env.SHOTS) { await until('its picture', 15000, () => ph.evaluate(() => mainReady(focusId))); await ph.screenshot({ path: path.join(process.env.SHOTS, `view-phone-${id}.png`) }); }
+  }
+  await ph.evaluate(() => { location.hash = '#live/front'; }); await sleep(700);
+  await ph.tap('#focus-dock [data-ptz="1,0,0"]'); await sleep(200);
+  must(sent.some((x) => /^POST \/api\/cameras\/front\/ptz\/move/.test(x)) && sent.some((x) => /^POST \/api\/cameras\/front\/ptz\/stop/.test(x)), 'the arrows under the picture do not turn the camera');
+  // An alert plays: turning goes away, talking and the way back stay. Turned sideways and in full screen they are on the picture.
+  await until('the notice that the camera does not answer goes away', 15000, () => ph.evaluate(() => $('toast').hidden));
+  await ph.tap('#focus-activity .act'); await sleep(500);
+  must(/Back to live/.test((await under()).says) && !await ph.locator('#focus-dock .ptz-ring').isVisible() && await ph.locator('#focus-dock .p-talk').isVisible(), 'the wrong buttons while an alert plays on a phone');
+  await ph.tap('#focus-live');
+  const where = () => ph.evaluate(() => document.querySelector('.ptz-ov').parentElement.id);
+  await ph.setViewportSize({ width: 730, height: 412 }); await sleep(300);
+  must(await where() === 'focus-surface', 'turned sideways, the controls are not on the picture');
+  await ph.setViewportSize({ width: 412, height: 730 }); await sleep(300);
+  must(await where() === 'focus-dock', 'held upright again, the controls are not under the picture');
+  await ph.evaluate(() => document.getElementById('focus-surface').requestFullscreen()); await sleep(500);
+  must(await where() === 'focus-surface', 'in full screen a phone has no controls');
+  await ph.evaluate(() => document.exitFullscreen()); await sleep(500);
+  must(await where() === 'focus-dock' && (await under()).scroll <= 0, 'after full screen the controls are not under the picture');
+  await phone.close();
 
   for (const p of problems) console.error('FAIL: ' + p);
   await browser.close(); stop(); await sleep(500);
