@@ -48,13 +48,16 @@ process.on('exit', stop);
   try {
     for (let i = 0; ; i++) { try { if ((await fetch(`${BASE}/api/auth/state`)).ok) break; } catch { /* not yet */ } if (i > 120) throw new Error('GAZE did not start'); await sleep(500); }
     browser = await chromium.launch();
-    const ctx = await browser.newContext({ viewport: { width: 1200, height: 900 } });
+    const ctx = await browser.newContext({ viewport: { width: 1200, height: 750 } });
     await ctx.request.post(`${BASE}/api/auth/setup`, { data: { username: 'admin', password: 'faces-test-password-1' } });
     const faces = async () => (await ctx.request.get(`${BASE}/api/faces?days=30`)).json();
     const page = await ctx.newPage();
     page.setDefaultTimeout(10000);
     page.on('pageerror', (e) => problems.push('page error: ' + e.message));
     await page.goto(`${BASE}/#settings/known`);
+    // (In this window the short first tab is shown a little smaller, to fit; the long list is not. The buttons must not move
+    // under the pointer just after the list is chosen.)
+    await page.waitForFunction(() => +document.getElementById('settings-body').style.zoom > 0);
     await page.click('#rv-tabs [data-v=check]');
     const cards = () => page.locator('.fc').count();
     must(await cards() === 60, `${await cards()} faces to check instead of 60`);

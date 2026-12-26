@@ -15279,7 +15279,8 @@ function renderReview(box, d, refresh) {
       toast(`Saved — ${n} face${n === 1 ? '' : 's'} confirmed`); refresh();
     };
   }
-  box.querySelectorAll('#rv-tabs button').forEach(b => b.onclick = () => { v.show = b.dataset.v; store.set('faces-show', v.show); renderReview(box, d, refresh); });
+  // (The page's size is fitted at once, not a moment later: the buttons would move under the pointer.)
+  box.querySelectorAll('#rv-tabs button').forEach(b => b.onclick = () => { v.show = b.dataset.v; store.set('faces-show', v.show); renderReview(box, d, refresh); fitSettings(); });
 }
 
 // A learned state's history (GET api/states/{id}/history): a bar of what it
