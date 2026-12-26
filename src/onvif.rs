@@ -181,6 +181,13 @@ impl Way {
 /// What was learnt about cameras that don't take the usual way, by host and port.
 static WAYS: Mutex<BTreeMap<(String, u16), Way>> = Mutex::new(BTreeMap::new());
 
+/// The camera's clock was just set to this computer's: a login needs no other time any more.
+pub(crate) fn clock_was_set(t: &Target) {
+    if let Some(way) = WAYS.locked().get_mut(&(t.host.clone(), t.port)) {
+        way.clock = 0;
+    }
+}
+
 /// A message for a camera.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Message<'a> {
@@ -251,7 +258,12 @@ async fn ask(client: &reqwest::Client, t: &Target, url: &str, m: &Message<'_>, l
 
 /// The camera's clock, from its GetSystemDateAndTime answer.
 pub(crate) fn camera_clock(xml: &str) -> Option<crate::clock::DateTime<crate::clock::Utc>> {
-    let (_, utc) = crate::onvif_device::elements(xml, "UTCDateTime").into_iter().next()?;
+    clock_in(xml, "UTCDateTime")
+}
+
+/// The time in one part of such an answer: "UTCDateTime", or "LocalDateTime" (the time it shows, taken as UTC).
+pub(crate) fn clock_in(xml: &str, part: &str) -> Option<crate::clock::DateTime<crate::clock::Utc>> {
+    let (_, utc) = crate::onvif_device::elements(xml, part).into_iter().next()?;
     let n = |k: &str| tag_text(utc, k).and_then(|v| v.parse::<u32>().ok());
     Some(crate::clock::NaiveDate::from_ymd_opt(n("Year")? as i32, n("Month")?, n("Day")?)?.and_hms_opt(n("Hour")?, n("Minute")?, n("Second")?)?.and_utc())
 }
@@ -286,6 +298,7 @@ pub(crate) async fn soap(client: &reqwest::Client, t: &Target, url: &str, m: Mes
         match other_ways(client, t, url, &m, &way, digest.clone()).await {
             Some((text, new)) => {
                 match new.clock {
+                    0 if new.http.is_none() => info!("{}:{}: the camera's clock is right again", t.host, t.port),
                     0 => info!("{}:{}: ONVIF takes the login with HTTP Digest", t.host, t.port),
                     s => info!(
                         "{}:{}: the camera's clock is {} s {}: ONVIF takes the login with the camera's own time",
@@ -302,6 +315,9 @@ pub(crate) async fn soap(client: &reqwest::Client, t: &Target, url: &str, m: Mes
     }
     if way.http.is_some() || way.clock != 0 || way.refused.is_some() {
         WAYS.locked().insert(key, way);
+    } else {
+        // (What was learnt no longer holds: its clock was put right.)
+        WAYS.locked().remove(&key);
     }
     match answer {
         Answer::Fine(text) => Ok(text),

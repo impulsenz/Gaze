@@ -10,6 +10,7 @@ mod backup;
 mod boxes;
 mod buffer;
 mod camcheck;
+mod camclock;
 mod camlog;
 mod cases;
 mod clip;
@@ -547,6 +548,7 @@ async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
     job(&mgr, "tracks", tracks::run);
     job(&mgr, "webhooks", hooks::run);
     job(&mgr, "cameras' own alerts", onvif_events::run);
+    job(&mgr, "cameras' clocks", camclock::run);
     piper::init(&mgr.data_dir);
     library::init(&std::path::absolute(&mgr.data_dir).unwrap_or(mgr.data_dir.clone()));
     hls::init(&std::path::absolute(&mgr.data_dir).unwrap_or(mgr.data_dir.clone()));

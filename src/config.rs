@@ -1670,6 +1670,8 @@ pub struct CameraConfig {
     pub onvif_events: bool,
     /// …and also the camera's own (plain) motion detection.
     pub onvif_motion: bool,
+    /// Keep the camera's clock on this computer's time (camclock.rs).
+    pub set_clock: bool,
     /// Turn the picture, degrees clockwise: 0, 90, 180 or 270.
     pub rotate: u16,
     /// Zones and lines on the picture.
@@ -1719,6 +1721,7 @@ impl Default for CameraConfig {
             archive_retention_days: 0,
             onvif_events: false,
             onvif_motion: false,
+            set_clock: false,
             rotate: 0,
             zones: Vec::new(),
             detect: DetectConfig::default(),
@@ -1732,7 +1735,7 @@ impl Default for CameraConfig {
 /// The parts of a camera's settings that "Copy to other cameras" can copy.
 /// Nothing tied to the camera itself or its picture is among them: its
 /// address, login, folder, ignore areas, zones, privacy areas, parcel spot.
-pub const COPY_PARTS: [&str; 6] = ["motion", "ai", "recording", "sound", "osd", "view"];
+pub const COPY_PARTS: [&str; 7] = ["motion", "ai", "recording", "sound", "osd", "view", "clock"];
 
 impl CameraConfig {
     /// These settings with those that the page `sent`. What it didn't mention stays as it is: the camera window doesn't
@@ -1810,6 +1813,7 @@ impl CameraConfig {
                     self.view.grid_fps = from.view.grid_fps;
                     self.view.hd_fps = from.view.hd_fps;
                 }
+                "clock" => self.set_clock = from.set_clock,
                 _ => {}
             }
         }
@@ -1926,6 +1930,7 @@ impl CameraConfig {
             archive_mode: String::new(),
             // Only a label in the camera window.
             brand: String::new(),
+            set_clock: false,
             archive_after_hours: 0,
             archive_retention_days: 0,
             // Keys kept for services not in use.

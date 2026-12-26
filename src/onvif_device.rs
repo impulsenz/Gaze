@@ -55,6 +55,19 @@ fn text(xml: &str, name: &str) -> String {
     tag_text(xml, name).unwrap_or_default()
 }
 
+/// A moment, as a camera's clock is set to it.
+fn utc_xml(d: crate::clock::DateTime<crate::clock::Utc>) -> String {
+    format!(
+        "<UTCDateTime><tt:Time><tt:Hour>{}</tt:Hour><tt:Minute>{}</tt:Minute><tt:Second>{}</tt:Second></tt:Time><tt:Date><tt:Year>{}</tt:Year><tt:Month>{}</tt:Month><tt:Day>{}</tt:Day></tt:Date></UTCDateTime>",
+        d.hour(),
+        d.minute(),
+        d.second(),
+        d.year(),
+        d.month(),
+        d.day()
+    )
+}
+
 fn num(xml: &str, name: &str) -> Option<f64> {
     tag_text(xml, name).and_then(|v| v.trim().parse().ok())
 }
@@ -146,6 +159,17 @@ pub struct TimeSettings {
     /// The camera's clock (UTC), if it reported it.
     #[serde(default)]
     pub utc: Option<String>,
+}
+
+/// What a camera's clock says.
+#[derive(Debug, Clone)]
+pub struct Clock {
+    /// Seconds ahead of this computer (behind: less than 0).
+    pub ahead: f64,
+    /// How far the time it shows is ahead of UTC, in seconds, if it says.
+    pub shown: Option<i32>,
+    pub tz: String,
+    pub daylight: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -593,14 +617,7 @@ impl Onvif {
         let manual = now.is_some();
         let mode = if manual || s.mode == "Manual" { "Manual" } else { "NTP" };
         let tz = if s.tz.trim().is_empty() { String::new() } else { format!("<TimeZone><tt:TZ>{}</tt:TZ></TimeZone>", xml_escape(s.tz.trim())) };
-        let clock = now
-            .map(|d| {
-                format!(
-                    "<UTCDateTime><tt:Time><tt:Hour>{}</tt:Hour><tt:Minute>{}</tt:Minute><tt:Second>{}</tt:Second></tt:Time><tt:Date><tt:Year>{}</tt:Year><tt:Month>{}</tt:Month><tt:Day>{}</tt:Day></tt:Date></UTCDateTime>",
-                    d.hour(), d.minute(), d.second(), d.year(), d.month(), d.day()
-                )
-            })
-            .unwrap_or_default();
+        let clock = now.map(utc_xml).unwrap_or_default();
         self.dev(t, "SetSystemDateAndTime", &format!("<DateTimeType>{mode}</DateTimeType><DaylightSavings>false</DaylightSavings>{tz}{clock}"))
             .await
             .map_err(|e| anyhow!("date & time: {e:#}"))?;
@@ -608,6 +625,34 @@ impl Onvif {
         if manual && s.mode == "NTP" {
             let _ = self.dev(t, "SetSystemDateAndTime", &format!("<DateTimeType>NTP</DateTimeType><DaylightSavings>false</DaylightSavings>{tz}")).await;
         }
+        if manual {
+            crate::onvif::clock_was_set(t);
+        }
+        Ok(())
+    }
+
+    /// The camera's clock as it is, asked for without anything else.
+    pub async fn clock(&self, t: &Target) -> Result<Clock> {
+        let asked = crate::clock::Utc::now();
+        let x = self.dev(t, "GetSystemDateAndTime", "").await?;
+        let now = crate::clock::Utc::now();
+        let utc = crate::onvif::camera_clock(&x).ok_or_else(|| anyhow!("the camera doesn't say what time it has"))?;
+        // (It tells whole seconds, and the answer took a moment.)
+        let ahead = (utc.timestamp_millis() + 500 - (asked.timestamp_millis() + now.timestamp_millis()) / 2) as f64 / 1000.0;
+        let shown = crate::onvif::clock_in(&x, "LocalDateTime").map(|l| ((l.timestamp() - utc.timestamp()) as f64 / 900.0).round() as i32 * 900);
+        let tz = elements(&x, "TimeZone").first().map(|e| text(e.1, "TZ")).unwrap_or_default();
+        Ok(Clock { ahead, shown, tz, daylight: text(&x, "DaylightSavings") == "true" })
+    }
+
+    /// Set the camera's clock to this computer's time, to keep by itself (not by a time server), in this time zone.
+    pub async fn set_clock(&self, t: &Target, tz: &str, daylight: bool) -> Result<()> {
+        // (Only whole seconds can be sent: as one begins.)
+        let part = crate::clock::Utc::now().timestamp_millis().rem_euclid(1000) as u64;
+        tokio::time::sleep(std::time::Duration::from_millis(1000 - part)).await;
+        let tz = if tz.is_empty() { String::new() } else { format!("<TimeZone><tt:TZ>{}</tt:TZ></TimeZone>", xml_escape(tz)) };
+        let now = utc_xml(crate::clock::Utc::now());
+        self.dev(t, "SetSystemDateAndTime", &format!("<DateTimeType>Manual</DateTimeType><DaylightSavings>{daylight}</DaylightSavings>{tz}{now}")).await?;
+        crate::onvif::clock_was_set(t);
         Ok(())
     }
 

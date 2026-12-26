@@ -11993,7 +11993,7 @@ async function openCameraDialog(id, clone) {
         <span></span><div><button type="button" id="p-test">Test PTZ connection</button><div id="p-result" class="hint" style="margin-top:6px"></div></div>
       </div>
       <h3 class="ct-sub" data-tab="device" hidden>Camera settings (ONVIF)</h3>
-      <div data-tab="device" hidden><div id="dv-body"></div></div>
+      <div data-tab="device" hidden><div class="ct-clock" ${c.remote ? 'hidden' : ''}><label class="check"><input type="checkbox" id="c-clock" ${c.set_clock ? 'checked' : ''}> Keep this camera's clock on this computer's time${tip('GAZE looks at the camera\u2019s clock when it starts, every hour and whenever the camera comes back, and sets it when it is more than 2 seconds off or shows another time zone\u2019s time. The camera then keeps time by itself instead of from a time server. Needs ONVIF. To do this for all your cameras: Copy to other cameras, Camera clock.')}</label><div class="hint" id="dv-kept"></div></div><div id="dv-body"></div></div>
       ${id && !clone ? `<div data-tab="log" hidden>
         <div class="row" style="margin-bottom:8px"><div class="seg" id="cl-kind">${[['', 'All'], ['camera', 'What the camera detects'], ['alert', 'Alerts'], ['connection', 'Connection & recording']].map(([k, t], i) => `<button type="button" class="small ${i ? '' : 'on'}" data-k="${k}">${t}</button>`).join('')}</div>
           <input type="search" id="cl-q" placeholder="Find…" style="width:160px"><span class="spacer"></span>
@@ -12227,7 +12227,8 @@ $('cam-dialog').addEventListener('cancel', (e) => { if (camDirty) { e.preventDef
 // or anything drawn on its picture. The groups are the server's too (`COPY_PARTS` in config.rs).
 const COPY_PARTS = [['motion', 'Motion detection', 'sensitivity, smallest movement, timings (not the ignore areas)'], ['ai', 'AI', 'what to alert on, how sure, double-check, the camera\u2019s own detection'],
   ['recording', 'Recording', 'mode, schedule, frame rate, how long to keep (not the folder)'], ['sound', 'Sound', 'sound detection and live sound'],
-  ['osd', 'On-screen display', 'date and time on the picture'], ['view', 'Live view smoothness', 'in the grid and when opened']];
+  ['osd', 'On-screen display', 'date and time on the picture'], ['view', 'Live view smoothness', 'in the grid and when opened'],
+  ['clock', 'Camera clock', 'whether GAZE keeps it on this computer\u2019s time']];
 // The window that asks what to copy (`all`: everything ticked at first) and which cameras (`many`, or one of them).
 // `run(cameras, groups)` does it: the window closes once it's done, and stays with the reason when it can't.
 function copyDialog({title, cams, cameras, many, all, hint, go, run}) {
@@ -12326,6 +12327,7 @@ function fillCamera(from, parts) {
     },
     osd() { put('o-custom', true); putOsd(from.osd); put('o-custom', from.osd.custom); },
     view() { put('c-vg', from.view.grid_fps); put('c-vh', from.view.hd_fps); },
+    clock() { put('c-clock', from.set_clock); },
   };
   for (const p of parts) fill[p]();
 }
@@ -13019,7 +13021,7 @@ function collectCamera() {
     record_audio: chk('c-audio'), transcode: chk('c-transcode'), record_fps: num('c-fps'), segment_seconds: num('c-seg'),
     storage_dir: val('c-dir').trim(), retention_days: Math.round(num('c-ret')), max_storage_gb: num('c-max'),
     rotate: +val('c-rotate') || 0, zones: dlgZones.map(z => ({...z})),
-    timeline_copy: $('c-tlcopy') ? chk('c-tlcopy') : true, onvif_events: chk('c-onvif-ev'), onvif_motion: chk('c-onvif-mo'), privacy: privacyValue(), privacy_modes: [...document.querySelectorAll('.c-priv-mode')].filter(x => x.checked).map(x => x.value), stream_live: chk('c-rtmp-on'), stream_url: rtmpJoin(val('c-rtmp-to'), val('c-rtmp')), stream_saved: rtmpSaved(), dewarp: {enabled: chk('c-fe'), yaw: num('c-fe-yaw'), pitch: num('c-fe-pitch'), width: num('c-fe-width'), lens: num('c-fe-lens')},
+    timeline_copy: $('c-tlcopy') ? chk('c-tlcopy') : true, onvif_events: chk('c-onvif-ev'), onvif_motion: chk('c-onvif-mo'), set_clock: chk('c-clock'), privacy: privacyValue(), privacy_modes: [...document.querySelectorAll('.c-priv-mode')].filter(x => x.checked).map(x => x.value), stream_live: chk('c-rtmp-on'), stream_url: rtmpJoin(val('c-rtmp-to'), val('c-rtmp')), stream_saved: rtmpSaved(), dewarp: {enabled: chk('c-fe'), yaw: num('c-fe-yaw'), pitch: num('c-fe-pitch'), width: num('c-fe-width'), lens: num('c-fe-lens')},
     osd: readOsd(),
     // (Which stream the grid shows is chosen on the Live page; the stored value is kept as it was.)
     view: {grid_quality: $('f-cam').dataset.gridq || 'auto', grid_fps: +val('c-vg') || 0, hd_fps: +val('c-vh') || 0},
@@ -13074,7 +13076,8 @@ async function loadDeviceTab() {
   try { res = await api(`api/cameras/${enc(editingId)}/device/report`); } catch (e) {
     box.innerHTML = `<div class="err">${esc(e.message)}</div>`; deviceLoaded = false; return;
   }
-  const r = deviceReport = res.report, er = r.errors || {};
+  const r = deviceReport = res.report, er = r.errors || {}, kept = res.clock_kept;
+  $('dv-kept').textContent = !kept ? '' : kept.error ? `Last tried ${fmtDate(kept.at)}: ${kept.error}` : `Last looked ${fmtDate(kept.at)}: right.` + (kept.set ? ` Set ${fmtDate(kept.set)}: ${kept.why}.` : '');
   const na = (k) => er[k] ? `<div class="hint">Not available on this camera: ${esc(er[k])}</div>` : '';
   const intro = `<div class="hint" style="margin-bottom:10px">These are the camera's own settings, changed directly on the camera over ONVIF (${esc(res.address)}).
     The address, port and login come from the <b>Pan / tilt / zoom</b> tab (blank there = from the stream URL). A change goes to the camera as soon as you make it; closing the window with <b>Don’t save</b> puts the camera back as it was. Network changes go with <b>Change network settings</b> (the camera can move to a new address).

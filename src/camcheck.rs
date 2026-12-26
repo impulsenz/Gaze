@@ -549,6 +549,7 @@ fn fits(known: &str, name: &str, channel: Option<usize>) -> Option<usize> {
 pub mod tests {
     use super::*;
     use crate::sync::MutexExt;
+    use std::sync::atomic::Ordering::Relaxed;
     use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -691,21 +692,26 @@ pub mod tests {
         pub login: Option<(&'static str, &'static str)>,
         /// It wants to be signed in to with SHA-256 instead of MD5.
         pub sha256: bool,
-        /// Its clock is so many seconds ahead.
-        clock: i64,
+        /// Its clock is so many seconds ahead, and the time it shows so many ahead of UTC (`tz`: as it was told).
+        pub clock: std::sync::atomic::AtomicI64,
+        pub shown: std::sync::atomic::AtomicI64,
+        pub tz: Mutex<String>,
+        /// It can't be told a time zone. How often its clock was set.
+        pub own_zone: bool,
+        pub set: std::sync::atomic::AtomicU32,
         /// ONVIF wants HTTP Digest instead of a login in the message.
-        http_digest: bool,
+        pub http_digest: bool,
         /// It moves, it has a speaker, it answers any address, it hangs up on a wrong one.
-        moves: bool,
-        speaker: bool,
-        any: bool,
-        hangs_up: bool,
+        pub moves: bool,
+        pub speaker: bool,
+        pub any: bool,
+        pub hangs_up: bool,
         /// It's a recorder with so many cameras more, and these (from 1) don't move.
-        more: usize,
-        still: Vec<usize>,
+        pub more: usize,
+        pub still: Vec<usize>,
         /// Logins it refused, and the addresses it was asked for (also the profiles it was told to move).
-        wrong: Mutex<u32>,
-        asked: Mutex<Vec<String>>,
+        pub wrong: Mutex<u32>,
+        pub asked: Mutex<Vec<String>>,
     }
 
     const PROFILES: &str = r#"
@@ -807,10 +813,11 @@ pub mod tests {
                 );
                 format!("HTTP/1.1 {status}\r\n{more}Content-Type: application/soap+xml\r\nContent-Length: {}\r\n\r\n{x}", x.len())
             };
-            let now = crate::clock::Utc::now() + crate::clock::Duration::seconds(self.clock);
+            let now = crate::clock::Utc::now() + crate::clock::Duration::seconds(self.clock.load(Relaxed));
             if body.contains("GetSystemDateAndTime") {
                 let t = now.format("<tt:UTCDateTime><tt:Time><tt:Hour>%H</tt:Hour><tt:Minute>%M</tt:Minute><tt:Second>%S</tt:Second></tt:Time><tt:Date><tt:Year>%Y</tt:Year><tt:Month>%m</tt:Month><tt:Day>%d</tt:Day></tt:Date></tt:UTCDateTime>");
-                return reply("200 OK", "", &t.to_string());
+                let shown = (now + crate::clock::Duration::seconds(self.shown.load(Relaxed))).format("<tt:LocalDateTime><tt:Time><tt:Hour>%H</tt:Hour><tt:Minute>%M</tt:Minute><tt:Second>%S</tt:Second></tt:Time><tt:Date><tt:Year>%Y</tt:Year><tt:Month>%m</tt:Month><tt:Day>%d</tt:Day></tt:Date></tt:LocalDateTime>");
+                return reply("200 OK", "", &format!("<tt:TimeZone><tt:TZ>{}</tt:TZ></tt:TimeZone>{t}{shown}", self.tz.locked()));
             }
             if let Some((user, pass)) = self.login {
                 let signed = if self.http_digest {
@@ -839,7 +846,16 @@ pub mod tests {
                 }
             }
             let token = crate::onvif::tag_text(body, "ProfileToken").unwrap_or_default();
-            let x = if body.contains("GetDeviceInformation") {
+            let x = if body.contains("<SetSystemDateAndTime") {
+                self.set.fetch_add(1, Relaxed);
+                self.clock.store((crate::onvif::camera_clock(body).unwrap().timestamp_millis() - crate::clock::Utc::now().timestamp_millis() + 500).div_euclid(1000), Relaxed);
+                let tz = crate::onvif::tag_text(body, "TZ").unwrap_or_default();
+                if let Some(hours) = tz.strip_prefix("UTC").and_then(|h| h.split(':').next()?.parse::<i64>().ok()).filter(|_| !self.own_zone) {
+                    self.shown.store(-hours * 3600, Relaxed);
+                }
+                *self.tz.locked() = tz;
+                String::new()
+            } else if body.contains("GetDeviceInformation") {
                 "<tds:Manufacturer>ACME</tds:Manufacturer><tds:Model>DS-1</tds:Model>".to_string()
             } else if body.contains("GetCapabilities") {
                 // (An address only the camera itself knows.)
@@ -893,7 +909,7 @@ pub mod tests {
     #[tokio::test]
     async fn asks_a_camera_what_it_can_do() {
         // (Its clock is three hours off, so the usual login counts for nothing.)
-        for (cam, what) in [(Cam { clock: 10_800, ..whole() }, "wrong clock"), (Cam { http_digest: true, ..whole() }, "HTTP Digest"), (whole(), "usual")] {
+        for (cam, what) in [(Cam { clock: 10_800.into(), ..whole() }, "wrong clock"), (Cam { http_digest: true, ..whole() }, "HTTP Digest"), (whole(), "usual")] {
             let (cam, port) = cam.on().await;
             let url = format!("rtsp://admin:p%40ss%20word@127.0.0.1:{port}/Streaming/Channels/101");
             let r = check(&typed(&url, port), 1).await;

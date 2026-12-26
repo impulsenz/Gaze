@@ -2500,7 +2500,7 @@ async fn device_report(State(m): App, Path(id): Path<String>) -> Response {
         Err(e) => return bad(e),
     };
     let r = crate::onvif::Onvif::default().device_report(&t).await;
-    Json(json!({ "report": r, "address": format!("{}:{}", t.host, t.port), "computer_utc": crate::clock::Utc::now() })).into_response()
+    Json(json!({ "report": r, "address": format!("{}:{}", t.host, t.port), "computer_utc": crate::clock::Utc::now(), "clock_kept": crate::camclock::status(&t) })).into_response()
 }
 
 #[derive(Deserialize)]

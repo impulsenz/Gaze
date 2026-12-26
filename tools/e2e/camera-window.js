@@ -29,7 +29,7 @@ const UNUSUAL = {
   talk: true, talk_url: 'rtsp://me:pw@10.0.0.9:8554/speaker', talk_chime: false, transcode: true, record_fps: 12, segment_seconds: 900, retention_days: 33, max_storage_gb: 77.5,
   timeline_copy: false, dewarp: { enabled: true, lens: 200, yaw: 20, pitch: -10, width: 80 }, sound: { enabled: true, kinds: ['glass', 'dog'], sensitivity: 3 },
   stream_live: true, stream_url: 'rtmp://127.0.0.1:1/live2/abcd', stream_saved: [{ service: 'twitch', stream_url: 'rtmp://live.twitch.tv/app/efgh' }],
-  privacy: [[0.1, 0.1, 0.25, 0.25]], privacy_modes: ['home'], archive_mode: 'custom', archive_after_hours: 77, archive_retention_days: 222, onvif_events: true, onvif_motion: true, rotate: 180,
+  privacy: [[0.1, 0.1, 0.25, 0.25]], privacy_modes: ['home'], archive_mode: 'custom', archive_after_hours: 77, archive_retention_days: 222, onvif_events: true, onvif_motion: true, set_clock: true, rotate: 180,
   zones: [{ name: 'Gate', kind: 'line', points: [[0.1, 0.2], [0.8, 0.9]], objects: ['person'], required: true, loiter_seconds: 0, direction: 'in', distance_m: 0 }],
   detect: { motion: true, mask: '160x90:10,5,14385', min_contrast: 31, min_object_px: 444, make_time_ms: 900, min_travel_px: 60, ai: true, objects: ['person'], min_confidence: 0.55, trigger: 'motion',
     pre_seconds: 7, post_seconds: 21, join_seconds: 99, fps: 4, ai_interval: 0.9, ignore_parked: false, ignore_animals: false, ignore_pets: true, ai_ignores_mask: false, hd_check: 'drop', hd_frames: 3,
