@@ -62,6 +62,7 @@
 - **If an update can't be put in place** and the earlier program can't be put back at once either (an antivirus may be looking at it), GAZE tries again several times, and the log says which file to rename by hand if it never works.
 - **Shutting down Windows closes GAZE properly.** When GAZE ran as a normal program, Windows simply ended it at every shutdown, and the last recordings were cut off. Now it finishes them first.
 - **The automatic checks** on Windows now use the ffmpeg that GAZE downloads for its users, for every test, and check that GAZE closes properly when Windows shuts down.
+- **What's new,** the window after an update, showed the finer points of these notes as raw text.
 
 ## 1.0.55 — December 2026
 - **Cameras that drop out or freeze are picked up again at once.** After each drop GAZE used to wait longer before it tried again (up to a minute), so a camera with weak Wi-Fi lost about half its footage.

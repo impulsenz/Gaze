@@ -10517,13 +10517,11 @@ async function showWhatsNew() {
   store.set('seen-version', v);
   if (!last || last === v) return;
   let r; try { r = await api('api/whatsnew'); } catch (_) { return; }
-  const lines = (r.text || '').split('\n').filter(l => l.trim());
-  const md = (t) => esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/`(.+?)`/g, '<code>$1</code>');
   const dlg = document.createElement('dialog');
   dlg.className = 'wn-dlg';
   dlg.innerHTML = `<div class="head"><h2>🎉 You're now running GAZE ${esc(v)}</h2><span class="spacer"></span><button type="button" class="small" data-x>✕</button></div>
     <div class="body"><p class="muted" style="margin-top:0">Updated from ${esc(last)}. What's new:</p>
-      ${lines.length ? `<ul>${lines.map(l => `<li>${md(l.replace(/^-\s*/, ''))}</li>`).join('')}</ul>` : '<p>Fixes and improvements.</p>'}
+      ${mdLite(r.text || 'Fixes and improvements.')}
       <div class="actions"><button type="button" class="primary" data-x>Got it</button></div></div>`;
   document.body.appendChild(dlg);
   const close = () => { dlg.close(); dlg.remove(); };
@@ -14491,19 +14489,25 @@ function cmpVersion(a, b) {
 // ======================================================================
 // Phones and computers each keep their own layout.
 function deviceKind() { return isPhone() || window.innerWidth < 700 ? 'mobile' : 'desktop'; }
-// A tiny Markdown reader for the changelog (headings, bold, lists).
+// A tiny Markdown reader for the changelog (headings, bold, italics, code, lists and lists in them).
 function mdLite(md) {
-  const inline = (t) => esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/\*(.+?)\*/g, '<i>$1</i>');
-  let out = '', inList = false;
+  const inline = (t) => esc(t).replace(/`(.+?)`/g, '<code>$1</code>').replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/\*(.+?)\*/g, '<i>$1</i>');
+  let out = '', open = 0;  // (the lists that are open, each with its last point)
+  const close = (keep) => { for (; open > keep; open--) out += '</li></ul>'; };
   for (const line of md.split('\n')) {
-    const li = line.match(/^\s*-\s+(.*)/);
-    if (li) { if (!inList) { out += '<ul>'; inList = true; } out += `<li>${inline(li[1])}</li>`; continue; }
-    if (inList) { out += '</ul>'; inList = false; }
-    const h = line.match(/^(#{1,3})\s+(.*)/);
-    if (h) out += `<h${h[1].length + 1}>${inline(h[2])}</h${h[1].length + 1}>`;
-    else if (line.trim()) out += `<p>${inline(line)}</p>`;
+    const li = line.match(/^(\s*)-\s+(.*)/), h = line.match(/^(#{1,3})\s+(.*)/);
+    if (li) {
+      const level = open && li[1].length > 1 ? 2 : 1;
+      close(level);
+      out += `${open < level ? '<ul>' : '</li>'}<li>${inline(li[2])}`;
+      open = level;
+    } else if (line.trim()) {
+      close(0);
+      out += h ? `<h${h[1].length + 1}>${inline(h[2])}</h${h[1].length + 1}>` : `<p>${inline(line)}</p>`;
+    }
   }
-  return out + (inList ? '</ul>' : '');
+  close(0);
+  return out;
 }
 
 // ---------- signing in ----------
