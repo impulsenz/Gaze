@@ -1,6 +1,7 @@
 # What's new in GAZE
 
 ## Unreleased
+- **The backup can be turned on with Google Drive or OneDrive connected.** Saving with *Copy new recordings there automatically* ticked was refused with "enter an rclone destination such as gdrive:NVR": GAZE only accepted a folder, a NAS or rclone.
 - **Live video that is open stops when the access to it ends.** Until now it was only checked when it was opened: whoever had a camera on the screen could go on watching and listening after they were signed out, their password was changed, or their account was deleted, until they closed the page.
   - *At once* when someone signs out, a password is changed, an account is deleted or its last day has passed, a role is lowered or cameras are taken away, an API token is removed, or a new private link is made. It holds for live video and sound, talking through a camera, the page's own status, the overview and the private camera links, and for another GAZE that watches with a token. By the clock (an account's last day, no activity for too long) within 20 seconds.
   - *Nothing else stops:* other people's video, recordings, and downloads that are being made. Another GAZE that records a camera with a token goes on after a change of the password, as long as the token stays.

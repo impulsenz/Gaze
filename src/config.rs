@@ -2302,8 +2302,10 @@ impl Config {
                 bail!("“{}”: give a Hugging Face model (owner/name){}", a.source, if a.kind == "detect" { " or the https:// address of an .onnx file" } else { "" });
             }
         }
-        if self.cloud.enabled && self.cloud.remote.trim().is_empty() {
-            bail!("enter an rclone destination such as gdrive:NVR");
+        // (A connected Google Drive or OneDrive has no `remote`: until 1.0.56 only a folder, a NAS or rclone could be
+        // turned on.)
+        if self.cloud.enabled && crate::cloudlink::Service::of(&self.cloud.service).is_none() && self.cloud.remote.trim().is_empty() {
+            bail!("Backup: choose where to back up to first");
         }
         if !["ai", "events", "all"].contains(&self.cloud.upload.as_str()) {
             bail!("cloud upload must be ai, events or all");
@@ -2570,6 +2572,24 @@ mod tests {
         assert!(c.validate().is_err(), "can't be turned off");
         c.server.https_port = 8080;
         assert!(c.validate().is_err(), "can't share the plain port");
+    }
+
+    #[test]
+    fn the_backup_can_be_turned_on_with_every_kind_of_destination() {
+        let on = |service: &str, remote: &str| {
+            let mut c = Config::default();
+            (c.cloud.enabled, c.cloud.service, c.cloud.remote) = (true, service.into(), remote.into());
+            c.validate().map_err(|e| e.to_string())
+        };
+        // A connected account has no folder to give (1.0.56 asked for one: "enter an rclone destination").
+        for service in ["google", "onedrive"] {
+            assert_eq!(on(service, ""), Ok(()), "{service}");
+            assert_eq!(on(service, "D:\\Backup"), Ok(()), "{service}, with the folder used before still in the settings");
+        }
+        for remote in ["D:\\Backup", "\\\\NAS\\cameras", "ftp://nas.local/Cameras", "gdrive:NVR"] {
+            assert_eq!(on("", remote), Ok(()), "{remote}");
+        }
+        assert_eq!(on("", " "), Err("Backup: choose where to back up to first".into()));
     }
 
     #[test]

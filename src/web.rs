@@ -475,7 +475,9 @@ fn other_disks(cfg: &Config) -> Vec<serde_json::Value> {
         v.push(("Deep storage", d.clone()));
     }
     let b = cfg.cloud.remote.trim();
-    if cfg.cloud.enabled && crate::cloud::is_local(b) && deep.as_deref() != Some(std::path::Path::new(b)) {
+    // (With Google Drive or OneDrive connected, `remote` is only what was used before.)
+    let folder = crate::cloudlink::Service::of(&cfg.cloud.service).is_none() && crate::cloud::is_local(b);
+    if cfg.cloud.enabled && folder && deep.as_deref() != Some(std::path::Path::new(b)) {
         v.push(("Backup", PathBuf::from(b)));
     }
     v.into_iter()
