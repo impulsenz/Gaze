@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## Unreleased
+## 1.0.58 — December 2026
 - **Another GAZE's cameras work like your own.** Add a server under **Settings → Other GAZE servers** (its address and an API token) and all its cameras are here at once: live in both streams, the timeline with its recordings, alerts and the calendar. They stay recorded there; nothing is recorded on this computer.
   - *Adding and removing.* **＋ Add a server** tries the connection first and says what is wrong. Untick a camera you don't want; a camera added there later comes by itself. **Remove** takes the server and its cameras off this GAZE and changes nothing there. A new address, token or name goes for all its cameras.
   - *Sites on the Live page.* Your own cameras come first, then each server under its own heading, each with its own layout. Move a site with ▲ ▼, look at only one with **Only this**, or take the tick off **Keep sites apart** in the camera menu (**All cameras ▾**) for one grid with everything mixed as you like. The camera menu also shows one site or any cameras you tick.
