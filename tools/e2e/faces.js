@@ -48,16 +48,23 @@ process.on('exit', stop);
   try {
     for (let i = 0; ; i++) { try { if ((await fetch(`${BASE}/api/auth/state`)).ok) break; } catch { /* not yet */ } if (i > 120) throw new Error('GAZE did not start'); await sleep(500); }
     browser = await chromium.launch();
-    const ctx = await browser.newContext({ viewport: { width: 1200, height: 750 } });
+    const ctx = await browser.newContext({ viewport: { width: 1200, height: 700 } });
     await ctx.request.post(`${BASE}/api/auth/setup`, { data: { username: 'admin', password: 'faces-test-password-1' } });
     const faces = async () => (await ctx.request.get(`${BASE}/api/faces?days=30`)).json();
     const page = await ctx.newPage();
     page.setDefaultTimeout(10000);
     page.on('pageerror', (e) => problems.push('page error: ' + e.message));
     await page.goto(`${BASE}/#settings/known`);
-    // (In this window the short first tab is shown a little smaller, to fit; the long list is not. The buttons must not move
-    // under the pointer just after the list is chosen.)
-    await page.waitForFunction(() => +document.getElementById('settings-body').style.zoom > 0);
+    await page.waitForSelector('#rv-tabs');
+    // (In a window where the short first tab is shown a little smaller, to fit, and the long list is not: the buttons must not
+    // move under the pointer just after the list is chosen. How high that window is depends on the computer's fonts.)
+    let smaller = false;
+    for (let height = 700; height <= 1100 && !smaller; height += 50) {
+      await page.setViewportSize({ width: 1200, height });
+      await sleep(500);
+      smaller = await page.evaluate(() => +document.getElementById('settings-body').style.zoom > 0);
+    }
+    must(smaller, 'the first tab is never shown smaller to fit: this test no longer looks at what it should');
     await page.click('#rv-tabs [data-v=check]');
     const cards = () => page.locator('.fc').count();
     must(await cards() === 60, `${await cards()} faces to check instead of 60`);
@@ -65,6 +72,7 @@ process.on('exit', stop);
     // The same place on every card: long names and short ones.
     const places = await page.evaluate(() => [...new Set([...document.querySelectorAll('.fc')].map((c) => { const o = c.getBoundingClientRect(); return [...c.querySelectorAll('.fc-ok, .fc-unk, .fc-fix')].map((b) => { const r = b.getBoundingClientRect(); return [r.left - o.left, r.top - o.top, r.width].map(Math.round).join('/'); }).join(' ') + ` of ${Math.round(o.height)}`; }))]);
     must(places.length === 1, `the buttons are in different places: ${places.join(' | ')}`);
+    await page.evaluate(() => document.querySelectorAll('.fc')[1].scrollIntoView({ block: 'center' }));
     const spot = async (what) => { const b = await page.locator(`.fc ${what}`).nth(1).boundingBox(); return [b.x + b.width / 2, b.y + b.height / 2]; };
     const [ok, no] = [await spot('.fc-ok'), await spot('.fc-unk')];
     must(ok[1] === no[1] && no[0] > ok[0], 'Discard is not to the right of Right');
