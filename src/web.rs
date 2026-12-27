@@ -498,8 +498,10 @@ fn cloud_space(m: &Arc<Manager>, c: &crate::config::CloudConfig) -> Option<serde
     crate::cloud::place(c)?;
     let known = crate::cloud::space_known(m, c);
     let s = known.flatten().unwrap_or_default();
-    Some(json!({"label": service.map_or("Backup", Service::name), "path": crate::cloud::destination_name(c), "cloud": match known { None => "asking", Some(None) => "failed", _ => "ok" },
-        "google": service == Some(Service::Google), "free": s.free, "used": s.used, "total": s.total, "reachable": known.flatten().is_some()}))
+    Some(
+        json!({"label": service.map_or("Backup", Service::name), "path": crate::cloud::destination_name(c), "cloud": match known { None => "asking", Some(None) => "failed", _ => "ok" },
+        "google": service == Some(Service::Google), "free": s.free, "used": s.used, "total": s.total, "reachable": known.flatten().is_some()}),
+    )
 }
 
 /// What the page needs to know about the system right now. Sent whole by `GET /api/status`, and
