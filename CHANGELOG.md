@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## Unreleased
+## 1.0.65 — December 2026
 
 * **Recordings fills your window, whatever its size.** The timeline and its buttons sit at the bottom, and the cameras get all the room above. From **Play** to **Picture to case** the buttons are always in one line: in a narrower window they first get a little smaller, then keep only their symbols (point at one for its name). It is worked out again whenever the window changes. With several cameras and a clip chosen, **⇩ Download** is now one list of the cameras.
 * **Dragging along days of recordings no longer freezes.** Zoomed out, Recordings now shows pictures from ready-made sheets, one a day for each camera, or one for every 4 hours when you are closer, instead of loading every time-lapse picture. GAZE makes them by itself while the computer is quiet, the newest days first; after this update that takes a while.
