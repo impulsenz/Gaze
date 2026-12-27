@@ -261,15 +261,21 @@ $r.ReadBytes($b)
     }
 }
 
-/// Any WAV to 8 kHz mono 16-bit samples: evened out for small speakers,
-/// then at the chosen loudness.
+/// As loud as a small speaker gets it while every word stays clear: without the low notes it can't play anyway, the
+/// quiet parts of the words brought up to the loud ones, and rounded off at the top instead of cut (no crackling).
+/// (6 to 7 dB louder than evened-out speech alone.)
+const LOUD: &str =
+    "highpass=f=250,loudnorm=I=-14:TP=-1.5,aresample=8000,acompressor=threshold=0.06:ratio=6:attack=3:release=80:makeup=9,volume=4dB,asoftclip=type=tanh:output=0.97";
+
+/// Any WAV to 8 kHz mono 16-bit samples: made loud, then at the chosen
+/// loudness.
 async fn to_samples(ffmpeg: &str, wav: &Path, volume: u32) -> Result<Vec<i16>> {
     let vol = volume.clamp(10, 100) as f32 / 100.0;
     let mut cmd = crate::load::cmd(ffmpeg);
     cmd.args(["-v", "error", "-i"])
         .arg(wav)
         .arg("-af")
-        .arg(format!("loudnorm=I=-14:TP=-1.5,aresample=8000,volume={vol:.2}"))
+        .arg(format!("{LOUD},volume={vol:.2}"))
         .args(["-ac", "1", "-ar", "8000", "-f", "s16le", "-"])
         .stdin(std::process::Stdio::null());
     let o = crate::ran::output(&mut cmd, std::time::Duration::from_secs(180)).await?;
@@ -287,6 +293,25 @@ mod tests {
         assert_eq!(w.len(), 50);
         assert_eq!(&w[..4], b"RIFF");
         assert_eq!(u32::from_le_bytes([w[40], w[41], w[42], w[43]]), 6);
+    }
+
+    /// Speech (here: a note that swells and fades like words do) comes out near the top, without being cut off there.
+    #[tokio::test]
+    async fn speech_is_loud_and_not_cut_off() {
+        let wav = std::env::temp_dir().join(format!("gaze-loud-{}.wav", std::process::id()));
+        let s: Vec<i16> = (0..32000)
+            .map(|i| {
+                let t = i as f32 / 8000.0;
+                ((t * 700.0 * std::f32::consts::TAU).sin() * (t * 2.0 * std::f32::consts::PI).sin().powi(2) * 2000.0) as i16
+            })
+            .collect();
+        std::fs::write(&wav, super::wav(&s)).unwrap();
+        let loud = super::to_samples("ffmpeg", &wav, 100).await;
+        let _ = std::fs::remove_file(&wav);
+        let Ok(loud) = loud else { return }; // (no ffmpeg here)
+        let rms = |s: &[i16]| 20.0 * ((s.iter().map(|&v| (v as f64 / 32768.0).powi(2)).sum::<f64>() / s.len() as f64).sqrt()).log10();
+        assert!(rms(&loud) > -10.0, "{:.1} dB", rms(&loud));
+        assert!(loud.iter().all(|s| s.unsigned_abs() < 32600));
     }
 
     #[test]

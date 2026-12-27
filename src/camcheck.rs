@@ -818,6 +818,8 @@ pub mod tests {
         /// It wants to be signed in to with SHA-256 instead of MD5.
         pub sha256: bool,
         /// Its clock is so many seconds ahead, and the time it shows so many ahead of UTC (`tz`: as it was told).
+        /// How loud its speaker is set.
+        pub volume: std::sync::atomic::AtomicI64,
         pub clock: std::sync::atomic::AtomicI64,
         pub shown: std::sync::atomic::AtomicI64,
         pub tz: Mutex<String>,
@@ -1005,6 +1007,21 @@ pub mod tests {
             } else if body.contains("<ContinuousMove") {
                 self.asked.locked().push(token);
                 String::new()
+            } else if body.contains("GetAudioOutputConfigurationOptions") {
+                "<trt:Options><tt:OutputTokensAvailable>O</tt:OutputTokensAvailable><tt:OutputLevelRange><tt:Min>0</tt:Min><tt:Max>80</tt:Max></tt:OutputLevelRange></trt:Options>"
+                    .to_string()
+            } else if body.contains("GetAudioOutputConfigurations") {
+                let one = |n: usize| {
+                    format!(
+                        r#"<trt:Configurations token="A{n}"><tt:Name>out</tt:Name><tt:UseCount>1</tt:UseCount><tt:OutputToken>O</tt:OutputToken><tt:OutputLevel>{}</tt:OutputLevel></trt:Configurations>"#,
+                        self.volume.load(Relaxed)
+                    )
+                };
+                (0..=self.more).map(one).collect()
+            } else if body.contains("<SetAudioOutputConfiguration") {
+                assert!(body.contains(r#"token="A0""#) && body.contains("<tt:OutputToken>O</tt:OutputToken>"), "{body}");
+                self.volume.store(crate::onvif::tag_text(body, "OutputLevel").unwrap().parse().unwrap(), Relaxed);
+                String::new()
             } else if body.contains("GetNodes") {
                 let space = |name: &str| format!("<tt:{name}><tt:URI>x</tt:URI><tt:XRange><tt:Min>-1</tt:Min><tt:Max>1</tt:Max></tt:XRange></tt:{name}>");
                 format!(
@@ -1036,6 +1053,22 @@ pub mod tests {
             speaker: true,
             ..Default::default()
         }
+    }
+
+    #[tokio::test]
+    async fn a_speaker_is_turned_up_to_its_loudest() {
+        let (cam, port) = Cam { volume: 35.into(), ..whole() }.on().await;
+        let url = format!("rtsp://admin:p%40ss%20word@127.0.0.1:{port}/Streaming/Channels/101");
+        let c = typed(&url, port);
+        let t = Target::from(&c, &c.ptz).unwrap();
+        assert_eq!(Onvif::default().speaker_to_full(&t).await.unwrap(), Some((35, 80)));
+        assert_eq!(cam.volume.load(Relaxed), 80);
+        assert_eq!(Onvif::default().speaker_to_full(&t).await.unwrap(), None);
+        // A recorder's other speakers are left alone.
+        let (cam, port) = Cam { volume: 35.into(), more: 1, ..whole() }.on().await;
+        let c = typed(&url.replace(&c.ptz.port.to_string(), &port.to_string()), port);
+        assert!(Onvif::default().speaker_to_full(&Target::from(&c, &c.ptz).unwrap()).await.is_err());
+        assert_eq!(cam.volume.load(Relaxed), 35);
     }
 
     #[tokio::test]

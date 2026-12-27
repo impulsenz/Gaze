@@ -3813,6 +3813,14 @@ function renderPhoneEditor() {
 }
 // Where the grid's 12 columns are and how big, on the page or in full screen: `of(tile)` for each tile, because every
 // site has a heading and a place of its own (`sites`; without sites there is one part, without a heading).
+// A grid of so many rows in a room of W × H: as big as fits, and the pictures up to STRETCH wider or taller than 16:9
+// where that leaves less of the room empty.
+const STRETCH = 1.15;
+function gridIn(W, H, rows) {
+  const w = Math.min(W / 12, H / rows * 16 / 9), h = w * 9 / 16;
+  const colW = Math.min(W / 12, w * STRETCH), rowH = Math.min(H / rows, h * STRETCH);
+  return {colW, rowH, ox: (W - 12 * colW) / 2, oy: (H - rows * rowH) / 2};
+}
 function dashMetrics() {
   const ids = [...new Set(layout.map(t => t.s))], rowsOf = (s) => Math.max(1, layout.reduce((m, t) => t.s === s ? Math.max(m, t.y + t.h) : m, 0));
   const parts = ids.map(s => ({s, rows: rowsOf(s), head: s ? (wall ? 24 : 36) : 0}));
@@ -3822,19 +3830,20 @@ function dashMetrics() {
     // The Live page's grid, as big as the screen allows (same shapes, same
     // places), in the middle of the screen.
     const heads = parts.reduce((n, p) => n + p.head, 0), rows = parts.reduce((n, p) => n + p.rows, 0) || 1;
-    const f = Math.min(1, (m.H - heads) / (rows * rowH));
-    let y = (m.H - heads - rows * rowH * f) / 2;
-    for (const p of parts) { Object.assign(p, {top: y, colW: colW * f, rowH: rowH * f, ox: (m.W - 12 * colW * f) / 2, oy: y + p.head}); y = p.oy + p.rows * p.rowH; }
+    const g = gridIn(m.W, m.H - heads, rows);
+    let y = g.oy;
+    for (const p of parts) { Object.assign(p, {top: y, colW: g.colW, rowH: g.rowH, ox: g.ox, oy: y + p.head}); y = p.oy + p.rows * p.rowH; }
   } else {
     m.narrow = m.W < 640;
     // Shrink the grid so every camera fits in this browser window (no
     // scrolling the page): same shapes, as big as the window allows. (Site by site: each fits; the next is below.)
     const top = $('dash').getBoundingClientRect().top + window.scrollY;
     const avail = window.innerHeight - Math.max(0, top) - 60; // room for the hardware bar below
+    m.avail = avail;
     let y = 0;
     for (const p of parts) {
-      const room = avail - p.head, f = !m.narrow && !editing && !wallSolo && room > 160 && p.rows * rowH > room ? room / (p.rows * rowH) : 1;
-      Object.assign(p, {top: y, colW: colW * f, rowH: rowH * f, ox: (m.W - 12 * colW * f) / 2, oy: y + p.head});
+      const room = avail - p.head, fit = !m.narrow && !editing && !wallSolo && room > 160;
+      Object.assign(p, {top: y, colW, rowH, ox: 0, ...(fit ? gridIn(m.W, room, p.rows) : {}), oy: y + p.head});
       y = p.oy + p.rows * p.rowH + (p.s ? 10 : 0);
       m.height = p.oy + p.rows * p.rowH;
     }
@@ -3848,7 +3857,8 @@ function renderGroupSelect() {
   if (groupId && groupId !== PICK && !group() && !status.cameras.some(c => SITE + siteOf(c) === groupId)) groupId = '';
   const g = group(), n = viewCams().length;
   if (POP) popNoteView();
-  btn.textContent = (groupId === PICK ? `${n} chosen camera${n === 1 ? '' : 's'}` : g ? `${g.name} (${g.cameras.length})` : groupId ? `${siteInfo(groupId.slice(SITE.length)).name} (${n})` : `All cameras (${status.cameras.length})`) + ' ▾';
+  const text = (groupId === PICK ? `${n} chosen camera${n === 1 ? '' : 's'}` : g ? `${g.name} (${g.cameras.length})` : groupId ? `${siteInfo(groupId.slice(SITE.length)).name} (${n})` : `All cameras (${status.cameras.length})`);
+  btn.innerHTML = `<span>${esc(text)}</span><i>▾</i>`; btn.title = `${text}: click to choose which cameras to show`;
   if (!$('cam-pick-menu').hidden) paintCamPick();
   const many = groups().length > 0 || siteIds().length > 1;
   $('grp-prev').hidden = $('grp-next').hidden = !many;
@@ -4121,6 +4131,81 @@ function fitSpots(L, n) {
   const y0 = mine.length ? Math.max(...mine.map(t => t.y + t.h)) : 0;
   return growInto([...mine, ...restRows(y0, n - own, (raw[own] || {w: 3}).w)]);
 }
+// Layouts made for a screen: n square spots (16:9 pictures) of different sizes that together fill the 12 columns and as
+// many rows as suit the screen's shape, without a gap. Found by trying: the highest free place on the left gets a spot of
+// each size in turn. `took`: only so many tries for each shape, as there can be millions.
+function fillings(n, rows, order, most = 6) {
+  const area = 12 * rows, mid = Math.sqrt(area / n), sizes = [];
+  for (let s = 1; s <= Math.min(12, rows); s++) if (s >= mid / 2.6 && s <= mid * 4) sizes.push(s);
+  // Which areas can m spots cover at all? (Most wrong turns are seen from this at once.)
+  const can = [new Set([0])];
+  for (let m = 1; m <= n; m++) { const c = new Set(); for (const a of can[m - 1]) for (const s of sizes) if (a + s * s <= area) c.add(a + s * s); can.push(c); }
+  if (!can[n].has(area)) return [];
+  sizes.sort(order === 'big' ? (a, b) => b - a : order === 'small' ? (a, b) => a - b : (a, b) => Math.abs(a - mid) - Math.abs(b - mid));
+  const top = Array(12).fill(0), at = [], out = [];
+  let took = 0;
+  const next = (left, rest) => {
+    if (!left) { out.push(at.map(s => ({...s}))); return; }
+    const y = Math.min(...top), x = top.indexOf(y);
+    let gap = 0; while (x + gap < 12 && top[x + gap] === y) gap++;
+    for (const s of sizes) {
+      if (out.length >= most || took > 6000) return;
+      if (s > gap || y + s > rows || !can[left - 1].has(rest - s * s)) continue;
+      took++;
+      top.fill(y + s, x, x + s); at.push(SLOT(x, y, s, s));
+      next(left - 1, rest - s * s);
+      top.fill(y, x, x + s); at.pop();
+    }
+  };
+  next(n, area);
+  return out;
+}
+// What share of the room W × H the pictures of a layout cover.
+function covers(spots, W, H) {
+  const g = gridIn(W, H, Math.max(...spots.map(s => s.y + s.h)));
+  return spots.reduce((a, s) => a + s.w * s.h, 0) * g.colW * g.rowH / (W * H);
+}
+function layoutName(spots) {
+  const by = new Map(); for (const s of spots) by.set(s.w, (by.get(s.w) || 0) + 1);
+  const k = [...by.keys()].sort((a, b) => b - a), of = (i) => by.get(k[i]);
+  if (k.length === 1) return `${12 / k[0]} across`;
+  const where = bigPlace(spots);
+  return `${of(0)} big${where && ` ${where}`} + ${k.length === 2 ? `${of(1)} small` : k.length === 3 ? `${of(1)} medium + ${of(2)} small` : `${spots.length - of(0)} of other sizes`}`;
+}
+// Where the biggest pictures are, if they are all on one side.
+function bigPlace(spots) {
+  const w = Math.max(...spots.map(s => s.w)), b = spots.filter(s => s.w === w), H = Math.max(...spots.map(s => s.y + s.h));
+  const mid = (a, size) => { const c = b.reduce((n, s) => n + s[a] + w / 2, 0) / b.length / size; return Math.abs(c - 0.5) < 0.04 ? 0 : Math.sign(c - 0.5); };
+  const x = mid('x', 12), y = mid('y', H);
+  return [y < 0 ? 'top' : y > 0 ? 'bottom' : '', x < 0 ? 'left' : x > 0 ? 'right' : ''].filter(Boolean).join(' ') || (b.length === 1 ? 'in the middle' : '');
+}
+// The layouts for n cameras in a room of W × H, the fullest first: made for it, and the ready-made ones.
+function layoutsFor(n, W, H) {
+  const all = new Map(), key = (sp) => sp.map(s => [s.y, s.x, s.w, s.h].join()).sort().join(' ');
+  const put = (L) => { const k = key(L.spots); if (!all.has(k)) all.set(k, {...L, share: covers(L.spots, W, H)}); };
+  for (const L of LAYOUTS) put({id: L.id, name: L.name, big: L.big, spots: fitSpots(L, n)});
+  // (So many rows would fill it exactly.)
+  const ideal = 12 * 16 / 9 / (W / H), made = [];
+  for (let rows = Math.max(1, Math.floor(ideal / STRETCH)); rows <= Math.ceil(ideal * STRETCH) && rows <= 200; rows++)
+    for (const order of ['big', 'small', 'mid']) for (const sp of fillings(n, rows, order)) {
+      // (Each the other way round too: the big pictures on the right, or below.)
+      const flip = (l, r) => sp.map(s => SLOT(l ? 12 - s.x - s.w : s.x, r ? rows - s.y - s.h : s.y, s.w, s.h));
+      made.push(sp, flip(1, 0), flip(0, 1));
+    }
+  // Of those with the same sizes at most three, with the big ones in different places; calm ones (few different sizes)
+  // before patchwork.
+  const kinds = new Map(), sizes = (sp) => sp.map(s => s.w).sort((a, b) => b - a), good = (sp) => covers(sp, W, H) - 0.04 * Math.max(0, new Set(sizes(sp)).size - 2);
+  for (const spots of made.sort((a, b) => good(b) - good(a))) {
+    const k = sizes(spots).join(), had = kinds.get(k) || [], place = bigPlace(spots);
+    if (had.length >= 3 || had.includes(place) || kinds.size >= 10 && !had.length) continue;
+    kinds.set(k, [...had, place]);
+    // (The big ones first: they are for the cameras that are big now, or chosen.)
+    spots.sort((a, b) => b.w - a.w || a.y - b.y || a.x - b.x);
+    const most = spots.filter(s => s.w === spots[0].w).length;
+    put({id: 'fit-' + key(spots).replace(/[ ,]/g, '-'), name: layoutName(spots), big: most < n && most <= 4 ? most : 0, spots, made: true});
+  }
+  return [...all.values()].sort((a, b) => Math.round(b.share * 50) - Math.round(a.share * 50) || new Set(sizes(a.spots)).size - new Set(sizes(b.spots)).size || b.share - a.share);
+}
 // The cameras in the order they fill a layout's spots: the biggest
 // pictures now first (so a camera you made big stays big), then top to
 // bottom, left to right.
@@ -4129,45 +4214,61 @@ function layoutOrder(cams) {
   const at = (id) => cur.find(t => t.camera === id);
   return [...cams].sort((a, b) => { const p = at(a.id), q = at(b.id); if (!p || !q) return !p - !q; return q.w * q.h - p.w * p.h || p.y - q.y || p.x - q.x; });
 }
-// The layout's whole shape: its own spots (dashed where a camera would be
-// missing) and the rows your other cameras go in.
-function layoutPreview(L, n) {
-  const own = L.make(0).length, spots = L.make(Math.max(n, 1)).slice(0, Math.max(n, own, 1)), H = Math.max(...spots.map(s => s.y + s.h));
-  return `<svg viewBox="-0.3 -0.3 12.6 ${H + 0.6}" preserveAspectRatio="xMidYMin meet">${spots.map((s, i) => `<rect x="${s.x + 0.15}" y="${s.y + 0.15}" width="${s.w - 0.3}" height="${s.h - 0.3}" rx="0.3" class="${i >= n ? 'empty' : i < L.big ? 'big' : ''}"/>`).join('')}</svg>`;
+// The room W × H as it will look: the pictures, and what stays empty around them.
+function layoutPreview(L, W, H) {
+  const g = gridIn(W, H, Math.max(...L.spots.map(s => s.y + s.h))), u = W / 100, r = (v) => +(v / u).toFixed(2);
+  return `<svg viewBox="0 0 100 ${r(H)}">
+    <rect class="room" x="0" y="0" width="100" height="${r(H)}"/>${L.spots.map((s, i) => `<rect x="${r(g.ox + s.x * g.colW) + 0.4}" y="${r(g.oy + s.y * g.rowH) + 0.4}" width="${r(s.w * g.colW) - 0.8}" height="${r(s.h * g.rowH) - 0.8}" rx="1" class="${i < L.big ? 'big' : ''}"/>`).join('')}</svg>`;
 }
 $('dash-layouts').onclick = () => openLayouts();
+// The rooms a layout can be chosen for: this screen when it is filled (as Windows says it is set, `dots`), and the page
+// as it is in this window. The one seen now comes first.
+function layoutRooms(part, sites) {
+  const dpr = window.devicePixelRatio || 1, dots = (v) => Math.round(v * dpr), m = dashMetrics();
+  const full = {name: 'Full screen', W: screen.width, H: screen.height, dots: `${dots(screen.width)} × ${dots(screen.height)}`};
+  // (Several places share the full screen, each as much as it has cameras.)
+  const mine = (h) => sites > 1 ? Math.max(200, (h - 24 * sites) * part) : h;
+  if (wall) return [{...full, W: m.W, H: mine(m.H)}];
+  full.H = mine(full.H);
+  const H = Math.max(200, m.avail - (m.sites[0] ? m.sites[0].head : 0));
+  return [{name: 'This window', W: m.W, H, dots: `${dots(m.W)} × ${dots(H)}`}, full];
+}
 // (Site by site: a layout is for one of them, `site`.)
-function openLayouts(site) {
+function openLayouts(site, at = 0) {
   const sites = apart() ? siteIds().filter(s => viewCams().some(c => siteOf(c) === s)) : [];
   if (!sites.includes(site)) site = sites[0];
   const cams = viewCams().filter(c => !site || siteOf(c) === site), n = cams.length;
   if (!n) return;
   const order = layoutOrder(cams), others = layout.filter(t => t.s !== site);
   const dlg = document.createElement('dialog'); dlg.className = 'wn-dlg lay-dlg previewing';
+const rooms = layoutRooms(n / viewCams().length, sites.length), room = rooms[at] || rooms[0], list = layoutsFor(n, room.W, room.H);
   dlg.innerHTML = `<div class="head"><h2>▦ Layouts</h2><span class="spacer"></span><button type="button" class="small" data-x>✕</button></div>
-    <div class="body">${sites.length > 1 ? `<label class="row lay-site">For the cameras of <select>${sites.map(s => `<option value="${esc(s)}" ${s === site ? 'selected' : ''}>${esc(siteInfo(s).name)}</option>`).join('')}</select></label>` : ''}<p class="muted" style="margin-top:0">Shown with your ${n} camera${n === 1 ? '' : 's'}${group() ? ` in “${esc(group().name)}”` : ''}${wall ? ', for the full-screen view' : ''}. Pick one, choose which cameras get the big spots, and it's saved — use Edit layout afterwards to fine-tune.</p>
-      <div class="lay-grid">${LAYOUTS.map(L => `<button type="button" class="lay" data-id="${L.id}">${layoutPreview(L, n)}<span>${esc(L.name)}${L.make(0).length > n ? `<br><small class="muted">${L.make(0).length - n} spot${L.make(0).length - n === 1 ? '' : 's'} left empty</small>` : ''}</span></button>`).join('')}</div>
+    <div class="body">${sites.length > 1 ? `<label class="row lay-site">For the cameras of <select>${sites.map(s => `<option value="${esc(s)}" ${s === site ? 'selected' : ''}>${esc(siteInfo(s).name)}</option>`).join('')}</select></label>` : ''}
+      <div class="row lay-room"><span>Make the most of</span><div class="seg">${rooms.map((r, i) => `<button type="button" data-room="${i}" class="${r === room ? 'on' : ''}">${r.name} <small>${r.dots}</small></button>`).join('')}</div></div>
+      <p class="muted" style="margin-top:0">For your ${n} camera${n === 1 ? '' : 's'}${group() ? ` in “${esc(group().name)}”` : ''}, the fullest first. The number is how much of the ${room.name === 'Full screen' ? 'screen' : 'space'} the pictures cover. Point at one to try it on your cameras; drag them where you want them afterwards with <b>Edit layout</b>.</p>
+      <div class="lay-grid">${list.map(L => `<button type="button" class="lay" data-id="${L.id}">${layoutPreview(L, room.W, room.H)}<span>${esc(L.name)}<br><small class="muted">${Math.min(100, Math.round(L.share * 100))}% filled</small></span></button>`).join('')}</div>
       <div id="lay-big" class="lay-big" hidden></div>
       <div class="actions"><button type="button" data-x>Cancel</button><button type="button" class="primary" id="lay-go" disabled>Use this layout</button></div></div>`;
   (document.fullscreenElement || document.body).appendChild(dlg); dlg.showModal();
   // Hovering a layout shows it on the cameras behind (moving away goes back
   // to the one picked, or the one in use).
   const before = layout.map(t => ({...t}));
-  const shown = (L) => { const spots = fitSpots(L, n); return order.map((c, i) => spots[i] ? {camera: c.id, ...spots[i], ...(site ? {s: site} : {})} : null).filter(Boolean).concat(others); };
+  const shown = (L) => { const spots = L.spots; return order.map((c, i) => spots[i] ? {camera: c.id, ...spots[i], ...(site ? {s: site} : {})} : null).filter(Boolean).concat(others); };
   const preview = (L) => { layout = L ? shown(L) : before.map(t => ({...t})); placeTiles(); };
   const close = () => { if (!applied) preview(null); dlg.close(); dlg.remove(); };
   let applied = false;
   dlg.querySelectorAll('[data-x]').forEach(b => b.onclick = close);
   dlg.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
-  const ps = dlg.querySelector('.lay-site select'); if (ps) ps.onchange = () => { close(); openLayouts(ps.value); };
+  const ps = dlg.querySelector('.lay-site select'); if (ps) ps.onchange = () => { close(); openLayouts(ps.value, at); };
+  dlg.querySelectorAll('[data-room]').forEach(b => b.onclick = () => { close(); openLayouts(site, +b.dataset.room); });
   let pick = null;
   dlg.querySelectorAll('.lay').forEach(b => {
-    b.addEventListener('mouseenter', () => preview(LAYOUTS.find(L => L.id === b.dataset.id)));
+    b.addEventListener('mouseenter', () => preview(list.find(L => L.id === b.dataset.id)));
     b.addEventListener('mouseleave', () => { preview(pick); });
   });
   const camOpts = (sel) => order.map(c => `<option value="${esc(c.id)}" ${c.id === sel ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
   dlg.querySelectorAll('.lay').forEach(b => b.onclick = () => {
-    pick = LAYOUTS.find(L => L.id === b.dataset.id);
+    pick = list.find(L => L.id === b.dataset.id);
     dlg.querySelectorAll('.lay').forEach(x => x.classList.toggle('on', x === b));
     const big = Math.min(pick.big, n), box = $('lay-big');
     box.hidden = !big;
@@ -4179,7 +4280,7 @@ function openLayouts(site) {
     // The chosen cameras first, the rest in their usual order.
     const chosen = [...dlg.querySelectorAll('#lay-big select')].map(s => s.value).filter((v, i, a) => a.indexOf(v) === i);
     const seq = [...chosen.map(id => order.find(c => c.id === id)), ...order.filter(c => !chosen.includes(c.id))];
-    const spots = fitSpots(pick, n);
+    const spots = pick.spots;
     layout = seq.map((c, i) => ({camera: c.id, ...spots[i], ...(site ? {s: site} : {})})).concat(others);
     applied = true;
     close();

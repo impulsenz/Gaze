@@ -670,6 +670,31 @@ impl Onvif {
 
     // ------------------------------------------------------------ video
 
+    /// Set the camera's speaker to its loudest. What it was at and is at now; None when it was there already.
+    pub async fn speaker_to_full(&self, t: &Target) -> Result<Option<(i64, i64)>> {
+        let url = self.services(t).await?.media1.ok_or_else(|| anyhow!("the camera has no ONVIF media service"))?;
+        let ask = async |op: &str, inner: &str| self.call(t, &url, &format!("{MEDIA1}/{op}"), &format!(r#"<{op} xmlns="{MEDIA1}">{inner}</{op}>"#)).await;
+        let x = ask("GetAudioOutputConfigurations", "").await?;
+        let all = elements(&x, "Configurations");
+        // (Several: a recorder, whose other cameras' speakers are not to be touched.)
+        let [(tag, inner)] = all[..] else { bail!("it has {} speakers", all.len()) };
+        let token = attr(tag, "token").ok_or_else(|| anyhow!("its speaker has no name"))?;
+        let was = num(inner, "OutputLevel").ok_or_else(|| anyhow!("it doesn't say how loud its speaker is"))? as i64;
+        let o = ask("GetAudioOutputConfigurationOptions", &format!("<ConfigurationToken>{}</ConfigurationToken>", xml_escape(&token))).await?;
+        let most = elements(&o, "OutputLevelRange").first().and_then(|(_, r)| num(r, "Max")).ok_or_else(|| anyhow!("it doesn't say how loud its speaker goes"))? as i64;
+        if was >= most {
+            return Ok(None);
+        }
+        let set = format!(
+            r#"<Configuration token="{}"{}>{}</Configuration><ForcePersistence>true</ForcePersistence>"#,
+            xml_escape(&token),
+            namespaces(&x),
+            set_text(inner, "OutputLevel", &most.to_string())
+        );
+        ask("SetAudioOutputConfiguration", &set).await?;
+        Ok(Some((was, most)))
+    }
+
     async fn video(&self, t: &Target, sv: &Services) -> Result<Vec<VideoStream>> {
         if let Some(m2) = &sv.media2
             && let Ok(v) = self.video_media2(t, m2).await

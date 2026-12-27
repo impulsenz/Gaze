@@ -600,6 +600,8 @@ button.save-bad { animation: savebad .6s ease; border-color: var(--red, #e74c3c)
 #live-grid.wall .dash-bar #wall-cycle-s { min-width: 80px; }
 #live-grid.wall .dash-bar > *, #live-grid.wall #dash-info { white-space: nowrap; flex: none; }
 #live-grid.wall .dash-bar .spacer { flex: 0 0 8px; }
+/* (The drawer is in the middle: what changes with the group must not change its width.) */
+#live-grid.wall #dash-info, #live-grid.wall #wall-cycle-left { min-width: 82px; font-variant-numeric: tabular-nums; }
 
 /* loading spinner */
 .loading { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 3; display: flex; align-items: center; gap: 8px;
@@ -1744,12 +1746,14 @@ table.modes tr.mode-on td { border-bottom: 1px solid var(--border); }
 .lay-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
 .lay { display: flex; flex-direction: column; align-items: stretch; gap: 6px; padding: 8px; height: auto; text-align: center; white-space: normal; }
 .lay svg { width: 100%; height: 96px; }
-.lay svg rect { fill: var(--panel); stroke: var(--muted); stroke-width: .12; }
+.lay svg rect { fill: var(--panel); stroke: var(--muted); stroke-width: .6; }
 .lay svg rect.big { fill: color-mix(in srgb, var(--accent, #4f8cff) 35%, var(--panel)); stroke: var(--accent, #4f8cff); }
 .lay.on { outline: 2px solid var(--accent, #4f8cff); }
 .lay span { font-size: 12px; }
 .lay-big { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.lay svg rect.empty { fill: none; stroke-dasharray: .35 .25; opacity: .6; }
+.lay svg rect.room { fill: var(--bg); stroke: none; }
+.lay-room { gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
+.lay-room small { opacity: .8; }
 .tl-opt { display: flex; gap: 10px; align-items: flex-start; padding: 10px; border: 1px solid var(--border); border-radius: 8px; margin-bottom: 8px; cursor: pointer; }
 .tl-opt input { margin-top: 3px; }
 
@@ -2050,6 +2054,10 @@ select option, select optgroup { background-color: var(--panel); color: var(--te
 
 /* Live: the camera menu (all cameras, a group, or cameras ticked by hand). */
 .cam-pick { position: relative; }
+/* (Always as wide, whatever the group is called: ◀ and ▶ stay under the pointer.) */
+#grp-sel { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 240px; }
+#grp-sel span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#grp-sel i { font-style: normal; }
 .cam-pick-menu { position: absolute; top: calc(100% + 4px); left: 0; z-index: 30; width: min(560px, calc(100vw - 24px)); max-height: 75vh; overflow: auto;
   background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.25); padding: 6px; }
 .cam-pick-menu > button { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 8px 10px; border-radius: 6px; }

@@ -76,11 +76,11 @@ pub fn tone(kind: &str, seconds: f32) -> Vec<i16> {
         };
         phase = (phase + f / 8000.0).fract();
         let s = if on { (phase * std::f32::consts::TAU).sin() } else { 0.0 };
-        // Soft-clipped: louder without crackling.
-        let v = (s * 2.2).tanh() / 2.2f32.tanh();
+        // Soft-clipped: nearly as loud as a sound can be, without crackling.
+        let v = (s * 6.0).tanh();
         // A short fade in at the very start.
         let fade = (i as f32 / 400.0).min(1.0);
-        out.push((v * fade * 30000.0) as i16);
+        out.push((v * fade * 32600.0) as i16);
     }
     out
 }
@@ -92,7 +92,12 @@ mod tests {
         for (kind, _) in super::TONES.iter().chain([("unknown", "")].iter()) {
             let w = super::tone(kind, 2.0);
             assert_eq!(w.len(), 16000, "{kind}");
-            assert!(w.iter().map(|s| s.unsigned_abs()).max().unwrap() > 25000, "{kind}");
+            assert!(w.iter().map(|s| s.unsigned_abs()).max().unwrap() > 32000, "{kind}");
+            // (Those without pauses: within 1 dB of the loudest there is.)
+            if !["whoop", "alarm"].contains(kind) {
+                let rms = (w.iter().map(|&s| (s as f64).powi(2)).sum::<f64>() / w.len() as f64).sqrt();
+                assert!(rms > 32768.0 * 0.89, "{kind}: {rms}");
+            }
         }
     }
 
@@ -111,6 +116,36 @@ fn talk_url(cam: &CameraConfig) -> String {
     if cam.talk_url.trim().is_empty() { cam.url.clone() } else { cam.talk_url.trim().to_string() }
 }
 
+/// Turn the camera's own speaker up to full, where it can be set over ONVIF: what is sent can't be louder than that. At
+/// most once an hour for each camera, also when it can't (a wrong login isn't tried again and again), and it holds
+/// nothing up for longer than a moment: it then goes on by itself.
+async fn full_volume(cam: &CameraConfig) {
+    static ASKED: Mutex<Option<HashMap<String, std::time::Instant>>> = Mutex::new(None);
+    let now = std::time::Instant::now();
+    {
+        let mut a = ASKED.locked();
+        let a = a.get_or_insert_with(HashMap::new);
+        if a.get(&cam.id).is_some_and(|t| now.duration_since(*t) < Duration::from_secs(3600)) {
+            return;
+        }
+        a.insert(cam.id.clone(), now);
+    }
+    // (Another GAZE's camera is that GAZE's to set.)
+    if cam.remote.is_some() {
+        return;
+    }
+    let Ok(t) = crate::onvif::Target::from(cam, &cam.ptz) else { return };
+    let name = cam.name.clone();
+    let work = tokio::spawn(async move {
+        match crate::onvif::Onvif::default().speaker_to_full(&t).await {
+            Ok(Some((was, now))) => tracing::info!("[{name}] the camera's speaker was at {was}: turned up to {now}, the loudest it goes"),
+            Ok(None) => {}
+            Err(e) => tracing::debug!("[{name}] the camera's speaker volume can't be set from here: {e:#}"),
+        }
+    });
+    let _ = tokio::time::timeout(Duration::from_secs(2), work).await;
+}
+
 /// Sound the siren on a camera with two-way audio, in the background, for the
 /// set time or until stopped (Settings → Voice & talking). Returns how long.
 /// `who`: for the log (a user's name, or what started it).
@@ -123,6 +158,11 @@ pub async fn sound(m: Arc<Manager>, cam: CameraConfig, who: String) -> Result<u3
         bail!("the siren is already sounding on this camera");
     }
     tracing::warn!("[{}] siren sounded by {who}", cam.name);
+    // (Beside it: the siren doesn't wait for this.)
+    tokio::spawn({
+        let cam = cam.clone();
+        async move { full_volume(&cam).await }
+    });
     let t = cfg.tts.clone();
     let ffmpeg = cfg.server.ffmpeg_path.clone();
     let seconds = t.siren_seconds.clamp(5, 300);
@@ -226,7 +266,7 @@ pub async fn say(m: &Arc<Manager>, cam: &CameraConfig, text: &str, who: &str) ->
             }
         }
     };
-    let (samples, connected) = tokio::join!(speech, connect);
+    let (samples, connected, ()) = tokio::join!(speech, connect, full_volume(cam));
     let samples = match samples {
         Ok(s) => s,
         Err(e) => {

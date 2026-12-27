@@ -173,7 +173,7 @@ const answers = (port) => fetch(`${at(port)}/api/auth/state`).then((r) => r.ok, 
   const s = (await page.evaluate(() => status.dashboard));
   same([s.sites.tiles.s1.find((t) => t.camera === 'cabin-shed').x, s.tiles[0].camera], [0, 'cabin-shed'], 'the layouts');
   same(sorted(Object.fromEntries(await under())), sorted(sites), 'after moving a camera at the cabin');
-  await page.click('#dash-layouts'); await page.selectOption('.lay-site select', 's1'); await page.click('.lay[data-id=g2]'); await page.click('#lay-go');
+  await page.click('#dash-layouts'); await page.selectOption('.lay-site select', 's1'); await page.click('.lay[data-id=auto]'); await page.click('#lay-go');
   await page.waitForSelector('.lay-dlg', { state: 'detached' });
   same(sorted(Object.fromEntries(await under())), sorted(sites), 'after a ready-made layout for the cabin');
   await shot('layout');
