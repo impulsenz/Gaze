@@ -486,7 +486,7 @@ async fn in_pieces(c: &reqwest::Client, s: Service, session: &str, src: &Path, s
 
 // ---------- Google Drive ----------
 
-/// Folder IDs by path ("GAZE/front/events"), found or made. Asked for again after a while: somebody may have deleted a
+/// Folder IDs by path ("GAZE/front/2026-12-27"), found or made. Asked for again after a while: somebody may have deleted a
 /// folder in Google Drive (and one in its bin still takes files).
 static FOLDERS: LazyLock<Mutex<HashMap<String, (String, Instant)>>> = LazyLock::new(Default::default);
 const FOLDER_FOR: Duration = Duration::from_secs(600);
@@ -661,7 +661,7 @@ fn out_of_date(e: &anyhow::Error, s: Service) -> bool {
     }
 }
 
-/// `src` to `dest` ("front/events/ev-1.mp4") in GAZE's folder there, as it is. Returns the file's ID.
+/// `src` to `dest` ("front/2026-12-27/ev-1.mp4") in GAZE's folder there, as it is. Returns the file's ID.
 async fn put(mgr: &Manager, cfg: &CloudConfig, s: Service, src: &Path, dest: &str) -> Result<String> {
     put_there(mgr, cfg, s, src, dest).await.map_err(|e| unreached(e, s))
 }
@@ -696,14 +696,20 @@ async fn put_there(mgr: &Manager, cfg: &CloudConfig, s: Service, src: &Path, des
     }
 }
 
-/// Upload `src` to `dest` ("front/events/ev-1.mp4") in the GAZE folder.
+/// Is this an alert's (in the folder of its day), not a 24/7 recording (in the camera's folder, or in "timeline" there)?
+fn of_alert(dest: &str) -> bool {
+    let p: Vec<&str> = dest.split('/').collect();
+    p.len() == 3 && p[1] != "timeline"
+}
+
+/// Upload `src` to `dest` ("front/2026-12-27/ev-1.mp4") in the GAZE folder.
 pub async fn upload(mgr: &Manager, cfg: &CloudConfig, s: Service, src: &Path, dest: &str) -> Result<()> {
     // Alert videos are made playable whatever it takes; 24/7 recordings only where it's cheap.
-    let web = WebCopy::make(mgr, src, dest.contains("/events/")).await;
+    let web = WebCopy::make(mgr, src, of_alert(dest)).await;
     put(mgr, cfg, s, web.path(src), dest).await.map(|_| ())
 }
 
-/// Delete `dest` ("front/events/ev-1.mp4") in GAZE's folder there. Already gone counts as done.
+/// Delete `dest` ("front/2026-12-27/ev-1.mp4") in GAZE's folder there. Already gone counts as done.
 pub async fn remove(mgr: &Manager, cfg: &CloudConfig, s: Service, dest: &str) -> Result<()> {
     let c = client()?;
     let mut again = true;
@@ -858,6 +864,7 @@ mod tests {
 
     #[test]
     fn paths_and_names() {
+        assert!(of_alert("front/2026-12-27/ev-1.mp4") && !of_alert("front/front_1.mp4") && !of_alert("front/timeline/front_1.mp4"));
         assert_eq!(enc_path("front door/events/ev 1.mp4"), "front%20door/events/ev%201.mp4");
         assert_eq!(enc_path("a#b/c?d"), "a%23b/c%3Fd");
         assert_eq!(q_name("Bob's cam"), "Bob\\'s cam");

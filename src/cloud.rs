@@ -8,7 +8,8 @@
 //! - **rclone** (Google Drive, OneDrive, Dropbox, S3, Backblaze B2, … — anything
 //!   rclone supports), no sync app needed.
 //!
-//! `send` puts a file there as `<the camera's name>/<its name in the camera's folder>` (`camera_folder`).
+//! `send` puts a file there as `<the camera's name>/<its name in the camera's folder>` (`camera_folder`), an alert's as
+//! `<the camera's name>/<the day>/<its name>`.
 //! Share's copies for a video too big for email go there too (`share_file`).
 
 use crate::cloudlink::Service;
@@ -587,6 +588,10 @@ fn remove_local(dir: &Path, cam_folder: &str, rels: &[String]) -> Result<()> {
             return Err(failed("deleting", &p)(e));
         }
     }
+    // The folder of a day goes with its last file. (This only ever removes an empty one.)
+    if cam_folder.contains('/') {
+        let _ = std::fs::remove_dir(dir.join(cam_folder));
+    }
     Ok(())
 }
 
@@ -867,6 +872,16 @@ mod tests {
         let names = ["events/a.jpg".to_string(), "events/gone.jpg".to_string()];
         remove_local(&dir, "front", &names).unwrap();
         assert!(!at.join("a.jpg").exists() && at.join("b.jpg").exists());
+        // The folder of a day goes when it is empty, not before.
+        let day = dir.join("front").join("2026-12-27");
+        std::fs::create_dir_all(&day).unwrap();
+        for f in ["a.mp4", "b.mp4"] {
+            std::fs::write(day.join(f), "x").unwrap();
+        }
+        remove_local(&dir, "front/2026-12-27", &["a.mp4".to_string()]).unwrap();
+        assert!(day.join("b.mp4").exists());
+        remove_local(&dir, "front/2026-12-27", &["b.mp4".to_string()]).unwrap();
+        assert!(!day.exists() && at.exists());
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(remove_local(&dir, "front", &names).is_err(), "a drive that isn't there doesn't count as cleaned");
     }

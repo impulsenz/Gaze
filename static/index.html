@@ -185,6 +185,7 @@ addEventListener('load', function () {
           <div class="card focus-head">
             <div class="row" style="margin-bottom:6px"><a class="btn phone-only" id="focus-up" href="#live" aria-label="All cameras">‹</a><h2 id="focus-title" style="margin:0;flex:1;text-transform:none;letter-spacing:0;font-size:16px;color:var(--text, inherit)">Camera</h2>
               <select id="focus-snooze" class="small op-only" title="Pause this camera's notifications for a while (it still records and keeps alerts)"></select>
+              <button id="focus-restart" class="small admin-only" title="Restart the camera itself (over ONVIF): it is offline for about a minute" hidden>⟳ Hardware restart</button>
               <button id="focus-edit" class="small admin-only" title="Change this camera's settings">✎ Edit</button></div>
             <dl id="focus-info"></dl>
             <div class="err" id="focus-err" style="margin-top:8px" hidden></div>

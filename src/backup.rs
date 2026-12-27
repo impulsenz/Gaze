@@ -7,9 +7,10 @@
 //!   what was there before.
 //! * **In which order** (`run`): what isn't there yet, newest first; alerts and recordings side by side, so an alert
 //!   never waits for a big recording. The list is made anew every half a minute, so a new alert doesn't wait behind a
-//!   backlog either. While an alert is still going on its picture goes ahead: it is safe even if the computer is taken;
-//!   the video follows when the alert is over.
-//! * **An alert's video** (`footage`): its clip, or cut from the recordings of a camera that records around the clock.
+//!   backlog either. An alert is copied when it is over.
+//! * **An alert's video** (`footage`): its clip, or cut from the recordings of a camera that records around the clock. Only
+//!   an alert without any video is there as its picture.
+//! * **Where**: `<camera>/<the day it happened>/` (`day_folder`); before 1.0.61 `<camera>/events/`, and those stay there.
 //! * **What is there** (`there`, `mark`): a list in each camera's folder, for each place on its own.
 //! * **When it fails**: the next one is tried at once. When that fails too, it is the place (a NAS that is off, no
 //!   Internet, no room left): it is tried again after 1, 2, 4 … 30 minutes, for as long as it takes. A file that keeps
@@ -43,7 +44,7 @@ const TRIES: u32 = 5;
 // ---------- what is there ----------
 
 /// What is in the backup of a camera, in its folder. For each place a heading ("# google 1a2b…"), under it in which folder
-/// there the files after it are ("@ Front Door"; none: in one with the camera's ID, as before 1.0.58) and a line for each
+/// there the files after it are ("@ Front Door/2026-12-27", see `name_in`; none: in one with the camera's ID, as before 1.0.58) and a line for each
 /// file ("events/ev-1.jpg"); "+hd ev-1": of this alert nothing more is to be copied in HD; "*ev-1": it was
 /// copied by hand, and stays. Lines only go when the clean-up deleted the copy (`forget`). (Before 1.0.57: the files
 /// alone, whatever the place.)
@@ -160,6 +161,16 @@ pub fn there(dir: &Path, place: &str) -> Arc<There> {
     with_list(dir, place, |l, _| l.have.clone())
 }
 
+/// The folder there for an alert's files: one for each day, in the camera's.
+fn day_folder(cfg: &Config, cam: &CameraConfig, e: &Event) -> String {
+    format!("{}/{}", cloud::camera_folder(cfg, cam), e.start.format("%Y-%m-%d"))
+}
+
+/// What a file on the list is called in its folder there: in one for a day ("Front Door/2026-12-27") without "events/".
+fn name_in<'a>(folder: &str, line: &'a str) -> &'a str {
+    line.strip_prefix("events/").filter(|_| folder.contains('/')).unwrap_or(line)
+}
+
 /// Remember what is there now: files in this folder there ("": these lines are about no file).
 fn mark(dir: &Path, place: &str, folder: &str, lines: &[String]) {
     with_list(dir, place, |l, file| {
@@ -261,9 +272,6 @@ struct Item {
 
 #[derive(Debug, Clone, PartialEq)]
 enum What {
-    /// Only the picture of an alert, as it was taken at this time: the alert is still going on (it may get a better one),
-    /// or its picture was made again from the recording after the rest was sent.
-    Picture { id: String, taken: Option<DateTime<Local>> },
     /// An alert that is over.
     Alert { id: String },
     /// A recording, by its name in the camera's folder.
@@ -273,7 +281,6 @@ enum What {
 impl Item {
     fn key(&self) -> String {
         match &self.what {
-            What::Picture { id, .. } => format!("{}/{id} picture", self.camera),
             What::Alert { id } => format!("{}/{id}", self.camera),
             What::Recording { rel, .. } => format!("{}/{rel}", self.camera),
         }
@@ -283,7 +290,6 @@ impl Item {
     fn in_words(&self, camera: &str) -> String {
         let when = crate::notify::clock(self.at);
         match &self.what {
-            What::Picture { .. } => format!("[{camera}] the picture of the alert of {when}"),
             What::Alert { .. } => format!("[{camera}] the alert of {when}"),
             What::Recording { rel, .. } => format!("[{camera}] the recording of {when} ({rel})"),
         }
@@ -313,21 +319,13 @@ fn alerts_to_copy(cfg: &Config, place: &str, stores: &HashMap<String, Arc<EventS
         let Some(store) = stores.get(&cam.id) else { continue };
         let have = there(&cfg.camera_dir(cam), place);
         out.extend(store.pick(|e| {
-            let item = |what| Some(Item { camera: cam.id.clone(), what, at: e.start });
             // (Most are done: that is asked first.)
-            if c.quality.iter().all(|q| have.contains(&whole(q, &e.id))) {
-                let new = (now - e.end).num_seconds() < 1800 && e.thumb.as_ref().is_some_and(|t| !have.contains(&format!("events/{t}")));
-                return new.then(|| item(What::Picture { id: e.id.clone(), taken: e.thumb_at }))?;
-            }
-            if from.is_some_and(|f| e.end < f) || kept.is_some_and(|k| e.start < k) || !fits(c, e) {
-                return None;
-            }
-            if over(e, cam, going_on.get(&cam.id) == Some(&e.start), now) {
-                return item(What::Alert { id: e.id.clone() });
-            }
-            // (Once it is sure what it is.)
-            let ahead = e.thumb.is_some() && !e.labels.is_empty() && !e.hd_checking && (now - e.start).num_seconds() >= 10;
-            ahead.then(|| item(What::Picture { id: e.id.clone(), taken: e.thumb_at }))?
+            let todo = !c.quality.iter().all(|q| have.contains(&whole(q, &e.id)))
+                && from.is_none_or(|f| e.end >= f)
+                && kept.is_none_or(|k| e.start >= k)
+                && fits(c, e)
+                && over(e, cam, going_on.get(&cam.id) == Some(&e.start), now);
+            todo.then(|| Item { camera: cam.id.clone(), what: What::Alert { id: e.id.clone() }, at: e.start })
         }));
     }
     out
@@ -379,9 +377,9 @@ fn recordings_to_copy(cfg: &Config, place: &str, now: DateTime<Local>) -> Vec<It
 /// What failed: how often, and how often while others got there (then it is the thing itself, not the place).
 type Failures = HashMap<String, (u32, u32)>;
 
-/// In the order they are copied: what failed before last; else pictures sent ahead, then the rest, the newest first.
+/// In the order they are copied: what failed before last; else the newest first.
 fn sort(items: &mut [Item], failures: &Failures) {
-    items.sort_by_cached_key(|i| (failures.get(&i.key()).map_or(0, |f| f.0), !matches!(i.what, What::Picture { .. }), std::cmp::Reverse(i.at)));
+    items.sort_by_cached_key(|i| (failures.get(&i.key()).map_or(0, |f| f.0), std::cmp::Reverse(i.at)));
 }
 
 // ---------- copying one alert ----------
@@ -474,7 +472,7 @@ fn footage(rt: &Arc<CameraRuntime>, e: &Event, hd: bool, segment: u64, now: Date
 enum Copied {
     /// All of it is there; so many files were sent just now.
     Whole(usize),
-    /// Its video isn't there yet: the pictures are.
+    /// Its video isn't there yet.
     Later,
     /// It was deleted meanwhile.
     Gone,
@@ -495,22 +493,17 @@ impl ToSend {
     }
 }
 
-/// Copy an alert: its pictures and its video in the ticked qualities, or in the other one if there is none. What is there
-/// already isn't sent again.
+/// Copy an alert: its video in the ticked qualities, or in the other one if there is none; its pictures only if there is no
+/// video at all. What is there already isn't sent again.
 async fn copy_alert(mgr: &Manager, cfg: &Config, cam: &CameraConfig, id: &str, place: &str) -> Result<Copied> {
     let Some(store) = mgr.event_stores().get(&cam.id).cloned() else { return Ok(Copied::Gone) };
     let Some(e) = store.get(id) else { return Ok(Copied::Gone) };
     let dir = cfg.camera_dir(cam);
     let have = there(&dir, place);
     let mut todo: Vec<ToSend> = Vec::new();
-    for n in pictures(&e) {
-        let rel = format!("events/{n}");
-        if !have.contains(&rel) {
-            todo.extend(ToSend::of(rel, store.dir().join(n), None));
-        }
-    }
-    // Its video. (A camera that is switched off isn't running: then only the clip it has.)
+    // (A camera that is switched off isn't running: then only the clip it has.)
     let (mut later, mut wrong) = (false, None);
+    let videos = ["", "-sd"].map(|q| format!("events/{id}{q}.mp4"));
     if let Some(rt) = mgr.camera(&cam.id) {
         let names = [("hd", format!("events/{id}.mp4")), ("sd", format!("events/{id}-sd.mp4"))];
         let (ticked, others): (Vec<_>, Vec<_>) = names.into_iter().partition(|(q, _)| cfg.cloud.in_quality(q));
@@ -547,8 +540,16 @@ async fn copy_alert(mgr: &Manager, cfg: &Config, cam: &CameraConfig, id: &str, p
             todo.extend(ToSend::of(rel, store.dir().join(clip), None));
         }
     }
+    if todo.is_empty() && !later && !videos.iter().any(|v| have.contains(v)) {
+        for n in pictures(&e) {
+            let rel = format!("events/{n}");
+            if !have.contains(&rel) {
+                todo.extend(ToSend::of(rel, store.dir().join(n), None));
+            }
+        }
+    }
     let _ = SENDING.try_with(|p| p.total.store(todo.iter().map(|t| t.size).sum(), Ordering::Relaxed));
-    let (sent, folder) = (todo.len(), cloud::camera_folder(cfg, cam));
+    let (sent, folder) = (todo.len(), day_folder(cfg, cam, &e));
     for t in todo {
         send(mgr, cfg, &folder, &t.path, &t.rel, t.size).await?;
         mark(&dir, place, &folder, std::slice::from_ref(&t.rel));
@@ -566,7 +567,7 @@ async fn copy_alert(mgr: &Manager, cfg: &Config, cam: &CameraConfig, id: &str, p
 /// Send one file, counted.
 async fn send(mgr: &Manager, cfg: &Config, folder: &str, path: &Path, rel: &str, size: u64) -> Result<()> {
     let _ = SENDING.try_with(|p| p.file(size));
-    if let Err(e) = cloud::send(mgr, &cfg.cloud, folder, path, rel).await {
+    if let Err(e) = cloud::send(mgr, &cfg.cloud, folder, path, name_in(folder, rel)).await {
         // Is it the file?
         let p = path.to_path_buf();
         let read = tokio::task::spawn_blocking(move || std::fs::File::open(&p).and_then(|mut f| std::io::copy(&mut f, &mut std::io::sink()))).await?;
@@ -692,7 +693,6 @@ impl Pace {
 #[derive(Default)]
 struct Todo {
     next: Vec<Item>,
-    /// (Pictures sent ahead aren't counted: they take a second.)
     waiting: usize,
     bytes: u64,
 }
@@ -704,8 +704,6 @@ struct Worker {
     failures: Failures,
     /// Looked at too soon: not before then again.
     later: HashMap<String, Instant>,
-    /// The pictures sent ahead: as they were taken, and when they were sent.
-    ahead: HashMap<String, (Option<DateTime<Local>>, Instant)>,
     /// The last one that failed, and how many different ones did one after the other.
     failed: Option<String>,
     in_a_row: u32,
@@ -732,7 +730,6 @@ impl Worker {
             saved,
             failures: HashMap::new(),
             later: HashMap::new(),
-            ahead: HashMap::new(),
             failed: None,
             in_a_row: 0,
             rests: 0,
@@ -843,7 +840,7 @@ impl Worker {
                 break;
             }
             let Some(cam) = cfg.cameras.iter().find(|x| x.id == i.camera) else { continue };
-            let id = if let What::Alert { id } | What::Picture { id, .. } = &i.what { id } else { "" };
+            let id = if let What::Alert { id } = &i.what { id } else { "" };
             // (☁ has it just now.)
             let Some(_hold) = Hold::on(&format!("{}/{id}", i.camera)) else { continue };
             did = true;
@@ -878,18 +875,14 @@ impl Worker {
             match res {
                 Ok(Copied::Whole(files)) => {
                     self.failures.remove(&key);
-                    if let What::Picture { taken, .. } = &i.what {
-                        self.ahead.insert(key, (*taken, Instant::now()));
-                    } else {
-                        self.done += 1;
-                        if let Some(j) = &self.job {
-                            j.done_one();
-                        }
-                        self.say(|s| {
-                            let left = if self.kind == Kind::Alerts { &mut s.alerts } else { &mut s.recordings };
-                            *left = left.saturating_sub(1);
-                        });
+                    self.done += 1;
+                    if let Some(j) = &self.job {
+                        j.done_one();
                     }
+                    self.say(|s| {
+                        let left = if self.kind == Kind::Alerts { &mut s.alerts } else { &mut s.recordings };
+                        *left = left.saturating_sub(1);
+                    });
                     if files > 0 {
                         info!("backup: {what} is in {name}");
                     }
@@ -914,11 +907,10 @@ impl Worker {
     /// The list of what is to be copied.
     async fn look(&mut self, mgr: &Arc<Manager>, cfg: &Arc<Config>, place: &str) -> Result<Todo> {
         self.later.retain(|_, t| *t > Instant::now());
-        self.ahead.retain(|_, (_, t)| t.elapsed() < Duration::from_secs(3600));
         let detecting = mgr.cameras().into_iter().filter_map(|rt| Some((rt.cfg.id.clone(), rt.detector()?.status())));
         let going_on: HashMap<String, DateTime<Local>> = detecting.filter_map(|(id, s)| Some((id, s.last_event.filter(|_| s.event_active)?))).collect();
         let (stores, cfg, place, kind) = (mgr.event_stores(), cfg.clone(), place.to_string(), self.kind);
-        let (failures, later, ahead) = (self.failures.clone(), self.later.clone(), self.ahead.clone());
+        let (failures, later) = (self.failures.clone(), self.later.clone());
         let todo = tokio::task::spawn_blocking(move || {
             let now = Local::now();
             let mut all = match kind {
@@ -926,17 +918,8 @@ impl Worker {
                 Kind::Recordings => recordings_to_copy(&cfg, &place, now),
             };
             all.retain(|i| failures.get(&i.key()).is_none_or(|f| f.1 < TRIES));
-            let counted = all.iter().filter(|i| !matches!(i.what, What::Picture { .. }));
-            let (waiting, bytes) = counted.fold((0, 0), |(n, b), i| (n + 1, b + if let What::Recording { size, .. } = i.what { size } else { 0 }));
-            // A picture that got better is sent again, but not at every change.
-            let sent = |i: &Item, key: &str| match &i.what {
-                What::Picture { taken, .. } => ahead.get(key).is_some_and(|(was, when)| was == taken || when.elapsed() < Duration::from_secs(30)),
-                _ => false,
-            };
-            all.retain(|i| {
-                let key = i.key();
-                !later.contains_key(&key) && !sent(i, &key)
-            });
+            let (waiting, bytes) = all.iter().fold((0, 0), |(n, b), i| (n + 1, b + if let What::Recording { size, .. } = i.what { size } else { 0 }));
+            all.retain(|i| !later.contains_key(&i.key()));
             sort(&mut all, &failures);
             all.truncate(500);
             Todo { next: all, waiting, bytes }
@@ -1017,11 +1000,6 @@ impl Worker {
 async fn copy(mgr: &Manager, cfg: &Config, cam: &CameraConfig, i: &Item, place: &str) -> Result<Copied> {
     let (rel, path) = match &i.what {
         What::Alert { id } => return copy_alert(mgr, cfg, cam, id, place).await,
-        What::Picture { id, .. } => {
-            let Some(store) = mgr.event_stores().get(&cam.id).cloned() else { return Ok(Copied::Gone) };
-            let Some(thumb) = store.get(id).and_then(|e| e.thumb) else { return Ok(Copied::Gone) };
-            (format!("events/{thumb}"), store.dir().join(thumb))
-        }
         What::Recording { rel, .. } => (rel.clone(), cfg.camera_dir(cam).join(rel)),
     };
     // (Tidied away meanwhile, or moved to deep storage.)
@@ -1029,13 +1007,7 @@ async fn copy(mgr: &Manager, cfg: &Config, cam: &CameraConfig, i: &Item, place: 
     let _ = SENDING.try_with(|p| p.total.store(t.size, Ordering::Relaxed));
     let folder = cloud::camera_folder(cfg, cam);
     send(mgr, cfg, &folder, &t.path, &t.rel, t.size).await?;
-    // (A picture sent ahead may still be replaced by a better one: it counts once the alert is there.)
     let dir = cfg.camera_dir(cam);
-    if let What::Picture { id, .. } = &i.what
-        && !has_alert(&there(&dir, place), id)
-    {
-        return Ok(Copied::Whole(1));
-    }
     mark(&dir, place, &folder, &[t.rel]);
     Ok(Copied::Whole(1))
 }
@@ -1084,7 +1056,7 @@ fn too_old(have: &There, keep_days: u32, now: DateTime<Local>) -> Vec<String> {
 
 /// This one stays however old it is: backed up by hand, or in an Evidence Locker case.
 fn stays(cam: &str, have: &There, line: &str) -> bool {
-    if !plain(have.folder_of(line, cam)) {
+    if !have.folder_of(line, cam).split('/').all(plain) {
         return true;
     }
     let id = line.strip_prefix("events/").map(alert_of).or_else(|| line.strip_prefix('+')?.rsplit(' ').next());
@@ -1165,7 +1137,8 @@ async fn clean(mgr: &Manager, cfg: &Arc<Config>, saved: u64, deleted: &mut usize
                 }
                 let mut files: HashMap<&str, Vec<String>> = HashMap::new();
                 for l in lines.iter().filter(|l| !l.starts_with('+')) {
-                    files.entry(have.folder_of(l, &cam.id)).or_default().push(l.clone());
+                    let folder = have.folder_of(l, &cam.id);
+                    files.entry(folder).or_default().push(name_in(folder, l).to_string());
                 }
                 for (folder, files) in files {
                     res = cloud::remove(mgr, c, folder, &files).await;
@@ -1293,7 +1266,7 @@ async fn one(mgr: &Arc<Manager>, cfg: &Config, cam: &CameraConfig, id: &str, pla
             continue;
         };
         let going_on = mgr.camera(&cam.id).zip(mgr.event_stores().get(&cam.id).and_then(|s| s.get(id))).is_some_and(|(rt, e)| !over(&e, cam, rt.in_progress(&e), Local::now()));
-        job.step(if going_on { "waiting for the end of the alert" } else { "picture and video" });
+        job.step(if going_on { "waiting for the end of the alert" } else { "its video" });
         let sending = Arc::new(Sending::default());
         let work = SENDING.scope(sending.clone(), async { if going_on { Ok(Copied::Later) } else { copy_alert(mgr, cfg, cam, id, place).await } });
         tokio::pin!(work);
@@ -1452,6 +1425,16 @@ mod tests {
         }
         let written = std::fs::read_to_string(dir.join(LIST)).unwrap();
         assert!(written.ends_with("# ftp a\n@ Porch\nevents/z.jpg\nevents/z2.jpg\n"), "{written}");
+        // An alert is in the folder of its day, and can be deleted there; those from before are in "events".
+        let line = format!("events/{old}.mp4");
+        mark(&dir, "nas", "Porch/2026-12-27", std::slice::from_ref(&line));
+        let have = there(&dir, "nas");
+        let at = have.folder_of(&line, "cam1");
+        assert_eq!((at, name_in(at, &line)), ("Porch/2026-12-27", format!("{old}.mp4").as_str()));
+        assert_eq!(name_in("Porch", &line), line);
+        assert!(!stays("clean-test", &have, &line) && too_old(&have, 30, now) == [line.clone()]);
+        mark(&dir, "nas 2", "Porch/../..", std::slice::from_ref(&line));
+        assert!(stays("clean-test", &there(&dir, "nas 2"), &line), "never out of the backup's folder");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1547,13 +1530,6 @@ mod tests {
         assert_eq!(ids(&cfg), ["truck", "kite"]);
         cfg.cloud.quality = vec!["hd".into(), "sd".into()];
         assert_eq!(ids(&cfg).len(), 4);
-        // Its picture was made again since, from the recording: that is sent too.
-        cfg.cloud.quality = vec!["hd".into()];
-        stores["front"].save(Event { thumb: Some("person-hd.jpg".into()), ..alert("person", 1000, &["person"]) });
-        assert_eq!(ids(&cfg), ["person picture", "truck", "kite"]);
-        // (Of an alert that is long over it won't be any more.)
-        stores["front"].save(Event { thumb: Some("person-hd.jpg".into()), ..alert("person", 3000, &["person"]) });
-        assert_eq!(ids(&cfg), ["truck", "kite"]);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1571,24 +1547,6 @@ mod tests {
         assert!(over(&bare(40), &no_clips, false, now));
         let checked = |ended| Event { hd_checking: true, ..alert("a", ended, &["person"]) };
         assert!(!over(&checked(40), &cam, false, now) && over(&checked(700), &cam, false, now));
-
-        // While it goes on, its picture goes ahead, once it is sure what it is.
-        let root = folder("early");
-        let mut cfg = Config::default();
-        cfg.storage.dir = root.clone();
-        cfg.cloud.remote = "ftp://nas/A".into();
-        cfg.cameras.push(cam.clone());
-        let store = Arc::new(EventStore::open(&cfg.camera_dir(&cam)));
-        let stores = HashMap::from([("front".to_string(), store.clone())]);
-        let keys = |e: &Event| -> Vec<String> {
-            store.save_detected(e.clone());
-            let going_on = HashMap::from([("front".to_string(), e.start)]);
-            alerts_to_copy(&cfg, "nas", &stores, &going_on, Local::now()).iter().map(Item::key).collect()
-        };
-        assert_eq!(keys(&alert("a", 1, &["person"])), ["front/a picture"]);
-        assert_eq!(keys(&Event { hd_checking: true, ..alert("a", 1, &["person"]) }), Vec::<String>::new());
-        assert_eq!(keys(&alert("a", 1, &[])), Vec::<String>::new(), "only motion so far");
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// 24/7: only finished files, HD and SD as ticked, and of a camera that has no SD copy what it has.

@@ -393,6 +393,13 @@ function fullscreen(el) {
 // timeline that slides up from the bottom; leaving full screen goes back
 // to the grid.
 function goFullscreen(el) {
+  // (In a pop-out window: that camera fills the screen, the window's others are a click away.)
+  if (POP && el.closest('#dash')) {
+    if (wall && wallSolo) return exitWall();
+    wallSolo = el.dataset.id;
+    if (wall) { renderDash(); updateSubscriptions(); } else enterWall();
+    return;
+  }
   if (el.classList.contains('tile') && el.closest('#dash') && el.dataset.id && typeof route === 'function') {
     fsFromTile = true;
     location.hash = '#live/' + enc(el.dataset.id); route();
@@ -409,6 +416,8 @@ document.addEventListener('dblclick', (e) => {
   e.preventDefault();
   cancelSingleClicks();
   window.getSelection && window.getSelection().removeAllRanges();
+  // (A pop-out window goes full screen as it is, with all its cameras.)
+  if (POP && s.closest('#dash')) return wall ? exitWall() : enterWall();
   if (document.fullscreenElement === s) document.exitFullscreen().catch(() => {});
   else goFullscreen(s);
 });
@@ -1001,6 +1010,9 @@ function feedQ(c, ctx) {
   if (p === 'main' || p === 'sub') return p;
   return ctx === 'focus' ? 'main' : gridStream;
 }
+// How a camera of the grid is shown: 'focus' (full quality) when it is enlarged, and for every camera of a pop-out
+// window in full screen.
+const tileCtx = (id) => (POP && wall) || ((wall || POP) && wallSolo === id) ? 'focus' : 'grid';
 function setGridStream(q) {
   gridStream = q;
   try { localStorage.setItem('nvr-grid-stream', JSON.stringify(q)); } catch (e) {}
@@ -1069,7 +1081,7 @@ function updateSubscriptions() {
     if (!c.enabled) continue;
     const v = c.view || {};
     const gridFps = v.grid_fps || l.fps, hdFps = v.hd_fps || l.hd_fps;
-    const focused = page === 'live' && ((focusId === c.id && !focusPlayback) || (wall && wallSolo === c.id));
+    const focused = page === 'live' && ((focusId === c.id && !focusPlayback) || (!focusId && (inGrid.has(c.id) || wallSolo === c.id) && tileCtx(c.id) === 'focus'));
     const shown = inGrid.has(c.id)
       || (page === 'settings' && typeof section !== 'undefined' && section === 'cameras')
       || ($('cam-dialog').open && editingId === c.id);
@@ -1302,7 +1314,7 @@ function switchStream(surface) {
   const isFocus = surface.id === 'focus-surface';
   const c = cam(isFocus ? focusId : surface.dataset.id);
   if (!c) return;
-  const ctx = isFocus || (wall && wallSolo === c.id) ? 'focus' : 'grid';
+  const ctx = isFocus ? 'focus' : tileCtx(c.id);
   const q = feedQ(c, ctx) === 'main' ? 'sub' : 'main';
   // The choice is the camera's, in the grid, opened and full screen alike,
   // so it doesn't flip back when going in or out of full screen.
@@ -3804,7 +3816,7 @@ function renderPhoneEditor() {
 function dashMetrics() {
   const ids = [...new Set(layout.map(t => t.s))], rowsOf = (s) => Math.max(1, layout.reduce((m, t) => t.s === s ? Math.max(m, t.y + t.h) : m, 0));
   const parts = ids.map(s => ({s, rows: rowsOf(s), head: s ? (wall ? 24 : 36) : 0}));
-  const m = {W: wall ? window.innerWidth : $('dash').clientWidth || 800, H: window.innerHeight, gap: wall ? 2 : 8, narrow: false, sites: parts.filter(p => p.s), height: 0};
+  const m = {W: $('dash').clientWidth || (wall ? window.innerWidth : 800), H: window.innerHeight, gap: wall ? 2 : 8, narrow: false, sites: parts.filter(p => p.s), height: 0};
   const colW = m.W / 12, rowH = colW * 9 / 16;
   if (wall) {
     // The Live page's grid, as big as the screen allows (same shapes, same
@@ -3882,7 +3894,7 @@ function renderDash() {
   for (const t of shown) {
     const c = cam(t.camera);
     if (!c) continue;
-    const q = feedQ(c, wallSolo === c.id ? 'focus' : 'grid');
+    const q = feedQ(c, tileCtx(c.id));
     const el = document.createElement('div');
     el.className = 'surface tile';
     el.dataset.id = c.id;
@@ -3916,6 +3928,7 @@ function renderDash() {
     ? 'Editing the layout (the Live page and full screen alike) — drag to move, drag the corner to resize'
     : cams.length ? `${cams.length} camera${cams.length > 1 ? 's' : ''}` + (g ? '' : '') : (g ? 'No cameras in this group — use Groups… to add some.' : '');
   toggleEditButtons();
+  if (POP) camTray.follow();
 }
 // The heading of a site on the Live page.
 function siteHead(id) {
@@ -4245,43 +4258,36 @@ function stepGroup(dir) {
   const sites = siteIds(), ids = ['', ...(sites.length > 1 ? sites.map(s => SITE + s) : []), ...groups().map(g => g.id)];
   setGroup(ids[(ids.indexOf(groupId) + dir + ids.length) % ids.length]);
 }
-// The camera menu: all cameras, a group, or any cameras ticked by hand —
-// the same on the Live page and in full screen.
+// The camera menu: all cameras, a group, or any cameras chosen by their
+// pictures (camsMenu) — the same on the Live page, in full screen and in a pop-out window.
 function paintCamPick() {
-  const menu = $('cam-pick-menu'), ticked = new Set(viewCams().map(c => c.id));
-  const sites = siteIds(), many = sites.length > 1, v = sitesView(), tick = (c) => `<label class="check"><input type="checkbox" value="${esc(c.id)}" ${ticked.has(c.id) ? 'checked' : ''}> ${esc(c.name)}</label>`;
+  const menu = $('cam-pick-menu'), sites = siteIds(), many = sites.length > 1;
+  const shown = () => groupId === '' ? new Set() : new Set(viewCams().map(c => c.id));
+  // (A picture was pressed: the pictures stay as they are, scrolled and searched.)
+  if (camPicking) { menu.querySelectorAll('[data-g]').forEach(b => b.classList.toggle('on', b.dataset.g === groupId)); return; }
   menu.innerHTML = `<button type="button" class="${groupId === '' ? 'on' : ''}" data-g="">All cameras (${status.cameras.length})</button>`
     + (many ? sites.map(s => `<button type="button" class="${groupId === SITE + s ? 'on' : ''}" data-g="${esc(SITE + s)}">${siteIcon(s)} ${esc(siteInfo(s).name)} (${status.cameras.filter(c => siteOf(c) === s).length})</button>`).join('') : '')
     + groups().map(g => `<button type="button" class="${groupId === g.id ? 'on' : ''}" data-g="${esc(g.id)}">${esc(g.name)} (${g.cameras.length})</button>`).join('')
-    + `<div class="cp-head">Choose cameras</div><div class="cp-cams">${many ? sites.map(s => `<label class="check cp-site"><input type="checkbox" data-site="${esc(s)}"> ${siteIcon(s)} <b>${esc(siteInfo(s).name)}</b></label>${status.cameras.filter(c => siteOf(c) === s).map(tick).join('')}`).join('') : status.cameras.map(tick).join('')}</div>
-    <div class="row cp-foot"><button type="button" class="small" data-all="1">Tick all</button><button type="button" class="small" data-all="0">Untick all</button></div>`
+    + '<div class="cp-head">Choose cameras</div><div class="fc-pop"></div>'
     + (many || isAdmin() ? `<div class="cp-head">Sites</div>` : '')
-    + (many ? `<label class="check cp-apart" title="Each site under its own heading, with its own layout. Unticked: all cameras in one grid, to arrange as you like."><input type="checkbox" id="cp-apart" ${v.merged ? '' : 'checked'}> Keep sites apart</label>` : '')
+    + (many ? `<label class="check cp-apart" title="Each site under its own heading, with its own layout. Unticked: all cameras in one grid, to arrange as you like."><input type="checkbox" id="cp-apart" ${sitesView().merged ? '' : 'checked'}> Keep sites apart</label>` : '')
     + (isAdmin() && !isPhone() ? '<a href="#settings/servers" class="cp-link">🌐 Add or remove GAZE servers…</a>' : '');
-  const boxes = (s) => [...menu.querySelectorAll('.cp-cams input[value]')].filter(i => siteOf(cam(i.value) || {}) === s);
-  const paintSites = () => menu.querySelectorAll('[data-site]').forEach(i => { const b = boxes(i.dataset.site), n = b.filter(x => x.checked).length; i.checked = n === b.length; i.indeterminate = n > 0 && n < b.length; });
-  paintSites();
-  menu.querySelectorAll('[data-site]').forEach(i => i.onchange = () => { boxes(i.dataset.site).forEach(b => { b.checked = i.checked; }); fromTicks(); });
+  camsMenu(menu.querySelector('.fc-pop'), shown(), (set) => {
+    pickIds = [...set]; store.set('pick-cams', pickIds);
+    camPicking = true;
+    try { setGroup(set.size ? PICK : ''); } finally { camPicking = false; }
+  }, many);
   const sep = $('cp-apart'); if (sep) sep.onchange = async () => { try { await saveSites({merged: !sep.checked}); renderDash(); } catch (e) { toast(e.message, true); } };
   const link = menu.querySelector('.cp-link'); if (link) link.addEventListener('click', closeCamPick);
   menu.querySelectorAll('[data-g]').forEach(b => b.onclick = () => { closeCamPick(); setGroup(b.dataset.g); });
-  const fromTicks = () => {
-    paintSites();
-    pickIds = [...menu.querySelectorAll('.cp-cams input[value]:checked')].map(i => i.value);
-    store.set('pick-cams', pickIds);
-    if (!pickIds.length || pickIds.length === status.cameras.length) setGroup('');
-    else { setGroup(PICK); }
-    updateSubscriptions();
-  };
-  menu.querySelectorAll('.cp-cams input[value]').forEach(i => i.onchange = fromTicks);
-  menu.querySelectorAll('[data-all]').forEach(b => b.onclick = () => { menu.querySelectorAll('.cp-cams input').forEach(i => i.checked = b.dataset.all === '1'); fromTicks(); });
 }
+let camPicking = false;
 function closeCamPick() { $('cam-pick-menu').hidden = true; document.removeEventListener('pointerdown', camPickAway, true); }
 function camPickAway(e) { if (!e.target.closest('#cam-pick')) closeCamPick(); }
 $('grp-sel').onclick = () => {
   const menu = $('cam-pick-menu');
   if (!menu.hidden) return closeCamPick();
-  paintCamPick(); menu.hidden = false;
+  paintCamPick(); menu.hidden = false; popOnScreen(menu);
   document.addEventListener('pointerdown', camPickAway, true);
 };
 $('grp-prev').onclick = () => stepGroup(-1);
@@ -4327,11 +4333,12 @@ function openGroupDialog() {
 // ---------- full-screen video wall ----------
 async function enterWall() {
   const el = $('live-grid');
-  wall = true; wallSolo = null;
+  wall = true; if (!POP) wallSolo = null;
   el.classList.add('wall');
   try { if (el.requestFullscreen) await el.requestFullscreen({navigationUI: 'hide'}); } catch (e) { /* CSS-only full window */ }
   showWallBar();
   renderDash(); updateSubscriptions();
+  if (POP) camTray.hint();
 }
 function exitWall() {
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
@@ -4339,7 +4346,7 @@ function exitWall() {
 }
 function leaveWall() {
   if (!wall) return;
-  wall = false; wallSolo = null; editing = false;
+  wall = false; if (!POP) wallSolo = null; editing = false;
   $('live-grid').classList.remove('wall', 'show-bar', 'hide-cursor', 'editing-wall');
   $('wall-cycle-s').value = '0'; stopCycle();
   renderDash(); updateSubscriptions();
@@ -4485,6 +4492,7 @@ function showLive(id) {
   $('focus-recs').href = '#recordings/' + enc(c.id) + '/timeline';
   $('focus-pop').onclick = () => newPopWindow(PICK, [c.id]);
   $('focus-edit').onclick = () => openCameraDialog(c.id);
+  setupFocusRestart(c);
   paintSnooze(c);
   $('focus-snooze').onchange = async () => {
     const m = +val('focus-snooze');
@@ -6074,7 +6082,7 @@ $('f-refresh').onclick = () => loadRecordings();
 // A cameras menu (Alerts, Recordings, Statistics) in the popover `pop`: every camera ticked means all;
 // untick one to leave it out, or "Only" to see just that one. A search box with many cameras. Ticking
 // doesn't redraw the menu (the search and the scroll stay). chosen: the cameras chosen (empty: all);
-// apply(set) gets each new choice (empty: all).
+// apply(set) gets each new choice (empty: all). bySite: under a heading for each site, which picks the whole site.
 // Camera pictures for the cameras menu: one sub-stream frame each (light on the server), fetched three at a
 // time. They are fetched ahead, a few seconds after the page opens and again every 30 minutes while it is in
 // view (`camPicsWarm`), so the menu opens with its pictures already there; a picture older than that is
@@ -6127,15 +6135,15 @@ function camPicsWarm() {
 (function firstWarm() { if (status && status.cameras) setTimeout(camPicsWarm, 3000); else setTimeout(firstWarm, 2000); })();
 setInterval(camPicsWarm, CAM_PIC_AGE);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) camPicsWarm(); });
-// The cameras menu (Recordings, Alerts, Statistics, Storage): a picture of
+// The cameras menu (Live, Recordings, Alerts, Statistics, Storage): a picture of
 // each camera, chosen ones outlined in colour; search, All / Swap, Only.
-function camsMenu(pop, chosen, apply) {
-  const cams = status.cameras, ids = cams.map(c => c.id);
+function camsMenu(pop, chosen, apply, bySite = false) {
+  const sites = bySite ? siteIds() : [], cams = bySite ? sites.flatMap(s => status.cameras.filter(c => siteOf(c) === s)) : status.cameras, ids = cams.map(c => c.id);
   let cur = chosen;
   const q = (pop.querySelector('.fc-q') || {}).value || '';
   pop.innerHTML = `${cams.length > 5 ? `<input type="search" class="fc-q" placeholder="Search cameras…" value="${esc(q)}">` : ''}
     <div class="fc-acts"><button type="button" class="small" data-act="all">All</button><button type="button" class="small" data-act="invert">Swap</button><span class="muted small fc-n"></span></div>
-    <div class="fc-list">${cams.map(c => `<div class="fc-tile" data-id="${esc(c.id)}" data-name="${esc(c.name.toLowerCase())}">
+    <div class="fc-list">${cams.map((c, i) => `${bySite && (!i || siteOf(c) !== siteOf(cams[i - 1])) ? `<button type="button" class="fc-site" data-site="${esc(siteOf(c))}" title="All cameras here, or none of them">${siteIcon(siteOf(c))} ${esc(siteInfo(siteOf(c)).name)}</button>` : ''}<div class="fc-tile" data-id="${esc(c.id)}" data-name="${esc(c.name.toLowerCase())}">
       <button type="button" class="fc-pick" aria-pressed="false" title="${esc(c.name)}"><span class="fc-pic"><img alt=""><span class="fc-none">📷</span></span><span class="fc-name">${esc(c.name)}</span></button>
       <button type="button" class="small fc-only" data-id="${esc(c.id)}" title="Only this camera">Only</button></div>`).join('')}</div>`;
   const count = () => { const k = ids.filter(id => cur.has(id)).length; pop.querySelector('.fc-n').textContent = k ? `${k} of ${ids.length}` : `all ${ids.length}`; };
@@ -6145,13 +6153,18 @@ function camsMenu(pop, chosen, apply) {
     cur = s.size === ids.length || s.size === 0 ? new Set() : s;
     paint(); count(); apply(cur);
     // (The button's label changed length, which moves the menu.)
-    if (pop.style.position !== 'fixed') popOnScreen(pop);
+    if (pop.classList.contains('popover') && pop.style.position !== 'fixed') popOnScreen(pop);
   };
   const ticked = () => new Set([...pop.querySelectorAll('.fc-tile.on')].map(t => t.dataset.id));
   pop.querySelectorAll('.fc-tile').forEach(t => {
     const id = t.dataset.id;
     t.querySelector('.fc-pick').onclick = () => { const s = ticked(); s.has(id) ? s.delete(id) : s.add(id); set(s); };
     const img = t.querySelector('img'); camPicSeen ? camPicSeen.observe(img) : camPic(id, img);
+  });
+  pop.querySelectorAll('.fc-site').forEach(b => b.onclick = () => {
+    const s = ticked(), its = cams.filter(c => siteOf(c) === b.dataset.site).map(c => c.id), all = its.every(id => s.has(id));
+    for (const id of its) all ? s.delete(id) : s.add(id);
+    set(s);
   });
   pop.querySelectorAll('.fc-only').forEach(b => b.onclick = () => set(new Set([b.dataset.id])));
   pop.querySelector('[data-act=all]').onclick = () => set(new Set());
@@ -6557,7 +6570,7 @@ function makeCard(it) {
     const icons = it.kind === 'event' ? (alertLabels(it.event).length ? [...new Map(alertLabels(it.event).map(l => [l.label, l])).values()].map(l => `<span class="sym ${LABEL_GROUP[l.label] || ''} ${hdClass(l)}" title="${esc(l.label)} ${Math.round(l.score * 100)}% — ${hdTip(l)}">${labelIcon(l.label)}</span>`).join('') : `<span class="sym motion" title="Motion">${labelIcon('motion')}</span>`) : '<span class="tag">recording</span>';
     card.innerHTML = `<div class="thumb">${it.thumb ? `<div class="zw"><img loading="lazy" src="${esc(it.thumb)}" alt="" data-err="drop">${boxesHtml(it.event, false)}</div>` : ''}
         <div class="tags">${isNew ? '<span class="newb">NEW</span>' : ''}${icons}</div>${whoTag(it.event)}
-        <div class="tools">${it.kind === 'event' && status && status.cloud_backup ? `<button type="button" class="small op-only rc-bk" data-bk="${esc(it.camera + '/' + it.event.id)}" title="Back up this alert to the cloud now: its clip and picture, to the backup set up in Settings → Backup">☁</button>` : ''}<button type="button" class="small rc-dl" title="${it.download ? 'Download the video' : 'Download the video of this alert from the recordings'}">⇩</button><button type="button" class="small admin-only" data-a="del" title="Delete this alert and its clip">✕</button></div>
+        <div class="tools">${it.kind === 'event' && status && status.cloud_backup ? `<button type="button" class="small op-only rc-bk" data-bk="${esc(it.camera + '/' + it.event.id)}" title="Back up this alert to the cloud now: its video, to the backup set up in Settings → Backup">☁</button>` : ''}<button type="button" class="small rc-dl" title="${it.download ? 'Download the video' : 'Download the video of this alert from the recordings'}">⇩</button><button type="button" class="small admin-only" data-a="del" title="Delete this alert and its clip">✕</button></div>
         <div class="play">${it.play ? '▶' : it.pending ? '⏳' : ''}</div>
         <div class="cap"><span class="l">${hdAi(it.event)}<b>${esc(it.camera_name)}</b><span class="ago" data-t="${esc(it.start)}">${cardAgo(it.start)}</span></span><span class="t">${fmtDay(it.start)}<br>${fmtTime(it.start)} · ${fmtDur(dur)}</span></div></div>`;
     // What the alert shows, in words (the same words the description search reads), and, in a search,
@@ -6575,7 +6588,7 @@ function makeCard(it) {
     // Top right, beside ✕ (the only download button on a card): the video in one click (the alert's own clip, or the
     // recordings of its time, a few seconds either side).
     card.querySelector('.rc-dl').onclick = (e) => { e.stopPropagation(); downloadItem(it); };
-    // ☁ beside it: this alert's clip and picture to the cloud backup now (as ☁ Back up in an opened alert).
+    // ☁ beside it: this alert's video to the cloud backup now (as ☁ Back up in an opened alert).
     const bk = card.querySelector('.rc-bk');
     if (bk) { bk.onclick = (e) => { e.stopPropagation(); backupAlert(it, bk); }; bkShow(bk, it); }
     card.querySelector('[data-a=del]').onclick = async (e) => {
@@ -7492,9 +7505,9 @@ function shareMailForm(it, subject, text) {
     } finally { btn.disabled = false; btn.textContent = '✉ Send'; }
   };
 }
-// An alert's clip and picture to the cloud backup now (☁ on its card, ☁ Back up when it is open).
+// An alert's video to the cloud backup now (☁ on its card, ☁ Back up when it is open).
 // ☁ on an alert (its card and the opened alert): fills from left to right as
-// the clip and picture upload (or shows it's working, where the way it's
+// the video uploads (or shows it's working, where the way it's
 // sent tells no progress), then a tick; an alert in the backup keeps ☁✓
 // (the list's backed_up). Uploads going on are kept in BK_RUN, so a card
 // drawn again meanwhile carries on showing them.
@@ -7510,7 +7523,7 @@ function bkMark(b, st, pct = 0, quiet = false) {
     b.title = 'This alert is in the backup (Settings → Backup). Click to check and send anything missing.';
   } else {
     b.innerHTML = '☁' + (big ? `<span class="lbl"> ${st === 'run' ? pct + '%' : st === 'wait' ? 'Uploading…' : 'Back up'}</span>` : '');
-    b.title = st === 'run' ? `Uploading: ${pct}%` : st === 'wait' ? 'Uploading…' : 'Back up this alert to the cloud now: its clip and picture, to the backup set up in Settings → Backup';
+    b.title = st === 'run' ? `Uploading: ${pct}%` : st === 'wait' ? 'Uploading…' : 'Back up this alert to the cloud now: its video, to the backup set up in Settings → Backup';
   }
 }
 function bkShow(b, it) {
@@ -9333,7 +9346,7 @@ function slidePanel(el, bar, busy, inline = false) {
     bar.classList.add('away');
     return;
   }
-  el.addEventListener('pointermove', (e) => { if (document.fullscreenElement !== el) return; show(e.clientY > innerHeight - Math.max(140, bar.offsetHeight + 30) - (parseFloat(bar.style.bottom) || 0) || bar.contains(e.target) || busy()); });
+  el.addEventListener('pointermove', (e) => { if (document.fullscreenElement !== el || !bar.isConnected) return; show(e.clientY > innerHeight - Math.max(140, bar.offsetHeight + 30) - (parseFloat(bar.style.bottom) || 0) || bar.contains(e.target) || busy()); });
   bar.addEventListener('pointerleave', () => show(false));
   show(true); hideT = setTimeout(() => { if (!bar.matches(':hover')) bar.classList.add('away'); }, 2500);
 }
@@ -9484,31 +9497,54 @@ function rebuildFsBar() {
   if (i >= 0) { fsLent[i][1].replaceWith(ctl); fsLent.splice(i, 1); }
   bar.remove();
   liveFsBar(surf, focusId);
+  // (Only when the pointer comes for it: not in the way of every camera looked at.)
+  surf.querySelector(':scope > .fspov').classList.add('away');
 }
-// ---------- The other cameras, at the side ----------
-// With a camera opened (on the page or in full screen): hold the pointer near the right edge of the screen and the other
-// cameras' live pictures (stream 2) slide in; it goes away with the pointer unless "Keep on screen" is ticked
+// ---------- The cameras, at the side ----------
+// With a camera opened (on the page or in full screen): hold the pointer near the right edge of the screen and the
+// cameras' live pictures (stream 2) slide in, always in the same order, the opened one outlined; the wheel scrolls
+// them, and where they don't all fit a button makes it two columns wide; it goes away with the pointer unless "Keep on screen" is ticked
 // (remembered in this browser). A click opens that camera in the big picture, in full quality, with its own timeline
 // and controls; full screen stays full screen. With another monitor on the right nothing stops the pointer at the edge:
 // so the last 80 pixels count (NEAR; the outermost 10 whatever is there), and going a little too far closes nothing at
-// once. Only pictures that can be seen are streamed, and none while it's away.
+// once. In a pop-out window (there on the page and in full screen too) the ones it shows are ticked, and a click shows
+// a camera there or takes it away (`choose`). Only pictures that can be seen are streamed, and none while it's away.
 const camTray = {
-  el: null, tab: null, on: false, pinned: !!store.get('cam-tray', false), timer: null, live: new Map(), seen: null, list: '',
+  el: null, tab: null, on: false, pinned: !!store.get('cam-tray', false), timer: null, live: new Map(), seen: null, list: '', wide: !!store.get('cam-tray-wide', false),
   NEAR: 80,
-  usable() { return page === 'live' && !!focusId && !POP && !isPhone() && status.cameras.filter(c => c.enabled && c.id !== focusId).length > 0; },
+  usable() { return page === 'live' && (POP ? !editing : !!focusId) && !isPhone() && status.cameras.filter(c => c.enabled).length > 1; },
+  // The cameras in the big picture, or in this pop-out window.
+  shown() { return POP ? (wallSolo ? [wallSolo] : viewCams().map(c => c.id)) : [focusId]; },
+  // A press on a camera.
+  choose(id) {
+    if (!POP) { location.hash = '#live/' + enc(id); return; }
+    if (wallSolo) { wallSolo = id; renderDash(); updateSubscriptions(); return; }
+    const had = this.shown(), picks = had.includes(id) ? had.filter(x => x !== id) : [...had, id];
+    if (!picks.length) return toast('This is the only camera here: choose another one first');
+    // (In a layout of one's own, a camera takes the place of one taken away.)
+    const all = store.get('tiles', {}), free = !had.includes(id) && groupId === PICK && !(all[PICK] || []).some(t => t.camera === id) && (all[PICK] || []).find(t => !picks.includes(t.camera));
+    if (free) { free.camera = id; store.set('tiles', all); }
+    pickIds = picks; store.set('pick-cams', picks);
+    setGroup(picks.length === status.cameras.length ? '' : PICK);
+  },
+  // Its handle stands out for a moment, so that it can be found.
+  hint() { if (!this.tab || this.on) return; this.tab.classList.add('near'); setTimeout(() => { if (!this.timer) this.tab.classList.remove('near'); }, 3000); },
   make() {
     const el = this.el = document.createElement('aside');
-    el.id = 'cam-tray'; el.setAttribute('aria-label', 'Other cameras');
-    el.innerHTML = `<div class="ct-head"><b>Other cameras</b><label class="check" title="Off: it goes away when the pointer leaves it"><input type="checkbox"> Keep on screen</label></div><div class="ct-list"></div>`;
+    el.id = 'cam-tray'; el.setAttribute('aria-label', 'Cameras');
+    el.innerHTML = `<div class="ct-head"><b>Cameras</b><button type="button" class="small ct-wide"></button><label class="check" title="Off: it goes away when the pointer leaves it"><input type="checkbox"> Keep on screen</label><span class="ct-hint muted small" hidden></span></div><div class="ct-list"></div>`;
     const box = el.querySelector('input');
     box.checked = this.pinned;
     box.onchange = () => { this.pinned = box.checked; store.set('cam-tray', this.pinned); this.room(); };
+    const w = el.querySelector('.ct-wide');
+    w.onclick = () => { this.wide = !this.wide; store.set('cam-tray-wide', this.wide); this.columns(); if (this.pinned) this.resized(); };
+    new ResizeObserver(() => this.columns()).observe(el.querySelector('.ct-list'));
     // (Nothing of the big picture under it hears these: its bottom panel, its zoom, the camera's turning.)
     for (const ev of ['click', 'dblclick', 'pointerdown', 'pointermove', 'wheel']) el.addEventListener(ev, (e) => e.stopPropagation(), {passive: true});
     el.addEventListener('pointerenter', () => { clearTimeout(this.timer); this.timer = null; });
     el.addEventListener('pointerleave', (e) => { if (this.on && !this.pinned) this.later(false, e.clientX >= document.documentElement.clientWidth - 2 ? 1500 : 350); });
     this.tab = document.createElement('button');
-    this.tab.type = 'button'; this.tab.id = 'cam-tray-tab'; this.tab.title = 'Your other cameras'; this.tab.textContent = '‹';
+    this.tab.type = 'button'; this.tab.id = 'cam-tray-tab'; this.tab.title = 'Your cameras'; this.tab.textContent = '‹';
     this.tab.onclick = (e) => { e.stopPropagation(); this.show(true); };
     this.seen = new IntersectionObserver((es) => es.forEach(x => this.stream(x.target, x.isIntersecting)), {root: el.querySelector('.ct-list')});
     document.addEventListener('pointermove', (e) => {
@@ -9535,7 +9571,7 @@ const camTray = {
     const usable = this.usable();
     if (!this.el) { if (!usable) return; this.make(); }
     // (In full screen only what is inside the picture is shown.)
-    const home = document.fullscreenElement === $('focus-surface') ? $('focus-surface') : document.body;
+    const home = [$('focus-surface'), $('live-grid')].find(x => x === document.fullscreenElement) || document.body;
     if (this.el.parentElement !== home) { home.append(this.tab, this.el); }
     this.tab.hidden = !usable;
     this.show(usable && (this.pinned || (this.on && this.el.matches(':hover'))));
@@ -9543,7 +9579,7 @@ const camTray = {
   show(on) {
     clearTimeout(this.timer); this.timer = null;
     if (on && !this.usable()) on = false;
-    if (on) this.fill();
+    if (on) { this.fill(); if (!this.on) this.el.querySelector('.ct-cam.now')?.scrollIntoView({block: 'nearest'}); }
     if (this.on && !on) { for (const f of this.live.values()) f(); this.live.clear(); this.seen.disconnect(); this.el.querySelector('.ct-list').innerHTML = ''; this.list = ''; }
     this.on = on;
     this.el.classList.toggle('on', on);
@@ -9555,14 +9591,31 @@ const camTray = {
     const yes = this.on && this.pinned;
     if (document.body.classList.contains('tray-on') === yes) return;
     document.body.classList.toggle('tray-on', yes);
-    window.dispatchEvent(new Event('resize'));
-    requestAnimationFrame(() => camTl.draw());
+    this.resized();
+  },
+  resized() { window.dispatchEvent(new Event('resize')); requestAnimationFrame(() => camTl.draw()); },
+  // One column or two; the button is there when one isn't enough.
+  columns() {
+    const box = this.el.querySelector('.ct-list'), w = this.el.querySelector('.ct-wide');
+    document.body.classList.toggle('tray-wide', this.wide);
+    w.hidden = !this.wide && box.scrollHeight <= box.clientHeight + 1;
+    w.textContent = this.wide ? '› 1 column' : '‹ 2 columns';
+    w.title = this.wide ? 'Back to one column' : 'Make it wider, to see more cameras at once';
   },
   fill() {
-    const cams = status.cameras.filter(c => c.enabled && c.id !== focusId), list = cams.map(c => c.id + ':' + c.name).join('|');
-    if (list === this.list) return;
+    const cams = status.cameras.filter(c => c.enabled), list = cams.map(c => c.id + ':' + c.name).join('|');
+    const box = this.el.querySelector('.ct-list'), now = () => {
+      const s = this.shown(), many = POP && !wallSolo, h = this.el.querySelector('.ct-hint');
+      h.hidden = !POP; h.textContent = many ? 'Click a camera to show it here, or to take it away' : 'Click a camera to see it instead';
+      box.querySelectorAll('.ct-cam').forEach(b => {
+        const y = s.includes(b.dataset.tray), name = b.querySelector('.ct-name').textContent;
+        b.classList.toggle('now', y); b.setAttribute('aria-pressed', y);
+        b.title = !many ? `Open ${name}` : y ? `Take ${name} away` : `Show ${name}`;
+      });
+    };
+    if (list === this.list) return now();
     this.list = list;
-    const box = this.el.querySelector('.ct-list'), had = new Map([...box.children].map(b => [b.dataset.tray, b]));
+    const had = new Map([...box.children].map(b => [b.dataset.tray, b]));
     // (A camera that stays in the list keeps its picture.)
     for (const c of cams) {
       let b = had.get(c.id); had.delete(c.id);
@@ -9570,13 +9623,14 @@ const camTray = {
         b = document.createElement('button');
         b.type = 'button'; b.className = 'surface ct-cam'; b.dataset.tray = c.id;
         b.innerHTML = '<img alt=""><div class="msg">Connecting…</div><span class="ovtext ct-name"></span>';
-        b.onclick = () => { location.hash = '#live/' + enc(c.id); };
+        b.onclick = () => this.choose(c.id);
         this.seen.observe(b);
       }
-      b.title = `Open ${c.name}`; b.querySelector('.ct-name').textContent = c.name;
+      b.querySelector('.ct-name').textContent = c.name;
       box.appendChild(b);
     }
     for (const [id, b] of had) { this.stream(b, false); this.seen.unobserve(b); b.remove(); this.live.delete(id); }
+    now(); this.columns();
   },
   stream(b, yes) {
     const id = b.dataset.tray, have = this.live.get(id);
@@ -13242,13 +13296,26 @@ async function setupRestartButton(id) {
   if (!r.ok || editingId !== id) return;
   rows.forEach(x => x.hidden = false);
   $('c-restart-info').textContent = [r.info.manufacturer, r.info.model].filter(Boolean).join(' ');
-  $('c-restart').onclick = async () => {
-    if (!await askOk('Restart the camera now? It will be offline for about a minute.')) return;
-    const b = $('c-restart'); b.disabled = true;
-    try { await api(`api/cameras/${enc(id)}/device/reboot`, {method: 'POST'}); toast('The camera is restarting — it will be back in about a minute.'); }
-    catch (e) { toast(e.message, true); }
-    b.disabled = false;
-  };
+  $('c-restart').onclick = () => restartCamera(id, r, $('c-restart'));
+}
+// `r`: what the camera answered (GET device).
+async function restartCamera(id, r, b) {
+  const more = r.shared.length ? `\nIt is one device with ${r.shared.join(', ')}: they go off too.` : '';
+  if (!await askOk(`Restart ${cam(id) ? cam(id).name : 'the camera'} now?\nIt will be offline, and not recorded, for about a minute.${more}`)) return;
+  b.disabled = true;
+  try { await api(`api/cameras/${enc(id)}/device/reboot`, {method: 'POST'}); toast('The camera is restarting — it will be back in about a minute.'); }
+  catch (e) { toast(e.message, true); }
+  b.disabled = false;
+}
+// The opened camera's own, next to Edit: there once the camera has answered over ONVIF with its login.
+async function setupFocusRestart(c) {
+  const b = $('focus-restart');
+  b.hidden = true;
+  if (c.there || !me || me.role !== 'admin' || narrow()) return;
+  let r; try { r = await api(`api/cameras/${enc(c.id)}/device`); } catch (_) { return; }
+  if (!r.ok || focusId !== c.id) return;
+  b.onclick = () => restartCamera(c.id, r, b);
+  b.disabled = false; b.hidden = false;
 }
 
 // ---------- camera's own settings over ONVIF ----------
@@ -14504,7 +14571,7 @@ function renderCloud(body) {
     <h3>2. What to back up</h3>
     <div class="form">
       <label>Copy</label><div class="cl-ticks">
-        ${tick('cl-w-ai', c.what.includes('ai'), 'Alerts the AI recognised', 'pictures and video. Only when it saw:')}
+        ${tick('cl-w-ai', c.what.includes('ai'), 'Alerts the AI recognised', 'their videos, in a folder for each day. Only when it saw:')}
         <div class="checks cl-sub" id="cl-kinds">${BK_KINDS.map(([k, ic, t]) => `<label class="check"><input type="checkbox" value="${k}" ${!c.kinds.length || c.kinds.includes(k) ? 'checked' : ''}> ${ic} ${t}</label>`).join('')}</div>
         ${tick('cl-w-motion', c.what.includes('motion'), 'Alerts with only motion', 'something moved, and the AI recognised nothing')}
         ${tick('cl-w-rec', c.what.includes('recordings'), '24/7 recordings', 'everything your cameras record around the clock: needs a fast upload and a lot of space')}</div>

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+* **Backup: a folder for each day.** The videos of alerts go into `<camera>/<date>` (for example `Front Door/2026-12-27`) instead of `<camera>/events`. What is already in `events` stays there, and is still deleted when its time is over.
+* **Backup: no pictures beside the videos.** Only the video of an alert is copied, once the alert is over; the picture only when an alert has no video at all.
+* **Pop-out windows: double-click for full screen, and swap cameras at the side.** A double-click fills the screen with the window's cameras, another one goes back (it used to do nothing useful). In full screen every camera is shown in full quality (HD). Hold the pointer at the right edge, on the page or in full screen, for pictures of all cameras: the ones shown are ticked, and a click shows a camera or takes it away.
+* **Choosing cameras in Live is by their pictures**, as in Recordings: on the Live page, in full screen and in pop-out windows.
+* **The cameras at the side of an opened camera stay where they are.** The camera you open keeps its place in the list, with an outline, instead of leaving it. The mouse wheel scrolls the list, and when not all cameras fit, **2 columns** makes it wider (remembered in this browser). In full screen the timeline no longer slides up each time you change the camera: move the pointer to the bottom for it.
+* **Hardware restart** next to *Edit* on an opened camera: restarts the camera itself. It is there for administrators once the camera has answered over ONVIF with its login. If other cameras are the same device (the channels of a recorder), it says which ones go off too.
 * **Push to talk starts with three quick rising notes** instead of a doorbell chime: the opposite of the three falling notes when you stop. It is also shorter, so you can speak about a second sooner.
 
 ## 1.0.60 — December 2026

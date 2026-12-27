@@ -47,7 +47,7 @@ const cloud = { files: new Map(), sessions: new Map(), n: 0, tokens: new Set(), 
 const md5 = (b) => crypto.createHash('md5').update(b).digest('hex');
 const newId = () => `id${++cloud.n}`;
 const names3 = () => ['google', 'onedrive'].map((s) => [...there(s).keys()].join(', ')).join(' | ');
-/** Everything there, by path: "GAZE/Front door/events/ev-1.jpg" (OneDrive: without the first part). */
+/** Everything there, by path: "GAZE/Front door/2026-12-27/ev-1.mp4" (OneDrive: without the first part). */
 function there(service) {
   const at = (f) => (f.parent ? `${at(cloud.files.get(f.parent))}/${f.name}` : f.name);
   return new Map([...cloud.files.values()].filter((f) => f.service === service && !f.folder).map((f) => [at(f), f.data]));
@@ -199,6 +199,8 @@ const DAYS10 = 14400; // minutes
 const eventId = (d) => `ev-${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}-000`;
 const START = Date.now(); // (once: names worked out twice are the same, also when a second passes in between)
 const ago = (min, s = 0) => new Date(START - min * 60000 + s * 1000);
+/** The folder of an alert's day, by when it began. */
+const day = (d) => [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
 const [OLD, BY_HAND] = [ago(DAYS10), ago(DAYS10 + 60)].map(eventId);
 const OLD_REC = `yard/yard_${utc(ago(DAYS10))}.mp4`;
 /** What was there before the backup was turned on: a camera that records around the clock, and one with clips. */
@@ -276,6 +278,7 @@ process.on('exit', stop);
       await until('connected', 20, async () => /Connected as someone@example.com/.test(await page.locator('#cl-acct').innerText()));
     };
     const names = (service) => [...there(service).keys()].sort();
+    const [YARD, PERSON, CAT] = [61, 90, 95].map((m) => day(ago(m, 20)));
 
     // (The save bar only counts what is changed by hand, which Playwright's selectOption isn't: a tick set and taken away is.)
     const choose = async (id, v) => { await page.selectOption(id, v); for (let i = 0; i < 2; i++) await page.click('#cl-q-sd'); };
@@ -314,11 +317,10 @@ process.on('exit', stop);
     must((await get('settings')).cloud.enabled, 'not turned on');
     say('Google Drive: connected and turned on from the page');
     const alert = await until('an alert of the camera', 90, async () => (await alerts())[0]);
-    const at = `GAZE/Front door/events/${alert.id}`;
-    await until('the alert in Google Drive', 60, () => there('google').has(`${at}.mp4`) && there('google').size >= 2);
-    const events = path.join(rec, 'Front door', 'events');
-    const now = (await alerts()).find((e) => e.id === alert.id);
-    await until('its last picture', 40, () => { const b = there('google').get(`GAZE/Front door/events/${now.thumb}`); return b && b.equals(fs.readFileSync(path.join(events, now.thumb))); });
+    const at = `GAZE/Front door/${day(new Date(alert.start))}/${alert.id}`;
+    await until('the alert in Google Drive', 60, () => there('google').has(`${at}.mp4`));
+    await sleep(3);
+    must(!names('google').some((n) => /jpg/.test(n)), `pictures beside the video: ${names('google')}`);
     must(names('google').every((n) => n.startsWith('GAZE/Front door/')), `also sent: ${names('google')}`);
     say(`a new alert arrived by itself: ${names('google').map((n) => path.posix.basename(n)).join(', ')}`);
     await until('the page says so', 15, async () => /everything is there/.test(await status()));
@@ -332,15 +334,14 @@ process.on('exit', stop);
     await page.check('#cl-older');
     cloud.tokens.clear(); cloud.cut = 2;
     await save();
-    await until('the older alert, cut from the recordings', 60, () => there('google').has('GAZE/yard/events/yard-person.mp4'));
-    must(names('google').some((n) => /yard-person.*\.jpg$/.test(n)), 'its picture is missing');
+    await until('the older alert, cut from the recordings', 60, () => there('google').has(`GAZE/yard/${YARD}/yard-person.mp4`));
     const cutTo = path.join(dir, 'cut.mp4');
-    fs.writeFileSync(cutTo, there('google').get('GAZE/yard/events/yard-person.mp4'));
+    fs.writeFileSync(cutTo, there('google').get(`GAZE/yard/${YARD}/yard-person.mp4`));
     ffmpeg(['-i', cutTo, '-f', 'null', '-']);
     must(cloud.cut === 0, 'no upload was broken off');
     await page.check('#cl-q-sd');
     await save();
-    await until('in SD too', 40, () => there('google').has('GAZE/yard/events/yard-person-sd.mp4'));
+    await until('in SD too', 40, () => there('google').has(`GAZE/yard/${YARD}/yard-person-sd.mp4`));
     must(!names('google').some((n) => /truck|yard-motion|shed/.test(n)), `also sent: ${names('google')}`);
     say('only what is ticked: people of one camera, HD and SD, cut from its recordings; after breaks and an ended sign-in');
 
@@ -352,7 +353,7 @@ process.on('exit', stop);
     await until('Tasks says it too', 15, async () => (await get('jobs')).jobs.some((j) => j.kind === 'cloud' && j.state === 'later' && /^Backup to Google Drive/.test(j.title)));
     cloud.down = false;
     await page.click('#cl-again');
-    await until('the truck, once it works again', 40, () => there('google').has('GAZE/yard/events/yard-truck.mp4'));
+    await until('the truck, once it works again', 40, () => there('google').has(`GAZE/yard/${YARD}/yard-truck.mp4`));
     cloud.free = 1e8;
     await page.check('#cl-c-all');
     await save();
@@ -369,9 +370,9 @@ process.on('exit', stop);
     await page.click('#sb-discard');
 
     // One of 10 days ago by hand, then old copies are cleaned up (at the other places it isn't by hand, and goes).
-    await until('the older ones of the shed', 60, async () => { await page.click('#cl-test'); await sleep(1); return there('google').has(`GAZE/shed/events/${OLD}.mp4`); });
+    await until('the older ones of the shed', 60, async () => { await page.click('#cl-test'); await sleep(1); return there('google').has(`GAZE/shed/${day(ago(DAYS10, 20))}/${OLD}.mp4`); });
     must((await ctx.request.post(`${BASE}/api/cameras/shed/events/${BY_HAND}/backup`)).ok(), '☁ was refused');
-    await until('☁', 30, () => there('google').has(`GAZE/shed/events/${BY_HAND}.jpg`));
+    await until('☁', 30, () => there('google').has(`GAZE/shed/${day(ago(DAYS10 + 60, 20))}/${BY_HAND}.jpg`));
     cloud.files.set('mine', { id: 'mine', service: 'google', name: `${OLD}-mine.txt`, data: Buffer.from('the user\'s own'), parent: [...cloud.files.values()].find((f) => f.name === `${OLD}.mp4`).parent });
     await until('everything is there', 40, async () => /everything is there/.test(await status()));
     await cleaned('Google Drive', () => names('google').filter((n) => !/mine/.test(n)), [OLD]);
@@ -385,16 +386,16 @@ process.on('exit', stop);
     for (const i of await page.locator('#cl-kinds input').all()) await i.check();
     await page.uncheck('#cl-q-sd');
     await save();
-    await until('all of it in OneDrive', 90, () => ['yard/events/yard-motion.mp4', 'shed/events/shed-cat.mp4', 'shed/events/shed-person.jpg', `Front door/events/${alert.id}.mp4`].every((n) => there('onedrive').has(n)) && names('onedrive').filter((n) => /^yard\/yard_/.test(n)).length === 4);
+    await until('all of it in OneDrive', 90, () => [`yard/${YARD}/yard-motion.mp4`, `shed/${CAT}/shed-cat.mp4`, `shed/${PERSON}/shed-person.mp4`, `Front door/${day(new Date(alert.start))}/${alert.id}.mp4`].every((n) => there('onedrive').has(n)) && names('onedrive').filter((n) => /^yard\/yard_/.test(n)).length === 4);
     say(`OneDrive: ${names('onedrive').length} files, the 24/7 recordings too`);
     await until('everything is there', 40, async () => /everything is there/.test(await status()));
     await cleaned('OneDrive', () => names('onedrive'), [OLD, BY_HAND, OLD_REC]);
 
     // A NAS over FTP, a folder, rclone.
-    const all = ['yard/events/yard-person.mp4', 'shed/events/shed-person.mp4', 'shed/events/shed-cat.jpg'];
+    const all = [`yard/${YARD}/yard-person.mp4`, `shed/${PERSON}/shed-person.mp4`, `shed/${CAT}/shed-cat.mp4`];
     const arrived = async (what, root) => {
       await until(`all of it ${what}`, 60, () => all.every((n) => fs.existsSync(path.join(root, n))));
-      for (const n of all.filter((x) => !/yard-person.mp4/.test(x))) must(fs.readFileSync(path.join(rec, n)).equals(fs.readFileSync(path.join(root, n))), `${what}: ${n} arrived differently`);
+      for (const n of all.filter((x) => !/yard-person.mp4/.test(x))) must(fs.readFileSync(path.join(rec, n.replace(/[\d-]{10}/, 'events'))).equals(fs.readFileSync(path.join(root, n))), `${what}: ${n} arrived differently`);
       say(`${what}: arrived`);
     };
     await open();
@@ -426,9 +427,9 @@ process.on('exit', stop);
     await until('everything is there', 40, async () => /everything is there/.test(await status()));
     await cleaned('the folder', under(path.join(dir, 'copies')), [OLD, BY_HAND]);
     // A copy that can't be deleted (here: a folder has its name) doesn't keep those of the other cameras there.
-    const stuck = path.join(dir, 'copies', 'Front door', 'events', `${OLD}-stuck.jpg`), other = path.join(dir, 'copies', 'shed', 'events', `${OLD}-other.jpg`);
+    const stuck = path.join(dir, 'copies', 'Front door', 'events', `${OLD}-stuck.jpg`), other = path.join(dir, 'copies', 'shed', 'events', `${OLD}-other.jpg`); // (as before 1.0.61)
     fs.mkdirSync(path.join(stuck, 'x'), { recursive: true });
-    fs.writeFileSync(other, 'old');
+    fs.mkdirSync(path.dirname(other), { recursive: true }); fs.writeFileSync(other, 'old');
     for (const [cam, f] of [['Front door', stuck], ['shed', other]]) fs.appendFileSync(path.join(rec, cam, '.cloud-uploaded'), `@ ${cam}\nevents/${path.basename(f)}\n`);
     await choose('#cl-keep', '7');
     await page.click('#sb-save');

@@ -580,7 +580,7 @@ button.save-bad { animation: savebad .6s ease; border-color: var(--red, #e74c3c)
 #live-grid.wall { position: fixed; inset: 0; z-index: 50; background: #000; overflow: hidden; }
 #live-grid.wall .wall-only { display: inline-flex !important; }
 #live-grid.wall .wall-only[hidden], #live-grid.wall #grid-stream { display: none !important; }
-#live-grid.wall #dash { width: 100vw; height: 100vh; }
+#live-grid.wall #dash { width: 100%; height: 100vh; }
 #live-grid.wall .tile { border-radius: 0; border-color: #111; }
 /* Full screen: the toolbar is a drawer that slides down from the top edge, the
    twin of the readings drawer at the bottom (.hw-drawer): near the top it comes
@@ -1192,7 +1192,7 @@ table.where td:first-child { width: 44px; }
   #f-who, #page-recordings .dropdown:has(#f-view-btn), #f-refresh, #f-tlx, #rec-collapse,
   #um-upd, #um-wipe, #um-tokens, #um-restart, #um-pop .um-row, #um-role, #um-pass, #um-2fa, #um-notifier,
   #ad-case, #ad-unseen, #ad-del, .rc .thumb .tools [data-a=del],
-  #focus-stream, #focus-rec:not(.primary), #focus-motion, .focus-actions .live-boxes-btn, #focus-edit, #focus-info { display: none !important; }
+  #focus-stream, #focus-rec:not(.primary), #focus-motion, .focus-actions .live-boxes-btn, #focus-edit, #focus-restart, #focus-info { display: none !important; }
   .dash-bar { margin-bottom: 6px !important; }
   .phone-set-note { text-align: center; padding: 28px 18px; margin-top: 8px; }
   .phone-set-note .psn-ic { font-size: 44px; line-height: 1; margin-bottom: 8px; }
@@ -2050,18 +2050,17 @@ select option, select optgroup { background-color: var(--panel); color: var(--te
 
 /* Live: the camera menu (all cameras, a group, or cameras ticked by hand). */
 .cam-pick { position: relative; }
-.cam-pick-menu { position: absolute; top: calc(100% + 4px); left: 0; z-index: 30; min-width: 240px; max-height: min(70vh, 520px); overflow: auto;
+.cam-pick-menu { position: absolute; top: calc(100% + 4px); left: 0; z-index: 30; width: min(560px, calc(100vw - 24px)); max-height: 75vh; overflow: auto;
   background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.25); padding: 6px; }
 .cam-pick-menu > button { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 8px 10px; border-radius: 6px; }
 .cam-pick-menu > button:hover { background: var(--panel2); }
 .cam-pick-menu > button.on { background: var(--accent2); font-weight: 600; }
 .cam-pick-menu .cp-head { margin: 8px 10px 4px; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
-.cam-pick-menu .cp-cams { display: grid; gap: 2px; padding: 0 6px; }
-.cam-pick-menu .cp-cams .check { padding: 4px; }
-.cam-pick-menu .cp-site { margin-top: 6px; }
+.cam-pick-menu .fc-pop { width: auto; padding: 0 6px; }
+.cam-pick-menu .fc-list { max-height: none; }
+.fc-pop .fc-site { grid-column: 1 / -1; justify-content: flex-start; border: 0; background: none; padding: 4px 2px; font-weight: 600; }
 .cam-pick-menu .cp-apart { padding: 4px 10px; }
 .cam-pick-menu .cp-link { display: block; padding: 8px 10px; }
-.cam-pick-menu .cp-foot { gap: 6px; padding: 6px; }
 
 /* Digital zoom (mouse wheel): the picture only, overlays stay put. */
 .surface.dz > img, .surface.dz > video, .surface.dz > .sprite, .surface.dz > .live-boxes { transform-origin: 0 0; transform: var(--dz); }
@@ -2182,7 +2181,11 @@ body.has-hw-bar main { padding-bottom: 52px; --hw-h: 36px; }
 .dl-note [hidden] { display: none; }
 /* The other cameras, at the side of an opened one */
 :root { --tray: 248px; }
-#cam-tray { position: fixed; right: 0; top: 0; bottom: 0; width: var(--tray); z-index: 40; display: flex; flex-direction: column; background: var(--panel); color: var(--text); border-left: 1px solid var(--border);
+.tray-wide { --tray: 484px; }
+.tray-wide .ct-list { display: grid; grid-template-columns: 1fr 1fr; align-content: start; }
+.ct-cam.now { outline: 2px solid var(--accent); outline-offset: 1px; cursor: default; }
+.ct-head .ct-wide { min-height: 0; padding: 2px 8px; }
+#cam-tray { position: fixed; cursor: default; right: 0; top: 0; bottom: 0; width: var(--tray); z-index: 40; display: flex; flex-direction: column; background: var(--panel); color: var(--text); border-left: 1px solid var(--border);
   box-shadow: -8px 0 28px rgba(0,0,0,.35); transform: translateX(100%); visibility: hidden; transition: transform .18s ease, visibility 0s .18s; }
 #cam-tray.on { transform: none; visibility: visible; transition: transform .18s ease; }
 .tray-on #cam-tray { box-shadow: none; }
@@ -2198,7 +2201,12 @@ body.has-hw-bar main { padding-bottom: 52px; --hw-h: 36px; }
 .tray-on #cam-tray-tab { display: none; }
 /* On the page: between the top bar and the readings. */
 body > #cam-tray { top: 52px; bottom: 28px; }
+.popout > #cam-tray { top: 0; bottom: 0; }
+.popout .ct-cam.now { cursor: pointer; }
+.popout .ct-cam.now .ct-name::before { content: '✓ '; }
+.ct-head .ct-hint { flex-basis: 100%; }
 .tray-on main { margin-right: var(--tray); }
+.tray-on #live-grid.wall { padding-right: var(--tray); }
 /* In full screen the picture gives way by a border as wide as the tray: everything on it follows by itself. */
 .tray-on #focus-surface:fullscreen { border-right: var(--tray) solid var(--panel); }
 

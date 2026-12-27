@@ -4,8 +4,10 @@
 //   at the same place, and the camera stops turning wherever the mouse button is let go.
 // - The picture over the timeline leaves the timeline readable. An alert plays in full quality, and the recording goes on
 //   from there in standard quality. The time-lapse is there before anyone points at the timeline.
-// - The other cameras come in at the right edge, go away or stay, and a click changes the camera, also in full screen,
+// - All cameras, always in the same order, come in at the right edge, go away or stay, and a click changes the camera, also in full screen,
 //   with its own timeline and controls. Nothing goes on streaming behind.
+// - A pop-out window goes full screen, in full quality, and back with a double-click; its cameras are chosen at its side.
+// - "Hardware restart" is there only for a camera that takes the ONVIF login, and restarts it.
 // - On a phone held upright everything is on one screen, with the controls under the picture.
 // - The camera's name and the time are drawn into saved videos where that is ticked, and only there.
 //
@@ -21,12 +23,25 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gaze-view-')), rec = path.joi
 const ffmpeg = (args) => { const r = spawnSync('ffmpeg', ['-v', 'error', '-y', ...args]); if (r.status !== 0) throw new Error(`ffmpeg ${args.join(' ')}: ${r.stderr || r.error}`); };
 const x264 = '-c:v libx264 -preset ultrafast -pix_fmt yuv420p'.split(' ');
 
+let restarts = 0;
 /** Stand-in cameras: /<name>/<main or sub>, each name in its own colour. */
 function cameras() {
   const file = (n, q) => path.join(dir, `${n}-${q}.ts`);
   for (const [n, colour] of [['front', 'steelblue'], ['back', 'olive'], ['gate', 'sienna']]) for (const [q, size] of [['main', '1280x720'], ['sub', '320x180']])
     ffmpeg(['-f', 'lavfi', '-i', `color=${colour}:size=${size}:rate=10:duration=10`, ...x264, '-g', '10', file(n, q)]);
   http.createServer((q, r) => {
+    // Their ONVIF side: one device, which knows only the user "installer".
+    if (q.url.startsWith('/onvif/')) {
+      let body = '';
+      q.on('data', (d) => { body += d; }).on('end', () => {
+        const say = (x, code = 200) => { r.writeHead(code, { 'Content-Type': 'application/soap+xml' }); r.end(`<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body>${x}</s:Body></s:Envelope>`); };
+        if (/GetSystemDateAndTime/.test(body)) return say('<GetSystemDateAndTimeResponse/>');
+        if (!/>installer</.test(body)) return say('<s:Fault><s:Code><s:Value>s:Sender</s:Value><s:Subcode><s:Value>ter:NotAuthorized</s:Value></s:Subcode></s:Code></s:Fault>', 400);
+        if (/SystemReboot/.test(body)) { restarts++; return say('<SystemRebootResponse><Message>Rebooting</Message></SystemRebootResponse>'); }
+        say('<GetDeviceInformationResponse><Manufacturer>Test</Manufacturer><Model>One</Model></GetDeviceInformationResponse>');
+      });
+      return;
+    }
     const [, n, s] = q.url.split('/'), f = spawn('ffmpeg', ['-v', 'error', '-re', '-stream_loop', '-1', '-i', file(n, s), '-c', 'copy', '-f', 'mpegts', 'pipe:1'], { stdio: ['ignore', 'pipe', 'ignore'] });
     r.writeHead(200, { 'Content-Type': 'video/mp2t' });
     f.stdout.pipe(r); r.on('close', () => f.kill()).on('error', () => f.kill()); process.on('exit', () => f.kill());
@@ -57,8 +72,9 @@ function footage() {
   const url = (n, q) => `http://127.0.0.1:${CAMERA}/${n}/${q}`;
   const cam = (n, more = '') => `\n[[cameras]]\nid = "${n}"\nname = "${n}"\nurl = "${url(n, 'main')}"\nlive_url = "${url(n, 'sub')}"\nrecord_mode = "off"\n${more}`;
   const ptz = '[cameras.ptz]\nenabled = true\nhost = "127.0.0.1"\nport = 1\n';
+  const onvif = (user) => `[cameras.ptz]\nenabled = false\nhost = "127.0.0.1"\nport = ${CAMERA}\nusername = "${user}"\npassword = "pw"\n`;
   fs.writeFileSync(path.join(dir, 'nvr.toml'), `[server]\nlisten = "127.0.0.1:${PORT}"\nhttps_port = 0\n[hardware]\nauto = false\nencoder = "libx264"\nhwaccel = "none"\n[storage]\ndir = ${JSON.stringify(rec)}\nmin_free_gb = 0.0\ntimelapse_seconds = 10\n`
-    + cam('front', `talk = true\n${ptz}`) + cam('back', 'talk = true\n') + cam('gate'));
+    + cam('front', `talk = true\n${ptz}`) + cam('back', `talk = true\n${onvif('stranger')}`) + cam('gate', onvif('installer')));
   const server = spawn(BIN, ['--dir', dir], { stdio: 'ignore' });
   // (On Windows the programs GAZE started are ended with it, and only while it runs: a finished program's number can be another's.)
   const stop = () => { try { if (server.exitCode === null && server.signalCode === null) { if (process.platform === 'win32') execFileSync('taskkill', ['/pid', String(server.pid), '/t', '/f'], { stdio: 'ignore' }); else server.kill(); } } catch {} };
@@ -185,8 +201,8 @@ function footage() {
   await page.mouse.move(1439, 400); await sleep(100);
   must(!(await tray()).on, 'the other cameras came at a touch of the edge');
   await until('the other cameras come', 2000, async () => (await tray()).on);
-  must((await tray()).cams === 'back gate', `other cameras: ${(await tray()).cams}`);
-  await until('their pictures', 15000, async () => (await tray()).pictures === 2);
+  must((await tray()).cams === 'front back gate', `cameras at the side: ${(await tray()).cams}`);
+  await until('their pictures', 15000, async () => (await tray()).pictures === 3);
   await shot('tray');
   await page.mouse.move(600, 300);
   await until('they go away with the pointer', 2000, async () => !(await tray()).on);
@@ -218,7 +234,9 @@ function footage() {
   await until('the clicked camera opens', 3000, () => page.evaluate(() => focusId === 'back' && camTl.id === 'back'));
   await sleep(600);
   must(await page.evaluate(() => document.fullscreenElement === $('focus-surface')), 'full screen ended with the change of camera');
-  must((await tray()).cams === 'front gate', `other cameras after the change: ${(await tray()).cams}`);
+  must((await tray()).cams === 'front back gate', `the cameras moved with the change: ${(await tray()).cams}`);
+  must(await page.evaluate(() => [...document.querySelectorAll('.ct-cam.now')].map((b) => b.dataset.tray).join() === 'back'), 'the opened camera is not marked');
+  must(await page.evaluate(() => document.querySelector('#focus-surface > .fspov').classList.contains('away')), 'the timeline came up with the change of camera');
   must(await page.evaluate(() => { const b = document.querySelectorAll('#focus-surface > .fspov'); return b.length === 1 && b[0].dataset.cam === 'back' && b[0].querySelectorAll('#cam-tl').length === 1; }), 'the bottom panel is not the new camera\'s');
   await until('its picture in full quality', 15000, () => page.evaluate(() => mainReady('back')));
   await page.mouse.move(600, 880); await sleep(500);
@@ -228,8 +246,69 @@ function footage() {
   await page.evaluate(() => document.exitFullscreen()); await sleep(500);
   must((await tray()).on && await page.evaluate(() => $('cam-tray').parentElement === document.body && document.querySelectorAll('#cam-tl').length === 1), 'leaving full screen lost the other cameras or the timeline');
   await shot('tray-page');
+  // More cameras than fit: the wheel scrolls them, and two columns show more.
+  const fits = () => page.evaluate(() => { const b = document.querySelector('.ct-list'); return { rest: b.scrollHeight - b.clientHeight, top: b.scrollTop, wide: $('cam-tray').offsetWidth, button: !document.querySelector('.ct-wide').hidden }; });
+  must(!(await fits()).button, 'two columns are offered though all cameras fit');
+  await page.setViewportSize({ width: 1440, height: 420 });
+  await until('two columns are offered', 3000, async () => (await fits()).button);
+  await page.hover('.ct-cam[data-tray=front]'); await page.mouse.wheel(0, 200);
+  await until('the wheel scrolls the cameras', 3000, async () => (await fits()).top > 50);
+  await page.click('.ct-wide');
+  await until('two columns', 3000, async () => (await fits()).wide > 450);
+  must((await fits()).rest <= 1, `three cameras do not fit in two columns: ${JSON.stringify(await fits())}`);
+  await shot('tray-wide');
+  await page.click('.ct-wide');
+  await page.setViewportSize({ width: 1440, height: 900 }); await sleep(300);
   await page.goto(`${BASE}/#system`); await sleep(500);
   must(!(await tray()).on && await page.evaluate(() => liveExtra.size === 0 && !document.body.classList.contains('tray-on')), 'the other cameras stayed on another page');
+
+  // ---- a pop-out window ----
+  await page.evaluate(() => { localStorage.setItem('nvr-pop-w1-group', '"~pick"'); localStorage.setItem('nvr-pop-w1-pick-cams', '["front","gate"]'); });
+  const win = await page.context().newPage(); await win.setViewportSize({ width: 1280, height: 720 });
+  win.on('pageerror', (e) => problems.push(`pop-out window: ${e.message}`));
+  await win.goto(`${BASE}/?win=w1#live`);
+  const here = () => win.evaluate(() => ({ cams: [...document.querySelectorAll('#dash .tile')].map((x) => x.dataset.id).sort().join(' '), q: [...new Set([...document.querySelectorAll('#dash .tile')].map((x) => x.dataset.q))].join(), hd: [...document.querySelectorAll('#dash .tile')].every((x) => Live.urls.has(Live.key(x.dataset.id, 'main')) || Live.mse.has(Live.key(x.dataset.id, 'main'))), full: !!document.fullscreenElement, wall, ticked: [...document.querySelectorAll('.ct-cam.now')].map((b) => b.dataset.tray).join(' ') }));
+  const is = async (what, want) => { let h; await until(what, 8000, async () => { h = await here(); return Object.entries(want).every(([k, v]) => h[k] === v); }) || problems.push(JSON.stringify(h)); };
+  const winShot = async (n) => { if (process.env.SHOTS) { await sleep(700); await win.screenshot({ path: path.join(process.env.SHOTS, `view-${n}.png`) }); } };
+  await is('the window shows its cameras', { cams: 'front gate', q: 'sub', full: false });
+  await win.mouse.move(1000, 600); await win.mouse.move(1279, 400);
+  await is('the cameras at its side', { ticked: 'front gate' });
+  await win.click('.ct-cam[data-tray=gate]'); await win.click('.ct-cam[data-tray=back]');
+  await is('another camera instead', { cams: 'back front', ticked: 'front back' });
+  await winShot('pop');
+  await win.mouse.move(500, 300); await sleep(700);
+  await win.dblclick('#dash .tile', { position: { x: 150, y: 90 } });
+  await is('a double-click: full screen, all in full quality', { cams: 'back front', q: 'main', hd: true, full: true, wall: true });
+  await win.mouse.move(1279, 400);
+  await is('the cameras at the side in full screen', { ticked: 'front back' });
+  await win.click('.ct-cam[data-tray=gate]');
+  await is('one more in full screen', { cams: 'back front gate', q: 'main', full: true });
+  await win.check('#cam-tray input'); await win.mouse.move(400, 300);
+  await winShot('pop-full');
+  must(await win.evaluate(() => [...document.querySelectorAll('#dash .tile')].every((x) => x.getBoundingClientRect().right <= $('cam-tray').getBoundingClientRect().left + 1)), 'the cameras at the side cover the pictures though they stay');
+  await win.dblclick('#dash .tile', { position: { x: 150, y: 90 } });
+  await is('a double-click again: back in the window', { cams: 'back front gate', q: 'sub', full: false, wall: false });
+  await win.click('#dash .tile[data-id=front]', { position: { x: 150, y: 90 } });
+  await is('one camera enlarged', { cams: 'front', q: 'main', ticked: 'front' });
+  await win.click('.ct-cam[data-tray=back]');
+  await is('another one enlarged instead', { cams: 'back', ticked: 'back' });
+  await win.evaluate(() => store.set('cam-tray', false)); await win.close();
+
+  // ---- restarting the camera itself ----
+  const restart = page.locator('#focus-restart');
+  await page.goto(`${BASE}/#live/gate`);
+  await until('a camera whose login works can be restarted', 10000, () => restart.isVisible());
+  await shot('restart');
+  await restart.click();
+  must(/not recorded.*one device with back/s.test(await page.locator('dialog[open]').innerText()), 'restarting does not say what goes off');
+  await page.locator('dialog[open] button.primary').click();
+  await until('the camera is told to restart', 5000, () => restarts === 1);
+  for (const id of ['back', 'front']) { // (a login that is refused, and no answer at all)
+    const said = page.waitForResponse((x) => x.url().endsWith(`/api/cameras/${id}/device`), { timeout: 30000 });
+    await page.evaluate((i) => { location.hash = '#live/' + i; }, id);
+    must(!(await (await said).json()).ok, `${id} answers over ONVIF`); await sleep(200);
+    must(!await restart.isVisible(), `${id} can be restarted without a working ONVIF login`);
+  }
 
   // ---- on a phone held upright ----
   const phone = await browser.newContext({ viewport: { width: 412, height: 730 }, isMobile: true, hasTouch: true, storageState: await ctx.storageState() });

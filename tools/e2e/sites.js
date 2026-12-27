@@ -148,7 +148,15 @@ const answers = (port) => fetch(`${at(port)}/api/auth/state`).then((r) => r.ok, 
   await page.reload(); await page.waitForSelector('.site-h');
   same(await heads(), ['s1', 'own'], 'the order after loading the page again');
   await page.click('.site-h[data-site=s1] [data-mv="1"]');
-  await page.click('#grp-sel'); await shot('menu');
+  await page.click('#grp-sel');
+  await until('the pictures in the cameras menu', 15000, () => page.evaluate(() => [...document.querySelectorAll('#cam-pick-menu .fc-pic img')].filter((i) => i.naturalWidth > 0).length === 4));
+  await shot('menu');
+  const inGrid = () => page.$$eval('#dash .tile', (l) => l.map((t) => t.dataset.id).sort());
+  await page.click('#cam-pick-menu .fc-site[data-site=s1]');
+  same((await inGrid()).filter((id) => id.startsWith('cabin')), [], 'the cabin taken out by its heading'); same((await inGrid()).length, 2, 'cameras without the cabin');
+  await page.click('#cam-pick-menu .fc-tile[data-id="cabin-shed"] .fc-pick');
+  same((await inGrid()).length, 3, 'one camera of the cabin added');
+  await page.click('#cam-pick-menu [data-act=all]'); same((await inGrid()).length, 4, 'all cameras again');
   await page.uncheck('#cp-apart'); await page.waitForFunction(() => !document.querySelector('.site-h'));
   same(await page.$$eval('#dash .tile', (l) => l.length), 4, 'cameras in one grid');
   await page.keyboard.press('Escape'); await page.mouse.click(700, 5);

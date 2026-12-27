@@ -2498,14 +2498,20 @@ fn device_target(m: &Manager, id: &str) -> anyhow::Result<crate::onvif::Target> 
     crate::onvif::Target::from(cam, &cam.ptz)
 }
 
-/// Whether the camera answers over ONVIF (for its Restart button).
+/// Whether the camera answers over ONVIF with its login (for its Restart buttons), and the names of the cameras that
+/// are the same device (a recorder's channels, a second lens): a restart takes them along.
 async fn device_get(State(m): App, Path(id): Path<String>) -> Response {
     let t = match device_target(&m, &id) {
         Ok(t) => t,
         Err(e) => return bad(e),
     };
     match crate::onvif::Onvif::default().device_info(&t).await {
-        Ok(i) => Json(json!({ "ok": true, "info": i, "address": format!("{}:{}", t.host, t.port) })).into_response(),
+        Ok(i) => {
+            let same =
+                |c: &&crate::config::CameraConfig| c.id != id && crate::onvif::Target::from(c, &c.ptz).is_ok_and(|o| o.host.eq_ignore_ascii_case(&t.host) && o.port == t.port);
+            let shared: Vec<String> = m.config().cameras.iter().filter(same).map(|c| c.name.clone()).collect();
+            Json(json!({ "ok": true, "info": i, "address": format!("{}:{}", t.host, t.port), "shared": shared })).into_response()
+        }
         Err(e) => Json(json!({ "ok": false, "error": format!("{e:#}") })).into_response(),
     }
 }
@@ -5336,7 +5342,7 @@ async fn event_look_again(State(m): App, Path((id, eid)): Path<(String, String)>
     Json(json!({ "ok": true, "message": "Looking for faces and plates again — the alert updates in a minute or so" })).into_response()
 }
 
-/// An alert's "Back up" button: its clip and picture to the backup destination now.
+/// An alert's "Back up" button: its video to the backup destination now.
 async fn event_backup(State(m): App, Path((id, eid)): Path<(String, String)>) -> Response {
     let c = camera!(m, id);
     if c.events.get(&eid).is_none() {
