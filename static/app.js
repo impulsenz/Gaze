@@ -413,8 +413,8 @@ function goFullscreen(el) {
   (el.requestFullscreen || el.webkitRequestFullscreen || (() => {})).call(el)?.catch?.(() => {});
 }
 // Double-click any video picture: full screen; double-click again: back to
-// how it was (also inside the full-screen video wall or recordings view,
-// which the browser returns to).
+// how it was (also inside the full-screen recordings view, which the browser
+// returns to). In Live's full screen it leaves that.
 document.addEventListener('dblclick', (e) => {
   const s = e.target.closest('.surface');
   if (!s || e.target.closest('button, a, input, select, .rz') || (typeof editing !== 'undefined' && editing)) return;
@@ -422,7 +422,8 @@ document.addEventListener('dblclick', (e) => {
   cancelSingleClicks();
   window.getSelection && window.getSelection().removeAllRanges();
   // (A pop-out window goes full screen as it is, with all its cameras.)
-  if (POP && s.closest('#dash')) return wall ? exitWall() : enterWall();
+  if (wall && s.closest('#dash')) return exitWall();
+  if (POP && s.closest('#dash')) return enterWall();
   if (document.fullscreenElement === s) document.exitFullscreen().catch(() => {});
   else goFullscreen(s);
 });
@@ -4501,6 +4502,7 @@ async function enterWall() {
   wall = true; if (!POP) wallSolo = null;
   el.classList.add('wall');
   try { if (el.requestFullscreen) await el.requestFullscreen({navigationUI: 'hide'}); } catch (e) { /* CSS-only full window */ }
+  if (!wall) { if (document.fullscreenElement === el) document.exitFullscreen().catch(() => {}); return; }   // (left again before it was there)
   showWallBar();
   renderDash(); updateSubscriptions();
   camTray.hint();
@@ -4518,8 +4520,13 @@ function leaveWall() {
 }
 $('wall-btn').onclick = () => wall ? exitWall() : enterWall();
 document.addEventListener('fullscreenchange', () => {
-  if (!document.fullscreenElement && wall) leaveWall();
+  const fe = document.fullscreenElement, grid = $('live-grid');
+  // (Back to the page in full screen counts too: that was on before the grid's.)
+  if (wall && !(fe && (fe === grid || grid.contains(fe)))) leaveWall();
   else if (wall) placeTiles();
+  // The browser takes no clicks beside what is in full screen. If that isn't shown (any more), nothing on the page would
+  // work: out of it.
+  if (fe) setTimeout(() => { if (document.fullscreenElement === fe && !fe.getClientRects().length) document.exitFullscreen().catch(() => {}); }, 0);
 });
 // Full screen: the toolbar slides down from the top edge when the mouse comes
 // near it (or over it), and back up a moment after it moves away, like the
@@ -9437,7 +9444,7 @@ document.addEventListener('fullscreenchange', () => {
   if (!fe) requestAnimationFrame(buildInlineBar);
   // Left the camera view opened from a grid camera in full screen: out of
   // the grid camera's full screen too.
-  if (!fe && fsFromTile) { fsFromTile = false; if (location.hash.startsWith('#live/')) { location.hash = '#live'; route(); } }
+  if (fsFromTile && fe !== $('focus-surface')) { fsFromTile = false; if (location.hash.startsWith('#live/')) { location.hash = '#live'; route(); } }
   // (The alert player has its own controls; the camera view gets its
   // timeline also while it plays something back.)
   if (!fe || !fe.classList.contains('surface') || (fe.querySelector('.pov') && fe.id !== 'focus-surface')) return;
@@ -17750,6 +17757,14 @@ boot();
 (function hardwareBar() {
   const bar = $('hw-bar'), drawer = $('hw-drawer');
   const item = (k, label, value, pct, title) => `<span class="hw-i ${pct != null ? loadLevel(pct) : ''}" data-k="${k}" title="${esc(title || '')}"><b>${label}</b><em>${value}</em>${pct != null ? `<i class="hw-meter"><i style="width:${Math.min(100, Math.max(0, pct)).toFixed(0)}%"></i></i>` : ''}</span>`;
+  // A backup in a cloud account: how much is free and how much is used, as far as it tells.
+  const cloudItem = (k, d) => {
+    if (d.cloud !== 'ok') return item(k, d.label, d.cloud === 'asking' ? '…' : '<span class="err">not reachable</span>', null, d.cloud === 'asking' ? `Asking ${d.label} how much space there is` : `${d.path} can't be asked for its space right now (GAZE keeps trying). Settings → Backup says more.`);
+    const parts = [d.free != null && `${fmtBytes(d.free)} free`, d.used != null && `${fmtBytes(d.used)} used`].filter(Boolean);
+    const all = d.total ? ` of ${fmtBytes(d.total)}` : d.used != null ? ' (this account has no limit)' : '';
+    return item(k, d.label, parts.join(' · ') || '–', d.total && d.free != null ? 100 * (1 - d.free / d.total) : null,
+      parts.length ? `Backup: ${parts.join(', ')}${all} — ${d.path}${d.google ? '. Google counts Drive, Gmail and Photos together.' : ''}` : `Backup: ${d.path}. It doesn't say how much space there is.`);
+  };
   const paint = (c) => {
     const s = c.sample, used = c.disk_total ? 100 * (1 - c.disk_free / c.disk_total) : null;
     const html = item('in', 'Net ↓', fmtBits(s.net_in), null, 'Network in (whole computer)')
@@ -17759,7 +17774,7 @@ boot();
       + item('ram', 'Memory', s.ram.toFixed(0) + '%', s.ram, `${fmtBytes(c.ram_used)} of ${fmtBytes(c.ram_total)}`)
       + item('disk', 'Storage free', c.disk_free != null ? fmtBytes(c.disk_free) : '–', used, c.disk_total ? `${fmtBytes(c.disk_free)} free of ${fmtBytes(c.disk_total)} on the recordings drive` : '')
       // Deep storage (a NAS) and a backup folder, when they're used: "not reachable" when they don't answer.
-      + (c.other_disks || []).map((d, i) => d.reachable && d.total
+      + (c.other_disks || []).map((d, i) => d.cloud ? cloudItem('disk' + i, d) : d.reachable && d.total
         ? item('disk' + i, d.label + ' free', fmtBytes(d.free), 100 * (1 - d.free / d.total), `${fmtBytes(d.free)} free of ${fmtBytes(d.total)} — ${d.path}`)
         : item('disk' + i, d.label + ' free', '<span class="err">not reachable</span>', null, `${d.path} can't be reached right now (GAZE keeps trying)`)).join('');
     bar.innerHTML = html; drawer.innerHTML = html;

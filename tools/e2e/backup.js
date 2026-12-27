@@ -385,6 +385,12 @@ process.on('exit', stop);
     await save();
     await until('in SD too', 40, () => there('google').has(`GAZE/yard/${YARD}/yard-person-sd.mp4`));
     must(!names('google').some((n) => /truck|yard-motion|shed/.test(n)), `also sent: ${names('google')}`);
+    // The readings along the bottom say how much room there is in the account.
+    const reading = () => page.$$eval('#hw-bar .hw-i', (l) => l.map((x) => x.textContent.trim()).find((x) => /^Google Drive/.test(x)) || '');
+    await until('the room in Google Drive in the bar at the bottom', 40, async () => /^Google Drive ?[\d.]+ GB free · [\d.]+ GB used$/.test(await reading()));
+    must(await page.$$eval('#hw-bar .hw-i', (l) => l.filter((x) => /^(Google Drive|Backup)/.test(x.textContent.trim())).length) === 1, 'more than one reading for the backup');
+    if (process.env.SHOTS) for (const [th, n] of [['dark', 'bar-night'], ['light', 'bar-day']]) { await page.evaluate((t) => { document.documentElement.dataset.theme = t; }, th); await page.waitForTimeout(400); await page.screenshot({ path: `${process.env.SHOTS}/${n}.png` }); }
+    say(`the bar at the bottom: "${await reading()}"`);
     say('only what is ticked: people of one camera, HD and SD, cut from its recordings; after breaks and an ended sign-in');
 
     // The service is down, then full, then fine.

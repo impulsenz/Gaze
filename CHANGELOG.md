@@ -1,5 +1,10 @@
 # What's new in GAZE
 
+## Unreleased
+
+* **How much space your backup has left, in the bar at the bottom.** Next to deep storage it now shows the account your backup goes to, for example *Google Drive 12 GB free · 88 GB used*, with a bar that turns amber and red as it fills up. Point at it for the total. (Google counts Drive, Gmail and Photos together. OneDrive may not tell GAZE its numbers; then there is a dash.) The number is asked for every 5 minutes.
+* **Fixed: no button worked after a double-click in Live's full screen.** The browser still had a hidden picture in full screen and took no clicks for anything else. A double-click there now simply leaves full screen, as in pop-out windows (a click still enlarges one camera). With the whole page in full screen (the button at the top), a camera opened with a double-click goes back to all cameras with another one.
+
 ## 1.0.63 — December 2026
 
 * **Backup: choose how much space GAZE may use, and let it make room.** **Settings → Backup**, step 3, **Space there**: when the space is full, stop as before, or delete the oldest backed-up videos to make room for new ones, using all the space there is or no more than the size you choose (5 GB to 2 TB). Only copies GAZE put there are ever deleted, never your other files; what you backed up yourself with ☁ and what is in an Evidence Locker case stays. With a limit, the page shows how much GAZE uses. A backup you already have keeps stopping when it is full until you change this.

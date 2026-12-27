@@ -836,24 +836,34 @@ async fn deleted(r: reqwest::Response, s: Service) -> Result<()> {
     Err(failed(r, &format!("{}: deleting a file", s.name())).await)
 }
 
-/// Room left for the account's files, in bytes. None: it has no limit, or doesn't say (OneDrive only tells programs that
-/// may see everything in it).
-pub async fn room(mgr: &Manager, cfg: &CloudConfig, s: Service) -> Option<u64> {
-    let tok = access(mgr, cfg, s).await.ok()?;
-    let c = client().ok()?;
+/// The room in the account. (One without a limit says only what is used; OneDrive only tells programs that may see
+/// everything in it.)
+pub async fn space(mgr: &Manager, cfg: &CloudConfig, s: Service) -> Result<crate::cloud::Space> {
+    let tok = access(mgr, cfg, s).await?;
+    let c = client()?;
     let r = match s {
         Service::Google => c.get(at(&format!("{GOOGLE_DRIVE}/about"))).query(&[("fields", "storageQuota")]),
         Service::OneDrive => c.get(at(&format!("{GRAPH}/me/drive"))).query(&[("$select", "quota")]),
     };
-    let r = r.bearer_auth(&tok).timeout(Duration::from_secs(30)).send().await.ok()?;
-    let v: Value = if r.status().is_success() { r.json().await.ok()? } else { return None };
+    let r = r.bearer_auth(&tok).timeout(Duration::from_secs(30)).send().await?;
+    if !r.status().is_success() {
+        return Err(failed(r, &format!("{}: asking for its free space", s.name())).await);
+    }
+    Ok(space_in(s, &r.json().await?))
+}
+
+fn space_in(s: Service, v: &Value) -> crate::cloud::Space {
     match s {
         // (Numbers as texts. The limit is for Drive, Gmail and Google Photos together; an account without one has none.)
         Service::Google => {
             let n = |k: &str| v["storageQuota"][k].as_str().and_then(|x| x.parse::<u64>().ok());
-            Some(n("limit")?.saturating_sub(n("usage")?))
+            let (total, used) = (n("limit"), n("usage"));
+            crate::cloud::Space { free: total.zip(used).map(|(t, u)| t.saturating_sub(u)), used, total }
         }
-        Service::OneDrive => v["quota"]["remaining"].as_u64(),
+        Service::OneDrive => {
+            let n = |k: &str| v["quota"][k].as_u64();
+            crate::cloud::Space { free: n("remaining"), used: n("used"), total: n("total") }
+        }
     }
 }
 
@@ -941,6 +951,19 @@ pub async fn delete(mgr: &Manager, cfg: &CloudConfig, s: Service, id: &str) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_room_in_an_account() {
+        let of = |s, v: Value| {
+            let x = space_in(s, &v);
+            (x.free, x.used, x.total)
+        };
+        assert_eq!(of(Service::Google, json!({"storageQuota": {"limit": "100", "usage": "30", "usageInDrive": "20"}})), (Some(70), Some(30), Some(100)));
+        assert_eq!(of(Service::Google, json!({"storageQuota": {"limit": "100", "usage": "130"}})).0, Some(0), "over its limit");
+        assert_eq!(of(Service::Google, json!({"storageQuota": {"usage": "30"}})), (None, Some(30), None), "an account without a limit");
+        assert_eq!(of(Service::OneDrive, json!({"quota": {"total": 100, "used": 30, "remaining": 65}})), (Some(65), Some(30), Some(100)));
+        assert_eq!(of(Service::OneDrive, json!({"id": "x"})), (None, None, None), "it doesn't say");
+    }
 
     #[test]
     fn a_google_sign_in_without_drive_is_caught() {

@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
 
 async fn rclone(cfg: &CloudConfig, args: &[&str], secs: u64) -> Result<String> {
@@ -375,19 +375,70 @@ async fn try_place(mgr: &Manager, cfg: &CloudConfig) -> Result<String> {
 /// With less room than this nothing more is copied. (Google counts Gmail in: at 0 the account gets no mail any more.)
 pub const LEAST_ROOM: u64 = 500_000_000;
 
+/// The room at a place, in bytes, as far as it tells.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Space {
+    pub free: Option<u64>,
+    pub used: Option<u64>,
+    pub total: Option<u64>,
+}
+
+/// What a place said last, and when; None: it couldn't be asked.
+struct Asked {
+    place: String,
+    at: Instant,
+    said: Option<Space>,
+}
+static ASKED: std::sync::Mutex<Option<Asked>> = std::sync::Mutex::new(None);
+
 /// Room left there, in bytes, where that can be told.
 pub async fn room(mgr: &Manager, cfg: &CloudConfig) -> Option<u64> {
+    let said = ask_space(mgr, cfg).await.inspect_err(|e| debug!("backup: the free space there isn't known: {e:#}")).ok();
+    if let Some(place) = place(cfg) {
+        *ASKED.locked() = Some(Asked { place, at: Instant::now(), said });
+    }
+    said?.free
+}
+
+async fn ask_space(mgr: &Manager, cfg: &CloudConfig) -> Result<Space> {
     if let Some(s) = Service::of(&cfg.service) {
-        return crate::cloudlink::room(mgr, cfg, s).await;
+        return crate::cloudlink::space(mgr, cfg, s).await;
     }
     if let Some(dir) = folder(cfg) {
-        return tokio::task::spawn_blocking(move || crate::sysmon::disk_space(&dir)).await.ok()?.map(|(free, _)| free);
+        let (free, total) = tokio::task::spawn_blocking(move || crate::sysmon::disk_space(&dir)).await?.context("the folder can't be reached")?;
+        return Ok(Space { free: Some(free), used: Some(total.saturating_sub(free)), total: Some(total) });
     }
     if crate::ftp::is_ftp(&cfg.remote) {
-        return None;
+        return Ok(Space::default());
     }
-    let said = rclone(cfg, &["about", "--json", cfg.remote.trim()], 60).await.ok()?;
-    serde_json::from_str::<serde_json::Value>(&said).ok()?["free"].as_u64()
+    let said: serde_json::Value = serde_json::from_str(&rclone(cfg, &["about", "--json", cfg.remote.trim()], 60).await?)?;
+    Ok(Space { free: said["free"].as_u64(), used: said["used"].as_u64(), total: said["total"].as_u64() })
+}
+
+/// The room at the place as it was last told, for the page: asked again in the background after 5 minutes (one that
+/// didn't answer after one), never waited for. None: not asked yet; Some(None): it can't be asked.
+pub fn space_known(mgr: &Arc<Manager>, cfg: &CloudConfig) -> Option<Option<Space>> {
+    static ASKING: AtomicBool = AtomicBool::new(false);
+    let here = place(cfg)?;
+    let (known, due) = match &*ASKED.locked() {
+        Some(a) if a.place == here => (Some(a.said), a.at.elapsed() > Duration::from_secs(if a.said.is_some() { 300 } else { 60 })),
+        _ => (None, true),
+    };
+    if due && !ASKING.swap(true, Ordering::SeqCst) {
+        let (mgr, cfg) = (mgr.clone(), cfg.clone());
+        tokio::spawn(async move {
+            // (Also if this fails badly: asked again next time.)
+            struct Done;
+            impl Drop for Done {
+                fn drop(&mut self) {
+                    ASKING.store(false, Ordering::SeqCst);
+                }
+            }
+            let _done = Done;
+            room(&mgr, &cfg).await;
+        });
+    }
+    known
 }
 
 /// The folder backups go to, when it is one on this computer or a network share.

@@ -264,6 +264,26 @@ function footage() {
   await page.goto(`${BASE}/#system`); await sleep(500);
   must(!(await tray()).on && await page.evaluate(() => liveExtra.size === 0 && !document.body.classList.contains('tray-on')), 'the other cameras stayed on another page');
 
+  // ---- out of full screen: the page works again ----
+  {
+    // (The browser takes its time to go into full screen, as on a real screen: what comes in between counts.)
+    const slow = await ctx.newPage(); slow.setDefaultTimeout(5000);
+    await slow.addInitScript(() => { const go = Element.prototype.requestFullscreen; Element.prototype.requestFullscreen = function (o) { return new Promise((yes, no) => setTimeout(() => go.call(this, o).then(yes, no), 250)); }; });
+    const twice = async (sel) => { const b = await slow.locator(sel).first().boundingBox(); await slow.mouse.dblclick(b.x + b.width / 2, b.y + b.height / 3); await sleep(900); };
+    const is = () => slow.evaluate(() => { const f = document.fullscreenElement; return `${f ? f.id || f.tagName : 'none'} ${location.hash} ${document.getElementById('live-grid').offsetWidth > 0 ? 'grid' : 'one'}`; });
+    for (const [what, whole, wall, now] of [['Live in full screen', false, true, 'none #live grid'], ['the page, then Live in full screen', true, true, 'HTML #live grid'], ['a camera', false, false, 'none #live grid'], ['the page in full screen, then a camera', true, false, 'HTML #live grid']]) {
+      await slow.goto('about:blank'); await slow.goto(`${BASE}/#live`); await slow.waitForSelector('.tile[data-id=front]'); await sleep(500);
+      if (whole) { await slow.click('#app-fs'); await sleep(700); }
+      if (wall) { await slow.click('#wall-btn'); await sleep(700); }
+      await twice('.tile[data-id=front]');
+      if (!wall) { must((await is()) === 'focus-surface #live/front one', `${what}: a double-click did not open it in full screen: ${await is()}`); await twice('#focus-surface'); }
+      must((await is()) === now, `${what}, and a double-click to leave: ${await is()}`);
+      await slow.click('header a[href="#system"]').then(() => sleep(200), () => {});
+      must((await slow.evaluate(() => location.hash)).startsWith('#system'), `${what}, left with a double-click: the buttons on the page don't work`);
+    }
+    await slow.close();
+  }
+
   // ---- Live in full screen: the same cameras at the side ----
   await page.goto(`${BASE}/#live`); await sleep(500);
   await page.evaluate(() => store.set('cam-tray', false)); await page.reload(); await sleep(1000);

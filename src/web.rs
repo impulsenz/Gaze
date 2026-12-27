@@ -462,9 +462,9 @@ async fn recordings_disk(dir: &std::path::Path) -> Option<(u64, u64)> {
     }
 }
 
-/// The hardware bar's other storage: deep storage, and a backup that goes to a folder or a NAS share (not a cloud
-/// account or FTP: their free space isn't known). `reachable: false` until a first reading, and while it fails.
-fn other_disks(cfg: &Config) -> Vec<serde_json::Value> {
+/// The hardware bar's other storage: deep storage, and where the backup goes: a folder or a NAS share, or a cloud
+/// account (`cloud_space`). `reachable: false` until a first reading, and while it fails.
+fn other_disks(m: &Arc<Manager>, cfg: &Config) -> Vec<serde_json::Value> {
     let mut v = Vec::new();
     let a = &cfg.storage.archive;
     let deep = (a.enabled && !a.dir.as_os_str().is_empty()).then(|| a.dir.clone());
@@ -482,7 +482,24 @@ fn other_disks(cfg: &Config) -> Vec<serde_json::Value> {
             let s = disk_known(&d);
             json!({"label": label, "path": d.display().to_string(), "free": s.map(|x| x.0), "total": s.map(|x| x.1), "reachable": s.is_some()})
         })
+        .chain(cloud_space(m, &cfg.cloud))
         .collect()
+}
+
+/// A backup to Google Drive, OneDrive or with rclone: the room in the account. `cloud`: "asking" until it answered for the
+/// first time, "ok", or "failed". (Nothing for FTP, which can't be asked.)
+fn cloud_space(m: &Arc<Manager>, c: &crate::config::CloudConfig) -> Option<serde_json::Value> {
+    use crate::cloudlink::Service;
+    let service = Service::of(&c.service);
+    // (A connected account also takes what is backed up by hand, with the backup itself off.)
+    if !(c.enabled || service.is_some()) || crate::cloud::folder(c).is_some() || (service.is_none() && crate::ftp::is_ftp(&c.remote)) {
+        return None;
+    }
+    crate::cloud::place(c)?;
+    let known = crate::cloud::space_known(m, c);
+    let s = known.flatten().unwrap_or_default();
+    Some(json!({"label": service.map_or("Backup", Service::name), "path": crate::cloud::destination_name(c), "cloud": match known { None => "asking", Some(None) => "failed", _ => "ok" },
+        "google": service == Some(Service::Google), "free": s.free, "used": s.used, "total": s.total, "reachable": known.flatten().is_some()}))
 }
 
 /// What the page needs to know about the system right now. Sent whole by `GET /api/status`, and
@@ -602,7 +619,7 @@ async fn status_value(m: &Arc<Manager>, user: &Option<axum::Extension<CurrentUse
         "problems": { "warnings": warnings, "errors": errors, "error_ids": logs::buffer().error_ids_since(Local::now() - crate::clock::Duration::days(1)) },
         "monitor": m.monitor.current(),
         "disk": disk.map(|(free, total)| json!({"free": free, "total": total})),
-        "other_disks": other_disks(&cfg),
+        "other_disks": other_disks(m, &cfg),
         // Deep storage on another computer (a NAS): only then is "loading from deep storage" said.
         "deep_remote": cfg.storage.archive.enabled && (!cfg.storage.archive.user.trim().is_empty() || crate::storage::is_network_path(&cfg.storage.archive.dir)),
         // The watchdog (Windows): in the title bar, red with a button to start it when it is down.
@@ -734,7 +751,7 @@ async fn monitor_now(State(m): App) -> Response {
         v["disk_free"] = json!(free);
         v["disk_total"] = json!(total);
     }
-    v["other_disks"] = json!(other_disks(&m.config()));
+    v["other_disks"] = json!(other_disks(&m, &m.config()));
     Json(v).into_response()
 }
 
