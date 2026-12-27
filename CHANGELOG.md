@@ -3,6 +3,7 @@
 ## Unreleased
 
 * **Several cameras together are in standard quality, one camera by itself in HD.** That now goes for every layout, group, window and full screen: a pop-out window in full screen no longer shows all its cameras in HD by itself, and a group or window with a single camera shows it in HD. To have several in HD, choose **Stream 1** at the top of Live (or of the pop-out window) before you go to full screen; it is remembered in this browser. Switching an opened camera's stream no longer changes it among the others.
+* The ◀ ▶ arrows for groups no longer move by a hair in full screen while the groups change by themselves.
 
 ## 1.0.61 — December 2026
 

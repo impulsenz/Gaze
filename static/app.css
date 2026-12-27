@@ -601,7 +601,7 @@ button.save-bad { animation: savebad .6s ease; border-color: var(--red, #e74c3c)
 #live-grid.wall .dash-bar > *, #live-grid.wall #dash-info { white-space: nowrap; flex: none; }
 #live-grid.wall .dash-bar .spacer { flex: 0 0 8px; }
 /* (The drawer is in the middle: what changes with the group must not change its width.) */
-#live-grid.wall #dash-info, #live-grid.wall #wall-cycle-left { min-width: 82px; font-variant-numeric: tabular-nums; }
+#live-grid.wall #dash-info, #live-grid.wall #wall-cycle-left { min-width: 104px; font-variant-numeric: tabular-nums; }
 
 /* loading spinner */
 .loading { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 3; display: flex; align-items: center; gap: 8px;
