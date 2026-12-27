@@ -1,5 +1,13 @@
 # What's new in GAZE
 
+## Unreleased
+
+* **Recordings fills your window, whatever its size.** The timeline and its buttons sit at the bottom, and the cameras get all the room above. From **Play** to **Picture to case** the buttons are always in one line: in a narrower window they first get a little smaller, then keep only their symbols (point at one for its name). It is worked out again whenever the window changes. With several cameras and a clip chosen, **⇩ Download** is now one list of the cameras.
+* **Dragging along days of recordings no longer freezes.** Zoomed out, Recordings now shows pictures from ready-made sheets, one a day for each camera, or one for every 4 hours when you are closer, instead of loading every time-lapse picture. GAZE makes them by itself while the computer is quiet, the newest days first; after this update that takes a while.
+* **The speed controls come up on every alert.** Holding the pointer on an alert did nothing when its only video was in a format your browser can't play (often H.265). GAZE now converts it for you, and says so if an alert really can't be played.
+* **The camera speaks sooner.** When you open **Say…**, GAZE connects to the camera's speaker at once and stays connected while the box is open, and your ready phrases are made beforehand. A phrase used to wait for all of that after you chose it.
+* **Live → Layouts: Cancel and Use this layout are at the top**, in sight however long the list is, together with the choice of who gets the big spots.
+
 ## 1.0.64 — December 2026
 
 * **How much space your backup has left, in the bar at the bottom.** Next to deep storage it now shows the account your backup goes to, for example *Google Drive 12 GB free · 88 GB used*, with a bar that turns amber and red as it fills up. Point at it for the total. (Google counts Drive, Gmail and Photos together. OneDrive may not tell GAZE its numbers; then there is a dash.) The number is asked for every 5 minutes.

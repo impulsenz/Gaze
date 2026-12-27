@@ -54,6 +54,8 @@ const SHOTS = process.env.SHOTS;
     const cards = await page.locator('.lay small').allInnerTexts();
     must(cards.length >= 12 && cards.filter(c => parseInt(c) >= 98).length >= 5, `${name}: few layouts fill the screen: ${cards.slice(0, 8)}`);
     must(cards.every((c, i) => !i || parseInt(c) <= parseInt(cards[i - 1]) + 2), `${name}: the fullest aren't first: ${cards}`);
+    // The buttons stay in sight at the end of the list.
+    must(await page.evaluate(() => { const d = document.querySelector('.lay-dlg'); d.scrollTop = d.scrollHeight; const r = document.getElementById('lay-go').getBoundingClientRect(), o = d.getBoundingClientRect(), seen = r.top >= o.top && r.bottom <= Math.min(o.bottom, innerHeight); const top = document.elementFromPoint(r.left + 5, r.top + 5); d.scrollTop = 0; return seen && top && top.id === 'lay-go'; }), `${name}: "Use this layout" is out of sight at the end of the list`);
     const one = page.locator('.lay', { hasText: '1 big' }).first();
     await one.hover(); await sleep(300);
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `layouts-${name}.png`) });

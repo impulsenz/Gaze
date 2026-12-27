@@ -111,14 +111,56 @@ mod tests {
     }
 }
 
+/// Something is about to be said through this camera (its "Say…" box was opened): its speaker is connected and turned up
+/// now, so that nothing is waited for once a phrase is chosen.
+pub fn ready(cam: &CameraConfig) {
+    crate::talk::warm(&cam.id, &talk_url(cam));
+    let cam = cam.clone();
+    tokio::spawn(async move { full_volume(&cam).await });
+}
+
+/// The ready phrases, and what the siren says, are made ahead (and again when a phrase or the voice changes): making one
+/// takes up to a few seconds, which was waited for the first time each was said. Only with a camera that can talk.
+pub async fn prepare(m: Arc<Manager>) {
+    let mut done = String::new();
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    loop {
+        let cfg = m.config();
+        let t = cfg.tts.clone();
+        let now = format!("{t:?}");
+        if now != done && cfg.cameras.iter().any(|c| c.talk && c.enabled) {
+            let mut all = true;
+            for (text, t) in t.phrases.iter().map(|p| (p, t.clone())).chain(t.siren_messages.iter().filter(|_| t.siren_voice).map(|p| (p, warning_voice(&t)))) {
+                if !text.trim().is_empty()
+                    && let Err(e) = crate::tts::speak(&cfg.server.ffmpeg_path, text, &t).await
+                {
+                    tracing::debug!("“{text}” isn't ready to be said: {e:#}");
+                    all = false;
+                }
+            }
+            // (One that failed, or a voice still being downloaded: once more in a while.)
+            if all && !crate::tts::downloading(&t) {
+                done = now;
+            } else {
+                tokio::time::sleep(Duration::from_secs(300)).await;
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+}
+
+/// How the siren speaks: as set, at its loudest and without the chime.
+fn warning_voice(t: &crate::config::TtsConfig) -> crate::config::TtsConfig {
+    crate::config::TtsConfig { chime: false, volume: 100, ..t.clone() }
+}
+
 /// The camera's speaker address (its own talk address, or the camera's).
 fn talk_url(cam: &CameraConfig) -> String {
     if cam.talk_url.trim().is_empty() { cam.url.clone() } else { cam.talk_url.trim().to_string() }
 }
 
 /// Turn the camera's own speaker up to full, where it can be set over ONVIF: what is sent can't be louder than that. At
-/// most once an hour for each camera, also when it can't (a wrong login isn't tried again and again), and it holds
-/// nothing up for longer than a moment: it then goes on by itself.
+/// most once an hour for each camera, also when it can't (a wrong login isn't tried again and again).
 async fn full_volume(cam: &CameraConfig) {
     static ASKED: Mutex<Option<HashMap<String, std::time::Instant>>> = Mutex::new(None);
     let now = std::time::Instant::now();
@@ -136,14 +178,11 @@ async fn full_volume(cam: &CameraConfig) {
     }
     let Ok(t) = crate::onvif::Target::from(cam, &cam.ptz) else { return };
     let name = cam.name.clone();
-    let work = tokio::spawn(async move {
-        match crate::onvif::Onvif::default().speaker_to_full(&t).await {
-            Ok(Some((was, now))) => tracing::info!("[{name}] the camera's speaker was at {was}: turned up to {now}, the loudest it goes"),
-            Ok(None) => {}
-            Err(e) => tracing::debug!("[{name}] the camera's speaker volume can't be set from here: {e:#}"),
-        }
-    });
-    let _ = tokio::time::timeout(Duration::from_secs(2), work).await;
+    match crate::onvif::Onvif::default().speaker_to_full(&t).await {
+        Ok(Some((was, now))) => tracing::info!("[{name}] the camera's speaker was at {was}: turned up to {now}, the loudest it goes"),
+        Ok(None) => {}
+        Err(e) => tracing::debug!("[{name}] the camera's speaker volume can't be set from here: {e:#}"),
+    }
 }
 
 /// Sound the siren on a camera with two-way audio, in the background, for the
@@ -172,7 +211,7 @@ pub async fn sound(m: Arc<Manager>, cam: CameraConfig, who: String) -> Result<u3
         async move {
             let mut v = Vec::new();
             if t.siren_voice {
-                let plain = crate::config::TtsConfig { chime: false, volume: 100, ..t.clone() };
+                let plain = warning_voice(&t);
                 for msg in &t.siren_messages {
                     match crate::tts::speak(&ffmpeg, msg, &plain).await {
                         Ok(s) => v.push(s),
@@ -266,11 +305,18 @@ pub async fn say(m: &Arc<Manager>, cam: &CameraConfig, text: &str, who: &str) ->
             }
         }
     };
-    let (samples, connected, ()) = tokio::join!(speech, connect, full_volume(cam));
+    // (Beside it: nothing said waits for this.)
+    tokio::spawn({
+        let cam = cam.clone();
+        async move { full_volume(&cam).await }
+    });
+    let (samples, connected) = tokio::join!(speech, connect);
     let samples = match samples {
         Ok(s) => s,
         Err(e) => {
-            if let Ok((_, t)) = connected {
+            if let Ok((_, t)) = connected
+                && let Some(t) = t.keep(&url)
+            {
                 t.stop().await;
             }
             return Err(e);
@@ -286,7 +332,9 @@ pub async fn say(m: &Arc<Manager>, cam: &CameraConfig, text: &str, who: &str) ->
         tokio::time::sleep_until(start + Duration::from_millis(100 * (i as u64 + 1)) - Duration::from_millis(40)).await;
     }
     tokio::time::sleep(Duration::from_millis(300)).await;
-    talk.stop().await;
+    if let Some(talk) = talk.keep(&url) {
+        talk.stop().await;
+    }
     if let Some(c) = m.camera(&cam.id)
         && let Err(e) = crate::talkmix::save(&c.dir, from, &samples)
     {

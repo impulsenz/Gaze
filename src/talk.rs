@@ -12,7 +12,7 @@
 use crate::rtsp::{Rtsp, Target, param};
 use crate::sync::MutexExt;
 use anyhow::{Context, Result, anyhow, bail};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
@@ -23,6 +23,70 @@ const PACKET: usize = 160;
 
 /// Cameras someone is talking through right now (one at a time each).
 static BUSY: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+
+/// Speakers connected ahead of time (`warm`): connecting takes from a quarter of a second to a second or more, which is
+/// then over before anything is to be said.
+struct Warm {
+    /// None while it is being connected, looked after or in use.
+    talk: Option<Talk>,
+    /// `warm` itself has it (connecting, or a look whether it is still there): `open` waits that moment.
+    ours: bool,
+    url: String,
+    until: std::time::Instant,
+}
+static WARM: Mutex<Option<HashMap<String, Warm>>> = Mutex::new(None);
+/// How long one is kept after it was last asked for (the page asks again while its "Say…" box is open).
+const WARM_FOR: Duration = Duration::from_secs(20);
+
+fn warm_of<R>(camera: &str, url: &str, f: impl FnOnce(&mut Warm) -> R) -> Option<R> {
+    WARM.locked().get_or_insert_with(HashMap::new).get_mut(camera).filter(|w| w.url == url).map(f)
+}
+
+/// Something is about to be said through this camera: connect to its speaker now, and keep it connected for a little
+/// while (`open` then takes it over). Best effort: a camera that can't, says so when something is said.
+pub fn warm(camera: &str, url: &str) {
+    let until = std::time::Instant::now() + WARM_FOR;
+    if warm_of(camera, url, |w| w.until = until).is_some() {
+        return;
+    }
+    WARM.locked().get_or_insert_with(HashMap::new).insert(camera.to_string(), Warm { talk: None, ours: true, url: url.to_string(), until });
+    let (camera, url) = (camera.to_string(), url.to_string());
+    tokio::spawn(async move {
+        let mut got = Talk::connect_now(&camera, &url).await.map_err(|e| tracing::debug!("[{camera}] its speaker isn't connected ahead: {e:#}")).ok();
+        loop {
+            // (One the camera closed is let go: connected again when something is said.)
+            if let Some(mut t) = got.take()
+                && t.tick().await.is_ok()
+                && let Some(t) = t.keep(&url)
+            {
+                t.stop().await;
+            }
+            warm_of(&camera, &url, |w| w.ours = false);
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let next = warm_of(&camera, &url, |w| {
+                got = w.talk.take();
+                w.ours = got.is_some();
+                w.until > std::time::Instant::now()
+            });
+            if next != Some(true) {
+                if next.is_some() {
+                    WARM.locked().get_or_insert_with(HashMap::new).remove(&camera);
+                }
+                if let Some(t) = got {
+                    t.stop().await;
+                }
+                return;
+            }
+        }
+    });
+}
+
+/// Nothing more is about to be said: the connection kept by `warm` ends within a second.
+pub fn cool(camera: &str) {
+    if let Some(w) = WARM.locked().as_mut().and_then(|a| a.get_mut(camera)) {
+        w.until = std::time::Instant::now();
+    }
+}
 
 /// Why there's no talking through a camera at an address.
 #[derive(Debug)]
@@ -168,6 +232,21 @@ impl Talk {
     }
 
     pub async fn open(camera: &str, url: &str) -> Result<Talk> {
+        // One connected ahead, if it is still there.
+        let from = std::time::Instant::now();
+        while warm_of(camera, url, |w| w.ours) == Some(true) && from.elapsed() < Duration::from_secs(8) {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        let ready = warm_of(camera, url, |w| w.talk.take()).flatten();
+        if let Some(mut t) = ready
+            && t.tick().await.is_ok()
+        {
+            return Ok(t);
+        }
+        Self::connect_now(camera, url).await
+    }
+
+    async fn connect_now(camera: &str, url: &str) -> Result<Talk> {
         {
             let mut busy = BUSY.locked();
             let busy = busy.get_or_insert_with(HashSet::new);
@@ -295,6 +374,18 @@ impl Talk {
         Ok(())
     }
 
+    /// Done with it for now: kept connected if something may be said again soon (`warm`), else given back, to `stop`.
+    pub fn keep(self, url: &str) -> Option<Talk> {
+        let mut talk = Some(self);
+        let camera = talk.as_ref().map(|t| t.camera.clone()).unwrap_or_default();
+        warm_of(&camera, url, |w| {
+            if w.talk.is_none() && w.until > std::time::Instant::now() {
+                w.talk = talk.take();
+            }
+        });
+        talk
+    }
+
     pub async fn stop(mut self) {
         if let Some(t) = self.tapo.take() {
             t.stop().await;
@@ -346,5 +437,84 @@ mod tests {
         let s = find_speaker(sdp, "rtsp://cam/stream/").unwrap();
         assert_eq!(s, Speaker { control: "rtsp://cam/stream/trackID=5".into(), payload: 0, codec: "PCMU".into() });
         assert!(find_speaker(&sdp.replace("a=sendonly", "a=recvonly"), "rtsp://cam").is_err());
+    }
+
+    /// A camera with a speaker that takes 300 ms for each answer: counts the connections.
+    async fn slow_camera() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (at, n) = (l.local_addr().unwrap(), std::sync::Arc::new(AtomicUsize::new(0)));
+        let count = n.clone();
+        tokio::spawn(async move {
+            while let Ok((s, _)) = l.accept().await {
+                count.fetch_add(1, Ordering::Relaxed);
+                tokio::spawn(async move {
+                    let (r, mut w) = s.into_split();
+                    let mut r = tokio::io::BufReader::new(r);
+                    let mut head = String::new();
+                    loop {
+                        // (Sound between the requests: `$`, its channel, its length.)
+                        let Ok(b) = r.fill_buf().await else { return };
+                        if b.is_empty() {
+                            return;
+                        }
+                        if b[0] == b'$' {
+                            let mut h = [0u8; 4];
+                            tokio::io::AsyncReadExt::read_exact(&mut r, &mut h).await.unwrap();
+                            let mut d = vec![0u8; u16::from_be_bytes([h[2], h[3]]) as usize];
+                            tokio::io::AsyncReadExt::read_exact(&mut r, &mut d).await.unwrap();
+                            continue;
+                        }
+                        if r.read_line(&mut head).await.unwrap_or(0) == 0 {
+                            return;
+                        }
+                        if !head.ends_with("\r\n\r\n") {
+                            continue;
+                        }
+                        let seq = head.lines().find_map(|l| l.strip_prefix("CSeq: ")).unwrap_or("0").to_string();
+                        let body = if head.starts_with("DESCRIBE") { "v=0\r\nm=audio 0 RTP/AVP 0\r\na=sendonly\r\na=control:speaker\r\n" } else { "" };
+                        head.clear();
+                        tokio::time::sleep(Duration::from_millis(300)).await;
+                        let a = format!("RTSP/1.0 200 OK\r\nCSeq: {seq}\r\nSession: 1\r\nTransport: RTP/AVP/TCP;interleaved=0-1\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+                        if w.write_all(a.as_bytes()).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        (format!("rtsp://{at}/x"), n)
+    }
+
+    #[tokio::test]
+    async fn a_speaker_connected_ahead_is_used_at_once() {
+        let (url, n) = slow_camera().await;
+        let connections = || n.load(std::sync::atomic::Ordering::Relaxed);
+        let from = std::time::Instant::now();
+        let t = Talk::open("cold", &url).await.unwrap();
+        assert!(from.elapsed() > Duration::from_millis(800), "the stand-in camera is not slow: {:?}", from.elapsed());
+        t.stop().await;
+
+        warm("ahead", &url);
+        // Asked for while it is still being connected: waits for that one, no second connection and no "someone else".
+        let mut t = Talk::open("ahead", &url).await.unwrap();
+        assert_eq!(connections(), 2);
+        t.send(&[1000; 1600]).await.unwrap();
+        // (In use: nobody else can talk.)
+        assert!(Talk::open("ahead", &url).await.is_err());
+        assert!(t.keep(&url).is_none(), "not kept");
+        for _ in 0..3 {
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            let from = std::time::Instant::now();
+            let mut t = Talk::open("ahead", &url).await.unwrap();
+            assert!(from.elapsed() < Duration::from_millis(100), "waited {:?}", from.elapsed());
+            t.send(&[1000; 160]).await.unwrap();
+            assert!(t.keep(&url).is_none());
+        }
+        assert_eq!(connections(), 2);
+        // The box is closed: the camera is free again.
+        cool("ahead");
+        tokio::time::sleep(Duration::from_millis(1300)).await;
+        assert!(warm_of("ahead", &url, |_| ()).is_none() && !BUSY.locked().as_ref().unwrap().contains("ahead"));
     }
 }

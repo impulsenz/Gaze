@@ -177,6 +177,7 @@ pub fn router(mgr: Arc<Manager>) -> Router {
         .route("/api/cameras/{id}/talk", get(talk_ws))
         .route("/api/talk-test", post(talk_test))
         .route("/api/cameras/{id}/say", post(say))
+        .route("/api/cameras/{id}/say/ready", post(say_ready))
         .route("/api/cameras/{id}/siren", post(siren_start))
         .route("/api/cameras/{id}/siren/stop", post(siren_stop))
         .route("/api/tts/siren-preview", post(siren_preview))
@@ -5503,6 +5504,9 @@ struct PlayQuery {
     /// for recordings whose sound the browser can't play (light work).
     #[serde(default)]
     copy: bool,
+    /// Only this many seconds of it (0: to its end).
+    #[serde(default)]
+    len: f64,
 }
 
 /// Play a recording converted to H.264 on the fly, for browsers that cannot
@@ -5578,30 +5582,26 @@ fn converter(ffmpeg: &str, hw: &crate::config::HardwareConfig, gpu: bool, src: &
     }
     let mut cmd = crate::load::cmd(ffmpeg);
     cmd.args(["-hide_banner", "-loglevel", "error"]);
+    let len = if q.len > 0.0 { vec!["-t".to_string(), format!("{:.3}", q.len)] } else { Vec::new() };
     if q.copy {
         // Only the sound changes: picture copied as it is.
-        cmd.args(["-ss", &format!("{:.3}", q.t.max(0.0)), "-i"]).arg(src).args(["-map", "0:v:0", "-map", "0:a:0?", "-c:v", "copy", "-c:a", "aac", "-b:a", "64k"]).args([
-            "-f",
-            "mp4",
-            "-movflags",
-            "frag_keyframe+empty_moov+default_base_moof",
-            "pipe:1",
-        ]);
+        cmd.args(["-ss", &format!("{:.3}", q.t.max(0.0))])
+            .args(&len)
+            .arg("-i")
+            .arg(src)
+            .args(["-map", "0:v:0", "-map", "0:a:0?", "-c:v", "copy", "-c:a", "aac", "-b:a", "64k"])
+            .args(["-f", "mp4", "-movflags", "frag_keyframe+empty_moov+default_base_moof", "pipe:1"]);
     } else {
         if gpu {
             cmd.args(ffmpeg::decode_args(hw, false));
         }
-        cmd.args(["-ss", &format!("{:.3}", q.t.max(0.0)), "-i"]).arg(src).args(["-map", "0:v:0", "-map", "0:a:0?", "-vf", "scale='min(1920,iw)':-2"]).args(out).args([
-            "-c:a",
-            "aac",
-            "-b:a",
-            "96k",
-            "-f",
-            "mp4",
-            "-movflags",
-            "frag_keyframe+empty_moov+default_base_moof",
-            "pipe:1",
-        ]);
+        cmd.args(["-ss", &format!("{:.3}", q.t.max(0.0))])
+            .args(&len)
+            .arg("-i")
+            .arg(src)
+            .args(["-map", "0:v:0", "-map", "0:a:0?", "-vf", "scale='min(1920,iw)':-2"])
+            .args(out)
+            .args(["-c:a", "aac", "-b:a", "96k", "-f", "mp4", "-movflags", "frag_keyframe+empty_moov+default_base_moof", "pipe:1"]);
     }
     cmd
 }
@@ -6361,20 +6361,19 @@ async fn scrub_hours(State(m): App, Path(id): Path<String>, Query(q): Query<Scru
     Json(out).into_response()
 }
 
-/// The zoomed-out level: `<block>-<version>.json` says what the day's overview page holds (building it the first
-/// time), `<block>-<version>.jpg` is the page itself.
+/// The zoomed-out levels: `<step>-<start>-<version>.json` says what that overview sheet holds (making it if it isn't
+/// there), the `.jpg` it names is the sheet itself.
 async fn scrub_overview(State(m): App, Path((id, name)): Path<(String, String)>, req: Request) -> Response {
     let c = camera!(m, id);
     let Some(file) = crate::scrub::overview_file(&c.dir, &name) else { return err(StatusCode::NOT_FOUND, "no such page") };
     let mut res = if name.ends_with(".json") {
-        let stem = name.trim_end_matches(".json").to_string();
-        let (block, v) = match stem.split_once('-').and_then(|(a, b)| Some((a.parse::<i64>().ok()?, b.parse::<u64>().ok()?))) {
-            Some(x) => x,
-            None => return err(StatusCode::BAD_REQUEST, "bad name"),
+        let mut parts = name.split('-');
+        let (Some(step), Some(block)) = (parts.next().and_then(|s| s.parse().ok()), parts.next().and_then(|s| s.parse().ok())) else {
+            return err(StatusCode::BAD_REQUEST, "bad name");
         };
         let (cid, dir) = (c.cfg.id.clone(), c.dir.clone());
         drop(c);
-        match tokio::task::spawn_blocking(move || crate::scrub::overview(&cid, &dir, block, v)).await {
+        match tokio::task::spawn_blocking(move || crate::scrub::overview(&cid, &dir, step, block)).await {
             Ok(Ok(Some(o))) => Json(o).into_response(),
             Ok(Ok(None)) => return err(StatusCode::NOT_FOUND, "no pictures"),
             Ok(Err(e)) => return bad(e),
@@ -7453,6 +7452,28 @@ struct SayReq {
     text: String,
 }
 
+#[derive(Deserialize)]
+struct SayReady {
+    /// False: the box was closed.
+    on: bool,
+}
+
+/// The "Say…" box of a camera is open (asked again while it is) or was closed: its speaker is kept connected meanwhile, so
+/// what is chosen there is said at once.
+async fn say_ready(State(m): App, Path(id): Path<String>, user: Option<axum::Extension<CurrentUser>>, Json(r): Json<SayReady>) -> Response {
+    let vis = visible(&user);
+    let cfg = m.config();
+    let Some(cam) = cfg.cameras.iter().find(|c| c.id == id && c.talk && vis.as_ref().is_none_or(|v| v.contains(&id))) else {
+        return err(StatusCode::NOT_FOUND, "no such camera");
+    };
+    if r.on {
+        crate::siren::ready(cam);
+    } else {
+        crate::talk::cool(&id);
+    }
+    Json(json!({"ok": true})).into_response()
+}
+
 /// Live view → "Say": the camera's speaker says the typed words.
 async fn say(State(m): App, Path(id): Path<String>, user: Option<axum::Extension<CurrentUser>>, Json(r): Json<SayReq>) -> Response {
     let vis = visible(&user);
@@ -7890,7 +7911,7 @@ fn allowed(role: crate::users::Role, method: &axum::http::Method, path: &str) ->
         return role != Viewer;
     }
     // Talking through a camera's speaker: not for viewers.
-    if path.ends_with("/talk") || path.ends_with("/say") || path.ends_with("/siren") || path.ends_with("/siren/stop") {
+    if path.ends_with("/talk") || path.ends_with("/say") || path.ends_with("/say/ready") || path.ends_with("/siren") || path.ends_with("/siren/stop") {
         return role != Viewer;
     }
     if read {

@@ -16,8 +16,9 @@
 //! Files: `<camera>/.scrub/<h>.json` (a [`Meta`]: which slots hold a picture,
 //! a version for each page) and `<h>-<n>.jpg`: pages of 10 × 10 pictures. A
 //! page is written under a temporary name and moved into place; the meta last,
-//! so a page is only ever announced once it is complete. Recording never
-//! depends on any of this.
+//! so a page is only ever announced once it is complete. For moving over many
+//! hours or days there are overview sheets beside them (see "the zoomed-out
+//! levels" below). Recording never depends on any of this.
 
 use crate::clock::Local;
 use crate::manager::{CameraRuntime, Manager};
@@ -441,6 +442,9 @@ pub async fn run(m: Arc<Manager>) {
     let mut aspects: HashMap<String, (Instant, f64)> = HashMap::new();
     let mut last_back = Instant::now() - Duration::from_secs(3600);
     let mut last_prune = Instant::now() - Duration::from_secs(3600);
+    // (The first look a minute after the start.)
+    let mut last_ov = Instant::now() - Duration::from_secs(540);
+    let (mut ov_todo, mut ov_done) = (Vec::new(), HashMap::new());
     loop {
         if !crate::picturelog::enabled() {
             tokio::select! { _ = tokio::time::sleep(Duration::from_secs(60)) => {}, _ = NOW.notified() => {} }
@@ -550,7 +554,23 @@ pub async fn run(m: Arc<Manager>) {
                 failed.clear();
             }
         }
-        // 3. Pictures of hours no footage remains for.
+        // 3. The overview sheets of the days that are complete, or got another hour.
+        if ov_todo.is_empty() && last_ov.elapsed() >= Duration::from_secs(600) {
+            last_ov = Instant::now();
+            let list: Vec<(String, PathBuf)> = cams.iter().map(|c| (c.cfg.id.clone(), c.dir.clone())).collect();
+            let known = std::mem::take(&mut ov_done);
+            (ov_todo, ov_done) = tokio::task::spawn_blocking(move || (days_to_make(&list, &known), known)).await.unwrap_or_default();
+        }
+        if !ov_todo.is_empty() {
+            let (mut todo, mut done) = (std::mem::take(&mut ov_todo), std::mem::take(&mut ov_done));
+            (ov_todo, ov_done) = tokio::task::spawn_blocking(move || {
+                make_overviews(&mut todo, &mut done);
+                (todo, done)
+            })
+            .await
+            .unwrap_or_default();
+        }
+        // 4. Pictures of hours no footage remains for.
         if last_prune.elapsed() >= Duration::from_secs(3600) {
             last_prune = Instant::now();
             for c in &cams {
@@ -576,37 +596,58 @@ fn prune(camera_dir: &Path, keep_from: i64) {
     let Ok(rd) = std::fs::read_dir(dir(camera_dir)) else { return };
     for e in rd.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
-        let Some(h) = name.split(['.', '-']).next().and_then(|s| s.parse::<i64>().ok()) else { continue };
-        if h < keep_from {
+        let part = |i: usize| name.split(['.', '-']).nth(i).and_then(|s| s.parse::<i64>().ok());
+        // (An overview: `ov-<step>-<start>-<version>`. Before 1.0.65 they were small, without the step: not used any more.)
+        let old = match part(0) {
+            Some(h) => h < keep_from,
+            None if name.starts_with("ov-") => part(1).is_some_and(|s| !OV_STEPS.iter().any(|x| *x as i64 == s) || part(2).is_some_and(|b| b + block_ms(s as u32) <= keep_from)),
+            None => false,
+        };
+        if old {
             let _ = std::fs::remove_file(e.path());
         }
     }
 }
 
-/// What the Recordings page is told about a camera.
+/// What the Recordings page is told about a camera: the hours with pictures, and the version of each overview sheet
+/// that can be had for them (`ov`: step in seconds → [start, version]).
 pub fn describe(camera: &str, camera_dir: &Path, from: i64, to: i64) -> serde_json::Value {
-    serde_json::json!({ "cols": COLS, "per_page": PER_PAGE, "hours": list(camera, camera_dir, from, to).iter().map(|m| (**m).clone()).collect::<Vec<Meta>>() })
+    let hours = list(camera, camera_dir, from, to);
+    let mut ov = serde_json::Map::new();
+    for step in OV_STEPS {
+        let blocks: BTreeSet<i64> = hours.iter().map(|m| block_of(m.h, step)).collect();
+        let have: Vec<(i64, u64)> = blocks.into_iter().map(|b| (b, overview_version(camera, camera_dir, step, b))).filter(|(_, v)| *v > 0).collect();
+        ov.insert(step.to_string(), serde_json::json!(have));
+    }
+    serde_json::json!({ "cols": COLS, "per_page": PER_PAGE, "hours": hours.iter().map(|m| (**m).clone()).collect::<Vec<Meta>>(), "ov": ov })
 }
 
-// ---------- the zoomed-out level: one small page per camera per day ----------
+// ---------- the zoomed-out levels: overview sheets ----------
 //
-// Scrubbing over days used to need a different page of pictures for almost every
-// step (each hour has its own pages). For a block of 24 hours a single overview page
-// holds a small picture every 15 minutes, made from the pages that already exist
-// and kept beside them: one download of about 100-200 KB for the whole day.
+// Moving over many hours or days would need another page of pictures at almost every step (each hour has its own).
+// An overview sheet holds 96 pictures further apart, in the same size: one every 2½ minutes (a sheet covers 4 hours)
+// or every 15 minutes (a whole day). The first are made from the hours' pages, the days from those. They are made in
+// the background while it is quiet (`make_overviews`), or when the page asks for one that isn't there yet.
 
-/// Length of an overview block, and its pictures (one every 15 minutes).
-pub const BLOCK_MS: i64 = 86_400_000;
+/// Seconds between the pictures of a sheet, the finest first.
+pub const OV_STEPS: [u32; 2] = [150, 900];
 pub const OV_SLOTS: u32 = 96;
-const OV_STEP_MS: i64 = 900_000;
-const OV_TW: u32 = 128;
+const OV_TW: u32 = 256;
 
-/// What the page needs to draw from an overview page.
+/// How long a sheet is (ms), and where the one with moment `ms` starts.
+const fn block_ms(step: u32) -> i64 {
+    step as i64 * 1000 * OV_SLOTS as i64
+}
+fn block_of(ms: i64, step: u32) -> i64 {
+    ms.div_euclid(block_ms(step)) * block_ms(step)
+}
+
+/// What the page needs to draw from an overview sheet.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Overview {
-    /// File name (in the camera's `.scrub` folder, served as `media/<id>/scrub-ov/<name>`).
+    /// File name (in the camera's `.scrub` folder with `ov-` before it, served as `media/<id>/scrub-ov/<name>`).
     pub name: String,
-    /// Per slot: 1 when the page holds a picture for that quarter hour.
+    /// Per slot: 1 when the sheet holds a picture for it.
     pub have: Vec<u8>,
     pub tw: u32,
     pub th: u32,
@@ -619,80 +660,185 @@ pub fn overview_file(camera_dir: &Path, name: &str) -> Option<PathBuf> {
     ok.then(|| dir(camera_dir).join(format!("ov-{name}")))
 }
 
-static OV_BUILD: Mutex<()> = Mutex::new(());
+/// The hours of a sheet that hold pictures. The hour being recorded is left out: it changes all the time.
+fn hours_of(camera: &str, camera_dir: &Path, step: u32, block: i64) -> Vec<Arc<Meta>> {
+    let now = hour_of(Local::now().timestamp_millis());
+    list(camera, camera_dir, block, block + block_ms(step) - 1).into_iter().filter(|m| m.h < now).collect()
+}
 
-/// The overview of the 24 hours from `block` (a multiple of an hour), built if this version of it isn't on disk yet.
-/// `v` identifies what it was made from (the page changes it when the hours' pages change); older versions are removed.
-/// None: no pictures in these hours.
-pub fn overview(camera: &str, camera_dir: &Path, block: i64, v: u64) -> Result<Option<Overview>> {
-    anyhow::ensure!(block % HOUR_MS == 0, "not on the hour");
-    let stem = format!("{block}-{v}");
-    let (jpg, side) = (dir(camera_dir).join(format!("ov-{stem}.jpg")), dir(camera_dir).join(format!("ov-{stem}.json")));
-    if let Some(o) = std::fs::read(&side).ok().and_then(|b| serde_json::from_slice::<Overview>(&b).ok())
-        && jpg.is_file()
-    {
-        return Ok(Some(o));
+/// What a sheet would be made from now, as a number that changes with it (0: nothing).
+pub fn overview_version(camera: &str, camera_dir: &Path, step: u32, block: i64) -> u64 {
+    let hours = hours_of(camera, camera_dir, step, block);
+    if hours.is_empty() {
+        return 0;
     }
-    // One at a time: building reads a lot of pages.
-    let _one = OV_BUILD.locked();
-    let metas: Vec<Option<Arc<Meta>>> = (0..BLOCK_MS / HOUR_MS).map(|i| meta(camera, camera_dir, block + i * HOUR_MS).filter(|m| !m.have.is_empty())).collect();
-    let Some(first) = metas.iter().flatten().next() else { return Ok(None) };
-    let aspect = if first.aspect > 0.2 { first.aspect } else { first.tw as f64 / first.th.max(1) as f64 };
-    let th = (((OV_TW as f64 / aspect).round() as u32).max(2)) & !1;
-    let (w, h) = (COLS * OV_TW, (OV_SLOTS / COLS + 1) * th);
-    let mut sheet = vec![0u8; (w * h * 3) as usize];
-    let mut have = vec![0u8; OV_SLOTS as usize];
-    let mut pages: HashMap<(i64, u32), Option<crate::imgutil::Frame>> = HashMap::new();
-    for j in 0..OV_SLOTS {
-        let t = block + j as i64 * OV_STEP_MS;
-        let Some(m) = &metas[((t - block) / HOUR_MS) as usize] else { continue };
-        let s0 = m.slot_of(t);
-        let Some(s) = m.nearest(s0) else { continue };
-        // A picture from far away isn't a picture of this moment (a gap in the footage).
-        if (s as i64 - s0 as i64).unsigned_abs() * m.interval as u64 * 1000 > 600_000 {
-            continue;
+    // (Kept below 2^53: the page reads it as a number.)
+    hours.iter().fold(7u64, |v, m| m.pv.iter().fold(v * 31 + (m.h / HOUR_MS) as u64, |v, p| (v * 31 + p % 1_000_003) % 1_000_000_000_000)) + 1
+}
+
+/// A sheet being put together.
+struct Sheet {
+    rgb: Vec<u8>,
+    th: u32,
+    aspect: f64,
+    have: Vec<u8>,
+}
+
+impl Sheet {
+    const W: u32 = COLS * OV_TW;
+
+    fn new(aspect: f64) -> Sheet {
+        let th = (((OV_TW as f64 / aspect).round() as u32).max(2)) & !1;
+        Sheet { rgb: vec![0; (Self::W * OV_SLOTS.div_ceil(COLS) * th * 3) as usize], th, aspect, have: vec![0; OV_SLOTS as usize] }
+    }
+
+    /// Put picture `k` (each `tw` × `th`) of a page into slot `j`.
+    fn put(&mut self, j: u32, page: &crate::imgutil::Frame, k: u32, tw: u32, th: u32) {
+        let (cx, cy) = ((k % COLS) * tw, (k / COLS) * th);
+        if cx + tw > page.width || cy + th > page.height {
+            return;
         }
-        let n = s / PER_PAGE;
-        let page = pages.entry((m.h, n)).or_insert_with(|| std::fs::read(page_path(camera_dir, m.h, n)).ok().and_then(|b| crate::imgutil::decode_jpeg(&b).ok()));
-        let Some(f) = page else { continue };
-        let k = s % PER_PAGE;
-        let (cx, cy) = ((k % COLS) * m.tw, (k / COLS) * m.th);
-        if cx + m.tw > f.width || cy + m.th > f.height {
-            continue;
-        }
-        let mut tile = Vec::with_capacity((m.tw * m.th * 3) as usize);
-        for y in 0..m.th {
-            let o = (((cy + y) * f.width + cx) * 3) as usize;
-            tile.extend_from_slice(&f.rgb[o..o + (m.tw * 3) as usize]);
-        }
-        let small = crate::imgutil::resize_rgb(&tile, m.tw, m.th, OV_TW, th);
-        let (dx, dy) = ((j % COLS) * OV_TW, (j / COLS) * th);
+        let mut tile = Vec::with_capacity((tw * th * 3) as usize);
         for y in 0..th {
-            let d = (((dy + y) * w + dx) * 3) as usize;
-            let sidx = (y * OV_TW * 3) as usize;
-            sheet[d..d + (OV_TW * 3) as usize].copy_from_slice(&small[sidx..sidx + (OV_TW * 3) as usize]);
+            let o = (((cy + y) * page.width + cx) * 3) as usize;
+            tile.extend_from_slice(&page.rgb[o..o + (tw * 3) as usize]);
         }
-        have[j as usize] = 1;
+        if (tw, th) != (OV_TW, self.th) {
+            tile = crate::imgutil::resize_rgb(&tile, tw, th, OV_TW, self.th);
+        }
+        let row = (OV_TW * 3) as usize;
+        let (dx, dy) = ((j % COLS) * OV_TW, (j / COLS) * self.th);
+        for y in 0..self.th {
+            let d = (((dy + y) * Self::W + dx) * 3) as usize;
+            let s = y as usize * row;
+            self.rgb[d..d + row].copy_from_slice(&tile[s..s + row]);
+        }
+        self.have[j as usize] = 1;
     }
-    if !have.contains(&1) {
+}
+
+/// The same sheet isn't made twice at once, and at most three are (each reads a number of pages).
+static OV_BUILD: [Mutex<()>; 3] = [const { Mutex::new(()) }; 3];
+
+/// The overview sheet from `block` on, made if there is none of what its hours hold now; older versions are removed.
+/// None: no pictures in these hours.
+pub fn overview(camera: &str, camera_dir: &Path, step: u32, block: i64) -> Result<Option<Overview>> {
+    anyhow::ensure!(OV_STEPS.contains(&step) && block_of(block, step) == block, "no such sheet");
+    let v = overview_version(camera, camera_dir, step, block);
+    if v == 0 {
         return Ok(None);
     }
-    std::fs::create_dir_all(dir(camera_dir))?;
+    let stem = format!("{step}-{block}-{v}");
+    let (jpg, side) = (dir(camera_dir).join(format!("ov-{stem}.jpg")), dir(camera_dir).join(format!("ov-{stem}.json")));
+    let made = || std::fs::read(&side).ok().and_then(|b| serde_json::from_slice::<Overview>(&b).ok()).filter(|_| jpg.is_file());
+    if let Some(o) = made() {
+        return Ok(Some(o));
+    }
+    // (The day is made from its finer sheets: those first, before it takes its own turn.)
+    let finer = OV_STEPS[0];
+    let parts: Vec<(i64, Overview)> = if step == finer {
+        Vec::new()
+    } else {
+        (block..block + block_ms(step)).step_by(block_ms(finer) as usize).filter_map(|b| overview(camera, camera_dir, finer, b).ok().flatten().map(|o| (b, o))).collect()
+    };
+    let turn = camera.bytes().map(i64::from).sum::<i64>() + block / block_ms(step);
+    let _one = OV_BUILD[turn.rem_euclid(OV_BUILD.len() as i64) as usize].locked();
+    if let Some(o) = made() {
+        return Ok(Some(o));
+    }
+    let slot_at = |j: u32| block + j as i64 * step as i64 * 1000;
+    let read = |p: PathBuf| std::fs::read(p).ok().and_then(|b| crate::imgutil::decode_jpeg(&b).ok());
+    let sheet = if step == finer {
+        let hours = hours_of(camera, camera_dir, step, block);
+        let Some(first) = hours.first() else { return Ok(None) };
+        let mut sheet = Sheet::new(if first.aspect > 0.2 { first.aspect } else { first.tw as f64 / first.th.max(1) as f64 });
+        // (The slots are in the order of the pages: one page is kept at a time.)
+        let mut page: Option<((i64, u32), Option<crate::imgutil::Frame>)> = None;
+        for j in 0..OV_SLOTS {
+            let t = slot_at(j);
+            let Some(m) = hours.iter().find(|m| m.h == hour_of(t)) else { continue };
+            let s0 = m.slot_of(t);
+            // A picture from further away than the next slot isn't a picture of this moment (a gap in the footage).
+            let Some(s) = m.nearest(s0).filter(|s| s.abs_diff(s0) * m.interval <= step) else { continue };
+            let key = (m.h, s / PER_PAGE);
+            if page.as_ref().is_none_or(|(k, _)| *k != key) {
+                page = Some((key, read(page_path(camera_dir, key.0, key.1))));
+            }
+            if let Some((_, Some(f))) = &page {
+                sheet.put(j, f, s % PER_PAGE, m.tw, m.th);
+            }
+        }
+        sheet
+    } else {
+        let Some((_, first)) = parts.first() else { return Ok(None) };
+        let mut sheet = Sheet::new(first.aspect);
+        let every = step / finer;
+        for (b, o) in &parts {
+            let Some(f) = overview_file(camera_dir, &o.name).and_then(read) else { continue };
+            for j in (0..OV_SLOTS).filter(|j| block_of(slot_at(*j), finer) == *b) {
+                // The picture of that moment, else the nearest within half a slot.
+                let k0 = ((slot_at(j) - b) / (finer as i64 * 1000)) as u32;
+                let near = (0..=every / 2).flat_map(|d| [k0.checked_add(d), k0.checked_sub(d)]).flatten().find(|k| o.have.get(*k as usize) == Some(&1));
+                if let Some(k) = near {
+                    sheet.put(j, &f, k, o.tw, o.th);
+                }
+            }
+        }
+        sheet
+    };
+    if !sheet.have.contains(&1) {
+        return Ok(None);
+    }
     let tmp = jpg.with_extension("jpg.tmp");
-    std::fs::write(&tmp, crate::imgutil::encode_jpeg(&sheet, w, h, 72)?)?;
+    std::fs::write(&tmp, crate::imgutil::encode_jpeg(&sheet.rgb, Sheet::W, sheet.rgb.len() as u32 / 3 / Sheet::W, 72)?)?;
     std::fs::rename(&tmp, &jpg)?;
-    let o = Overview { name: format!("{stem}.jpg"), have, tw: OV_TW, th, aspect };
-    std::fs::write(&side, serde_json::to_vec(&o)?)?;
-    // Older versions of this day are no use now.
+    let o = Overview { name: format!("{stem}.jpg"), have: sheet.have, tw: OV_TW, th: sheet.th, aspect: sheet.aspect };
+    let tmp = side.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec(&o)?)?;
+    std::fs::rename(&tmp, &side)?;
+    // Older versions of this sheet are no use now.
     if let Ok(rd) = std::fs::read_dir(dir(camera_dir)) {
         for e in rd.flatten() {
             let n = e.file_name().to_string_lossy().to_string();
-            if n.starts_with(&format!("ov-{block}-")) && !n.starts_with(&format!("ov-{stem}.")) {
+            if n.starts_with(&format!("ov-{step}-{block}-")) && !n.starts_with(&format!("ov-{stem}.")) {
                 let _ = std::fs::remove_file(e.path());
             }
         }
     }
     Ok(Some(o))
+}
+
+/// Days whose sheets are to be made, the newest first (`done`: what was made or found, by its version). A day that
+/// got pictures in the last few minutes waits: older footage is still being pictured.
+fn days_to_make(cams: &[(String, PathBuf)], done: &HashMap<(String, i64), u64>) -> Vec<(String, PathBuf, i64, u64)> {
+    let step = OV_STEPS[1];
+    let now = Local::now().timestamp_millis();
+    let mut out = Vec::new();
+    for i in 0..OV_DAYS {
+        let block = block_of(now, step) - i * block_ms(step);
+        for (id, dir) in cams {
+            let v = overview_version(id, dir, step, block);
+            let fresh = || hours_of(id, dir, step, block).iter().flat_map(|m| m.pv.iter()).any(|p| *p as i64 > now - 600_000);
+            if v > 0 && done.get(&(id.clone(), block)) != Some(&v) && !fresh() {
+                out.push((id.clone(), dir.clone(), block, v));
+            }
+        }
+    }
+    out
+}
+/// Older days are made when someone looks at them.
+const OV_DAYS: i64 = 31;
+
+/// Make some of those sheets: a few seconds' worth, only while the computer is quiet and nobody watches recordings.
+fn make_overviews(todo: &mut Vec<(String, PathBuf, i64, u64)>, done: &mut HashMap<(String, i64), u64>) {
+    let start = Instant::now();
+    while !todo.is_empty() && start.elapsed() < Duration::from_secs(4) && crate::load::cpu() <= 82 && !crate::vstore::watching() {
+        let (id, dir, block, v) = todo.remove(0);
+        if let Err(e) = overview(&id, &dir, OV_STEPS[1], block) {
+            tracing::debug!("time-lapse previews: {id}: no overview ({e:#})");
+        }
+        done.insert((id, block), v);
+    }
 }
 
 #[cfg(test)]
@@ -811,33 +957,58 @@ mod tests {
     }
 
     #[test]
-    fn an_overview_holds_a_picture_every_quarter_hour() {
+    fn overviews_hold_pictures_further_apart() {
         let dir = std::env::temp_dir().join(format!("gaze-ov-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let block = 20_000 * BLOCK_MS;
-        // Pictures in hours 2 and 3 of the block, every 10 s.
-        for hh in [2, 3] {
-            let h = block + hh * HOUR_MS;
+        let day = 20_000 * block_ms(900);
+        let fill = |h: i64, slots: std::ops::Range<i64>| {
             let mut o = Open::new(h, 10, (64, 36), 16.0 / 9.0);
-            for s in 0..360 {
+            for s in slots {
                 assert!(o.put(h + s * 10_000, &tile_jpeg(s as u8, 64, 36)));
             }
             o.flush("ovcam", &dir).unwrap();
-        }
-        let ov = overview("ovcam", &dir, block, 7).unwrap().expect("an overview");
-        // Slots 8..16 are hours 2 and 3 (4 a hour); nothing elsewhere.
-        assert_eq!(ov.have.iter().map(|x| *x as u32).sum::<u32>(), 8);
-        assert!(ov.have[8..16].iter().all(|x| *x == 1) && ov.have[..8].iter().all(|x| *x == 0));
-        assert_eq!((ov.tw, ov.th), (128, 72));
-        assert!(dir.join(".scrub").join(format!("ov-{block}-7.jpg")).is_file());
-        // The same version again reads what is there; a new version replaces it.
-        assert_eq!(overview("ovcam", &dir, block, 7).unwrap().unwrap(), ov);
-        overview("ovcam", &dir, block, 8).unwrap().unwrap();
-        assert!(!dir.join(".scrub").join(format!("ov-{block}-7.jpg")).exists());
-        // A day with nothing: none.
-        assert!(overview("ovcam", &dir, block + 5 * BLOCK_MS, 1).unwrap().is_none());
+        };
+        let ones = |o: &Overview| o.have.iter().enumerate().filter(|(_, x)| **x == 1).map(|(i, _)| i).collect::<Vec<_>>();
+        // Pictures in hours 2 and 3 of the day, every 10 s; of hour 5 only the first 20 minutes.
+        fill(day + 2 * HOUR_MS, 0..360);
+        fill(day + 3 * HOUR_MS, 0..360);
+        fill(day + 5 * HOUR_MS, 0..120);
+        // A sheet of 4 hours: a picture every 2½ minutes, 24 an hour; hours 2 and 3 are its second half.
+        let fine = overview("ovcam", &dir, 150, day).unwrap().expect("4 hours");
+        assert_eq!(ones(&fine), (48..96).collect::<Vec<_>>());
+        assert_eq!((fine.tw, fine.th), (256, 144));
+        let next = overview("ovcam", &dir, 150, day + block_ms(150)).unwrap().expect("the next 4 hours");
+        assert_eq!(ones(&next), (24..33).collect::<Vec<_>>(), "nothing past the 20 minutes but the slot they end in");
+        // The day: a picture every 15 minutes, 4 an hour.
+        let ov = overview("ovcam", &dir, 900, day).unwrap().expect("a day");
+        assert_eq!(ones(&ov), [8, 9, 10, 11, 12, 13, 14, 15, 20, 21]);
+        // The page is told the versions there are, whichever part of the day it asks about, and the files carry them.
+        let d = describe("ovcam", &dir, day + 3 * HOUR_MS, day + 4 * HOUR_MS - 1);
+        let v = overview_version("ovcam", &dir, 900, day);
+        assert_eq!(d["ov"]["900"], serde_json::json!([[day, v]]));
+        assert_eq!(ov.name, format!("900-{day}-{v}.jpg"));
+        assert!(dir.join(".scrub").join(format!("ov-{}", ov.name)).is_file());
+        // The right picture is in its place: slot 8 is the first of hour 2, slot 9 that of 15 minutes on.
+        let f = crate::imgutil::decode_jpeg(&std::fs::read(overview_file(&dir, &ov.name).unwrap()).unwrap()).unwrap();
+        let at = |j: u32| f.rgb[((((j / 10) * 144 + 72) * f.width + (j % 10) * 256 + 4) * 3) as usize] as i32;
+        assert!((at(9) - at(8) - 90).abs() < 12, "{} {}", at(8), at(9));
+        // Asked again: what is there. Another hour: a new version, the older one goes.
+        assert_eq!(overview("ovcam", &dir, 900, day).unwrap().unwrap(), ov);
+        fill(day + 9 * HOUR_MS, 0..360);
+        let newer = overview("ovcam", &dir, 900, day).unwrap().unwrap();
+        // (Its four, and the start of the next hour from the pictures just before it.)
+        assert_eq!(ones(&newer).len(), 15);
+        assert!(newer.name != ov.name && !overview_file(&dir, &ov.name).unwrap().exists());
+        // A day with nothing: none. Not the start of a sheet: refused.
+        assert!(overview("ovcam", &dir, 900, day + 5 * block_ms(900)).unwrap().is_none());
+        assert!(overview("ovcam", &dir, 900, day + HOUR_MS).is_err() && overview("ovcam", &dir, 7, day).is_err());
         assert!(overview_file(&dir, "../x.jpg").is_none() && overview_file(&dir, "123-4.jpg").is_some());
+        // They go with the footage; those of older versions of GAZE always.
+        std::fs::write(dir.join(".scrub").join(format!("ov-{day}-5.jpg")), "x").unwrap();
+        prune(&dir, day + 6 * HOUR_MS);
+        let left = |n: &str| overview_file(&dir, n).unwrap().exists();
+        assert!(left(&newer.name) && !left(&fine.name) && !left(&format!("{day}-5.jpg")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

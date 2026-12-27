@@ -531,6 +531,7 @@ async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
     job(&mgr, "collected email", |m| mail::run_collected(move || m.config().notify.email));
     // Home / Away / Night: a spoken warning or the siren when a person is seen (if the mode asks).
     job(&mgr, "siren and warnings", siren::respond);
+    job(&mgr, "ready phrases", siren::prepare);
     job(&mgr, "presence", presence::run);
     if cfg!(windows) {
         // Shown by the tray icon (tray.rs).

@@ -2488,7 +2488,7 @@ const HOUR_MS = 3600000;
 const scrub = {cams: new Map(), pages: new Map(), q: [], busy: 0};
 function scrubCam(cam) {
   let e = scrub.cams.get(cam);
-  if (!e) scrub.cams.set(cam, e = {hours: new Map(), cols: 10, per: 100, asks: new Map()});
+  if (!e) scrub.cams.set(cam, e = {hours: new Map(), cols: 10, per: 100, asks: new Map(), seen: new Map(), ov: new Map()});
   return e;
 }
 const scrubUrl = (cam, m, n) => `media/${enc(cam)}/scrub/${m.h}/${n}?v=${m.pv[n]}`;
@@ -2504,7 +2504,8 @@ function scrubLoad(cam, a, b) {
   const p = api(`api/scrub/${enc(cam)}?from=${a}&to=${b}`, {signal: pageNet.signal}).then(r => {
     e.cols = r.cols; e.per = r.per_page;
     const got = new Map(r.hours.map(m => [m.h, m]));
-    for (let h = a; h <= Math.floor(b / HOUR_MS) * HOUR_MS; h += HOUR_MS) { if (got.has(h)) e.hours.set(h, got.get(h)); else e.hours.delete(h); }
+    for (let h = a; h <= Math.floor(b / HOUR_MS) * HOUR_MS; h += HOUR_MS) { if (got.has(h)) e.hours.set(h, got.get(h)); else e.hours.delete(h); e.seen.set(h, now); }
+    for (const [step, list] of Object.entries(r.ov || {})) for (const [block, v] of list) e.ov.set(step + '|' + block, v);
   }).catch(() => { e.asks.delete(key); });
   e.asks.set(key, {at: now, p});
   if (e.asks.size > 40) for (const [k, v] of e.asks) if (now - v.at > 60000) e.asks.delete(k);
@@ -2573,42 +2574,83 @@ function scrubPage(url, low) {
 // shown in its own shape, centred. A page that hasn't arrived isn't shown (the
 // previous picture stays rather than blinking black) and is drawn when it
 // arrives. Returns the picture's offsets in the box, or null.
-// ---- The zoomed-out level: one small page per camera per day (see scrub.rs, "overview") ----
-// Zoomed out past half a day, a picture every 15 minutes is plenty, and one download
-// covers the whole day instead of a page for every hour passed.
-const DAY_MS = 86400000;
-scrub.ov = new Map();
-const OV_ZOOM = 43200;
-// What the day's pages were made from, so a changed page gives a new overview (the hour still being recorded is left out: it changes all the time).
-function ovVersion(cam, block) {
-  const e = scrub.cams.get(cam); if (!e) return 0;
-  const cur = Math.floor(Date.now() / HOUR_MS) * HOUR_MS;
-  let v = 0, n = 0;
-  for (let h = block; h < block + DAY_MS && h < cur; h += HOUR_MS) {
-    const m = e.hours.get(h); if (!m) continue;
-    n++; v = (v * 31 + (m.pv || []).reduce((a, x) => a + (x % 1000003), 0) + 7) % 1000000000000;
-  }
-  return n ? v + 1 : 0;
-}
-function ovAsk(cam, block, low) {
-  const key = cam + '|' + block, v = ovVersion(cam, block), cur = scrub.ov.get(key);
-  if (!v) return cur;
-  if (cur && (cur.v === v || cur.asking) && (cur.st !== 'none' || Date.now() - cur.at < 60000)) return cur;
-  const st = {v, st: 'ask', asking: true, at: Date.now()};
-  scrub.ov.set(key, st);
-  api(`media/${enc(cam)}/scrub-ov/${block}-${v}.json`, {signal: pageNet.signal}).then(o => {
-    st.o = o; st.asking = false; st.st = 'ready';
-    st.url = `media/${enc(cam)}/scrub-ov/${o.name}`;
-    st.im = new Image(); if (low) st.im.fetchPriority = 'low';
-    st.im.src = st.url;
-    st.im.addEventListener('load', () => {
-      stripsSoon();
-      // (Decoded at once: small, and it stands in for every page of its day while scrubbing fast.)
-      scrubBitmap(st.url, 1, {cam, ov: true});
-    }, {once: true});
-  }).catch(() => { st.asking = false; st.st = 'none'; });
+// ---- The zoomed-out levels: overview sheets (see scrub.rs) ----
+// Over many hours or days every step of the pointer is on another page of pictures. A sheet holds 96 pictures further
+// apart, as large as the pages' own: one every 2½ minutes (4 hours a sheet), or every 15 minutes (a day a sheet) from
+// 12 hours of zoom. The sheets of all that is in view are fetched when it comes into view, a couple at a time and the
+// nearest to the playhead first; while dragging they are what is shown, and the exact picture comes from its page
+// where the pointer stops. `scrub.ov`: "camera|step|start" → {v, o (what the server says of it), url, im}.
+const DAY_MS = 86400000, OV_STEPS = [150, 900];
+const ovLen = (step) => step * 96000;
+const ovStep = (zoom) => zoom > 43200 ? 900 : zoom >= 1800 ? 150 : 0;
+// How much time (s) the timeline on the page shows.
+const scrubZoom = () => page === 'recordings' ? tl.zoom : page === 'live' && typeof camTl !== 'undefined' ? camTl.zoom : 0;
+scrub.ov = new Map(); scrub.ovQ = []; scrub.ovBusy = 0;
+// The sheet with moment T (asked for if it isn't here, or is out of date; the old one serves until then). `pri`: the
+// highest is fetched first.
+function ovAsk(cam, step, T, pri) {
+  const block = Math.floor(T / ovLen(step)) * ovLen(step), key = cam + '|' + step + '|' + block, e = scrub.cams.get(cam), v = e && e.ov.get(step + '|' + block);
+  let st = scrub.ov.get(key);
+  if (!v || (st && st.v === v)) return st;
+  if (!st) scrub.ov.set(key, st = {});
+  if (st.ask === v) { if (st.job && pri > st.job.pri) st.job.pri = pri; return st; }
+  if (st.failed === v && Date.now() - st.at < 60000) return st;
+  st.ask = v; st.job = {st, cam, step, block, v, pri};
+  scrub.ovQ.push(st.job); ovPump();
   return st;
 }
+function ovPump() {
+  while (scrub.ovQ.length && scrub.ovBusy < (videosLoading() ? 1 : 2)) {
+    const j = scrub.ovQ.reduce((a, b) => b.pri > a.pri ? b : a), {st} = j;
+    scrub.ovQ.splice(scrub.ovQ.indexOf(j), 1); st.job = null; scrub.ovBusy++;
+    const net = pageNet.signal, end = (ok) => {
+      scrub.ovBusy--; st.ask = 0;
+      if (!ok && !net.aborted) { st.failed = j.v; st.at = Date.now(); }
+      if (ok) { stripsSoon(); ovBitmap(st, j.cam, j.step); }
+      ovPump();
+    };
+    api(`media/${enc(j.cam)}/scrub-ov/${j.step}-${j.block}-${j.v}.json`, {signal: net}).then(o => {
+      const im = new Image(), url = `media/${enc(j.cam)}/scrub-ov/${o.name}`;
+      im.onload = () => { Object.assign(st, {v: j.v, o, url, im}); end(true); };
+      im.onerror = () => end(false);
+      im.src = url;
+    }, () => end(false));
+  }
+}
+// The sheets from a to b (ms) of these cameras, the nearest to T first. What was still waiting for another view is let go.
+function ovFetch(cams, a, b, T, zoom) {
+  scrub.ovQ = scrub.ovQ.filter(j => { if (j.pri > 0) return true; j.st.ask = 0; j.st.job = null; return false; });
+  const step = ovStep(zoom); if (!step) return;
+  // (Zoomed in to hours, the days' sheets stand in until the finer ones are here.)
+  for (const s of step === OV_STEPS[0] && zoom > 10800 ? OV_STEPS : [step]) {
+    for (let x = Math.floor(a / ovLen(s)) * ovLen(s); x < Math.min(b, Date.now()); x += ovLen(s)) {
+      for (const cam of cams) {
+        const st = ovAsk(cam, s, x, -Math.abs(x + ovLen(s) / 2 - T) - 1);
+        if (st && st.im && s === step) ovBitmap(st, cam, s);
+      }
+    }
+  }
+}
+// How large the sheets are decoded: as they are if all in view fit in the memory for them, else at half or a quarter
+// of the size (many cameras over many days).
+function ovScale(step) {
+  const n = (page === 'recordings' ? tl.data.length : 1) * (Math.ceil(scrubZoom() * 1000 / ovLen(step)) + 1), one = 2560 * 1440 * 4;
+  return [1, 0.5, 0.25].find(s => n * one * s * s <= SCRUB_BM_BUDGET * 0.7) || 0.25;
+}
+// A sheet decoded (at any size: the wanted one is made if it isn't there), or null.
+function ovBitmap(st, cam, step) {
+  if (!st || !st.im) return null;
+  const info = {cam, ov: true, w: 10 * st.o.tw}, b = scrubBitmap(st.url, ovScale(step), info, () => ovRedraw(cam));
+  if (b) return b;
+  for (const s of [1, 0.5, 0.25]) { const x = scrub.bm.get(st.url + '|' + s); if (x && x.bm) { x.use = performance.now(); return x; } }
+  return null;
+}
+// A sheet came in while dragging: a camera showing an older picture gets its moment's.
+function ovRedraw(cam) {
+  if (!scrubDragging()) return;
+  for (const el of document.querySelectorAll('.sprite')) { const w = el._want; if (w && w[0] === cam && ovStale(el) && ovStyle(el, ...w, ovStep(scrubZoom()))) el.hidden = false; }
+}
+const ovStale = (el) => !el._drawn || el._drawn.T !== el._want[1];
 // ---- Decoded pictures, drawn on a canvas ----
 // A page shown as a CSS background is decoded on the page's own thread when it is first painted (15–35 ms for a
 // 2560×1440 page, every time a new page comes into view): scrubbing across hours meets a new page at almost every
@@ -2623,7 +2665,7 @@ scrub.bmBytes = 0;
 const SCRUB_BM_BUDGET = Math.min(320, 40 * (navigator.deviceMemory || 8)) * 1e6;
 const bmCanvas = (el) => el.classList.contains('sprite');
 const scrubDragging = () => (page === 'recordings' && tl.dragging) || (page === 'live' && typeof camTl !== 'undefined' && !!camTl.dragging);
-const scrubScale = (dw) => ((page === 'recordings' && tl.zoom > 10800) || dw * (devicePixelRatio || 1) <= 140 ? 0.5 : 1);
+const scrubScale = (dw) => ((page === 'recordings' && tl.zoom > 10800 && tl.data.length > 4) || dw * (devicePixelRatio || 1) <= 140 ? 0.5 : 1);
 // The decoded page {bm, …} of url (downloaded already: read from the browser's cache), or null while it's being
 // decoded (`then` runs once it is).
 function scrubBitmap(url, scale, info, then) {
@@ -2672,7 +2714,9 @@ function bmDecode(url, w) {
 }
 function bmTrim(keep) {
   if (scrub.bmBytes <= SCRUB_BM_BUDGET) return;
-  const ready = [...scrub.bm].filter(x => x[1].bm && x[1] !== keep).sort((x, y) => x[1].use - y[1].use);
+  // (The overview sheets of what is in view stay: they are what moving over it shows.)
+  const now = performance.now(), rank = (b) => b.info.ov && now - b.use < 60000 ? b.use + 1e9 : b.use;
+  const ready = [...scrub.bm].filter(x => x[1].bm && x[1] !== keep).sort((x, y) => rank(x[1]) - rank(y[1]));
   for (const [k, b] of ready) {
     if (scrub.bmBytes <= SCRUB_BM_BUDGET * 0.8) break;
     scrub.bm.delete(k); scrub.bmBytes -= b.bytes; b.bm.close();
@@ -2690,7 +2734,7 @@ function bmDraw(el, bm, cols, rows, k, W, H, dw, dh, ox, oy, src) {
   g.fillStyle = '#000'; g.fillRect(0, 0, cw, ch);
   g.drawImage(bm, (k % cols) * tw, Math.floor(k / cols) * th, tw, th, ox * r, oy * r, dw * r, dh * r);
   cv.hidden = false; cv.dataset.src = src || '';
-  el._drawn = {ox, oy};
+  el._drawn = {ox, oy, T: el._want && el._want[1]};
   el.style.border = '0'; el.style.backgroundImage = 'none';
 }
 // Scrubbing faster than about a page every 150 ms: the page under the pointer is not asked for (it would be passed
@@ -2705,13 +2749,13 @@ function scrubFast(el, T, f) {
   if (!scrubDragging() || !last) return false;
   return Math.abs(T - last.T) / Math.max(now - last.at, 1) > (f.e.per * f.m.interval * 1000) / 150;
 }
-// While dragging: the nearest page already decoded (within an hour); else the picture on screen stays; only
-// when nothing is shown yet, the day's overview picture (128 px wide: blurred over a big picture, so it was the
-// "very low quality" frame that flashed up now and then while scrubbing fast), then a decoded page within 3 hours.
+// While dragging, until the exact picture is here: the overview's (the sheet for this zoom, else another one), then the
+// nearest page already decoded (within an hour); else the picture on screen stays, unless there is none yet.
 function scrubStandIn(el, cam, T, W, H, fill) {
-  const near = scrubStandInPage(el, cam, T, W, H, fill, HOUR_MS); if (near) return near;
+  const step = ovStep(scrubZoom());
+  const near = (step && ovStyle(el, cam, T, W, H, fill, step)) || scrubStandInPage(el, cam, T, W, H, fill, HOUR_MS); if (near) return near;
   if (el._cv && !el._cv.hidden && el._drawn) return el._drawn;
-  return ovStyle(el, cam, T, W, H, fill, true) || scrubStandInPage(el, cam, T, W, H, fill, 3 * HOUR_MS);
+  return scrubStandInPage(el, cam, T, W, H, fill, 3 * HOUR_MS);
 }
 function scrubStandInPage(el, cam, T, W, H, fill, within) {
   let best = null;
@@ -2732,53 +2776,49 @@ function scrubDrawPage(el, bm, f, W, H, fill, src) {
   bmDraw(el, bm, e.cols, rows, f.k, W, H, dw, dh, ox, oy, src);
   return {ox, oy};
 }
-// Draw the overview's picture for moment T (like scrubStyle). Null: not ready, or no picture near T here.
-// `standIn`: only if it's here and decoded already (nothing asked for).
-function ovStyle(el, cam, T, W, H, fill, standIn) {
-  const block = Math.floor(T / DAY_MS) * DAY_MS, st = standIn ? scrub.ov.get(cam + '|' + block) : ovAsk(cam, block);
-  if (!st || st.st !== 'ready') return null;
-  const o = st.o, j0 = Math.max(0, Math.min(95, Math.floor((T - block) / 900000)));
-  const j = o.have[j0] ? j0 : o.have[j0 + 1] ? j0 + 1 : o.have[j0 - 1] ? j0 - 1 : -1;
-  if (j < 0) return null;
-  const im = st.im, loaded = im.complete && im.naturalWidth;
-  const col = j % 10, row = Math.floor(j / 10), a = o.aspect || o.tw / o.th;
-  const dw = fill ? W : Math.min(W, H * a), dh = fill ? H : Math.min(H, W / a), ox = (W - dw) / 2, oy = (H - dh) / 2;
-  const redraw = () => { const w = el._want; if (w && w[0] === cam && w[1] === T && scrubStyle(el, ...w) && spriteMayShow(el)) el.hidden = false; };
-  if (bmCanvas(el)) {
-    const b = loaded ? scrubBitmap(st.url, 1, {cam, ov: true}, standIn ? null : redraw) : null;
-    if (b) { bmDraw(el, b.bm, 10, 10, j, W, H, dw, dh, ox, oy, st.url); return {ox, oy}; }
-    if (standIn) return null;
-    el._want = [cam, T, W, H, fill];
-    if (!loaded) im.addEventListener('load', redraw, {once: true});
-    return null;
+// Draw the overviews' picture for moment T (like scrubStyle): from the sheets with a picture every `step` s, else from
+// the others. Null: none is here yet, or there is no picture near T.
+function ovStyle(el, cam, T, W, H, fill, step) {
+  for (const s of [step, ...OV_STEPS.filter(x => x !== step)]) {
+    const st = s === step ? ovAsk(cam, s, T, performance.now()) : scrub.ov.get(cam + '|' + s + '|' + Math.floor(T / ovLen(s)) * ovLen(s));
+    if (!st || !st.im) continue;
+    const o = st.o, j0 = Math.min(95, Math.floor((T % ovLen(s)) / (s * 1000)));
+    const j = [j0, j0 + 1, j0 - 1].find(x => o.have[x]); if (j == null) continue;
+    const a = o.aspect || o.tw / o.th, dw = fill ? W : Math.min(W, H * a), dh = fill ? H : Math.min(H, W / a), ox = (W - dw) / 2, oy = (H - dh) / 2;
+    if (bmCanvas(el)) {
+      const b = ovBitmap(st, cam, s); if (!b) continue;
+      bmDraw(el, b.bm, 10, 10, j, W, H, dw, dh, ox, oy, st.url);
+      return el._drawn;
+    }
+    el.style.boxSizing = 'border-box';
+    el.style.border = 'solid #000';
+    el.style.borderWidth = `${Math.floor(oy)}px ${Math.floor(ox)}px`;
+    el.style.backgroundImage = `url("${st.url}")`;
+    el.style.backgroundSize = `${10 * dw}px ${10 * dh}px`;
+    el.style.backgroundPosition = `${-(j % 10) * dw}px ${-Math.floor(j / 10) * dh}px`;
+    return {ox, oy};
   }
-  if (standIn) return null;
-  el._want = [cam, T, W, H, fill];
-  if (!loaded) { im.addEventListener('load', redraw, {once: true}); return null; }
-  el.style.boxSizing = 'border-box';
-  el.style.border = 'solid #000';
-  el.style.borderWidth = `${Math.floor(oy)}px ${Math.floor(ox)}px`;
-  el.style.backgroundImage = `url("${st.url}")`;
-  el.style.backgroundSize = `${10 * dw}px ${10 * dh}px`;
-  el.style.backgroundPosition = `${-col * dw}px ${-row * dh}px`;
-  return {ox, oy};
+  return null;
 }
 function scrubStyle(el, cam, T, W, H, fill) {
-  // Zoomed out past half a day: the day's overview, but only for a picture small enough for its 128 px pictures.
-  if (page === 'recordings' && tl.zoom > OV_ZOOM && W * (devicePixelRatio || 1) <= 260) { const r = ovStyle(el, cam, T, W, H, fill); if (r) return r; }
+  const step = ovStep(scrubZoom());
+  // Zoomed out past half a day, a small picture beside the pointer: the day's overview.
+  if (step === 900 && !bmCanvas(el) && W * (devicePixelRatio || 1) <= 260) { el._want = [cam, T, W, H, fill]; const r = ovStyle(el, cam, T, W, H, fill, step); if (r) return r; }
   const f = scrubFind(cam, T); if (!f) return null;
   const {m, e} = f, url = scrubUrl(cam, m, f.n);
   el._want = [cam, T, W, H, fill];
   const redraw = () => { const w = el._want; if (w && w[0] === cam && w[1] === T && scrubStyle(el, ...w) && spriteMayShow(el)) el.hidden = false; };
   if (bmCanvas(el)) {
-    const a = m.aspect || m.tw / m.th, dw = fill ? W : Math.min(W, H * a), scale = scrubScale(dw), fast = scrubFast(el, T, f);
-    const step = m.interval * 1000, t0 = m.h + f.n * e.per * step;
-    const info = {cam, h: m.h, n: f.n, t0, t1: t0 + e.per * step - 1, w: e.cols * m.tw};
+    const a = m.aspect || m.tw / m.th, dw = fill ? W : Math.min(W, H * a), scale = scrubScale(dw);
+    // (Zoomed out past half a day every step is on another page: only where the pointer stops is one fetched.)
+    const moved = el._mv && el._mv.T !== T, fast = scrubFast(el, T, f) || (moved && step === 900 && scrubDragging());
+    const long = e.per * m.interval * 1000, t0 = m.h + f.n * long;
+    const info = {cam, h: m.h, n: f.n, t0, t1: t0 + long - 1, w: e.cols * m.tw};
     const im = fast ? scrub.pages.get(url) : scrubPage(url), loaded = im && im.complete && im.naturalWidth;
     const b = loaded ? scrubBitmap(url, scale, info, redraw) : null;
     if (b) { if (!fast) scrubNear(cam, f); return scrubDrawPage(el, b.bm, f, W, H, fill, url); }
     if (im && !loaded) im.addEventListener('load', () => { if (el._want && el._want[1] === T) scrubBitmap(url, scale, info, redraw); }, {once: true});
-    if (fast) { clearTimeout(el._settle); el._settle = setTimeout(() => { const w = el._want; if (w && w[1] === T) scrubStyle(el, ...w); }, 120); }
+    if (fast) { clearTimeout(el._settle); el._settle = setTimeout(() => { const w = el._want; if (w && w[0] === cam && w[1] === T && scrubDragging()) scrubStyle(el, ...w); }, 120); }
     return scrubDragging() ? scrubStandIn(el, cam, T, W, H, fill) : null;
   }
   const im = scrubPage(url);
@@ -2803,7 +2843,8 @@ function scrubStyle(el, cam, T, W, H, fill) {
 // The hour of T is known (asked for if not), then the picture is shown.
 async function scrubNeed(cam, T) {
   const e = scrubCam(cam), h = Math.floor(T / HOUR_MS) * HOUR_MS;
-  if (!e.hours.has(h)) await scrubLoad(cam, h - HOUR_MS, h + HOUR_MS);
+  // (An hour without pictures was asked for too: not again at every step across a gap.)
+  if (!e.hours.has(h) && Date.now() - (e.seen.get(h) || 0) > 30000) await scrubLoad(cam, h - HOUR_MS, h + HOUR_MS);
 }
 async function scrubShow(el, cam, T, W, H, fill) {
   let r = scrubStyle(el, cam, T, W, H, fill);
@@ -2814,7 +2855,7 @@ async function scrubShow(el, cam, T, W, H, fill) {
 // once, so the next picture is already there.
 function scrubNear(cam, f) {
   // (Zoomed out past half a day one step moves across hours: the pages next to this one are no use.)
-  if (page === 'recordings' && tl.zoom > 43200) return;
+  if (ovStep(scrubZoom()) === 900) return;
   for (const n of [f.n + 1, f.n - 1]) {
     if (n < 0 || n >= f.m.pages || !f.m.have.some(r => Math.floor(r[1] / f.e.per) >= n && Math.floor(r[0] / f.e.per) <= n)) continue;
     const u = scrubUrl(cam, f.m, n); if (!scrub.pages.has(u)) scrubPage(u);
@@ -2890,16 +2931,17 @@ function cutScrubDownloads() {
   scrub.busy = 0;
 }
 // A camera's time-lapse as lines of time (ms), by what scrubbing there does: 's-ready' — a picture is in this
-// browser at once (the page itself, or the day's overview picture that stands in while dragging and zoomed out);
+// browser at once (the page itself, or an overview sheet that stands in while dragging);
 // 's-fetch' — the page is downloading now; 's-server' — it is fetched from the server when scrubbing reaches it.
 // (Before 1.0.39 only a downloaded page counted: most of a day scrubbed instantly from the overview but showed as
 // light blue, pulsing as if loading.)
-// Whether the day's overview picture is in this browser and has a picture between a and b (ms, within one day).
+// Whether an overview sheet in this browser has a picture between a and b (ms).
 function ovCovers(cam, a, b) {
-  const block = Math.floor(a / DAY_MS) * DAY_MS, st = scrub.ov.get(cam + '|' + block);
-  if (!st || st.st !== 'ready' || !st.im || !(st.im.complete && st.im.naturalWidth)) return false;
-  const j1 = Math.min(95, Math.floor((Math.min(b, block + DAY_MS) - 1 - block) / 900000));
-  for (let j = Math.max(0, Math.floor((a - block) / 900000)); j <= j1; j++) if (st.o.have[j]) return true;
+  for (const s of OV_STEPS) {
+    const block = Math.floor(a / ovLen(s)) * ovLen(s), st = scrub.ov.get(cam + '|' + s + '|' + block); if (!st || !st.im) continue;
+    const j1 = Math.min(95, Math.floor((b - 1 - block) / (s * 1000)));
+    for (let j = Math.max(0, Math.floor((a - block) / (s * 1000))); j <= j1; j++) if (st.o.have[j]) return true;
+  }
   return false;
 }
 function scrubRuns(cam, a, b) {
@@ -4252,14 +4294,13 @@ function openLayouts(site, at = 0) {
   if (!n) return;
   const order = layoutOrder(cams), others = layout.filter(t => t.s !== site);
   const dlg = document.createElement('dialog'); dlg.className = 'wn-dlg lay-dlg previewing';
-const rooms = layoutRooms(n / viewCams().length, sites.length), room = rooms[at] || rooms[0], list = layoutsFor(n, room.W, room.H);
-  dlg.innerHTML = `<div class="head"><h2>▦ Layouts</h2><span class="spacer"></span><button type="button" class="small" data-x>✕</button></div>
+  const rooms = layoutRooms(n / viewCams().length, sites.length), room = rooms[at] || rooms[0], list = layoutsFor(n, room.W, room.H);
+  dlg.innerHTML = `<div class="head"><h2>▦ Layouts</h2><span class="spacer"></span><button type="button" data-x>Cancel</button><button type="button" class="primary" id="lay-go" disabled>Use this layout</button>
+      <div id="lay-big" class="lay-big" hidden></div></div>
     <div class="body">${sites.length > 1 ? `<label class="row lay-site">For the cameras of <select>${sites.map(s => `<option value="${esc(s)}" ${s === site ? 'selected' : ''}>${esc(siteInfo(s).name)}</option>`).join('')}</select></label>` : ''}
       <div class="row lay-room"><span>Make the most of</span><div class="seg">${rooms.map((r, i) => `<button type="button" data-room="${i}" class="${r === room ? 'on' : ''}">${r.name} <small>${r.dots}</small></button>`).join('')}</div></div>
       <p class="muted" style="margin-top:0">For your ${n} camera${n === 1 ? '' : 's'}${group() ? ` in “${esc(group().name)}”` : ''}, the fullest first. The number is how much of the ${room.name === 'Full screen' ? 'screen' : 'space'} the pictures cover. Point at one to try it on your cameras; drag them where you want them afterwards with <b>Edit layout</b>.</p>
-      <div class="lay-grid">${list.map(L => `<button type="button" class="lay" data-id="${L.id}">${layoutPreview(L, room.W, room.H)}<span>${esc(L.name)}<br><small class="muted">${Math.min(100, Math.round(L.share * 100))}% filled</small></span></button>`).join('')}</div>
-      <div id="lay-big" class="lay-big" hidden></div>
-      <div class="actions"><button type="button" data-x>Cancel</button><button type="button" class="primary" id="lay-go" disabled>Use this layout</button></div></div>`;
+      <div class="lay-grid">${list.map(L => `<button type="button" class="lay" data-id="${L.id}">${layoutPreview(L, room.W, room.H)}<span>${esc(L.name)}<br><small class="muted">${Math.min(100, Math.round(L.share * 100))}% filled</small></span></button>`).join('')}</div></div>`;
   (document.fullscreenElement || document.body).appendChild(dlg); dlg.showModal();
   // Hovering a layout shows it on the cameras behind (moving away goes back
   // to the one picked, or the one in use).
@@ -5255,9 +5296,9 @@ const camTl = {
       await new Promise(r => setTimeout(r, 500));
       if (gen !== this.pfGen || id !== this.id || page !== 'live') return;
     }
-    // (Zoomed out: the small overview of each day, which stands in for its pages.)
-    if (b - a > 6 * HOUR_MS) for (let d = Math.floor(b / DAY_MS) * DAY_MS; d > a - DAY_MS; d -= DAY_MS) ovAsk(id, d, true);
-    scrubWarm(id, a, b, b, SCRUB_WARM_TOTAL);
+    ovFetch([id], a, b, b, this.zoom);
+    // (Zoomed out past half a day the overviews are what dragging shows.)
+    if (ovStep(this.zoom) !== 900) scrubWarm(id, a, b, b, SCRUB_WARM_TOTAL);
   },
   // The white line: where the drag is, or what's playing.
   paintHead(T) {
@@ -5774,7 +5815,11 @@ function openSay(c, anchor) {
   pop.querySelectorAll('.say-quick button').forEach(b => b.onclick = () => send(b.textContent));
   pop.onkeydown = (e) => { if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); close(); } };
   const away = (e) => { if (!pop.contains(e.target) && e.target !== anchor && !anchor.contains(e.target)) close(); };
-  const close = () => { pop.remove(); document.removeEventListener('pointerdown', away, true); };
+  // The camera's speaker is connected while this is open, so that what is chosen is said at once.
+  const ready = (on) => api(`api/cameras/${enc(c.id)}/say/ready`, {method: 'POST', json: {on}}).catch(() => {});
+  const again = setInterval(() => { if (pop.isConnected) ready(true); else clearInterval(again); }, 10000);
+  ready(true);
+  const close = () => { if (pop.isConnected && !waiting) ready(false); clearInterval(again); pop.remove(); document.removeEventListener('pointerdown', away, true); };
   setTimeout(() => document.addEventListener('pointerdown', away, true), 0);
 }
 function setupTalkButton(c, b = $('focus-talk')) {
@@ -6792,7 +6837,8 @@ function downloadItem(it) {
 // and round again, a line along the bottom showing how far. Where the pointer is sets the speed, as holding in an opened
 // alert does (`scrubSpeed`, shown by a thin bar of the zones along the bottom): 1× in the middle, 5× and 10× forward towards the right,
 // 1×, 5× and 10× backwards towards the left (back through the start goes round to the end) — until the pointer leaves (a click still opens
-// it). One at a time; not on touch screens; nothing shows if the video can't start.
+// it). One at a time; not on touch screens. What doesn't play is tried another way (hoverSources), and the card says so
+// if none does.
 // While the pointer is on a picture (`on`), the list isn't redrawn behind it (`later`: when it leaves), so
 // moving about on the picture never starts the preview again.
 const HOVER_PV = {cur: null, timer: null, on: null, later: false, at: null};
@@ -6805,9 +6851,9 @@ function hoverPreview(th, it) {
   });
   // The pointer is on its way: ask for the recording's list of pieces now, so the server has it ready.
   th.closest('.rc')?.addEventListener('pointerenter', () => {
-    const pl = (!it.pvFailed && it.preview) || it.play;
-    if (it.pvWarm || !pl || pl.kind === 'clip' || !/^media\/[^/]+\/(rec|tl)\//.test(pl.url)) return;
-    it.pvWarm = true; fetch(pl.url.replace(/^media\//, 'api/hls-file/'), {priority: 'low'}).catch(() => {});
+    const s = hoverSources(it)[it.pvAt || 0];
+    if (it.pvWarm || !s || !s.hls) return;
+    it.pvWarm = true; fetch(s.hls, {priority: 'low'}).catch(() => {});
   });
   th.addEventListener('pointermove', (e) => { HOVER_PV.at = {clientX: e.clientX}; const p = HOVER_PV.cur; if (p && p.th === th) p.steer(e); });
   th.addEventListener('pointerleave', () => {
@@ -6821,6 +6867,8 @@ function stopHoverPreview(th) {
   HOVER_PV.cur = null;
   if (p.back) p.back();
   if (p.hls) letHlsGo(p.hls);
+  if (p.get) p.get.abort();
+  if (p.blob) URL.revokeObjectURL(p.blob);
   p.v.pause(); p.v.removeAttribute('src'); p.v.load();
   p.v.remove(); p.bar.remove(); p.tag.remove(); p.th.querySelector(':scope > .scrub-guide')?.remove(); if (p.ctl) p.ctl.remove(); p.th.classList.remove('pv');
   if (p.tap) {
@@ -6829,13 +6877,28 @@ function stopHoverPreview(th) {
     setTimeout(() => { if (HOVER_PV.later && !HOVER_PV.on) { HOVER_PV.later = false; if (page === 'recordings' && rec.mode === 'list') renderRecordings(); } }, 0);
   }
 }
+// The ways to play an alert on its card, best first: its light footage in pieces, or as a file; its full-quality clip (or
+// recording) likewise, unless this browser can't play that stream (H.265, usually); last, converted by GAZE, fetched
+// whole (`conv`) so that it can be gone through backwards too. `it.pvAt`: the first of them not known to fail.
+function hoverSources(it) {
+  const out = [];
+  for (const pl of [it.preview && {...it.preview, stream: 'sub'}, it.play]) {
+    if (!pl || noNativePlayback.has(playerKey({...pl, camera: it.camera}))) continue;
+    if (pl.kind !== 'clip' && hlsReady() && /^media\/[^/]+\/(rec|tl)\//.test(pl.url)) out.push({pl, hls: pl.url.replace(/^media\//, 'api/hls-file/')});
+    out.push({pl, url: pl.url});
+  }
+  if (it.play && convertedUrl(it.play.url)) out.push({pl: it.play, conv: true});
+  return out;
+}
 // tap: played on a phone by tapping the card (phonePlay): at normal speed, with the sound as the alert
 // window last had it, controls on the picture.
 function startHoverPreview(th, it, tap = false) {
-  const pl = (!it.pvFailed && it.preview) || it.play;
-  if (!pl || !th.isConnected || (!tap && !th.matches(':hover')) || (HOVER_PV.cur && HOVER_PV.cur.th === th) || noNativePlayback.has(playerKey({...pl, camera: it.camera}))) return;
+  const srcs = hoverSources(it), src = srcs[it.pvAt || 0] || srcs[srcs.length - 1], pl = src && src.pl;
+  if (!pl || !th.isConnected || (!tap && !th.matches(':hover')) || (HOVER_PV.cur && HOVER_PV.cur.th === th)) return;
   stopHoverPreview();
-  const from = pl.offset || 0;
+  th.querySelector(':scope > .pv-no')?.remove();
+  // (The converted video begins there.)
+  const from = src.conv ? 0 : pl.offset || 0;
   let len = Math.max(6, (new Date(it.end) - new Date(it.start)) / 1000);
   const v = document.createElement('video');
   v.className = 'rc-pv'; v.playsInline = true;
@@ -6868,8 +6931,17 @@ function startHoverPreview(th, it, tap = false) {
     drive();
   };
   const go = () => { if (it.kept && isFinite(v.duration)) len = v.duration; v.currentTime = from; p.ready = true; drive(); };
-  // The light footage didn't play: the full-quality clip instead (for as long as the page shows this alert).
-  const fail = () => { if (HOVER_PV.cur !== p) return; stopHoverPreview(); if (pl === it.preview && it.play) { it.pvFailed = true; startHoverPreview(th, it); } };
+  // It didn't play: the next way (for as long as the page shows this alert).
+  const fail = (why) => {
+    if (HOVER_PV.cur !== p) return;
+    const said = typeof why === 'string' ? why : (v.error && (v.error.message || `code ${v.error.code}`)) || 'no picture', next = srcs.indexOf(src) + 1;
+    stopHoverPreview();
+    if (next < srcs.length) { it.pvAt = next; if (tap) HOVER_PV.on = th; startHoverPreview(th, it, tap); return; }
+    it.pvAt = 0;
+    th.insertAdjacentHTML('beforeend', '<div class="pov-hold pv-no">Can\u2019t play here</div>');
+    setTimeout(() => th.querySelector(':scope > .pv-no')?.remove(), 3000);
+    pageFault('An alert could not be played on its card', `${pl.url}: ${said}`, it.camera);
+  };
   v.addEventListener('playing', () => { if (HOVER_PV.cur === p) th.classList.add('pv'); });
   v.addEventListener('timeupdate', () => {
     // Gone from the page, or the page left (hidden): stop.
@@ -6897,17 +6969,24 @@ function startHoverPreview(th, it, tap = false) {
   }
   if (HOVER_PV.at && !tap) p.steer(HOVER_PV.at);
   // A recording: streamed in pieces, as the player does (Player.load); an alert's own clip: the file.
-  const hu = pl.kind !== 'clip' && hlsReady() && /^media\/[^/]+\/(rec|tl)\//.test(pl.url) && pl.url.replace(/^media\//, 'api/hls-file/');
-  if (hu) {
+  if (src.hls) {
     const h = p.hls = new hlsLib({autoStartLoad: false, maxBufferLength: 24, startFragPrefetch: true, manifestLoadingMaxRetry: 0, levelLoadingMaxRetry: 0, fragLoadingMaxRetry: 1});
     h.attachMedia(v);
     h.on(hlsLib.Events.MANIFEST_PARSED, () => { if (p.hls === h) { h.startLoad(from); go(); } });
-    h.on(hlsLib.Events.ERROR, (_, d) => { if (d.fatal) fail(); });
-    h.loadSource(hu);
-  } else {
-    v.addEventListener('loadedmetadata', go, {once: true});
-    v.src = pl.url;
+    h.on(hlsLib.Events.ERROR, (_, d) => { if (d.fatal) fail(d.details); });
+    h.loadSource(src.hls);
+    return;
   }
+  v.addEventListener('loadedmetadata', () => { if (!v.videoWidth) fail('no picture in this format'); else go(); }, {once: true});
+  if (!src.conv) { v.src = pl.url; return; }
+  p.get = new AbortController();
+  tag.hidden = false; tag.textContent = 'Converting\u2026';
+  fetch(`${convertedAt(pl.url, pl.offset || 0)}&len=${Math.min(120, Math.ceil(len) + 4)}`, {signal: p.get.signal}).then(async (r) => {
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `HTTP ${r.status}`);
+    const b = await r.blob(); if (HOVER_PV.cur !== p) return;
+    tag.hidden = !p.goBack && p.speed < 2; p.zone = undefined; if (HOVER_PV.at && !tap) p.steer(HOVER_PV.at); else tag.hidden = true;
+    v.src = p.blob = URL.createObjectURL(b);
+  }).catch((e) => { if (e.name !== 'AbortError') fail(e.message); });
 }
 // On a phone, a tap on an alert card plays the alert on the card instead of opening it (startHoverPreview
 // with tap); a tap on the playing picture pauses or plays, ⏮ ⏭ or a swipe across it go to the alert before
@@ -9210,6 +9289,10 @@ function drawTimeline(slide) {
   paintQualityChoice();
   const {axis, grid} = timeMarks(W0, span, pct, span0);
   paintTlZoomBtns();
+  // Lines as high as the window has room for: the pictures come first.
+  const lines = tl.data.filter(x => !tl.onlyCam || x.camera === tl.onlyCam).length, oneH = narrow() ? 150 : Math.round(Math.max(84, Math.min(150, innerHeight * 0.11)));
+  box.style.setProperty('--tl-one', oneH + 'px');
+  box.style.setProperty('--tl-each', Math.round(narrow() ? 66 : Math.max(46, Math.min(66, innerHeight * 0.26 / Math.max(1, lines)))) + 'px');
   box.classList.toggle('nolabel', tlMerged() && !tl.solo && tl.data.filter(x => !tl.onlyCam || x.camera === tl.onlyCam).length > 1);
   const lw = parseFloat(getComputedStyle(box).getPropertyValue('--tl-label')), viewPx = box.clientWidth - (isNaN(lw) ? 160 : lw), lanePx = slide ? viewPx * 3 : viewPx;
   tl.slid = slide ? {W0: W0r, zoom: tl.zoom, px: viewPx} : null;
@@ -9235,7 +9318,7 @@ function drawTimeline(slide) {
       const st = cam(c.camera); if (st && st.recorder && st.recorder.state === 'recording') recOn = true;
     }
     const nEv = evs.filter(e => { const t = segMs(e)._a; return t >= W0r && t <= W0r + span0; }).length;
-    const lane = layered(pieces, (ps) => solidBars(ps, 15000 / span * 100, 'div', 'seg')) + stateMarks(shownCams.flatMap(c => (c.states || []).map(m => ({...m, _cam: c.camera}))), pct) + evMarks(evs, pct, '', '', lanePx, tl.groups, 184);
+    const lane = layered(pieces, (ps) => solidBars(ps, 15000 / span * 100, 'div', 'seg')) + stateMarks(shownCams.flatMap(c => (c.states || []).map(m => ({...m, _cam: c.camera}))), pct) + evMarks(evs, pct, '', '', lanePx, tl.groups, Math.round((oneH - 50) * 1.78) + 6);
     rows = `<div class="tl-row merged"><span class="label"><i class="dot ${recOn ? 'on' : ''}" title="${recOn ? 'Recording' : 'Not recording'}"></i><span class="nm">All cameras</span>${nEv ? `<span class="n" title="Alerts in view">${nEv}</span>` : ''}</span><div class="lanes"><div class="lane"><div class="lw"><div class="tl-grid">${grid}</div>${lane}</div><div class="tl-buf"></div></div><div class="tlp" data-cam="*" title="Time-lapse previews of the cameras shown — blue: ready to scrub · striped: loading · grey: not loaded yet"></div></div></div>`;
   }
   for (const c of mergedNow ? [] : shownCams) {
@@ -9287,12 +9370,13 @@ function drawTimeline(slide) {
   $('tl-allcams').hidden = !rec.cameras.size;
   $('tl-sel-info').textContent = has ? `Clip ${fmtTime(new Date(tl.inT))} – ${fmtTime(new Date(tl.outT))} (${fmtClock((tl.outT - tl.inT) / 1000)})` : '';
   // Download the clip: one camera shown, one Download button next to Clip
-  // end; several, a button per camera (each asks which stream, then makes
-  // the video with its progress shown).
+  // end; several, a choice of the camera (which then asks which stream, and
+  // makes the video with its progress shown).
   const one = tl.data.length === 1;
   $('tl-export1').innerHTML = has && one ? `<button type="button" data-cam="${esc(tl.data[0].camera)}" title="Download this clip as a video">⇩ Download</button>` : '';
-  $('tl-export').innerHTML = has && !one ? tl.data.map(c => `<button type="button" class="small" data-cam="${esc(c.camera)}" title="Download this camera's clip as a video">⇩ ${esc(c.name)}</button>`).join('') : '';
-  for (const b of document.querySelectorAll('#tl-export1 [data-cam], #tl-export [data-cam]')) b.onclick = () => exportVideo(b.dataset.cam, tl.inT, tl.outT);
+  $('tl-export').innerHTML = has && !one ? `<select title="Download this clip of one of the cameras as a video"><option value="">⇩ Download…</option>${tl.data.map(c => `<option value="${esc(c.camera)}">${esc(c.name)}</option>`).join('')}</select>` : '';
+  for (const b of document.querySelectorAll('#tl-export1 [data-cam]')) b.onclick = () => exportVideo(b.dataset.cam, tl.inT, tl.outT);
+  for (const s of document.querySelectorAll('#tl-export select')) s.onchange = () => { const id = s.value; s.value = ''; if (id) exportVideo(id, tl.inT, tl.outT); };
   drawHead();
   drawVTimeline();
   layoutSoon();
@@ -10136,7 +10220,8 @@ function applyTlOrient() {
 }
 $('tl-vmerge').onclick = () => { store.set('tl-merge', !tlMerged()); applyTlOrient(); if (tl.winStart != null) drawTimeline(); };
 $('tl-orient').onclick = () => { store.set('tl-vertical2', store.get('tl-vertical2', false) !== true); applyTlOrient(); };
-window.addEventListener('resize', () => { applyTlOrient(); });
+let tlResize;
+window.addEventListener('resize', () => { applyTlOrient(); clearTimeout(tlResize); tlResize = setTimeout(() => { if (page === 'recordings' && rec.mode === 'timeline' && tl.winStart != null) drawTimeline(); }, 120); });
 // Bars down a lane: footage runs of one kind joined when close; what is
 // being recorded now is drawn on its own.
 function vBars(pieces, gap) {
@@ -10496,71 +10581,79 @@ const PH_AT = 0.5;
 
 
 // ---------- Recordings: arranging the camera pictures ----------
-// Auto picks the number of columns that makes the pictures as big as the
-// room allows (the screen height left after the controls and the timeline);
-// or a number of columns is chosen.
+// The page is as tall as the window: the timeline and its controls at the bottom, in one line whatever the width
+// (fitControls), and the pictures get all the rest. Auto picks the number of columns that makes them as big as that
+// allows; or a number of columns is chosen.
 let layoutQueued = false;
 function layoutSoon() { if (layoutQueued) return; layoutQueued = true; requestAnimationFrame(() => { layoutQueued = false; layoutTlVideos(); }); }
 function layoutTlVideos() {
   tlSpeedLimit();
-  const box = $('tl-videos'), root = $('rec-timeline');
-  if (!box || !root || root.hidden || document.fullscreenElement) return;
+  const box = $('tl-videos'), root = $('rec-timeline'), fs = document.fullscreenElement;
+  // (One picture in full screen: nothing to arrange. The whole page in full screen is arranged as in a window.)
+  if (!box || !root || root.hidden || (fs && fs !== document.documentElement)) return;
   const els = [...box.querySelectorAll(':scope > .surface')];
   // A phone: as wide as the screen — one camera (or the one enlarged) across all of it, up to four two across, then
   // three, then four — and the timeline takes the rest of the screen under them.
   box.classList.toggle('ph-many', narrow() && !tl.solo && els.length > 1);
-  if (narrow() && els.length) {
+  root.classList.toggle('page-fit', !narrow());
+  if (narrow()) {
     const n = tl.solo ? 1 : els.length;
-    box.classList.remove('fit'); box.style.gridTemplateColumns = `repeat(${n === 1 ? 1 : n <= 4 ? 2 : n <= 9 ? 3 : 4}, minmax(0, 1fr))`;
+    root.style.height = ''; fitControls(0);
+    box.classList.remove('fit'); if (n) box.style.gridTemplateColumns = `repeat(${n === 1 ? 1 : n <= 4 ? 2 : n <= 9 ? 3 : 4}, minmax(0, 1fr))`;
     return;
   }
-  if (innerWidth <= 900 || !els.length) { box.classList.remove('fit'); box.style.gridTemplateColumns = ''; return; }
+  // (The readings bar is fixed along the bottom, over the page.)
+  const hw = document.body.classList.contains('has-hw-bar') ? ($('hw-bar') || {}).offsetHeight || 0 : 0;
+  root.style.height = Math.max(380, Math.floor(innerHeight - (root.getBoundingClientRect().top + scrollY) - hw - 6)) + 'px';
+  fitControls(root.clientWidth);
+  if (!els.length) { box.classList.remove('fit'); box.style.gridTemplateColumns = ''; return; }
   const mode = store.get('tl-layout', 'auto'), n = tl.solo ? 1 : els.length, gap = 8;
   box.classList.add('fit');
-  box.style.gridTemplateColumns = '';
   const vert = root.classList.contains('vert'), geom = vert ? vtlGeom() : null;
   // Vertical timeline: the pictures are laid out in what's left after its smallest width; whatever they
   // can't use goes to the timeline (below).
-  const W = vert ? root.clientWidth - (vtlChosen() || geom.min) - VGAP : box.clientWidth; if (W < 200) return;
-  // Height left for the pictures: the window, less what is above them and
-  // the rest of the page (controls, timeline, key).
-  // (Not the side column, nor the drag handle: it is laid over the page, as tall as all of it.)
-  const others = () => { let h = 0; for (const ch of root.children) { if (ch === box || ch.id === 'vtl-col' || ch.hidden) continue; const cs = getComputedStyle(ch); if (cs.display === 'none' || cs.position === 'absolute') continue; h += ch.offsetHeight + (parseFloat(cs.marginTop) || 0) + (parseFloat(cs.marginBottom) || 0); } return h; };
-  const top = box.getBoundingClientRect().top + scrollY;
-  const tryCols = mode === 'auto' ? [...Array(n).keys()].map(i => i + 1) : [Math.min(+mode || 1, n)];
-  // Laid out twice when needed: a new layout can change the height of what is under the pictures (with the
-  // timeline down the side the controls get narrower and wrap onto another row), so it is measured again and,
-  // if that changed, laid out once more for the room really left (else the page ran off the bottom, e.g. after
-  // going full screen).
-  let other = others();
-  for (let pass = 0; pass < 2; pass++) {
-    // (The readings bar is fixed along the bottom, over the page.)
-    const hw = document.body.classList.contains('has-hw-bar') ? ($('hw-bar') || {}).offsetHeight || 0 : 0;
-    const avail = Math.max(240, innerHeight - top - other - hw - 16);
-    let best = null;
-    for (const c of tryCols) {
-      const rows = Math.ceil(n / c);
-      let cw = (W - gap * (c - 1)) / c;
-      if (mode === 'auto') cw = Math.min(cw, ((avail - gap * (rows - 1)) / rows) * 16 / 9);
-      cw = Math.max(cw, 180);
-      const area = cw * cw * 9 / 16 * n, empty = rows * c - n;
-      // Nearly as big in fewer rows wins: side by side rather than stacked, so the page stays within the window.
-      if (!best || area > best.area * 1.06 || (area > best.area * 0.94 && (rows < best.rows || (rows === best.rows && empty < best.empty)))) best = {c, cw, area, empty, rows};
-    }
-    box.style.gridTemplateColumns = `repeat(${best.c}, ${Math.floor(best.cw)}px)`;
-    if (vert) {
-      const used = best.c * Math.floor(best.cw) + gap * (best.c - 1);
-      // A width chosen with the handle wins (the pictures were laid out in what it leaves, above).
-      // (Automatic: no wider than it needs to read well; more room stays with the pictures and their controls.)
-      const panel = vtlChosen() || Math.max(geom.min, Math.min(geom.min + 160, Math.floor(root.clientWidth - used - VGAP)));
-      root.style.setProperty('--vtl-w', panel + 'px');
-      if (panel !== lastVtlW) { lastVtlW = panel; requestAnimationFrame(() => drawVTimeline()); }
-    }
-    const now = others();
-    if (now <= other + 2) break;
-    other = now;
+  const W = vert ? root.clientWidth - (vtlChosen() || geom.min) - VGAP : box.clientWidth, H = box.clientHeight; if (W < 200) return;
+  let best = null;
+  for (const c of mode === 'auto' ? [...Array(n).keys()].map(i => i + 1) : [Math.min(+mode || 1, n)]) {
+    const rows = Math.ceil(n / c);
+    const cw = Math.max(120, Math.min((W - gap * (c - 1)) / c, ((H - gap * (rows - 1)) / rows) * 16 / 9));
+    // (As big either way: the fewer rows.)
+    if (!best || cw > best.cw * 1.01 || (cw > best.cw * 0.99 && rows < best.rows)) best = {c, cw, rows};
+  }
+  box.style.gridTemplateColumns = `repeat(${best.c}, ${Math.floor(best.cw)}px)`;
+  if (vert) {
+    const used = best.c * Math.floor(best.cw) + gap * (best.c - 1);
+    // A width chosen with the handle wins (the pictures were laid out in what it leaves, above).
+    // (Automatic: no wider than it needs to read well; more room stays with the pictures.)
+    const panel = vtlChosen() || Math.max(geom.min, Math.min(geom.min + 160, Math.floor(root.clientWidth - used - VGAP)));
+    root.style.setProperty('--vtl-w', panel + 'px');
+    if (panel !== lastVtlW) { lastVtlW = panel; requestAnimationFrame(() => drawVTimeline()); }
   }
 }
+// The controls (and the timeline's key) in one line of `W` px: a little smaller first; then what can be done without
+// goes (`tight` 1: the words Stream and Layout; 2: the time, which the playhead shows too, and "Alert"; 3: the words of
+// buttons with a symbol, which their hints still say; 4: the volume (the sound button stays) and the clip's times), and only then smaller still. Measured again only when the width or
+// what is in the line changed. (0: a phone, which has its own line.)
+function fitControls(W) {
+  const c = document.querySelector('#rec-timeline > .controls'), lg = document.querySelector('#rec-timeline > .legend');
+  const key = W && W + '|' + [c, lg].map(b => [...b.querySelectorAll('*')].map(x => x.hidden ? '-' : x.children.length ? '' : x.textContent.replace(/\d/g, '0')).join('|')).join();
+  if (fitControls.key === key) return;
+  fitControls.key = key;
+  const natural = (b) => { b.style.zoom = ''; return b.scrollWidth; };
+  c.classList.remove('tight1', 'tight2', 'tight3', 'tight4'); c.style.zoom = lg.style.zoom = '';
+  if (!W) return;
+  // (Borders and rounding don't shrink with the rest: a little more until all of it is in.)
+  const shrink = (b, s, min) => { for (s = Math.min(1, s); s < 1 && s >= min; s -= 0.01) { b.style.zoom = s.toFixed(3); if (b.scrollWidth <= b.clientWidth) break; } };
+  const least = [0.88, 0.84, 0.8, 0.76, 0.45];
+  for (let k = 0; k < least.length; k++) {
+    if (k) c.classList.add('tight' + k);
+    const s = W / (natural(c) + 2);
+    if (s >= least[k] || k === 4) { shrink(c, s, least[4]); break; }
+  }
+  const s = W / (natural(lg) + 2);
+  shrink(lg, s, 0.7);
+}
+new MutationObserver(layoutSoon).observe(document.querySelector('#rec-timeline > .controls'), {subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['hidden']});
 // The side timeline's width chosen with the handle between it and the pictures (0: automatic), kept
 // within what leaves the pictures at least 200 px.
 function vtlChosen() {
@@ -10673,25 +10766,9 @@ async function prefetchSprites() {
   await Promise.all(tl.data.map(c => scrubLoad(c.camera, a, b)));
   if (gen !== tl.pfGen) return;
   paintPreviewStrips();
-  // (From 3 hours of zoom the day's overview is also what stands in while scrubbing fast: see scrubStandIn.)
-  if (tl.zoom >= 10800) for (const c of tl.data) for (let d = Math.floor(a / DAY_MS) * DAY_MS; d < b; d += DAY_MS) ovAsk(c.camera, d, tl.zoom <= OV_ZOOM);
-  // (Zoomed out past a day: pictures are fetched as they are hovered, not all warmed.)
-  if (tl.zoom <= 86400) for (const c of tl.data) scrubWarm(c.camera, a, b, tl.T ?? (a + b) / 2);
-  ovWarm24();
-}
-// The last 24 hours' overview pictures (one small page per camera per day) of the cameras shown are fetched in
-// the background when Recordings opens, and again every few minutes: scrubbing anywhere in the last day, at any
-// zoom, then has a picture at once, replaced by the real one where the pointer slows or stops. Low priority,
-// and not while a camera's video is loading.
-function ovWarm24() {
-  if (!TIMELAPSE || page !== 'recordings' || document.hidden) return;
-  if (videosLoading() || tl.dragging) { clearTimeout(ovWarm24.t); ovWarm24.t = setTimeout(ovWarm24, 2000); return; }
-  const now = Date.now(), a = now - DAY_MS, cams = tl.data.map(c => c.camera).join('|');
-  if (ovWarm24.cams === cams && now - (ovWarm24.at || 0) < 300000) return;
-  ovWarm24.cams = cams; ovWarm24.at = now;
-  // (The hours of the whole first day are asked for: an overview's version is made from all of its day's hours.)
-  const d0 = Math.floor(a / DAY_MS) * DAY_MS;
-  for (const c of tl.data) scrubLoad(c.camera, d0, now).then(() => { for (let d = d0; d < now; d += DAY_MS) ovAsk(c.camera, d, true); });
+  ovFetch(tl.data.map(c => c.camera), a, b, tl.T ?? (a + b) / 2, tl.zoom);
+  // (Zoomed out past half a day the overviews are what dragging shows: a page comes where the pointer stops.)
+  if (ovStep(tl.zoom) !== 900) for (const c of tl.data) scrubWarm(c.camera, a, b, tl.T ?? (a + b) / 2);
 }
 // What the server has made so far is asked for again every 15 s while a timeline is shown (the newest hour keeps growing).
 setInterval(() => {
@@ -11131,7 +11208,7 @@ $('wipe-btn').onclick = async () => {
   try {
     const r = await api('api/maintenance/delete-footage', {method: 'POST'});
     toast(r.message);
-    scrub.cams.clear(); scrub.pages.clear(); scrub.ov.clear(); bmClear();
+    scrub.cams.clear(); scrub.pages.clear(); scrub.ov.clear(); scrub.ovQ = []; bmClear();
     // What this page remembers of the footage goes too (otherwise the timeline shows the old pieces, and the time-lapse
     // line under them, until it is next loaded in full).
     tl.data = []; tl.key = null; tl.fullAt = 0; tl.floor = null; tl.emptySteps = 0;

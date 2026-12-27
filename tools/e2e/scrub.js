@@ -100,6 +100,22 @@ const fail = (m) => { console.error('FAIL: ' + m); process.exitCode = 1; };
   // Footage without pictures is drawn as "generating" (striped), footage with pictures is not.
   const gen = await page.evaluate(([h0]) => { const segs = [{kind: 'sub', start: new Date(h0 - 1800000).toISOString(), end: new Date(h0 + 1800000).toISOString()}]; return stripPieces('front', h0 - 3600000, 7200000, segs).map(p => p.cls + ':' + Math.round(p.a) + '-' + Math.round(p.b)); }, [h0]);
   if (!gen.some((x) => x.startsWith('s-loading:25-50')) || !gen.some((x) => x.startsWith('s-ready'))) fail('strip pieces: ' + JSON.stringify(gen));
+  // Zoomed out to a day: the day's sheet is loaded and, with the hours' own pages gone from memory, gives a new
+  // picture at every step of a quick drag.
+  const day = await page.evaluate(async (h0) => {
+    const z = $('tl-zoom'); if (![...z.options].some((o) => +o.value === 86400)) z.add(new Option('24 h', 86400));
+    z.value = 86400; z.dispatchEvent(new Event('change')); tl.T = h0; drawTimeline();
+    const src = () => { const e = document.querySelector('#tl-videos .sprite'); return e && !e.hidden && e._cv ? `${e._cv.dataset.src} ${e._drawn && e._drawn.T}` : ''; };
+    tl.dragging = true;
+    for (let i = 0; i < 80 && ![...scrub.ov].some(([k, s]) => k.includes('|900|') && s.im); i++) { tl.T = h0 + 1800000 + i; previewAll(); await new Promise((r) => setTimeout(r, 100)); }
+    await new Promise((r) => setTimeout(r, 500));
+    scrub.pages.clear(); for (const k of [...scrub.bm.keys()]) if (!k.includes('scrub-ov')) scrub.bm.delete(k);
+    const seen = new Set();
+    for (let i = 0; i < 4; i++) { tl.T = h0 + i * 900000; previewAll(); await new Promise((r) => setTimeout(r, 20)); seen.add(src()); }
+    tl.dragging = false;
+    return [...seen];
+  }, h0);
+  if (day.length !== 4 || !day.every((x) => /scrub-ov\/900-/.test(x))) fail('zoomed out to a day, a quick drag does not show a new picture at each step: ' + JSON.stringify(day));
   if (problems.length) fail(problems.join('\n'));
   console.log('requests:', asked.length);
   await browser.close();

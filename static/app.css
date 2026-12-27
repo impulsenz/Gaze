@@ -630,14 +630,14 @@ button.save-bad { animation: savebad .6s ease; border-color: var(--red, #e74c3c)
 /* Merged: one tall line, the footage along its bottom and big alert pictures above it.
    Looks like the vertical line turned on its side: the same green footage bar, the same coloured
    alert bars on its edge, the same pictures with a coloured frame. */
-.tl-row.merged { height: 150px; --stm-c: 21px; --stm-up: 121px; }
+.tl-row.merged { height: var(--tl-one, 150px); --stm-c: 21px; --stm-up: calc(var(--tl-one, 150px) - 29px); }
 .tl-row.merged .label { align-self: center; display: flex; align-items: center; gap: 6px; font-weight: 600; }
 .tl-row.merged .lane { border: 1px solid var(--border); border-radius: 6px; }
 .tl-row.merged .seg { top: auto; bottom: 12px; height: 18px; border-radius: 3px; background: linear-gradient(180deg, #3f7f56, #2d5a3a); min-width: 2px; }
 .tl-row.merged .seg.clip { background: linear-gradient(180deg, #8b6fd6, #6a4fb8); }
 .tl-row.merged .ev { top: auto; bottom: 15px; height: 12px; min-width: 3px; border-radius: 2px; border: 0; box-shadow: none; background: var(--evc, #f59e0b); opacity: .95; }
 .tl-row.merged .ev.cat-person { --evc: var(--cat-person); } .tl-row.merged .ev.cat-vehicle { --evc: #fbbf24; } .tl-row.merged .ev.cat-animal { --evc: #34d399; } .tl-row.merged .ev.cat-package { --evc: #f472b6; } .tl-row.merged .ev.cat-motion { --evc: #f59e0b; }
-.tl-row.merged .evt { top: 6px; width: 178px; height: 100px; border-radius: 6px; box-shadow: 0 2px 8px rgba(0, 0, 0, .35); }
+.tl-row.merged .evt { top: 6px; width: calc((var(--tl-one, 150px) - 50px) * 1.78); height: calc(var(--tl-one, 150px) - 50px); border-radius: 6px; box-shadow: 0 2px 8px rgba(0, 0, 0, .35); }
 .tl-row .ev .ic { position: absolute; top: 2px; left: 50%; transform: translateX(-50%); font-size: 15px; cursor: pointer; padding: 2px; }
 .tl-row .ev.hot { outline: 2px solid #fff; outline-offset: 1px; z-index: 3; background: rgba(167,139,250,.9); }
 .tl-row .ev.motion.hot { background: rgba(245,158,11,.9); }
@@ -1438,7 +1438,7 @@ dialog.wn-dlg ul { margin: 0; padding-left: 20px; display: grid; gap: 8px; line-
 /* ===================================================================
    Timelines — Recordings and the camera view share one look.
    =================================================================== */
-.tl-row { height: 66px; border-bottom: 1px solid var(--tl-rowline); }
+.tl-row { height: var(--tl-each, 66px); border-bottom: 1px solid var(--tl-rowline); }
 .tl-row .lane, .ctl-lane { background: var(--tl-lane); }
 .tl-row:hover .lane { background: var(--tl-lane-hover); }
 /* scale */
@@ -1657,11 +1657,24 @@ dialog.wn-dlg ul { margin: 0; padding-left: 20px; display: grid; gap: 8px; line-
 .tl-top .filters .popover { top: auto; bottom: calc(100% + 6px); left: 0; right: auto; overflow-y: auto; }
 .tl-top .filters .popover.down { top: calc(100% + 6px); bottom: auto; }
 
-/* Recordings: one camera's picture leaves room for the toolbar and timeline below it */
-@media (min-width: 900px) {
-  #page-recordings.tl-mode .tl-videos:has(> .surface:only-child) { grid-template-columns: min(100%, calc((100vh - 360px) * 16 / 9)); justify-content: center; }
-  #page-recordings.tl-mode .tl-videos.solo .surface.solo { width: min(100%, calc((100vh - 360px) * 16 / 9)); }
-}
+/* Recordings fills the window (layoutTlVideos sets its height): the timeline and its controls at the bottom, the
+   controls in one line (fitControls), the pictures all the rest. */
+#rec-timeline.page-fit { display: flex; flex-direction: column; gap: 6px; margin: -8px 0 -18px; }
+#rec-timeline.page-fit > * { flex: none; margin: 0; }
+#rec-timeline.page-fit > .tl-videos { flex: 1 1 0; min-height: 0; align-content: center; }
+#rec-timeline.page-fit > .controls, #rec-timeline.page-fit > .legend { flex-wrap: nowrap; white-space: nowrap; overflow: hidden; min-width: 0; }
+#rec-timeline.page-fit > .controls > *, #rec-timeline.page-fit > .legend > * { flex: none; max-width: none; }
+#rec-timeline.page-fit .controls:not(.tight3) #tl-play { min-width: 92px; }
+#rec-timeline.page-fit #tl-quality { width: 128px; }
+#rec-timeline.page-fit #tl-layout { width: 136px; }
+@media (max-height: 700px) { #rec-timeline.page-fit > .legend { display: none; } }
+.controls.tight1 .tl-pick { font-size: 0; gap: 0; } .controls.tight1 .tl-pick select { font-size: 14px; }
+.controls.tight2 #tl-time, .controls.tight2 .tl-w { display: none; } .controls.tight2 #tl-vol { width: 56px; }
+/* (The space after the symbol is so wide that the words are outside the button.) */
+.controls.tight3 :is(#tl-play, #tl-back10, #tl-fwd10, #tl-live, #tl-sound, #tl-orient, #tl-vmerge, .rec-boxes-btn, #tl-case-pic, #tl-case-clip, #tl-export1 button) {
+  width: 44px; min-width: 0; padding-left: 0; padding-right: 0; text-indent: 12px; text-align: left; justify-content: flex-start; overflow: hidden; word-spacing: 60px; }
+.controls.tight3 #tl-sel-info { max-width: 150px; overflow: hidden; text-overflow: ellipsis; }
+.controls.tight4 :is(#tl-vol, #tl-sel-info) { display: none; } #rec-timeline.page-fit .controls.tight4 :is(#tl-quality, #tl-layout) { width: 92px; }
 #f-refresh .rf-t { display: none; } #page-recordings.tl-mode #f-refresh .rf-t { display: inline; }
 .ptz-msg:empty { display: none; }
 /* Full screen: the timeline uses the whole width (no camera name column) */
@@ -1763,6 +1776,8 @@ table.modes tr.mode-on td { border-bottom: 1px solid var(--border); }
 .fc-acts .fc-fix { grid-column: 1 / -1; }
 
 .lay-dlg { width: min(860px, 96vw); }
+/* (Its buttons, and who gets the big spots, stay in sight however long the list is.) */
+.lay-dlg > .head { position: sticky; top: 0; z-index: 2; flex-wrap: wrap; background: var(--panel); }
 .lay-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
 .lay { display: flex; flex-direction: column; align-items: stretch; gap: 6px; padding: 8px; height: auto; text-align: center; white-space: normal; }
 .lay svg { width: 100%; height: 96px; }
@@ -1770,7 +1785,7 @@ table.modes tr.mode-on td { border-bottom: 1px solid var(--border); }
 .lay svg rect.big { fill: color-mix(in srgb, var(--accent, #4f8cff) 35%, var(--panel)); stroke: var(--accent, #4f8cff); }
 .lay.on { outline: 2px solid var(--accent, #4f8cff); }
 .lay span { font-size: 12px; }
-.lay-big { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.lay-big { flex: 1 0 100%; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .lay svg rect.room { fill: var(--bg); stroke: none; }
 .lay-room { gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
 .lay-room small { opacity: .8; }
@@ -2248,38 +2263,37 @@ body > #cam-tray { top: 52px; bottom: 28px; }
 /* Recordings: the timeline down the side */
 .vtl, .vtl-col { display: none; }
 @media (min-width: 901px) {
-  #rec-timeline.vert { display: grid; grid-template-columns: minmax(0, 1fr) var(--vtl-w, 260px); column-gap: 10px; align-items: start; position: relative; }
+  #rec-timeline.vert { display: grid; grid-template-columns: minmax(0, 1fr) var(--vtl-w, 260px); grid-template-rows: minmax(0, 1fr) auto auto; column-gap: 10px; position: relative; }
   /* The handle between the pictures and the timeline: drag left or right to make the timeline wider or
      narrower (the pictures take what's left); double-click for the automatic width. */
   .vtl-split { display: none; }
-  #rec-timeline.vert > .vtl-split { display: block; position: absolute; top: 0; bottom: 0; right: calc(var(--vtl-w, 260px) + 1px); width: 8px; z-index: 9; cursor: col-resize; touch-action: none; }
+  #rec-timeline.vert > .vtl-split { display: block; position: absolute; grid-area: 1 / 1 / 2 / -1; top: 0; bottom: 0; right: calc(var(--vtl-w, 260px) + 1px); width: 8px; z-index: 9; cursor: col-resize; touch-action: none; }
   #rec-timeline.vert > .vtl-split::after { content: ''; position: absolute; left: 3px; top: 50%; width: 2px; height: 48px; margin-top: -24px; border-radius: 2px; background: var(--border); transition: background .15s, height .15s; }
   #rec-timeline.vert > .vtl-split:hover::after, #rec-timeline.vert > .vtl-split.on::after { background: var(--accent); height: 96px; margin-top: -48px; }
   #rec-timeline.vert > .tl-videos { grid-column: 1; grid-row: 1; }
   /* The right-hand column: the top bar (what is shown, zoom, earlier / later) above the timeline. */
-  #rec-timeline.vert > .vtl-col { display: flex; flex-direction: column; gap: 6px; grid-column: 2; grid-row: 1 / span 8; position: sticky; top: 64px; z-index: 10; height: calc(100vh - 80px - var(--hw-h, 0px)); min-height: 420px; min-width: 0; }
+  #rec-timeline.vert > .vtl-col { display: flex; flex-direction: column; gap: 6px; grid-column: 2; grid-row: 1; z-index: 10; min-height: 0; min-width: 0; }
   /* Its buttons fill the column's width: the title and cameras, the day and time-lapse, then zoom and
-     earlier / later in a row of four (rows join up when the column is wide enough). */
+     earlier / later in a row (rows join up when the column is wide enough). */
   #rec-timeline.vert .vtl-col > .tl-top { margin: 0; flex: none; flex-direction: column; align-items: stretch; gap: 6px; padding: 8px; }
   #rec-timeline.vert .vtl-col > .tl-top > .spacer { display: none; }
   #rec-timeline.vert .vtl-col .tl-top-l, #rec-timeline.vert .vtl-col .tl-top .filters { width: 100%; }
   #rec-timeline.vert .vtl-col .tl-top .filters > *, #rec-timeline.vert .vtl-col .tl-top .filters .dropdown > button { flex: 1 1 auto; justify-content: center; text-align: center; }
   #rec-timeline.vert .vtl-col .tl-top .filters > .page-title { flex: none; }
   #rec-timeline.vert .vtl-col .tl-top .filters .dropdown { display: flex; }
-  #rec-timeline.vert .vtl-col .tl-top-r { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
-  #rec-timeline.vert .vtl-col .tl-top-r button { justify-content: center; text-align: center; }
+  #rec-timeline.vert .vtl-col .tl-top-r { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+  #rec-timeline.vert .vtl-col .tl-top-r button { justify-content: center; text-align: center; min-width: 0; padding-left: 0; padding-right: 0; }
   #rec-timeline.vert .vtl-col .tl-top-r .tl-zoom-btns { display: contents; }
   /* Its choices open towards the pictures, not off the right edge. */
   #rec-timeline.vert .vtl-col .filters .popover { left: auto; right: 0; }
   #rec-timeline.vert .vtl-col > .vtl { display: block; position: relative; flex: 1; min-height: 0; user-select: none; touch-action: none;
     background: var(--panel); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
-  /* The controls, key and hint sit under the pictures (left); the timeline runs down the whole right side. */
-  #rec-timeline.vert > .controls, #rec-timeline.vert > .legend, #rec-timeline.vert > .hint { grid-column: 1; min-width: 0; }
-  #rec-timeline.vert > .controls { flex-wrap: wrap; }
+  /* The controls and the key run along the bottom, under both. */
+  #rec-timeline.vert > .controls, #rec-timeline.vert > .legend { grid-column: 1 / -1; }
   #rec-timeline.vert > #tl { display: none; }
 }
 @media (max-width: 900px) { #tl-orient { display: none !important; } }
-.tl-videos.fit { justify-content: center; align-content: start; }
+.tl-videos.fit { justify-content: center; }
 .tl-videos.fit .surface { width: 100% !important; margin: 0 !important; }
 .vlab:hover { background: var(--panel3); }
 .vlab .dot.on { background: #ef4444; box-shadow: 0 0 6px #ef4444; }

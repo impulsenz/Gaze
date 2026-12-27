@@ -26,7 +26,7 @@ pub struct Voice {
 /// fraction of a second to over a second (starting the voice program).
 static MADE: std::sync::Mutex<Vec<(String, Vec<i16>)>> = std::sync::Mutex::new(Vec::new());
 /// How many are kept (a few seconds of 8 kHz sound each: a few MB at most).
-const KEEP_MADE: usize = 24;
+const KEEP_MADE: usize = 64;
 
 /// Say `text`: 8 kHz mono samples, ready for the speaker.
 pub async fn speak(ffmpeg: &str, text: &str, t: &TtsConfig) -> Result<Vec<i16>> {
@@ -49,7 +49,7 @@ pub async fn speak(ffmpeg: &str, text: &str, t: &TtsConfig) -> Result<Vec<i16>> 
     let s = make(ffmpeg, &text, t).await?;
     // (A downloaded voice still being fetched speaks with the computer's
     // own meanwhile: that isn't kept, so the right voice is used next time.)
-    if !t.voice.strip_prefix("piper:").is_some_and(|id| !crate::piper::installed(id)) {
+    if !downloading(t) {
         let mut m = MADE.locked();
         m.retain(|(k, _)| *k != key);
         m.push((key, s.clone()));
@@ -59,6 +59,11 @@ pub async fn speak(ffmpeg: &str, text: &str, t: &TtsConfig) -> Result<Vec<i16>> 
         }
     }
     Ok(s)
+}
+
+/// Is the chosen voice a downloaded one that isn't here yet?
+pub fn downloading(t: &TtsConfig) -> bool {
+    t.voice.strip_prefix("piper:").is_some_and(|id| !crate::piper::installed(id))
 }
 
 async fn make(ffmpeg: &str, text: &str, t: &TtsConfig) -> Result<Vec<i16>> {

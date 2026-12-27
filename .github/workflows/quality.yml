@@ -28,6 +28,9 @@
 # - going through many faces fast under People & vehicles (tools/e2e/faces.js);
 # - one camera opened from Live, on the page and in full screen: its controls, its
 #   timeline, and the other cameras at the side (tools/e2e/camera-view.js);
+# - Recordings fills the window at any size, its controls in one line
+#   (tools/e2e/recordings-fit.js);
+# - an alert plays on its card whatever it has to play (tools/e2e/alert-hover.js);
 # - Live's layouts, made for a wide and an upright screen (tools/e2e/layouts.js);
 # - another GAZE's cameras, added, used, sorted and removed (tools/e2e/sites.js);
 # - the backup, from the page to a file that arrives, with stand-ins for Google
@@ -163,6 +166,12 @@ jobs:
       - name: One camera, opened
         if: ${{ !cancelled() && steps.smoke.outcome != 'skipped' }}
         run: node tools/e2e/camera-view.js
+      - name: Recordings fills the window, its controls in one line
+        if: ${{ !cancelled() && steps.smoke.outcome != 'skipped' }}
+        run: node tools/e2e/recordings-fit.js
+      - name: An alert plays on its card
+        if: ${{ !cancelled() && steps.smoke.outcome != 'skipped' }}
+        run: node tools/e2e/alert-hover.js
       - name: Live's layouts fill the screen
         if: ${{ !cancelled() && steps.smoke.outcome != 'skipped' }}
         run: node tools/e2e/layouts.js
