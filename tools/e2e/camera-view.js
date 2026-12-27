@@ -6,7 +6,7 @@
 //   from there in standard quality. The time-lapse is there before anyone points at the timeline.
 // - All cameras, always in the same order, come in at the right edge, go away or stay, and a click changes the camera, also in full screen,
 //   with its own timeline and controls. Nothing goes on streaming behind.
-// - A pop-out window goes full screen, in full quality, and back with a double-click; its cameras are chosen at its side.
+// - A pop-out window goes full screen and back with a double-click, several cameras in standard quality (unless switched) and one alone in full; its cameras are chosen at its side.
 // - "Hardware restart" is there only for a camera that takes the ONVIF login, and restarts it.
 // - On a phone held upright everything is on one screen, with the controls under the picture.
 // - The camera's name and the time are drawn into saved videos where that is ticked, and only there.
@@ -278,18 +278,33 @@ function footage() {
   await winShot('pop');
   await win.mouse.move(500, 300); await sleep(700);
   await win.dblclick('#dash .tile', { position: { x: 150, y: 90 } });
-  await is('a double-click: full screen, all in full quality', { cams: 'back front', q: 'main', hd: true, full: true, wall: true });
+  await is('a double-click: full screen, several still in standard quality', { cams: 'back front', q: 'sub', full: true, wall: true });
   await win.mouse.move(1279, 400);
   await is('the cameras at the side in full screen', { ticked: 'front back' });
   await win.click('.ct-cam[data-tray=gate]');
-  await is('one more in full screen', { cams: 'back front gate', q: 'main', full: true });
+  await is('one more in full screen', { cams: 'back front gate', q: 'sub', full: true });
   await win.check('#cam-tray input'); await win.mouse.move(400, 300);
   await winShot('pop-full');
   must(await win.evaluate(() => [...document.querySelectorAll('#dash .tile')].every((x) => x.getBoundingClientRect().right <= $('cam-tray').getBoundingClientRect().left + 1)), 'the cameras at the side cover the pictures though they stay');
   await win.dblclick('#dash .tile', { position: { x: 150, y: 90 } });
   await is('a double-click again: back in the window', { cams: 'back front gate', q: 'sub', full: false, wall: false });
+  await win.click('#grid-stream [data-q=main]');
+  await is('all switched to full quality', { cams: 'back front gate', q: 'main', hd: true });
+  await win.dblclick('#dash .tile', { position: { x: 150, y: 90 } });
+  await is('switched to full quality, in full screen too', { cams: 'back front gate', q: 'main', full: true });
+  await win.dblclick('#dash .tile', { position: { x: 150, y: 90 } });
+  await is('back in the window once more', { full: false, wall: false });
+  await win.click('#grid-stream [data-q=sub]');
+  await is('and switched back', { q: 'sub' });
+  await win.mouse.move(1000, 600); await win.mouse.move(1279, 400);
+  await win.click('.ct-cam[data-tray=gate]'); await win.click('.ct-cam[data-tray=back]');
+  await is('a window with one camera shows it in full quality', { cams: 'front', q: 'main', hd: true, full: false });
+  await win.click('.ct-cam[data-tray=gate]'); await win.click('.ct-cam[data-tray=back]');
+  await is('several again: standard quality', { cams: 'back front gate', q: 'sub' });
   await win.click('#dash .tile[data-id=front]', { position: { x: 150, y: 90 } });
   await is('one camera enlarged', { cams: 'front', q: 'main', ticked: 'front' });
+  // Switched while by itself: among the others it stays as it was.
+  must(await win.evaluate(() => { const c = cam('front'); switchStream(document.querySelector('#dash .tile')); const a = feedQ(c, 'focus') + feedQ(c, 'grid'); switchStream(document.querySelector('#dash .tile')); return a + feedQ(c, 'focus') + feedQ(c, 'grid'); }) === 'subsubmainsub', 'switching a camera by itself changes it among the others');
   await win.click('.ct-cam[data-tray=back]');
   await is('another one enlarged instead', { cams: 'back', ticked: 'back' });
   await win.evaluate(() => store.set('cam-tray', false)); await win.close();

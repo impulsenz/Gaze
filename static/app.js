@@ -1010,9 +1010,10 @@ function feedQ(c, ctx) {
   if (p === 'main' || p === 'sub') return p;
   return ctx === 'focus' ? 'main' : gridStream;
 }
-// How a camera of the grid is shown: 'focus' (full quality) when it is enlarged, and for every camera of a pop-out
-// window in full screen.
-const tileCtx = (id) => (POP && wall) || ((wall || POP) && wallSolo === id) ? 'focus' : 'grid';
+// How a camera of the grid is shown: 'focus' (full quality) when it is the only one, or enlarged; several together,
+// in whatever layout, window or full screen, are 'grid'.
+const alone = () => layout.length === 1 || !!((wall || POP) && wallSolo);
+const tileCtx = (id) => layout.length === 1 || ((wall || POP) && wallSolo === id) ? 'focus' : 'grid';
 function setGridStream(q) {
   gridStream = q;
   try { localStorage.setItem('nvr-grid-stream', JSON.stringify(q)); } catch (e) {}
@@ -1316,9 +1317,8 @@ function switchStream(surface) {
   if (!c) return;
   const ctx = isFocus ? 'focus' : tileCtx(c.id);
   const q = feedQ(c, ctx) === 'main' ? 'sub' : 'main';
-  // The choice is the camera's, in the grid, opened and full screen alike,
-  // so it doesn't flip back when going in or out of full screen.
-  setFeedQ(c, 'focus', q); setFeedQ(c, 'grid', q);
+  // (Only for how it is shown now: a camera switched while opened stays as it was among the others.)
+  setFeedQ(c, ctx, q);
   if (isFocus) bindFocusImage(c);
   else {
     // Swap the picture's stream in place: rebuilding the tiles would take
@@ -4343,6 +4343,7 @@ function toggleEditButtons() {
   // (A pop-out window keeps a layout of the cameras ticked too.)
   $('dash-edit').hidden = editing || !!wallSolo || (groupId === PICK && !POP);
   for (const id of ['dash-auto', 'dash-cancel', 'dash-save']) $(id).hidden = !editing;
+  $('grid-stream').hidden = alone();
   $('dash-layouts').hidden = !!wallSolo || (groupId === PICK && !POP);
   for (const id of ['grp-sel', 'grp-prev', 'grp-next', 'grp-manage', 'wall-btn']) $(id).disabled = editing;
   $('wall-btn').textContent = wall ? '✕ Exit full screen' : '⛶ Full screen';

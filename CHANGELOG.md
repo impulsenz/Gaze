@@ -1,5 +1,9 @@
 # What's new in GAZE
 
+## Unreleased
+
+* **Several cameras together are in standard quality, one camera by itself in HD.** That now goes for every layout, group, window and full screen: a pop-out window in full screen no longer shows all its cameras in HD by itself, and a group or window with a single camera shows it in HD. To have several in HD, choose **Stream 1** at the top of Live (or of the pop-out window) before you go to full screen; it is remembered in this browser. Switching an opened camera's stream no longer changes it among the others.
+
 ## 1.0.61 — December 2026
 
 * **The siren and *Say…* are as loud as they can be.** Speech through a camera is about 6 dB louder (its quiet parts are brought up, without crackling), the siren close to 2 dB, the most the sound can carry. And GAZE turns the camera's own speaker up to full before it sounds the siren or speaks, where the camera lets that be set over ONVIF; it stays there afterwards, for *Push to talk* too. (**Settings → Voice & talking → Loudness** still turns *Say…* down, if you ever want that.)

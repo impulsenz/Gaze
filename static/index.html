@@ -112,7 +112,7 @@ addEventListener('load', function () {
         <!-- Full screen: show each camera group in turn (Off, or how long each group stays); the countdown says when the next comes. -->
         <select id="wall-cycle-s" class="wall-only" title="Show your camera groups one after another, by themselves"><option value="0">⟳ Switch groups: off</option><option value="10">⟳ Next group every 10 s</option><option value="20">⟳ Next group every 20 s</option><option value="30">⟳ Next group every 30 s</option><option value="60">⟳ Next group every minute</option><option value="300">⟳ Next group every 5 minutes</option></select>
         <span class="wall-only muted" id="wall-cycle-left" hidden></span>
-        <div class="seg" id="grid-stream" title="Show every camera on this page from stream 1 (main, full quality) or stream 2 (sub-stream, light)"><button type="button" data-q="main">Stream 1</button><button type="button" data-q="sub">Stream 2</button></div>
+        <div class="seg" id="grid-stream" title="Several cameras together show stream 2 (sub-stream, light) unless you choose stream 1 (main, full quality) here; it goes for full screen too. A camera by itself always starts in full quality."><button type="button" data-q="main">Stream 1</button><button type="button" data-q="sub">Stream 2</button></div>
         <button type="button" class="live-boxes-btn" aria-pressed="false" title="Draw a box around each person, vehicle or animal the AI sees, as it happens (the AI then follows these cameras closely)">▢ AI boxes</button>
         <button id="dash-layouts" title="Layouts that fill your screen: equal grids, or big pictures with smaller ones around them">▦ Layouts</button>
         <button id="dash-edit">Edit layout</button>
