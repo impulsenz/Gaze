@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## Unreleased
+## 1.0.61 — December 2026
 
 * **The siren and *Say…* are as loud as they can be.** Speech through a camera is about 6 dB louder (its quiet parts are brought up, without crackling), the siren close to 2 dB, the most the sound can carry. And GAZE turns the camera's own speaker up to full before it sounds the siren or speaks, where the camera lets that be set over ONVIF; it stays there afterwards, for *Push to talk* too. (**Settings → Voice & talking → Loudness** still turns *Say…* down, if you ever want that.)
 * **Layouts that fill your screen.** Live → **▦ Layouts** now looks at the size and shape your screen is set to (or this window's: switch at the top) and at how many cameras you have, and works out layouts for exactly that: equal grids and mixes of big, medium and small pictures, with the big ones left, right, at the top or at the bottom. Each says how much of the screen it fills, the fullest first, and its picture shows any space left over. Wide, square and upright screens each get their own. With most numbers of cameras something fills the whole screen; with two or three on one screen some space always stays empty, as the pictures keep their shape. Pictures may be up to 15% wider or taller than before where that leaves less black around them.
