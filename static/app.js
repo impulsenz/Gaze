@@ -10632,8 +10632,9 @@ function layoutTlVideos() {
 }
 // The controls (and the timeline's key) in one line of `W` px: a little smaller first; then what can be done without
 // goes (`tight` 1: the words Stream and Layout; 2: the time, which the playhead shows too, and "Alert"; 3: the words of
-// buttons with a symbol, which their hints still say; 4: the volume (the sound button stays) and the clip's times), and only then smaller still. Measured again only when the width or
-// what is in the line changed. (0: a phone, which has its own line.)
+// buttons with a symbol, which their hints still say; 4: the volume (the sound button
+// stays) and the clip's times), and only then smaller still. Measured again only when the width or what is in the line
+// changed. (0: a phone, which has its own line.)
 function fitControls(W) {
   const c = document.querySelector('#rec-timeline > .controls'), lg = document.querySelector('#rec-timeline > .legend');
   const key = W && W + '|' + [c, lg].map(b => [...b.querySelectorAll('*')].map(x => x.hidden ? '-' : x.children.length ? '' : x.textContent.replace(/\d/g, '0')).join('|')).join();
@@ -10675,6 +10676,12 @@ function vtlChosen() {
 $('tl-layout').value = store.get('tl-layout', 'auto');
 $('tl-layout').onchange = () => { store.set('tl-layout', val('tl-layout')); layoutTlVideos(); };
 window.addEventListener('resize', layoutSoon);
+// What is above the page (the top bar, a notice that comes or goes, Recordings' own bar) and the readings bar below it
+// take room of their own: arranged again when one of them gets taller or lower.
+(() => {
+  const seen = new ResizeObserver(layoutSoon), bar = $('hw-bar'), box = {box: 'border-box'}; if (bar) seen.observe(bar, box);
+  for (let e = $('rec-timeline'); e && e !== document.body; e = e.parentElement) for (let x = e.previousElementSibling; x; x = x.previousElementSibling) if (!/^(SCRIPT|STYLE|TEMPLATE|DIALOG)$/.test(x.tagName)) seen.observe(x, box);
+})();
 // The timeline down the page drawn again for its new size (a phone's gets what the pictures leave: more or
 // fewer cameras, one enlarged, the browser's bars showing or hiding).
 if ('ResizeObserver' in window) {

@@ -80,6 +80,16 @@ const best = (n, W, H) => Math.max(...Array.from({ length: n }, (_, i) => { cons
         if (SHOTS && width < 2000) await page.screenshot({ path: path.join(SHOTS, `rec-fit-${ways.findIndex((w) => w[0] === way)}-${width}.png`) });
       }
     }
+    // Something above or below the page gets taller, then goes, without the window changing (a notice, the readings bar).
+    await page.setViewportSize({ width: 1366, height: 800 });
+    for (const [what, find] of [['the top bar', "document.querySelector('header')"], ['the readings bar', "$('hw-bar')"], ["Recordings' bar", "$('f-tlx').parentElement"]]) {
+      for (const pad of ['60px', '']) {
+        const did = await page.evaluate(([f, p]) => { const e = eval(f); if (!e || !e.offsetHeight) return false; e.style.paddingBottom = p; return true; }, [find, pad]);
+        await sleep(350);
+        const r = await page.evaluate(look);
+        must(did && r.scroll <= 0 && Math.abs(r.below) <= 14, `${what} ${pad ? 'taller' : 'as before'}: the page is not as tall as the window: ${did} ${JSON.stringify(r)}`);
+      }
+    }
   } catch (e) {
     problems.push(e.message);
   }
