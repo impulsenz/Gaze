@@ -5450,24 +5450,9 @@ function chimeTune(notes, seconds, decay, loud) {
   }
   return out;
 }
-// Talking stopped: three quick falling notes (G, E, C), softer and shorter
-// than the doorbell chime.
+// Talking starts: three quick rising notes (C, E, G). Talking stopped: the same three falling.
+function helloChime() { return chimeTune([[523.25, 0], [659.25, 0.13], [783.99, 0.26]], 0.7, 9, 0.4); }
 function goodbyeChime() { return chimeTune([[783.99, 0], [659.25, 0.13], [523.25, 0.26]], 0.7, 9, 0.4); }
-// A two-tone "ding-dong" doorbell chime: 8 kHz, 16-bit samples, like the
-// voice sent to the camera's speaker.
-function doorbellChime() {
-  const rate = 8000, notes = [[659.25, 0], [523.25, 0.55]], len = Math.round(rate * 1.6);
-  const out = new Int16Array(len);
-  for (const [f, start] of notes) {
-    const s0 = Math.round(start * rate);
-    for (let i = 0; s0 + i < len; i++) {
-      const t = i / rate, env = Math.min(1, t / 0.01) * Math.exp(-t * 3.2);
-      const v = Math.sin(2 * Math.PI * f * t) + 0.35 * Math.sin(2 * Math.PI * f * 2 * t) + 0.12 * Math.sin(2 * Math.PI * f * 3 * t);
-      out[s0 + i] = Math.max(-32767, Math.min(32767, out[s0 + i] + v * env * 0.55 * 32767 / 1.47));
-    }
-  }
-  return out;
-}
 async function startTalk(camId, latch) {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.AudioWorkletNode) {
     toast('The browser only allows the microphone on secure pages: open GAZE as https://… (for example through Tailscale) or as http://localhost on this computer.', true);
@@ -5477,11 +5462,11 @@ async function startTalk(camId, latch) {
   // Hear the camera too, so the conversation goes both ways (the sound
   // stays on afterwards to hear the answer; the speaker button turns it off).
   if (!soundOn(camId)) startSound(camId);
-  // A doorbell chime first (camera's setting): sent ahead of the voice, which
+  // A short chime first (camera's setting): sent ahead of the voice, which
   // starts once the chime has played.
   const camInfo = status && status.cameras.find(x => x.id === camId);
   if (!camInfo || camInfo.talk_chime !== false) {
-    const chime = doorbellChime();
+    const chime = helloChime();
     for (let i = 0; i < chime.length; i += 320) t.queue.push(chime.slice(i, i + 320).buffer);
     t.chimeMs = chime.length / 8;
   }
@@ -12094,7 +12079,7 @@ async function openCameraDialog(id, clone) {
         <label class="cam-only">Two-way audio</label>
         <div class="cam-only"><label class="check"><input type="checkbox" id="c-talk" ${c.talk ? 'checked' : ''}> Talk through this camera's speaker${tip('Adds a 🎙️ Push to talk button to the camera’s live view: hold it and speak into this phone’s or computer’s microphone, and whoever is there hears you. Works with cameras and doorbells that have a speaker and support two-way audio over ONVIF (most Dahua, Hikvision, Amcrest and Axis).')}</label>
           <div class="hint">Shows a <b>🎙️ Push to talk</b> button on the camera's live view.</div>
-          <label class="check" style="margin-top:6px"><input type="checkbox" id="c-chime" ${c.talk_chime !== false ? 'checked' : ''}> Ring a doorbell chime first, to get the attention of whoever is there (and a short "goodbye" tune when you stop)</label>
+          <label class="check" style="margin-top:6px"><input type="checkbox" id="c-chime" ${c.talk_chime !== false ? 'checked' : ''}> Play three rising notes first, to get the attention of whoever is there (and three falling ones when you stop)</label>
           <input type="text" id="c-talk-url" value="${esc(c.talk_url || '')}" placeholder="Speaker address (optional) – empty uses the main stream address" style="margin-top:6px">
           <div class="tapo-talk" id="c-tapo-row" hidden><div class="row" style="margin-top:6px"><span class="muted">Tapo camera:</span><input type="password" id="c-tapo-pw" placeholder="TP-Link account password" autocomplete="new-password" style="flex:1"><button type="button" id="c-tapo-use">Use for talking</button></div>
             <div class="hint">Tapo cameras talk through their own connection, not the camera account made for the video. Enter the password of the TP-Link / Tapo app account the camera is in. GAZE then uses <code>tapo://admin:…@camera</code> as the speaker address (the password stays hidden like the others).</div></div>

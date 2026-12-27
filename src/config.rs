@@ -1638,7 +1638,7 @@ pub struct CameraConfig {
     pub talk: bool,
     /// RTSP address with the camera's audio back-channel (empty = main stream).
     pub talk_url: String,
-    /// A doorbell chime plays through the camera's speaker as soon as you
+    /// A short chime plays through the camera's speaker as soon as you
     /// start talking (to get the attention of whoever is there).
     pub talk_chime: bool,
     /// Re-encode recordings to H.264 (uses the GPU encoder if configured).

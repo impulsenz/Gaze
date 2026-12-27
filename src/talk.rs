@@ -231,7 +231,7 @@ impl Talk {
 
     /// Send 8 kHz mono samples to the camera's speaker, at playing speed:
     /// at most a tenth of a second ahead of real time (a sound made in one
-    /// go, like the doorbell chime, is spread out; speech arrives in real
+    /// go, like the chime, is spread out; speech arrives in real
     /// time anyway). Cameras play packets as they come, so a burst would be
     /// sped up or lost.
     pub async fn send(&mut self, samples: &[i16]) -> Result<()> {
