@@ -18,6 +18,7 @@ use crate::manager::Manager;
 use crate::oswhy::failed;
 use crate::sync::MutexExt;
 use anyhow::{Context, Result, bail};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -535,24 +536,66 @@ pub fn camera_folder(cfg: &Config, cam: &CameraConfig) -> String {
     if is(SHARED_FOLDER) || cfg.cameras.iter().any(|c| c.id != cam.id && (is(&named(c)) || is(&c.id))) { format!("{own} ({})", cam.id) } else { own }
 }
 
-/// One finished file to the backup destination, as `<cam_folder>/<rel>`.
-pub async fn send(mgr: &Manager, cfg: &CloudConfig, cam_folder: &str, path: &Path, rel: &str) -> Result<()> {
+/// One finished file to the backup destination, as `<cam_folder>/<rel>`. How big it is there (a copy made to play in the
+/// browser has another size).
+pub async fn send(mgr: &Manager, cfg: &CloudConfig, cam_folder: &str, path: &Path, rel: &str) -> Result<u64> {
     let to = format!("{cam_folder}/{rel}");
+    let size = tokio::fs::metadata(path).await?.len();
     let remote = cfg.remote.trim();
     LIMIT.store(limit(cfg), Ordering::Relaxed);
     if let Some(s) = Service::of(&cfg.service) {
-        crate::cloudlink::upload(mgr, cfg, s, path, &to).await
+        return crate::cloudlink::upload(mgr, cfg, s, path, &to).await;
     } else if crate::ftp::is_ftp(remote) {
         let t = crate::ftp::parse(remote).context("the FTP address isn't valid")?;
-        crate::ftp::upload(&t, &cfg.user, &cfg.password, path, &to).await
+        crate::ftp::upload(&t, &cfg.user, &cfg.password, path, &to).await?;
     } else if let Some(dir) = folder(cfg) {
         let (src, dest) = (path.to_path_buf(), dir.join(cam_folder).join(rel));
-        let sent = Meter::of(0, std::fs::metadata(path)?.len(), crate::storage::is_network_path(&dir));
+        let sent = Meter::of(0, size, crate::storage::is_network_path(&dir));
         let _stop = StopWhenDropped(sent.stop.clone());
-        tokio::task::spawn_blocking(move || copy_local_with(&src, &dest, Some(sent))).await?
+        tokio::task::spawn_blocking(move || copy_local_with(&src, &dest, Some(sent))).await??;
     } else {
-        rclone_copy(cfg, path, &beside(remote, &to)).await
+        rclone_copy(cfg, path, &beside(remote, &to)).await?;
     }
+    Ok(size)
+}
+
+/// How big the files in these folders there are, by their path ("Front Door/2026-12-27/ev-1.mp4"). Others may be among
+/// them; a folder that isn't there has none.
+pub async fn sizes(mgr: &Manager, cfg: &CloudConfig, dirs: Vec<String>) -> Result<HashMap<String, u64>> {
+    let remote = cfg.remote.trim();
+    if dirs.is_empty() {
+        return Ok(HashMap::new());
+    }
+    if let Some(s) = Service::of(&cfg.service) {
+        crate::cloudlink::sizes(mgr, cfg, s, &dirs).await
+    } else if crate::ftp::is_ftp(remote) {
+        let t = crate::ftp::parse(remote).context("the FTP address isn't valid")?;
+        crate::ftp::sizes(&t, &cfg.user, &cfg.password, &dirs).await
+    } else if let Some(root) = folder(cfg) {
+        tokio::task::spawn_blocking(move || sizes_local(&root, &dirs)).await?
+    } else {
+        let said = rclone(cfg, &["lsf", "-R", "--files-only", "--format", "sp", "--separator", "|", remote], 1800).await?;
+        Ok(said.lines().filter_map(|l| l.split_once('|')).filter_map(|(n, p)| Some((p.to_string(), n.parse().ok()?))).collect())
+    }
+}
+
+fn sizes_local(root: &Path, dirs: &[String]) -> Result<HashMap<String, u64>> {
+    anyhow::ensure!(root.is_dir(), "the folder {} can't be reached", root.display());
+    let mut out = HashMap::new();
+    for d in dirs {
+        let at = root.join(d);
+        let files = match std::fs::read_dir(&at) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            r => r.map_err(failed("reading the folder", &at))?,
+        };
+        for f in files {
+            let f = f.map_err(failed("reading the folder", &at))?;
+            if let Some(m) = f.metadata().ok().filter(|m| m.is_file()) {
+                out.insert(format!("{d}/{}", f.file_name().to_string_lossy()), m.len());
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Delete copies GAZE put there (`backup.rs` has the list), by the names `send` gave them. One that is already gone counts

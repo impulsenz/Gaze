@@ -15,7 +15,8 @@
 # - the timeline scroll test: moving back along the Recordings timeline loads
 #   older days and stops where the footage ends (tools/e2e/timeline-scroll.js);
 # - the evidence export test (a ZIP made in the background; its H.265 clip
-#   plays, or says why not: tools/e2e/case-export.js) and the floor plan test
+#   plays, or says why not: tools/e2e/case-export.js), the Evidence Locker
+#   page (tools/e2e/evidence.js) and the floor plan test
 #   (tools/e2e/plan.js);
 # - the camera window fills in the right addresses, control port and speaker
 #   for every brand in the list (tools/e2e/camera-brands.js), and saving it
@@ -138,6 +139,9 @@ jobs:
       - name: Evidence export test (ZIP made in the background, H.265 clip plays or says why not)
         if: ${{ !cancelled() && steps.smoke.outcome != 'skipped' }}
         run: node tools/e2e/case-export.js
+      - name: Evidence Locker page test (cards play while pointed at, open in the alert window)
+        if: ${{ !cancelled() && steps.smoke.outcome != 'skipped' }}
+        run: node tools/e2e/evidence.js
       - name: Floor plan test
         if: ${{ !cancelled() && steps.smoke.outcome != 'skipped' }}
         run: node tools/e2e/plan.js

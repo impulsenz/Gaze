@@ -5,7 +5,7 @@
 //   from before; older ones once that is ticked, only of the ticked cameras and kinds, HD and SD, cut from 24/7
 //   recordings where an alert has no clip.
 // - Copies older than chosen are deleted there again, but only those, not one backed up by hand (☁), and not sent anew;
-//   and no faster than the chosen speed.
+//   and no faster than the chosen speed. Where the place is full or has a limit, the oldest make room for new ones.
 // - An upload that breaks off goes on; a sign-in that ends early is renewed; a service that is down or full is said on the
 //   page, and tried again. After a restart nothing is sent twice.
 //
@@ -45,6 +45,10 @@ async function until(what, secs, f) {
 
 const cloud = { files: new Map(), sessions: new Map(), n: 0, tokens: new Set(), asked: 0, uploads: 0, down: false, cut: 0, free: 5e9, wrong: [] };
 const md5 = (b) => crypto.createHash('md5').update(b).digest('hex');
+/** How big a file is said to be (`big`: a stand-in for one of some GB). */
+const bytes = (f) => f.big || f.data.length;
+/** Delete a file: its room is free again. */
+const drop = (f) => { cloud.free += bytes(f); cloud.files.delete(f.id); };
 const newId = () => `id${++cloud.n}`;
 const names3 = () => ['google', 'onedrive'].map((s) => [...there(s).keys()].join(', ')).join(' | ');
 /** Everything there, by path: "GAZE/Front door/2026-12-27/ev-1.mp4" (OneDrive: without the first part). */
@@ -106,8 +110,13 @@ function services() {
         if (gone) {
           const f = [...cloud.files.values()].find((x) => x.service === 'onedrive' && x.name === decodeURIComponent(gone[1]));
           if (!f) return say2(404, { error: { code: 'itemNotFound', message: 'The resource could not be found.' } });
-          cloud.files.delete(f.id);
+          drop(f);
           return r.writeHead(204).end();
+        }
+        const list = /approot:\/(.+):\/children$/.exec(p);
+        if (list) {
+          const at = `${decodeURIComponent(list[1])}/`, its = [...cloud.files.values()].filter((f) => f.service === 'onedrive' && f.name.startsWith(at) && !f.name.slice(at.length).includes('/'));
+          return its.length ? say2(200, { value: its.map((f) => ({ name: f.name.slice(at.length), size: bytes(f), file: {} })) }) : say2(404, { error: { code: 'itemNotFound', message: 'The resource could not be found.' } });
         }
         const up = /approot:\/(.+):\/createUploadSession$/.exec(p);
         if (up) {
@@ -118,7 +127,13 @@ function services() {
       }
       if (p === '/www.googleapis.com/drive/v3/about') return say2(200, { storageQuota: { limit: String(15e9), usage: String(15e9 - cloud.free) } });
       if (p === '/www.googleapis.com/drive/v3/files' && q.method === 'GET') {
-        const s = url.searchParams.get('q'), name = /name = '((?:[^'\\]|\\.)*)'/.exec(s)[1].replace(/\\(.)/g, '$1'), parent = (/and '([^']*)' in parents/.exec(s) || [])[1];
+        const s = url.searchParams.get('q');
+        // (All that GAZE put there, in pages of a few.)
+        if (s === 'trashed = false') {
+          const all = [...cloud.files.values()].filter((f) => f.service === 'google'), from = +(url.searchParams.get('pageToken') || 0);
+          return say2(200, { files: all.slice(from, from + 5).map((f) => ({ id: f.id, name: f.name, parents: [f.parent || 'root'], ...(!f.folder && { size: String(bytes(f)) }) })), ...(from + 5 < all.length && { nextPageToken: String(from + 5) }) });
+        }
+        const name = /name = '((?:[^'\\]|\\.)*)'/.exec(s)[1].replace(/\\(.)/g, '$1'), parent = (/and '([^']*)' in parents/.exec(s) || [])[1];
         const found = [...cloud.files.values()].filter((f) => f.service === 'google' && f.name === name && (!parent || f.parent === parent) && !!f.folder === s.includes('mimeType ='));
         return say2(200, { files: found.map((f) => ({ id: f.id, ...(!f.folder && { size: String(f.data.length), md5Checksum: md5(f.data) }) })) });
       }
@@ -131,7 +146,7 @@ function services() {
         const old = q.method === 'PATCH' && cloud.files.get(p.split('/').pop()), v = JSON.parse(body);
         return say2(200, undefined, { Location: open({ service: 'google', name: old ? old.name : v.name, parent: old ? old.parent : v.parents[0], id: old && old.id, size: +q.headers['x-upload-content-length'] }) });
       }
-      if (p.startsWith('/www.googleapis.com/drive/v3/files/') && q.method === 'DELETE') { cloud.files.delete(p.split('/').pop()); return r.writeHead(204).end(); }
+      if (p.startsWith('/www.googleapis.com/drive/v3/files/') && q.method === 'DELETE') { drop(cloud.files.get(p.split('/').pop())); return r.writeHead(204).end(); }
       cloud.wrong.push(`${q.method} ${q.url}`);
       say2(404, { error: { code: 404, message: 'not known here' } });
     });
@@ -160,6 +175,14 @@ function ftp() {
         case 'EPSV': { const s = net.createServer((d) => { data = d; d.pause(); s.close(); }).listen(0, '127.0.0.1', () => say2(`229 Extended (|||${s.address().port}|)`)); return; }
         case 'STOR': {
           const go = () => { if (!data) return setTimeout(go, 5); say2('150 go on'); const d = data; data = null; d.pipe(fs.createWriteStream(at)).on('finish', () => say2('226 done')); };
+          return go();
+        }
+        case 'MLSD': {
+          const go = () => {
+            if (!data) return setTimeout(go, 5);
+            say2('150 here it comes');
+            data.end(fs.readdirSync(cwd, { withFileTypes: true }).map((f) => `type=${f.isFile() ? 'file' : 'dir'};size=${fs.statSync(path.join(cwd, f.name)).size}; ${f.name}\r\n`).join(''), () => { data = null; say2('226 done'); });
+          };
           return go();
         }
         case 'SIZE': return fs.existsSync(at) ? say2(`213 ${fs.statSync(at).size}`) : say2('550 no such file');
@@ -304,6 +327,25 @@ process.on('exit', stop);
       await save();
       say(`${where}: ${all.length - now.length} old copies deleted, ${stay.length} others stay`);
     };
+    /** GAZE may use 5 GB there, and the oldest alert is said to have 6: it goes, with what is older; then without a limit it is copied again. */
+    const limited = async (where, list, grow) => {
+      const old = (n) => [OLD, BY_HAND].some((g) => n.includes(g)), oldest = (n) => old(n) || n.includes(OLD_REC), all = list(), stay = all.filter((n) => !oldest(n));
+      grow(all.find((n) => n.includes(`${OLD}.mp4`)));
+      await choose('#cl-room', '5');
+      await page.click('#sb-save');
+      must(/more than 5 GB/.test(await page.locator('dialog[open]').innerText()), 'the limit isn\'t explained');
+      await page.click('dialog [data-k=yes]');
+      await until(`${where}: the oldest gone`, 30, () => !list().some(old));
+      await until('what GAZE uses there', 15, async () => /GAZE uses .* of 5 GB there/.test(await status()));
+      await until('everything is there', 30, async () => /everything is there/.test(await status()));
+      await sleep(1.5);
+      must(stay.every((n) => list().includes(n)) && !list().some(old), `${where}: wrong ones deleted for the limit, or sent again: ${stay.filter((n) => !list().includes(n))} / ${list().filter(old)}`);
+      await choose('#cl-room', 'stop');
+      await save();
+      await until(`${where}: without a limit all are copied again`, 60, () => all.every((n) => list().includes(n)));
+      await until('everything is there', 40, async () => /everything is there/.test(await status()));
+      say(`${where}: over the limit the oldest go, the others stay`);
+    };
     const under = (root) => () => fs.readdirSync(root, { recursive: true, withFileTypes: true }).filter((f) => f.isFile()).map((f) => path.join(f.parentPath || f.path, f.name).slice(root.length + 1).split(path.sep).join('/')).sort();
 
     // Google Drive: connect, turn on, and a new alert arrives.
@@ -375,6 +417,26 @@ process.on('exit', stop);
     await until('☁', 30, () => there('google').has(`GAZE/shed/${day(ago(DAYS10 + 60, 20))}/${BY_HAND}.jpg`));
     cloud.files.set('mine', { id: 'mine', service: 'google', name: `${OLD}-mine.txt`, data: Buffer.from('the user\'s own'), parent: [...cloud.files.values()].find((f) => f.name === `${OLD}.mp4`).parent });
     await until('everything is there', 40, async () => /everything is there/.test(await status()));
+    // It is full, and may make room: the oldest goes for a new one (a cat), not what was backed up by hand, nor the user's own.
+    const oldest = [...cloud.files.values()].find((f) => f.name === `${OLD}.mp4`), cat = () => there('google').has(`GAZE/shed/${CAT}/shed-cat.mp4`);
+    oldest.big = 1e9; cloud.free = 1e8;
+    await page.check('#cl-kinds input[value=cat]');
+    await save();
+    await until('the page says how to go on', 30, async () => /Space there/.test(await status()));
+    must(!cat() && cloud.files.has(oldest.id), 'full, and yet something changed there');
+    await choose('#cl-room', 'all');
+    await page.click('#sb-save');
+    await page.click('dialog [data-k=yes]');
+    await until('the new one, in the place of the oldest', 40, () => cat() && !cloud.files.has(oldest.id));
+    await until('everything is there', 40, async () => /everything is there/.test(await status()));
+    await sleep(1.5);
+    must(!names('google').some((n) => n.includes(OLD) && !/mine/.test(n)) && ['mine.txt', `${BY_HAND}.jpg`].every((x) => names('google').some((n) => n.endsWith(x))), `not only the oldest went, or it came back: ${names('google')}`);
+    say('full: the oldest copy made room for a new one');
+    cloud.free = 5e9;
+    await choose('#cl-room', 'stop');
+    await save();
+    await until('without making room it is copied again', 60, () => names('google').some((n) => n.endsWith(`${OLD}.mp4`)));
+    await until('everything is there', 40, async () => /everything is there/.test(await status()));
     await cleaned('Google Drive', () => names('google').filter((n) => !/mine/.test(n)), [OLD]);
     must(names('google').some((n) => /mine\.txt/.test(n)), 'a file GAZE didn\'t put there was deleted');
     cloud.files.delete('mine');
@@ -389,6 +451,7 @@ process.on('exit', stop);
     await until('all of it in OneDrive', 90, () => [`yard/${YARD}/yard-motion.mp4`, `shed/${CAT}/shed-cat.mp4`, `shed/${PERSON}/shed-person.mp4`, `Front door/${day(new Date(alert.start))}/${alert.id}.mp4`].every((n) => there('onedrive').has(n)) && names('onedrive').filter((n) => /^yard\/yard_/.test(n)).length === 4);
     say(`OneDrive: ${names('onedrive').length} files, the 24/7 recordings too`);
     await until('everything is there', 40, async () => /everything is there/.test(await status()));
+    await limited('OneDrive', () => names('onedrive'), (n) => { [...cloud.files.values()].find((f) => f.service === 'onedrive' && f.name === n).big = 6e9; });
     await cleaned('OneDrive', () => names('onedrive'), [OLD, BY_HAND, OLD_REC]);
 
     // A NAS over FTP, a folder, rclone.
@@ -416,6 +479,9 @@ process.on('exit', stop);
     must(took > atLeast * 0.9, `${sum} bytes in ${took} s: faster than 10 Mbit/s`);
     say(`no faster than 10 Mbit/s: ${(sum / 1e6).toFixed(1)} MB in ${took.toFixed(0)} s (at least ${atLeast.toFixed(0)} s)`);
     await choose('#cl-limit', '0');
+    // (A file with a hole: it takes no room here.)
+    const hole = (root) => (n) => fs.truncateSync(path.join(root, n), 6e9);
+    await limited('the NAS', under(onNas), hole(onNas));
     await cleaned('the NAS', under(onNas), [OLD, BY_HAND]);
     await open();
     await page.check('input[name=cl-m][value=folder]');

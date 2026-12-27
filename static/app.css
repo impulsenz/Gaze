@@ -333,7 +333,7 @@ dt { color: var(--muted); } dd { margin: 0; text-align: right; word-break: break
 .cal .days button.has { font-weight: 700; }
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
 /* Alerts: 40 % bigger cards by default, or a chosen number of columns. */
-#rec-cards { grid-template-columns: repeat(var(--rec-cols, auto-fill), minmax(var(--rec-min, 308px), 1fr)); }
+#rec-cards, .ev-cards { grid-template-columns: repeat(var(--rec-cols, auto-fill), minmax(var(--rec-min, 308px), 1fr)); }
 .rc { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; cursor: pointer; display: flex; flex-direction: column; }
 .rc:hover { border-color: var(--accent); }
 .rc.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
@@ -909,11 +909,18 @@ body.role-viewer #focus-surface.has-ptz { cursor: default; }
 .brand { display: flex; align-items: center; gap: 8px; letter-spacing: 3px; font-weight: 700; }
 .brand img { width: 30px; height: 30px; object-fit: contain; }
 /* Live → ⧉ Pop out: the menu, and a pop-out window (only its camera grid) */
-.pop-menu { right: 0; left: auto; min-width: 300px; max-width: 380px; display: flex; flex-direction: column; gap: 6px; padding: 10px; }
-.pop-menu .pm-new { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; padding: 8px 10px; white-space: normal; height: auto; }
+.pop-menu { right: 0; left: auto; width: min(560px, 94vw); max-width: none; max-height: 76vh; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding: 10px; }
+.pm-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 8px; }
+.pm-win { position: relative; min-width: 0; }
+.pm-win > button:not(.pm-x) { display: flex; flex-direction: column; align-items: stretch; gap: 5px; width: 100%; height: auto; padding: 6px; }
+.pm-pic { position: relative; display: block; aspect-ratio: 16 / 9; overflow: hidden; border-radius: 4px; background: var(--bg); }
+.pm-pic > span { position: absolute; overflow: hidden; border: 1px solid var(--bg); background: var(--panel2); color: var(--muted); font-size: 10px; padding: 2px 4px; text-align: left; }
+.pm-pic img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: fill; }
+.pm-pic img[hidden] { display: none; }
+.pm-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; text-align: center; }
+.pm-win .pm-x { position: absolute; top: 10px; right: 10px; min-height: 0; padding: 2px 6px; opacity: 0; }
+.pm-win:hover .pm-x, .pm-win .pm-x:focus-visible { opacity: 1; }
 .pop-menu .pm-h { margin-top: 4px; }
-.pop-menu .pm-row { display: flex; gap: 6px; align-items: center; }
-.pop-menu .pm-open { flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 body.popout > header, body.popout .pop-main-only, body.popout #hw-bar, body.popout #hw-drawer { display: none !important; }
 /* Phones and touch screens: no keyboard and mouse controls to explain (⌨), and no second screen to pop cameras out to. */
 @media (max-width: 760px), (hover: none) and (pointer: coarse) { .ctl-help-btn, #focus-pop, .dropdown:has(> #pop-btn) { display: none !important; } }
@@ -957,7 +964,20 @@ body.signed-out > header, body.signed-out > main { visibility: hidden; }
 .auth-foot { text-align: center; font-size: 11px; color: var(--muted); margin-top: 6px; display: flex; align-items: center; justify-content: center; gap: 6px; }
 .rec-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--red); animation: blink 1.6s infinite; display: inline-block; }
 @keyframes blink { 50% { opacity: .25; } }
-table.users .chips { margin: 0; }
+.u-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 6px; min-width: 226px; max-width: 560px; max-height: 250px; overflow-y: auto; padding: 3px; }
+/* (In the table: as wide as the other columns leave.) */
+table.users .u-tiles { width: clamp(226px, 100vw - 1200px, 560px); }
+.u-tiles .fc-tile { position: relative; display: block; margin: 0; aspect-ratio: 16 / 9; overflow: hidden; border-radius: 6px; border: 1px solid var(--border); background: var(--pic-glass); cursor: pointer; }
+.u-tiles .fc-tile:hover { border-color: var(--muted); }
+.u-tiles .fc-tile:has(:checked) { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent2); }
+.u-tiles .fc-tile:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
+.u-tiles input { position: absolute; opacity: 0; }
+.u-tiles img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: fill; }
+.u-tiles img:not([src]) { visibility: hidden; }
+.u-cams:not(.all) .fc-tile:not(:has(:checked)) img { opacity: .4; filter: grayscale(.7); }
+.u-tiles .fc-none { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; font-size: 18px; opacity: .6; }
+.u-tiles .fc-nopic .fc-none { display: flex; }
+.u-cam-name { position: absolute; left: 0; right: 0; bottom: 0; padding: 2px 6px; font-size: 11px; background: var(--pic-glass); color: var(--pic-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 table.users .u-tf { white-space: nowrap; }
 table.users .u-exp-w { white-space: nowrap; }
 table.users .u-exp-w .hint { margin: 2px 0 0; }
@@ -1193,7 +1213,7 @@ table.where td:first-child { width: 44px; }
   #grp-prev, #grp-next, #grp-manage, #grid-stream, #dash-bar .live-boxes-btn, #dash-layouts, #dash-edit, #dash-auto, #dash-cancel, #dash-save, #wall-btn, #dash-bar .wall-only,
   #f-who, #page-recordings .dropdown:has(#f-view-btn), #f-refresh, #f-tlx, #rec-collapse,
   #um-upd, #um-wipe, #um-tokens, #um-restart, #um-pop .um-row, #um-role, #um-pass, #um-2fa, #um-notifier,
-  #ad-case, #ad-unseen, #ad-del, .rc .thumb .tools [data-a=del],
+  #ad-case, #ad-unseen, #ad-del, .rc .thumb .tools [data-a=del], .ev-cards .thumb .tools [data-a=lock], .ev-cards .thumb .tools [data-a=rm],
   #focus-stream, #focus-rec:not(.primary), #focus-motion, .focus-actions .live-boxes-btn, #focus-edit, #focus-restart, #focus-info { display: none !important; }
   .dash-bar { margin-bottom: 6px !important; }
   .phone-set-note { text-align: center; padding: 28px 18px; margin-top: 8px; }
@@ -1254,7 +1274,7 @@ table.where td:first-child { width: 44px; }
   #f-types label { min-height: 40px; display: inline-flex; align-items: center; padding: 0 14px; font-size: 14px; }
   #f-types label input { display: none; }
   /* Alert cards: one per row, big pictures. */
-  #rec-cards { grid-template-columns: minmax(0, 1fr) !important; gap: 10px; }
+  #rec-cards, .ev-cards { grid-template-columns: minmax(0, 1fr) !important; gap: 10px; }
   .rc .thumb .tools .btn, .rc .thumb .tools button { min-height: 40px; min-width: 40px; }
 
   /* Alert pop-up: full screen; the player's controls stay small on the
@@ -2119,13 +2139,14 @@ body.has-hw-bar main { padding-bottom: 52px; --hw-h: 36px; }
 .tl-sel1.only-in .tl-h1 { left: -8px; } .tl-sel1.only-out .tl-h1 { right: -8px; }
 .tl-h1::after { content: ""; position: absolute; top: 40%; height: 26px; left: 4px; width: 6px; border-radius: 3px; background: var(--amber); box-shadow: 0 0 0 1px #111; }
 
-/* Evidence Locker */
-.ev-items { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 10px; margin-top: 10px; }
-.ev-item { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--panel2); }
-.ev-meta { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; flex: 1; min-width: 0; }
-.ev-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ev-item.prot { border-color: var(--amber); }
-.ev-acts { gap: 6px; flex-wrap: wrap; margin-top: auto; padding-top: 6px; }
+/* Evidence Locker: a case's videos and pictures are the Alerts page's cards (evCards), opened in the alert window (.kept). */
+.ev-cards { margin-top: 10px; }
+.rc.prot { border-color: var(--amber); }
+.alert-dlg.kept :is(#ad-del, #ad-share, #ad-backup, #ad-case, #ad-unseen, .rec-boxes-btn, .p-in, .p-out, .p-dl) { display: none; }
+#ad-pic { display: none; width: 100%; max-height: calc(92vh - 90px); margin: 0 auto; border-radius: 8px; object-fit: contain; }
+.alert-dlg.pic #ad-pic { display: block; }
+.alert-dlg.pic .ad-main > :is(.surface, #rp-controls) { display: none; }
+.ad-side .what.ev-prot { border-left-color: var(--amber); }
 /* Add to a case (addToCase): a large window, the cases as cards with pictures, the chosen one outlined. */
 .ev-pick { width: min(1060px, calc(100vw - 16px)); }
 .ev-pick .body { display: flex; flex-direction: column; gap: 10px; }
@@ -2223,8 +2244,6 @@ body > #cam-tray { top: 52px; bottom: 28px; }
 .ev-notes label { display: flex; gap: 8px; align-items: center; }
 .ev-ta { width: 100%; min-height: 64px; resize: vertical; font: inherit; box-sizing: border-box; }
 .ev-case-notes { padding: 4px 4px 10px; }
-/* Filling the frame, stretched like the alert cards' pictures (no black bars). */
-.ev-media video, .ev-media img { width: 100%; aspect-ratio: 16/9; object-fit: fill; display: block; background: var(--pic-glass); }
 
 /* Recordings: the timeline down the side */
 .vtl, .vtl-col { display: none; }
@@ -2861,19 +2880,12 @@ dialog.wn-dlg.sp-dlg .actions { justify-content: flex-end; margin-top: 12px; }
 .ev-chips .prot { border-color: var(--amber); }
 .ev-tools { display: flex; gap: 6px; flex-wrap: wrap; }
 .ev-filter { margin: 8px 0; }
-.ev-media { position: relative; }
 /* An item still being copied into its case, or whose copy failed (showEvidence). */
 .ev-busy { aspect-ratio: 16/9; background: var(--panel); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 10px; text-align: center; font-weight: 600; }
 .ev-busy .spinner { width: 26px; height: 26px; border-width: 3px; border-color: var(--border); border-top-color: var(--accent); }
 .ev-busy.ev-failed { color: var(--red); }
 .ev-busy.ev-failed .small { color: var(--text); font-weight: 400; }
-.ev-lock { position: absolute; top: 6px; right: 6px; width: 30px; height: 30px; padding: 0; border-radius: 50%; background: var(--pic-glass); border: 1px solid var(--pic-glass); font-size: 14px; }
-.ev-lock.on { background: var(--amber); border-color: var(--amber); }
-.ev-note summary { cursor: pointer; font-size: 12.5px; color: var(--muted); padding: 2px 0; display: flex; min-width: 0; }
-.ev-note .ev-notes { margin: 4px 0 0; }
-/* A note folded: its first line, cut to the card's width (cards stay the same height). */
 .ev-note-pv { color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.ev-note[open] .ev-note-pv { white-space: normal; }
 .ev-empty { text-align: center; padding: 34px 16px; }
 .ev-empty-ic { font-size: 40px; }
 @media (max-width: 900px) { .ev-layout { grid-template-columns: minmax(0, 1fr); } .ev-side { position: static; max-height: 240px; } }

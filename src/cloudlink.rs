@@ -702,11 +702,98 @@ fn of_alert(dest: &str) -> bool {
     p.len() == 3 && p[1] != "timeline"
 }
 
-/// Upload `src` to `dest` ("front/2026-12-27/ev-1.mp4") in the GAZE folder.
-pub async fn upload(mgr: &Manager, cfg: &CloudConfig, s: Service, src: &Path, dest: &str) -> Result<()> {
+/// Upload `src` to `dest` ("front/2026-12-27/ev-1.mp4") in the GAZE folder. How big it is there.
+pub async fn upload(mgr: &Manager, cfg: &CloudConfig, s: Service, src: &Path, dest: &str) -> Result<u64> {
     // Alert videos are made playable whatever it takes; 24/7 recordings only where it's cheap.
     let web = WebCopy::make(mgr, src, of_alert(dest)).await;
-    put(mgr, cfg, s, web.path(src), dest).await.map(|_| ())
+    let size = tokio::fs::metadata(web.path(src)).await?.len();
+    put(mgr, cfg, s, web.path(src), dest).await.map(|_| size)
+}
+
+/// How big the files in these folders ("front/2026-12-27") of GAZE's folder there are, by their path.
+pub async fn sizes(mgr: &Manager, cfg: &CloudConfig, s: Service, dirs: &[String]) -> Result<HashMap<String, u64>> {
+    let c = client()?;
+    match s {
+        Service::Google => g_sizes(mgr, cfg, &c).await,
+        Service::OneDrive => od_sizes(mgr, cfg, &c, dirs).await,
+    }
+    .map_err(|e| unreached(e, s))
+}
+
+/// One page of a list.
+async fn page_of(mgr: &Manager, cfg: &CloudConfig, s: Service, ask: impl Fn() -> reqwest::RequestBuilder) -> Result<Value> {
+    let mut again = true;
+    loop {
+        let r = ask().bearer_auth(access(mgr, cfg, s).await?).send().await?;
+        if r.status().is_success() {
+            return Ok(r.json().await?);
+        }
+        let e = failed(r, &format!("{}: asking what is there", s.name())).await;
+        if !(std::mem::take(&mut again) && out_of_date(&e, s)) {
+            return Err(e);
+        }
+    }
+}
+
+/// Google Drive tells of all files at once (only those GAZE made itself: it isn't allowed to see others).
+async fn g_sizes(mgr: &Manager, cfg: &CloudConfig, c: &reqwest::Client) -> Result<HashMap<String, u64>> {
+    let (mut all, mut next) = (Vec::new(), String::new());
+    loop {
+        let v = page_of(mgr, cfg, Service::Google, || {
+            let q = [("q", "trashed = false"), ("spaces", "drive"), ("pageSize", "1000"), ("fields", "nextPageToken,files(id,name,size,parents)")];
+            let r = c.get(at(&format!("{GOOGLE_DRIVE}/files"))).query(&q);
+            if next.is_empty() { r } else { r.query(&[("pageToken", next.as_str())]) }
+        })
+        .await?;
+        all.extend(v["files"].as_array().cloned().unwrap_or_default());
+        match v["nextPageToken"].as_str() {
+            Some(n) if !n.is_empty() => next = n.to_string(),
+            _ => return Ok(by_path(&all)),
+        }
+    }
+}
+
+/// Google Drive's files (each names the folder it is in) by their path in GAZE's folder.
+fn by_path(all: &[Value]) -> HashMap<String, u64> {
+    let known: HashMap<&str, &Value> = all.iter().filter_map(|f| Some((f["id"].as_str()?, f))).collect();
+    let mut out = HashMap::new();
+    // (A folder has no size.)
+    for (f, size) in all.iter().filter_map(|f| Some((f, f["size"].as_str()?.parse::<u64>().ok()?))) {
+        let (mut path, mut at) = (f["name"].as_str().unwrap_or_default().to_string(), f);
+        for _ in 0..10 {
+            let Some(up) = at["parents"][0].as_str().and_then(|p| known.get(p)) else { break };
+            path = format!("{}/{path}", up["name"].as_str().unwrap_or_default());
+            at = up;
+        }
+        if let Some(p) = path.strip_prefix(TOP).and_then(|p| p.strip_prefix('/')) {
+            *out.entry(p.to_string()).or_default() += size; // (Google can hold several of one name.)
+        }
+    }
+    out
+}
+
+async fn od_sizes(mgr: &Manager, cfg: &CloudConfig, c: &reqwest::Client, dirs: &[String]) -> Result<HashMap<String, u64>> {
+    let mut out = HashMap::new();
+    for d in dirs {
+        let mut url = at(&format!("{GRAPH}/me/drive/special/approot:/{}:/children?$top=999&$select=name,size,file", enc_path(d)));
+        loop {
+            let v = match page_of(mgr, cfg, Service::OneDrive, || c.get(&url)).await {
+                Err(e) if e.downcast_ref::<Refused>().is_some_and(|r| r.code == 404) => break,
+                r => r?,
+            };
+            for f in v["value"].as_array().into_iter().flatten().filter(|f| f["file"].is_object()) {
+                if let (Some(name), Some(size)) = (f["name"].as_str(), f["size"].as_u64()) {
+                    out.insert(format!("{d}/{name}"), size);
+                }
+            }
+            match v["@odata.nextLink"].as_str() {
+                // (The sign-in goes along: only to Microsoft.)
+                Some(n) if n.starts_with(&at(GRAPH)) => url = n.to_string(),
+                _ => break,
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Delete `dest` ("front/2026-12-27/ev-1.mp4") in GAZE's folder there. Already gone counts as done.
@@ -877,6 +964,19 @@ mod tests {
             assert_eq!((PIECE >> breaks) % (320 * 1024), 0);
             assert_eq!((PIECE >> breaks) % (256 * 1024), 0);
         }
+    }
+
+    #[test]
+    fn googles_files_by_their_path() {
+        let all = [
+            json!({"id": "t", "name": "GAZE", "parents": ["my-drive"]}),
+            json!({"id": "c", "name": "Front Door", "parents": ["t"]}),
+            json!({"id": "d", "name": "2026-12-27", "parents": ["c"]}),
+            json!({"id": "1", "name": "ev-1.mp4", "size": "100", "parents": ["d"]}),
+            json!({"id": "2", "name": "ev-1.mp4", "size": "20", "parents": ["d"]}),
+            json!({"id": "3", "name": "elsewhere.mp4", "size": "7", "parents": ["my-drive"]}),
+        ];
+        assert_eq!(by_path(&all), HashMap::from([("Front Door/2026-12-27/ev-1.mp4".to_string(), 120)]));
     }
 
     #[test]

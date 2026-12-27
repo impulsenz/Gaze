@@ -4,6 +4,7 @@
 //! home network offer it; the login is sent the way FTP sends it.
 
 use anyhow::{Context, Result, anyhow, bail};
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -123,6 +124,46 @@ impl Session {
         Ok(())
     }
 
+    /// Go into this folder of the backup's, from one that is `depth` deep. False: there is no such folder.
+    async fn go(&mut self, t: &Target, dir: &str, depth: &mut usize) -> Result<bool> {
+        // (Back up by as many folders as it went down: not every NAS begins at "/".)
+        for _ in 0..std::mem::take(depth) {
+            self.ok("CDUP", &[200, 250]).await?;
+        }
+        let own = t.folder.split('/').filter(|p| !p.is_empty()).count();
+        let path = format!("{}/{dir}", t.folder);
+        for (n, part) in path.split('/').filter(|p| !p.is_empty()).enumerate() {
+            match self.cmd(&format!("CWD {part}")).await? {
+                (250, _) => *depth += 1,
+                // (No such folder: nothing in it either. But the backup's own folder must be there, or it is another
+                // disk, or none.)
+                (550, _) if n >= own => return Ok(false),
+                (_, why) => bail!("the NAS doesn't open the folder {part}: {why}"),
+            }
+        }
+        Ok(true)
+    }
+
+    /// The files in the current folder and their sizes. `plain`: the NAS doesn't know MLSD, the exact list.
+    async fn list(&mut self, plain: &mut bool) -> Result<Vec<(String, u64)>> {
+        loop {
+            let mut data = self.data().await?;
+            let (code, msg) = self.cmd(if *plain { "LIST" } else { "MLSD" }).await?;
+            if code != 150 && code != 125 {
+                anyhow::ensure!(!std::mem::replace(plain, true), "the NAS doesn't say what is in a folder: {msg}");
+                continue;
+            }
+            let mut said = Vec::new();
+            tokio::time::timeout(4 * TIMEOUT, data.read_to_end(&mut said)).await.map_err(|_| anyhow!("the NAS stopped answering"))??;
+            drop(data);
+            self.expect(&[226, 250]).await.context("the list of a folder broke off")?;
+            let said = String::from_utf8_lossy(&said);
+            let entries: Vec<_> = said.lines().map(|l| l.trim_end_matches('\r')).filter(|l| !l.is_empty() && !l.starts_with("total ")).map(|l| entry(l, *plain)).collect();
+            anyhow::ensure!(entries.is_empty() || entries.iter().any(|e| *e != Entry::Unknown), "the NAS lists its files in a way GAZE can't read");
+            return Ok(entries.into_iter().filter_map(|e| if let Entry::File(n, s) = e { Some((n, s)) } else { None }).collect());
+        }
+    }
+
     /// A data connection (passive mode), to the same address as the control
     /// connection (NAS boxes behind routers often announce a wrong one).
     async fn data(&mut self) -> Result<TcpStream> {
@@ -207,27 +248,8 @@ pub async fn remove(t: &Target, user: &str, pass: &str, cam: &str, rels: &[Strin
     for r in rels {
         let (dir, name) = r.rsplit_once('/').unwrap_or(("", r));
         if at != Some(dir) {
-            // (Back up by as many folders as it went down: not every NAS begins at "/".)
-            for _ in 0..std::mem::take(&mut depth) {
-                s.ok("CDUP", &[200, 250]).await?;
-            }
             at = None;
-            let own = t.folder.split('/').filter(|p| !p.is_empty()).count();
-            let path = format!("{}/{cam}/{dir}", t.folder);
-            let mut found = true;
-            for (n, part) in path.split('/').filter(|p| !p.is_empty()).enumerate() {
-                match s.cmd(&format!("CWD {part}")).await? {
-                    (250, _) => depth += 1,
-                    // (No such folder: nothing in it either. But the backup's own folder must be there, or it is
-                    // another disk, or none.)
-                    (550, _) if n >= own => {
-                        found = false;
-                        break;
-                    }
-                    (_, why) => bail!("the NAS doesn't open the folder {part}: {why}"),
-                }
-            }
-            if !found {
+            if !s.go(t, &format!("{cam}/{dir}"), &mut depth).await? {
                 continue;
             }
             at = Some(dir);
@@ -240,6 +262,64 @@ pub async fn remove(t: &Target, user: &str, pass: &str, cam: &str, rels: &[Strin
     }
     s.quit().await;
     Ok(())
+}
+
+/// How big the files in these folders of the backup's are, by their path.
+pub async fn sizes(t: &Target, user: &str, pass: &str, dirs: &[String]) -> Result<HashMap<String, u64>> {
+    let mut s = Session::connect(t, user, pass).await?;
+    let (mut depth, mut plain, mut out) = (0, false, HashMap::new());
+    for d in dirs {
+        if s.go(t, d, &mut depth).await? {
+            out.extend(s.list(&mut plain).await?.into_iter().map(|(name, size)| (format!("{d}/{name}"), size)));
+        }
+    }
+    s.quit().await;
+    Ok(out)
+}
+
+/// A line of a folder's list.
+#[derive(Debug, PartialEq)]
+enum Entry {
+    File(String, u64),
+    /// A folder, a link …
+    Other,
+    Unknown,
+}
+
+/// MLSD: "type=file;size=123;modify=…; name". LIST: as `ls -l` shows it ("-rw-r--r-- 1 me us 123 Dec 27 14:02 name"), or as
+/// Windows does ("12-27-26  02:02PM  123 name").
+fn entry(l: &str, plain: bool) -> Entry {
+    if !plain {
+        let Some((facts, name)) = l.split_once("; ").or_else(|| l.split_once(' ')) else { return Entry::Unknown };
+        let fact = |k: &str| facts.split(';').filter_map(|f| f.split_once('=')).find(|(n, _)| n.eq_ignore_ascii_case(k)).map(|(_, v)| v);
+        return match (fact("type"), fact("size").and_then(|s| s.parse().ok())) {
+            (Some(t), Some(size)) if t.eq_ignore_ascii_case("file") => Entry::File(name.to_string(), size),
+            (Some(t), _) if !t.eq_ignore_ascii_case("file") => Entry::Other,
+            _ => Entry::Unknown,
+        };
+    }
+    // The columns before the name, and the name with any spaces in it.
+    let columns = |n: usize| {
+        let (mut rest, mut cols) = (l, Vec::new());
+        for _ in 0..n {
+            let (c, r) = rest.trim_start().split_once(' ')?;
+            cols.push(c);
+            rest = r;
+        }
+        Some((cols, rest))
+    };
+    if l.starts_with(['d', 'l']) {
+        return Entry::Other;
+    }
+    if l.starts_with('-') {
+        let found = columns(8).and_then(|(c, name)| Some(Entry::File(name.to_string(), c[4].parse().ok()?)));
+        return found.unwrap_or(Entry::Unknown);
+    }
+    match columns(3) {
+        Some((c, _)) if c[2] == "<DIR>" => Entry::Other,
+        Some((c, name)) if c[0].contains(['-', '/']) => c[2].parse().map_or(Entry::Unknown, |s| Entry::File(name.to_string(), s)),
+        _ => Entry::Unknown,
+    }
 }
 
 /// Log in, make the folder and check it can be written to.
@@ -258,6 +338,26 @@ pub async fn test(t: &Target, user: &str, pass: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reads_lists_of_files() {
+        use super::Entry::{self, File, Other, Unknown};
+        let name = || "ev-1 x.mp4".to_string();
+        let all: [(&str, bool, Entry); 9] = [
+            ("type=file;size=123;modify=20261227140210; ev-1 x.mp4", false, File(name(), 123)),
+            ("Size=123;Type=file; ev-1 x.mp4", false, File(name(), 123)),
+            ("type=cdir;modify=20261227140210; .", false, Other),
+            ("what is this", false, Unknown),
+            ("-rw-r--r--   1 me   users   123 Dec 27 14:02 ev-1 x.mp4", true, File(name(), 123)),
+            ("drwxr-xr-x   2 me   users  4096 Dec 27 14:02 timeline", true, Other),
+            ("12-27-26  02:02PM                  123 ev-1 x.mp4", true, File(name(), 123)),
+            ("12-27-26  02:02PM       <DIR>          timeline", true, Other),
+            ("nonsense", true, Unknown),
+        ];
+        for (line, plain, want) in all {
+            assert_eq!(super::entry(line, plain), want, "{line}");
+        }
+    }
+
     #[test]
     fn parses_addresses() {
         let t = super::parse("ftp://nas.local/Cameras/GAZE/").unwrap();

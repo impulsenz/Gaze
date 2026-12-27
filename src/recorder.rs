@@ -203,7 +203,6 @@ impl Recorder {
         }
         if cam.reencode() {
             let hw = &env.hardware;
-            let use_gpu = use_gpu && !crate::load::gpu_too_busy(&format!("{} recording conversion", cam.name));
             let (encoder, keep) = if use_gpu {
                 // Privacy boxes are drawn on frames in memory: not on the GPU.
                 (hw.resolved_encoder(), ffmpeg::full_gpu_pipeline(hw) && cam.privacy.is_empty())
@@ -333,10 +332,6 @@ impl Recorder {
                     continue;
                 }
             };
-            // Converting on the CPU only because the GPU was busy: go back
-            // to the GPU once it's quiet again.
-            let moved_off_gpu = use_gpu && self.cam.reencode() && gpu_desc.is_none();
-            let mut back = crate::load::BackToGpu::default();
             self.update(|s| {
                 s.gpu = gpu_desc;
                 s.recorded_seconds = 0.0;
@@ -369,9 +364,6 @@ impl Recorder {
                                 self.update(|s| s.too_slow = Some((Instant::now(), format!("{}: {how}", crate::relay::TOO_SLOW))));
                             }
                         }
-                        if moved_off_gpu && back.ready(&format!("{} recording conversion", self.cam.name)) {
-                            break Exit::BackToGpu;
-                        }
                     }
                 }
             };
@@ -387,12 +379,6 @@ impl Recorder {
                     if matches!(outcome, Exit::Cancelled) {
                         return;
                     }
-                    continue;
-                }
-                // Finish the file cleanly and start again at once, on the GPU.
-                Exit::BackToGpu => {
-                    graceful_stop(&mut child, &stop_feed).await;
-                    self.warn_of(last_words(&mut errors).await);
                     continue;
                 }
                 Exit::Died(how) => match last_words(&mut errors).await.first() {
@@ -578,7 +564,6 @@ enum Exit {
     Stalled,
     Stopped,
     Cancelled,
-    BackToGpu,
 }
 
 /// What ffmpeg said right before it ended (it may still be on its way).

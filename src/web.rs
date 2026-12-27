@@ -5502,7 +5502,7 @@ async fn play_converted(State(m): App, Path((id, kind, name)): Path<(String, Str
     };
     let cfg = m.config();
     let hw = &cfg.hardware;
-    let gpu = hw.uses_gpu() && !crate::load::gpu_too_busy("video conversion");
+    let gpu = hw.uses_gpu();
     // The graphics card first (when used); if it can't start (a virtual
     // machine without one passed through, a busy or missing driver), the
     // processor. Nothing comes out at all: the reason is shown and logged —
@@ -5982,8 +5982,6 @@ async fn where_work_runs(State(m): App) -> Response {
             "encoder": hw.resolved_encoder(),
             "small_on_gpu": hw.gpu_substreams,
             "why_not": if gpu_dec { None } else { Some(no_dec) },
-            "balance": hw.balance,
-            "moved_to_cpu": crate::load::moved_to_cpu(),
         },
         "cameras": cams,
     }))

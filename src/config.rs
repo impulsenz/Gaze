@@ -587,14 +587,11 @@ pub struct HardwareConfig {
     /// worth it: copying frames back from the GPU costs more than decoding
     /// small streams on the CPU.
     pub gpu_substreams: bool,
-    /// Smart load balancing: when the GPU is busy, new video work goes to
-    /// the CPU (and motion-detection decoding moves back and forth).
-    pub balance: bool,
 }
 
 impl Default for HardwareConfig {
     fn default() -> Self {
-        Self { auto: true, hwaccel: "none".into(), encoder: "auto".into(), gpu_substreams: false, balance: true }
+        Self { auto: true, hwaccel: "none".into(), encoder: "auto".into(), gpu_substreams: false }
     }
 }
 
@@ -1076,6 +1073,11 @@ pub struct CloudConfig {
     pub older: bool,
     /// Copies older than this many days are deleted there again (`backup::clean`). 0: they stay for ever.
     pub keep_days: u32,
+    /// GAZE's copies take up no more than this there, in GB: the oldest are deleted to make room for new ones
+    /// (`backup::make_room`). 0: no limit of its own.
+    pub max_gb: u32,
+    /// Without `max_gb`: when the place itself is full, delete the oldest copies too, instead of stopping.
+    pub make_room: bool,
     /// Copies go over the network no faster than this, in Mbit/s, all together. 0: as fast as it goes.
     pub limit_mbps: u32,
     /// When the backup was turned on, and to which place (`cloud::place`; both set by GAZE, `backup::begin`).
@@ -1114,6 +1116,10 @@ impl CloudConfig {
     pub fn copies(&self, what: &str) -> bool {
         self.what.iter().any(|w| w == what)
     }
+    /// May the oldest copies go to make room for new ones?
+    pub fn makes_room(&self) -> bool {
+        self.max_gb > 0 || self.make_room
+    }
     pub fn in_quality(&self, q: &str) -> bool {
         self.quality.iter().any(|x| x == q)
     }
@@ -1125,6 +1131,7 @@ impl CloudConfig {
         known(&mut self.kinds, BACKUP_KINDS);
         known(&mut self.quality, &["hd", "sd"]);
         self.keep_days = self.keep_days.min(3650);
+        self.max_gb = self.max_gb.min(1_000_000);
         self.limit_mbps = self.limit_mbps.min(10_000);
         self.upload = if self.copies("recordings") {
             "all"
@@ -1147,6 +1154,8 @@ impl Default for CloudConfig {
             cameras: Vec::new(),
             older: false,
             keep_days: 0,
+            max_gb: 0,
+            make_room: false,
             limit_mbps: 0,
             since: None,
             since_place: String::new(),

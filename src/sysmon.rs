@@ -55,8 +55,6 @@ pub struct Current {
     pub gpu_temp: Option<f32>,
     /// How the GPU is read, e.g. "nvidia-smi".
     pub gpu_source: Option<String>,
-    /// Video jobs moved to the CPU because the GPU was busy.
-    pub moved_to_cpu: u64,
     /// Where GAZE's processor time goes: (what, % of the whole machine),
     /// busiest first.
     pub breakdown: Vec<(String, f32)>,
@@ -315,7 +313,6 @@ impl Monitor {
                 gpu_name: card_name.clone().or_else(|| last_gpu.as_ref().and_then(|g| g.name.clone())),
                 gpu_temp: last_gpu.as_ref().and_then(|g| g.temp),
                 gpu_source: (source != GpuSource::None).then(|| format!("{source:?}")),
-                moved_to_cpu: crate::load::moved_to_cpu(),
                 breakdown: {
                     // (Scaled like the NVR's share above: % of the machine.)
                     let k = if nvr > 0.0 { nvr_cpu / nvr } else { 1.0 / cores as f32 };

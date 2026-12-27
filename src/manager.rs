@@ -355,7 +355,6 @@ impl Manager {
         crate::tracks::set_tuning(crate::plan::PlanStore::open(&data_dir).tuning());
         crate::picturelog::configure(&config.storage);
         crate::remote::configure(&config.remotes);
-        crate::load::set_balance(config.hardware.balance);
         crate::users::set_sign_in_policy(config.server.remember_days, config.server.idle_minutes, config.server.admin_idle_minutes);
         let _ = std::fs::create_dir_all(data_dir.join("tmp"));
         let ai = Arc::new(AiHandle::new(config.ai.clone(), &data_dir));
@@ -847,7 +846,6 @@ impl Manager {
             cfg.display = d;
         }
         if let Some(h) = up.hardware {
-            crate::load::set_balance(h.balance);
             cfg.hardware = h;
         }
         if let Some(a) = up.ai {

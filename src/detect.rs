@@ -682,9 +682,8 @@ impl Detector {
 
     pub async fn run(self: Arc<Self>, cancel: CancellationToken) {
         // Sub-streams are small: the CPU decodes them more cheaply than the
-        // GPU (plus copying frames back), unless the user opts in.
+        // GPU (plus copying frames back), unless the test at start-up found otherwise.
         let mut use_gpu = self.env.hardware.hwaccel != "none" && self.env.hardware.gpu_substreams;
-        let mut gpu_failed = false;
         let mut failures = 0;
         let mut active: Option<Active> = None;
         loop {
@@ -694,7 +693,7 @@ impl Detector {
                 _ = cancel.cancelled() => {}
             }
             let (started, connection, pictures) = (Instant::now(), self.relay.status().connects, self.frames.subscribe());
-            let res = self.clone().run_once(&mut use_gpu, gpu_failed, &cancel, &mut active).await;
+            let res = self.clone().run_once(use_gpu, &cancel, &mut active).await;
             if cancel.is_cancelled() {
                 if let Some(a) = active.take() {
                     self.finish(a);
@@ -720,7 +719,6 @@ impl Detector {
                 if use_gpu && failures >= 2 {
                     warn!("[{}] detection: GPU decoding failed, using CPU", self.cam.name);
                     use_gpu = false;
-                    gpu_failed = true;
                 }
             } else {
                 failures = 0;
@@ -733,13 +731,8 @@ impl Detector {
         }
     }
 
-    async fn run_once(self: Arc<Self>, use_gpu_now: &mut bool, gpu_failed: bool, cancel: &CancellationToken, active: &mut Option<Active>) -> Result<()> {
-        let use_gpu = *use_gpu_now;
+    async fn run_once(self: Arc<Self>, use_gpu: bool, cancel: &CancellationToken, active: &mut Option<Active>) -> Result<()> {
         self.status.locked().gpu_decoding = use_gpu;
-        // Automatic CPU/GPU choice (when a GPU is set up but sub-streams are
-        // not forced onto it): move when one side is overloaded for a while.
-        let auto = crate::load::balance() && self.env.hardware.hwaccel != "none" && !self.env.hardware.gpu_substreams && !gpu_failed;
-        let mut strain_since: Option<Instant> = None;
         let d = &self.cam.detect;
         let (w, h) = tokio::select! {
             size = self.frame_size() => size,
@@ -851,24 +844,6 @@ impl Detector {
                 }
                 _ = tick.tick() => {
                     self.check_end(active);
-                    if auto {
-                        let cur = if use_gpu { crate::load::Pick::Gpu } else { crate::load::Pick::Cpu };
-                        let want = crate::load::pick_decoder(cur);
-                        if want == cur {
-                            strain_since = None;
-                        } else if strain_since.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(60) {
-                            info!(
-                                "[{}] detection: moving video decoding to the {} (CPU {}%, GPU {})",
-                                self.cam.name,
-                                if want == crate::load::Pick::Gpu { "GPU" } else { "CPU" },
-                                crate::load::cpu(),
-                                crate::load::gpu().map(|g| format!("{g}%")).unwrap_or_else(|| "unknown".into())
-                            );
-                            *use_gpu_now = want == crate::load::Pick::Gpu;
-                            let _ = child.kill().await;
-                            return Ok(());
-                        }
-                    }
                     continue;
                 }
                 _ = cancel.cancelled() => {

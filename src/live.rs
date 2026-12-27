@@ -389,14 +389,9 @@ impl Live {
         let url = self.url().to_string();
         let mut cmd = crate::load::cmd(&self.env.ffmpeg_path);
         cmd.args(["-hide_banner", "-loglevel", "error"]);
-        // Decoding on the CPU only because the GPU was busy: back to the
-        // GPU once it's quiet again.
-        let moved_off_gpu = use_gpu && crate::load::gpu_too_busy("live view decoding");
-        if use_gpu && !moved_off_gpu {
+        if use_gpu {
             cmd.args(ffmpeg::decode_args(&self.env.hardware, false));
         }
-        let mut back = crate::load::BackToGpu::default();
-        let mut back_tick = tokio::time::interval(Duration::from_secs(5));
         cmd.args(self.relay.decode_input_args())
             .args(["-an", "-vf", &vf, "-q:v", &live.quality.to_string()])
             .args(ffmpeg::LIVE_JPEG)
@@ -446,13 +441,6 @@ impl Live {
                 _ = self.view_changed.notified() => {
                     let _ = child.kill().await;
                     return Ok(true);
-                }
-                _ = back_tick.tick(), if moved_off_gpu => {
-                    if back.ready(&format!("{} live view decoding", self.cam.name)) {
-                        let _ = child.kill().await;
-                        return Ok(true);
-                    }
-                    continue;
                 }
             };
             if n == 0 {

@@ -7,6 +7,7 @@
 // - All cameras, always in the same order, come in at the right edge, go away or stay, and a click changes the camera, also in full screen,
 //   with its own timeline and controls. Nothing goes on streaming behind.
 // - A pop-out window goes full screen and back with a double-click, several cameras in standard quality (unless switched) and one alone in full; its cameras are chosen at its side.
+// - The same cameras are at the side of Live in full screen. Pop-out windows are listed by their pictures, also groups.
 // - "Hardware restart" is there only for a camera that takes the ONVIF login, and restarts it.
 // - On a phone held upright everything is on one screen, with the controls under the picture.
 // - The camera's name and the time are drawn into saved videos where that is ticked, and only there.
@@ -17,6 +18,7 @@ const { spawn, spawnSync, execFileSync } = require('child_process');
 const fs = require('fs'), http = require('http'), os = require('os'), path = require('path');
 const BIN = process.env.GAZE_BIN || path.join(__dirname, '..', '..', 'target', 'debug', process.platform === 'win32' ? 'nvr.exe' : 'nvr');
 const PORT = +(process.env.GAZE_PORT || 18220), CAMERA = PORT + 1, BASE = `http://127.0.0.1:${PORT}`;
+const PASSWORD = 'view-test-password-1';
 const problems = [], must = (ok, what) => { if (!ok) problems.push(what); }, sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (what, ms, f) => { for (const t = Date.now(); Date.now() - t < ms; await sleep(100)) if (await f()) return true; problems.push(`${what}: not within ${ms / 1000} s`); return false; };
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gaze-view-')), rec = path.join(dir, 'footage');
@@ -82,7 +84,7 @@ function footage() {
   if (!await until('GAZE starts', 60000, () => fetch(`${BASE}/api/auth/state`).then((r) => r.ok, () => false))) { console.error('GAZE did not start'); process.exit(2); }
   // (The browser's own H.264 is needed for the clip; where it has none the pictures come another way and the rest is still tested.)
   const browser = await chromium.launch(), ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-  await ctx.request.post(`${BASE}/api/auth/setup`, { data: { username: 'admin', password: 'view-test-password-1' } });
+  await ctx.request.post(`${BASE}/api/auth/setup`, { data: { username: 'admin', password: PASSWORD } });
   const page = await ctx.newPage(), asked = [];
   page.setDefaultTimeout(10000);
   page.on('pageerror', (e) => problems.push('script error: ' + e.message));
@@ -261,6 +263,71 @@ function footage() {
   await page.setViewportSize({ width: 1440, height: 900 }); await sleep(300);
   await page.goto(`${BASE}/#system`); await sleep(500);
   must(!(await tray()).on && await page.evaluate(() => liveExtra.size === 0 && !document.body.classList.contains('tray-on')), 'the other cameras stayed on another page');
+
+  // ---- Live in full screen: the same cameras at the side ----
+  await page.goto(`${BASE}/#live`); await sleep(500);
+  await page.evaluate(() => store.set('cam-tray', false)); await page.reload(); await sleep(1000);
+  await page.click('#wall-btn');
+  await until('Live fills the screen', 5000, () => page.evaluate(() => wall && document.fullscreenElement === $('live-grid')));
+  await page.mouse.move(1000, 400); await page.mouse.move(1439, 400);
+  await until('the cameras come in at the side of Live in full screen', 3000, async () => (await tray()).on);
+  must(await page.evaluate(() => $('cam-tray').parentElement === $('live-grid')), 'they are outside what full screen shows');
+  const tiles = () => page.evaluate(() => [...document.querySelectorAll('#dash .tile')].map((x) => x.dataset.id).sort().join(' '));
+  await page.click('.ct-cam[data-tray=gate]');
+  await until('the clicked camera fills the screen', 3000, async () => await tiles() === 'gate');
+  await shot('wall-tray');
+  await page.click('.ct-cam[data-tray=back]');
+  await until('another one instead', 3000, async () => await tiles() === 'back');
+  await page.click('.ct-cam[data-tray=back]');
+  await until('all of them again', 3000, async () => await tiles() === 'back front gate');
+  await page.mouse.move(500, 300); await sleep(700);
+  must(!(await tray()).on, 'they stay although the mouse left');
+  await page.evaluate(() => exitWall()); await sleep(500);
+  must(!(await tray()).on && await page.evaluate(() => !wall && $('cam-tray').parentElement === document.body), 'out of full screen, they stayed');
+
+  // ---- saved pop-out windows: a picture for each, also when a group was chosen in one ----
+  await ctx.request.put(`${BASE}/api/dashboard?device=desktop`, { data: { groups: [{ id: 'g1', name: 'Outside', cameras: ['front', 'gate'] }] } });
+  await page.reload(); await until('the group', 8000, () => page.evaluate(() => groups().some((g) => g.id === 'g1')));
+  await page.click('#pop-btn');
+  const [win1] = await Promise.all([page.context().waitForEvent('page'), page.click('#pop-menu [data-new]')]);
+  win1.on('pageerror', (e) => problems.push(`new window: ${e.message}`));
+  await until('the new window', 10000, () => win1.evaluate(() => document.querySelectorAll('#dash .tile').length === 3));
+  const windows = async () => { await page.evaluate(() => paintPopMenu()); return page.evaluate(() => [...document.querySelectorAll('#pop-menu [data-open]')].map((b) => `${b.querySelector('.pm-name').textContent}: ${[...b.querySelectorAll('[data-cam]')].map((x) => x.dataset.cam).sort().join(' ')}`)); };
+  const lists = (what, want) => { let l; return until(what, 5000, async () => { l = await windows(); return l.join(' | ') === want; }).then((ok) => ok || problems.push(l.join(' | '))); };
+  await win1.evaluate(() => setGroup('g1'));
+  await lists('a group chosen in a new window: the window is that group', 'Outside: front gate');
+  await win1.evaluate(() => { pickIds = ['back']; store.set('pick-cams', pickIds); setGroup(PICK); });
+  await lists('other cameras after it: the group stays, too', 'back: back | Outside: front gate');
+  await win1.evaluate(() => setGroup(''));
+  await win1.evaluate(() => setGroup('g1'));
+  await until('the same group again is there once', 5000, async () => (await windows()).filter((x) => /^Outside/.test(x)).length === 1);
+  await until('their pictures', 15000, () => page.evaluate(() => [...document.querySelectorAll('#pop-menu [data-open] img')].every((i) => !i.hidden)));
+  await page.evaluate(() => { $('pop-menu').hidden = false; });
+  await shot('pop-menu');
+  await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; }); await shot('pop-menu-day');
+  await win1.close();
+  await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
+  const [again] = await Promise.all([page.context().waitForEvent('page'), page.click('#pop-menu [data-open]:has-text("Outside")')]);
+  await until('the saved group opens again', 10000, () => again.evaluate(() => [...document.querySelectorAll('#dash .tile')].map((x) => x.dataset.id).sort().join(' ') === 'front gate'));
+  await again.close();
+  await page.evaluate(() => { $('pop-menu').hidden = false; }); await windows();
+  for (let n = await page.locator('#pop-menu [data-forget]').count(); n > 0; n--) { await page.hover('#pop-menu .pm-win:has([data-forget])'); await page.locator('#pop-menu [data-forget]').first().click(); }
+  must((await windows()).length === 0, 'forgotten windows are still there');
+  await page.evaluate(() => { $('pop-menu').hidden = true; });
+
+  // ---- a user's cameras are chosen by their pictures ----
+  await ctx.request.post(`${BASE}/api/users`, { data: { username: 'neighbour', password: 'neighbour-password-1', role: 'viewer', faces: true, cameras: ['gate'], expires: '', your_password: PASSWORD } });
+  await page.goto(`${BASE}/#settings/users`);
+  const of = page.locator('tr[data-u=neighbour] .u-cams'), fresh = page.locator('#un-cams .u-cams');
+  await until('their pictures', 15000, async () => (await page.evaluate(() => [...document.querySelectorAll('.u-tiles img')].every((i) => i.naturalWidth > 0))));
+  must(/Only 1 of 3/.test(await of.innerText()) && /All cameras/.test(await fresh.innerText()), 'which cameras a user sees is not said');
+  await of.locator('.fc-tile[data-id=front]').click(); await fresh.locator('.fc-tile[data-id=back]').click();
+  must(/Only 2 of 3/.test(await of.innerText()) && /Only 1 of 3/.test(await fresh.innerText()), 'a click on a picture does not choose the camera');
+  await shot('users');
+  await page.locator('tr[data-u=neighbour] .u-save').click();
+  await page.locator('dialog[open] input[type=password]').fill(PASSWORD); await page.locator('dialog[open] button.primary').click();
+  await until('the cameras are saved', 5000, async () => (await (await ctx.request.get(`${BASE}/api/users`)).json()).find((u) => u.username === 'neighbour').cameras.sort().join(' ') === 'front gate');
+  await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; }); await shot('users-day'); await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
 
   // ---- a pop-out window ----
   await page.evaluate(() => { localStorage.setItem('nvr-pop-w1-group', '"~pick"'); localStorage.setItem('nvr-pop-w1-pick-cams', '["front","gate"]'); });

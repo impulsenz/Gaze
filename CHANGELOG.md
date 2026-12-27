@@ -1,5 +1,14 @@
 # What's new in GAZE
 
+## Unreleased
+
+* **Backup: choose how much space GAZE may use, and let it make room.** **Settings → Backup**, step 3, **Space there**: when the space is full, stop as before, or delete the oldest backed-up videos to make room for new ones, using all the space there is or no more than the size you choose (5 GB to 2 TB). Only copies GAZE put there are ever deleted, never your other files; what you backed up yourself with ☁ and what is in an Evidence Locker case stays. With a limit, the page shows how much GAZE uses. A backup you already have keeps stopping when it is full until you change this.
+* **The Evidence Locker works like Alerts.** What is in a case is shown as the same cards under each day, newest first: hold the pointer on one to play it, click it for the large window, and go through the case with ◀ ▶ (on a phone, tap to play it in place). The window has the notes, download, protect and *Remove from the case*, and *Open in timeline*. It is always the copy in the case that plays.
+* **The cameras at the side also come up in Live's full screen**, not only with one camera open: hold the pointer at the right edge. A click fills the screen with that camera, another click shows them all again.
+* **Pop-out windows are always kept.** Choosing a group or a site in a window keeps what it showed before as its own entry, so both can be opened again with a click. **⧉ Pop out** shows them as pictures of their cameras in their layout instead of text, and a GAZE update no longer clears them.
+* **Users: cameras are chosen by their pictures**, when you add a user and for the users you have.
+* **"Share the work between graphics and processor" is gone.** Video is decoded and encoded on what your computer has and what you choose in **Settings → Hardware**, and stays there; nothing moves over to the processor and back by itself while the graphics card is busy.
+
 ## 1.0.62 — December 2026
 
 * **Several cameras together are in standard quality, one camera by itself in HD.** That now goes for every layout, group, window and full screen: a pop-out window in full screen no longer shows all its cameras in HD by itself, and a group or window with a single camera shows it in HD. To have several in HD, choose **Stream 1** at the top of Live (or of the pop-out window) before you go to full screen; it is remembered in this browser. Switching an opened camera's stream no longer changes it among the others.
