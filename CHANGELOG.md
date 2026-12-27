@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## Unreleased
+## 1.0.64 — December 2026
 
 * **How much space your backup has left, in the bar at the bottom.** Next to deep storage it now shows the account your backup goes to, for example *Google Drive 12 GB free · 88 GB used*, with a bar that turns amber and red as it fills up. Point at it for the total. (Google counts Drive, Gmail and Photos together. OneDrive may not tell GAZE its numbers; then there is a dash.) The number is asked for every 5 minutes.
 * **Fixed: no button worked after a double-click in Live's full screen.** The browser still had a hidden picture in full screen and took no clicks for anything else. A double-click there now simply leaves full screen, as in pop-out windows (a click still enlarges one camera). With the whole page in full screen (the button at the top), a camera opened with a double-click goes back to all cameras with another one.
