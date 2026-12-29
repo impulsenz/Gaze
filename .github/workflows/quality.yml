@@ -28,6 +28,8 @@
 # - going through many faces fast under People & vehicles (tools/e2e/faces.js);
 # - one camera opened from Live, on the page and in full screen: its controls, its
 #   timeline, and the other cameras at the side (tools/e2e/camera-view.js);
+# - from one camera to another, live and recorded, however fast: the picture is
+#   the right camera's and it moves (tools/e2e/switching.js);
 # - Recordings fills the window at any size, its controls in one line
 #   (tools/e2e/recordings-fit.js);
 # - Recordings played fast from slow storage goes on smoothly as a time-lapse, and
@@ -168,6 +170,9 @@ jobs:
       - name: One camera, opened
         if: ${{ !cancelled() && steps.smoke.outcome != 'skipped' }}
         run: node tools/e2e/camera-view.js
+      - name: From one camera to another
+        if: ${{ !cancelled() && steps.smoke.outcome != 'skipped' }}
+        run: node tools/e2e/switching.js
       - name: Recordings fills the window, its controls in one line
         if: ${{ !cancelled() && steps.smoke.outcome != 'skipped' }}
         run: node tools/e2e/recordings-fit.js

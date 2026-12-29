@@ -811,8 +811,7 @@ function wakeVideos() { if (!document.hidden && !signedOut()) for (const lv of l
 class LiveVideo {
   constructor(img, id, q) {
     this.img = img; this.id = id; this.q = q; this.key = Live.key(id, q); this.fails = 0; this.dead = false;
-    const v = this.video = document.createElement('video');
-    v.className = 'live-v'; v.muted = true; v.playsInline = true; v.autoplay = true; v.disableRemotePlayback = true;
+    const v = this.element();
     // This picture shows its stills until this video plays (another
     // camera's video may have been here a moment ago).
     if (img.parentElement) img.parentElement.classList.remove('mse');
@@ -825,8 +824,7 @@ class LiveVideo {
   sleep() {
     if (this.dead || this.asleep) return;
     this.asleep = true;
-    if (this.ws) { this.ws.onclose = null; this.ws.close(); }
-    this.stopPlaying();
+    this.hangUp(); this.stopPlaying();
   }
   wake() {
     if (this.dead || !this.asleep) return;
@@ -844,12 +842,22 @@ class LiveVideo {
       this.video.play().catch(() => {});
     } else if (s) s.classList.remove('mse');
   }
+  // Let go of the connection, and of the one that waits to be made: nothing of it arrives any more (what a connection
+  // before still had on its way went into the video of the next one, which then stood still).
+  hangUp() {
+    clearTimeout(this.again); this.again = null;
+    const ws = this.ws; this.ws = null;
+    if (ws) { ws.onmessage = ws.onclose = null; ws.close(); }
+  }
   open() {
     if (this.dead || this.asleep) return;
+    this.hangUp();
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const ws = this.ws = new WebSocket(`${proto}//${location.host}${location.pathname.replace(/[^/]*$/, '')}live/${enc(this.id)}/video?q=${this.q}`);
     ws.binaryType = 'arraybuffer';
     this.queue = []; this.sb = null; this.head = new Uint8Array(0); this.opened = Date.now();
+    this.lastT = -1; this.lastMove = performance.now();
+    clearInterval(this.timer); this.timer = setInterval(() => this.watch(), 500);
     ws.onmessage = (e) => {
       if (typeof e.data === 'string') { this.giveUp(); return; }  // (a turned picture, or one with private areas: stills)
       const b = new Uint8Array(e.data);
@@ -857,33 +865,22 @@ class LiveVideo {
       this.queue.push(b); this.pump();
     };
     ws.onclose = (e) => {
-      if (this.dead) return;
       const how = this.playing ? 'after it had played' : this.sb ? 'after its first pieces' : this.head.length ? 'before its format was known' : 'before anything came';
       this.stopPlaying();
       // (Open for minutes without a picture: the camera is offline, not this browser unable to show it.)
       if (Date.now() - this.opened > 60000) this.fails = 0;
+      // (GAZE itself can't be reached, the network is gone: no fault of this video, it comes back.)
+      if (!Live.connected) this.fails = Math.min(this.fails, 1);
       if (++this.fails > 3) return this.giveUp(`the connection ended ${this.fails} times in a row, ${how} (code ${e.code})`);
-      setTimeout(() => this.open(), 2000 * this.fails);
+      this.again = setTimeout(() => this.open(), 2000 * this.fails);
     };
   }
-  setup() {
-    // The codec, from the MP4 header (avcC / hvcC box).
-    const codec = mp4Codec(this.head);
-    if (!codec) { if (this.head.length > 200000) this.giveUp('neither H.264 nor H.265 video was found in it'); this.ms = null; return; }
-    this.codec = codec;
-    const mime = `video/mp4; codecs="${codec}"`;
-    if (!MSE.isTypeSupported(mime)) { this.giveUp(`this browser doesn’t play ${codec}${/^h/.test(codec) ? ' (H.265)' : /^mp4v/.test(codec) ? ' (MPEG-4)' : ''}`, true); return; }
-    const ms = this.ms = new MSE();
-    this.video.disableRemotePlayback = true;
-    this.video.src = URL.createObjectURL(ms);
-    ms.addEventListener('sourceopen', () => {
-      try { this.sb = ms.addSourceBuffer(mime); } catch (e) { this.giveUp(`${e.name}: ${e.message}`); return; }
-      this.sb.addEventListener('updateend', () => this.pump());
-      this.queue.unshift(this.head); this.pump();
-    }, {once: true});
-    const v = this.video;
+  // The <video> of this picture (a fresh one each time the player starts again: the old one may be what is stuck).
+  element() {
+    const v = this.video = document.createElement('video');
+    v.className = 'live-v'; v.muted = true; v.playsInline = true; v.autoplay = true; v.disableRemotePlayback = true;
     v.addEventListener('playing', () => {
-      if (this.dead || this.playing) return;
+      if (this.dead || this.playing || v !== this.video || !this.sb) return;
       this.fails = 0; this.playing = true;
       // Several videos of the same stream can play (a grid tile and the
       // opened camera): the stream counts as video while any of them does.
@@ -905,7 +902,7 @@ class LiveVideo {
       // alongside, don't change it. Kept apart from the pictures' count.
       let w = null;
       const tick = (now, md) => {
-        if (this.dead) return;
+        if (this.dead || v !== this.video) return;
         if (!w || md.mediaTime < w.t) w = {f: md.presentedFrames, t: md.mediaTime};
         else if (md.mediaTime - w.t >= 2) {
           const fps = (md.presentedFrames - w.f) / (md.mediaTime - w.t);
@@ -916,36 +913,60 @@ class LiveVideo {
       };
       v.requestVideoFrameCallback(tick);
     }
-    // Stay close to live: a little faster when behind, a jump only when far
-    // behind. Some cameras (Tapo, many Wi-Fi ones) send video in bursts:
-    // half a second in hand rides those out without skipping, and catching
-    // up gently keeps motion smooth.
-    this.lastT = -1; this.lastMove = performance.now();
-    this.timer = setInterval(() => {
-      if (!this.sb || this.dead) return;
-      // Frozen video (stalled decoder, a gap in the data, an error): start
-      // the video again; the still pictures stand in meanwhile.
-      const now = performance.now();
-      if (document.hidden || !v.isConnected || v.currentTime !== this.lastT) { this.lastT = v.currentTime; this.lastMove = now; }
-      else if (v.error || now - this.lastMove > 4000) { this.restart(); return; }
-      if (!v.buffered.length) return;
-      // Stuck just before a gap in what's buffered: jump over it.
-      let inside = false;
-      for (let i = 0; i < v.buffered.length; i++) if (v.currentTime >= v.buffered.start(i) - 0.05 && v.currentTime <= v.buffered.end(i)) inside = true;
-      if (!inside) for (let i = 0; i < v.buffered.length; i++) if (v.buffered.start(i) > v.currentTime) { v.currentTime = v.buffered.start(i) + 0.05; this.lastT = v.currentTime; break; }
-      const end = v.buffered.end(v.buffered.length - 1), lag = end - v.currentTime;
-      if (lag > 3.5) { v.currentTime = end - 0.5; v.playbackRate = 1; this.lastT = v.currentTime; }  // a jump isn't playing
-      else v.playbackRate = lag > 1.6 ? 1.1 : lag > 0.9 ? 1.04 : 1;
-      if (v.paused) v.play().catch(() => {});
-      if (!this.sb.updating && v.currentTime - v.buffered.start(0) > 20) try { this.sb.remove(0, v.currentTime - 10); } catch (_) {}
-    }, 500);
+    return v;
+  }
+  setup() {
+    // The codec, from the MP4 header (avcC / hvcC box).
+    const codec = mp4Codec(this.head);
+    if (!codec) { if (this.head.length > 200000) this.giveUp('neither H.264 nor H.265 video was found in it'); this.ms = null; return; }
+    this.codec = codec;
+    const mime = `video/mp4; codecs="${codec}"`;
+    if (!MSE.isTypeSupported(mime)) { this.giveUp(`this browser doesn’t play ${codec}${/^h/.test(codec) ? ' (H.265)' : /^mp4v/.test(codec) ? ' (MPEG-4)' : ''}`, true); return; }
+    const ms = this.ms = new MSE();
+    this.video.disableRemotePlayback = true;
+    this.video.src = URL.createObjectURL(ms);
+    ms.addEventListener('sourceopen', () => {
+      if (this.ms !== ms) return;
+      try { this.sb = ms.addSourceBuffer(mime); } catch (e) { this.giveUp(`${e.name}: ${e.message}`); return; }
+      this.sb.addEventListener('updateend', () => this.pump());
+      this.queue.unshift(this.head); this.pump();
+    }, {once: true});
+  }
+  // Stay close to live: a little faster when behind, a jump only when far
+  // behind. Some cameras (Tapo, many Wi-Fi ones) send video in bursts:
+  // half a second in hand rides those out without skipping, and catching
+  // up gently keeps motion smooth.
+  watch() {
+    const v = this.video;
+    if (this.dead) return;
+    // The camera's still pictures arrive but its video doesn't start: a connection that hangs is made again.
+    if (!this.sb) {
+      const st = Live.stats.get(this.key);
+      if (!document.hidden && Date.now() - this.opened > 12000 && st && performance.now() - st.last < 3000) this.restart();
+      return;
+    }
+    // Frozen video (stalled decoder, a gap in the data, an error): start
+    // the video again; the still pictures stand in meanwhile.
+    const now = performance.now();
+    if (document.hidden || !v.isConnected || v.currentTime !== this.lastT) { this.lastT = v.currentTime; this.lastMove = now; }
+    else if (v.error || now - this.lastMove > 4000) { this.restart(); return; }
+    if (!v.buffered.length) return;
+    // Stuck just before a gap in what's buffered: jump over it.
+    let inside = false;
+    for (let i = 0; i < v.buffered.length; i++) if (v.currentTime >= v.buffered.start(i) - 0.05 && v.currentTime <= v.buffered.end(i)) inside = true;
+    if (!inside) for (let i = 0; i < v.buffered.length; i++) if (v.buffered.start(i) > v.currentTime) { v.currentTime = v.buffered.start(i) + 0.05; this.lastT = v.currentTime; break; }
+    const end = v.buffered.end(v.buffered.length - 1), lag = end - v.currentTime;
+    if (lag > 3.5) { v.currentTime = end - 0.5; v.playbackRate = 1; this.lastT = v.currentTime; }  // a jump isn't playing
+    else v.playbackRate = lag > 1.6 ? 1.1 : lag > 0.9 ? 1.04 : 1;
+    if (v.paused) v.play().catch(() => {});
+    if (!this.sb.updating && v.currentTime - v.buffered.start(0) > 20) try { this.sb.remove(0, v.currentTime - 10); } catch (_) {}
   }
   pump() {
     if (!this.sb || this.sb.updating || !this.queue.length) return;
     // Far behind (a hidden tab): drop the backlog and start again from the next fragment.
     if (this.queue.length > 120) this.queue.splice(0, this.queue.length - 30);
     const b = this.queue.length > 1 ? concatBytes(...this.queue.splice(0)) : this.queue.shift();
-    try { this.sb.appendBuffer(b); } catch (e) { if (e.name === 'QuotaExceededError') { try { this.sb.remove(0, this.video.currentTime - 2); } catch (_) {} } else this.ws.close(); }
+    try { this.sb.appendBuffer(b); } catch (e) { if (e.name === 'QuotaExceededError') { try { this.sb.remove(0, this.video.currentTime - 2); } catch (_) {} } else if (this.ws) this.restart(); }
   }
   stopPlaying() {
     clearInterval(this.timer); this.timer = null;
@@ -966,11 +987,9 @@ class LiveVideo {
     this.restarts = (this.restarts || []).filter(t => now - t < 120000); this.restarts.push(now);
     const err = this.video.error;
     if (this.restarts.length > 6) return this.giveUp(`it froze ${this.restarts.length} times in 2 minutes${err ? ` (${err.message || 'code ' + err.code})` : ''}`);
-    if (this.ws) { this.ws.onclose = null; this.ws.close(); }
-    this.stopPlaying();
-    // A fresh video element: the old one may be what's stuck.
-    const old = this.video, v = this.video = document.createElement('video');
-    v.className = 'live-v'; v.muted = old.muted; v.volume = old.volume; v.playsInline = true; v.autoplay = true; v.disableRemotePlayback = true;
+    this.hangUp(); this.stopPlaying();
+    const old = this.video, v = this.element();
+    v.muted = old.muted; v.volume = old.volume;
     if (old.isConnected) old.replaceWith(v);
     this.open();
   }
@@ -979,7 +998,7 @@ class LiveVideo {
     if (why) pageFault(`live video (${this.q === 'main' ? 'HD' : 'sub-stream'}) shows as still pictures here: ${why}`, `format: ${this.codec || 'not known'}, ${this.head.length} bytes at the start`, this.id, known);
     Live.noMse.add(this.key); this.close();
   }
-  close() { this.dead = true; liveVideos.delete(this); if (this.ws) { this.ws.onclose = null; this.ws.close(); } this.stopPlaying(); this.video.remove(); }
+  close() { this.dead = true; liveVideos.delete(this); this.hangUp(); this.stopPlaying(); this.video.remove(); }
 }
 function concatBytes(...parts) {
   const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let o = 0;
@@ -2243,7 +2262,9 @@ function route() {
   if (page !== 'plan') { stopPlanPoll(); planUI.edit = false; planUI.tool = null; planUI.scalePts = []; }
   if (page !== 'live' || sub) dropGrid();
   if (page !== 'live' && typeof livePlayers !== 'undefined' && livePlayers.size) stopSound();
-  if (page !== 'live') { stopTalk(); camTray.follow(); }
+  // (The opened camera's live video or recording too: it went on out of sight, and its last picture was left on the camera opened next.)
+  if (page !== 'live') stopFocus();
+  if (page !== 'recordings' && tl.live) { tlLeaveLive(); tl.backLive = true; }
   if (page !== 'recordings') pauseAllPlayback();
   // (Recordings playing stop: they went on playing on the other page, out of sight.)
   if (page !== 'recordings' && tl.playing) tlPlay(false);
@@ -2318,7 +2339,8 @@ function cutSpriteDownloads() {
 // it (where it was is kept, and it's put back when the page is shown).
 function parkVideos(root) {
   for (const v of root.querySelectorAll('video:not([data-hls])')) {
-    if (v.dataset.parked || v.networkState !== HTMLMediaElement.NETWORK_LOADING || !v.getAttribute('src')) continue;
+    // (Not what is fed by a script, live video and streamed recordings: it can't be put back by its address.)
+    if (v.dataset.parked || v.networkState !== HTMLMediaElement.NETWORK_LOADING || !v.getAttribute('src') || v.src.startsWith('blob:')) continue;
     v.dataset.parked = v.getAttribute('src'); v.dataset.parkedAt = v.currentTime;
     keepStill(v);
     v.pause(); v.removeAttribute('src'); v.load();
@@ -2329,7 +2351,7 @@ function unparkVideos(root) {
   for (const v of root.querySelectorAll('video[data-parked]')) {
     const src = v.dataset.parked, t = +v.dataset.parkedAt || 0;
     delete v.dataset.parked; delete v.dataset.parkedAt;
-    if (v.getAttribute('src')) continue;  // already given something new
+    if (v.getAttribute('src')) { dropStillWhenShown(v); continue; }  // already given something new
     v.addEventListener('loadedmetadata', () => { try { v.currentTime = t; } catch (_) {} }, {once: true});
     v.src = src;
     dropStillWhenShown(v);
@@ -2358,6 +2380,8 @@ function dropStillWhenShown(v) {
   const ck = () => { if (v._still !== im) return; if ((v.readyState >= 2 && !v.seeking) || v.style.visibility === 'hidden') done(); else setTimeout(ck, 80); };
   setTimeout(ck, 80); setTimeout(done, 10000);
 }
+// The player shows something else now: nothing of what it was let go with comes back.
+function unparked(v) { delete v.dataset.parked; delete v.dataset.parkedAt; if (v._still) { v._still.remove(); v._still = null; } }
 
 let bootSeen = null, reloadingForBoot = false, serverWasDown = false;
 // ---------- The watchdog: online or offline in the title bar, and the offer to install it ----------
@@ -3482,14 +3506,15 @@ class Player {
     const ov = this.tlap; if (!ov || !this.item) return;
     const want = this.tlapWant = t;
     scrubShow(ov, this.item.camera, this.wallAt(t).getTime(), this.surface.clientWidth, this.surface.clientHeight, false).then(r => {
-      if (r && this.tlapWant === want) ov.hidden = false;
+      if (r && this.tlapWant === want && ov._want) ov.hidden = false;
     });
   }
   hideTimelapse() {
-    const ov = this.tlap; if (!ov || ov.hidden) return;
+    const ov = this.tlap; if (!ov) return;
     this.tlapWant = null;
+    if (ov.hidden) return hideSprite(ov);
     const v = this.video, t0 = performance.now();
-    const check = () => { if ((v.readyState >= 2 && !v.seeking) || performance.now() - t0 > 5000) ov.hidden = true; else setTimeout(check, 80); };
+    const check = () => { if ((v.readyState >= 2 && !v.seeking) || performance.now() - t0 > 5000) hideSprite(ov); else setTimeout(check, 80); };
     setTimeout(check, 60);
   }
   // Dragging the bar: the recording itself, in a copy of the video laid over the picture and moved
@@ -3534,9 +3559,9 @@ class Player {
   }
   stop() {
     this.dropHls(); this.dropMetaSeek();
-    for (const v of [this.video, this.alt]) { v.pause(); v.removeAttribute('src'); v.load(); }
+    for (const v of [this.video, this.alt]) { unparked(v); v.pause(); v.removeAttribute('src'); v.load(); }
     this.item = null; this.nextSeg = null;
-    if (this.tlap) this.tlap.hidden = true;
+    this.tlapWant = null; if (this.tlap) hideSprite(this.tlap);
     if (this.scrubV) { this.scrubV.hidden = true; this.svWant = null; }
     if (this.osd) this.osd.innerHTML = '';
   }
@@ -5289,10 +5314,12 @@ const camTl = {
     hlsReady();  // for playing recordings (see Player.openHls)
     // Another camera: its footage list goes at once (a drop before the new
     // one arrived played the previous camera's file at the wrong place).
-    if (id !== this.id) { this.inT = this.outT = null; this.data = null; this.pfGen++; const l = $('ctl-lane'); if (l) l.querySelectorAll('.seg, .evt, .stm, .prune, .ctl-sel').forEach(x => x.remove()); }
+    if (id !== this.id) { this.inT = this.outT = null; this.data = null; this.groups = null; this.pfGen++; this.dropPicture(); wipeSprite($('focus-sprite')); const l = $('ctl-lane'); if (l) l.querySelectorAll('.seg, .evt, .stm, .prune, .ctl-sel').forEach(x => x.remove()); }
     this.id = id; this.zoom = +$('ctl-zoom').value; this.end = null;
     this.load();
   },
+  // The time-lapse picture goes: live again, or another camera.
+  dropPicture() { this.hideGen = (this.hideGen || 0) + 1; this.scrubT = null; this.dragging = false; $('focus-surface').classList.remove('scrubbing'); hideSprite($('focus-sprite')); },
   win() { const end = this.end || Date.now(); return [end - this.zoom * 1000, end]; },
   async load() {
     const id = this.id; if (!id) return;
@@ -5393,8 +5420,8 @@ const camTl = {
     const el = $('focus-sprite'), surf = $('focus-surface');
     el.querySelector('.scrub-t').textContent = fmtDate(new Date(T));
     if (Date.now() - T < 15000) { liveStill(el, this.id); el.hidden = false; return; }
-    const r = await scrubShow(el, this.id, T, surf.clientWidth, surf.clientHeight, true);
-    if (r && this.scrubT === T) el.hidden = false;
+    const id = this.id, r = await scrubShow(el, id, T, surf.clientWidth, surf.clientHeight, true);
+    if (r && this.id === id && this.scrubT === T && el._want) el.hidden = false;
   },
   // Once per screen frame, for the newest position.
   scrubSoon(T) {
@@ -5412,11 +5439,11 @@ const camTl = {
   },
   // Play the camera's footage at time T in the camera view (`sg`: from this file).
   playAt(T, sg = this.segAt(T)) {
-    if (!sg) { toast('No recorded footage at that time (camera offline or not recording).'); $('focus-sprite').hidden = true; return; }
+    if (!sg) { toast('No recorded footage at that time (camera offline or not recording).'); this.dropPicture(); return; }
     playInFocus({camera: this.id, play: {url: sg.url, name: sg.name, kind: sg.kind, file_start: sg.start, offset: (T - new Date(sg.start).getTime()) / 1000}});
-    // Keep the time-lapse picture up until the video shows the new time.
-    const v = $('focus-video'), el = $('focus-sprite'), gen = this.hideGen = (this.hideGen || 0) + 1;
-    const done = () => { if (this.hideGen === gen) el.hidden = true; };
+    // Keep the time-lapse picture up until the video shows the new time. (The player has two, and swaps them.)
+    const v = focusPlayer.video, el = $('focus-sprite'), gen = this.hideGen = (this.hideGen || 0) + 1;
+    const done = () => { if (this.hideGen === gen) hideSprite(el); };
     const check = () => { if (this.hideGen !== gen) return; if (v.readyState >= 2 && !v.seeking && v.currentTime > 0) done(); else setTimeout(check, 100); };
     setTimeout(check, 100); setTimeout(done, 15000);
   },
@@ -5429,12 +5456,13 @@ $('ctl-now').onclick = () => { camTl.end = null; stopFocusPlayback(); camTl.load
   const lane = $('ctl-lane'), strip = $('ctl-tlp');
   const tAt = (e) => { const r = lane.getBoundingClientRect(), [a, b] = camTl.win(); return [Math.min(Date.now(), a + Math.min(Math.max((e.clientX - r.left) / r.width, 0), 1) * (b - a)), e.clientX - r.left]; };
   const preview = async (e) => {
-    const [T, x] = tAt(e), pv = lane.querySelector('.preview');
+    const [T, x] = tAt(e), pv = lane.querySelector('.preview'), id = camTl.id;
     pv.hidden = false;
     pv.style.left = Math.min(Math.max(x, 100), lane.clientWidth - 100) + 'px';
     pv.querySelector('.t').textContent = fmtDate(new Date(T));
     const im = pv.querySelector('.img');
-    await scrubNeed(camTl.id, T);
+    await scrubNeed(id, T);
+    if (camTl.id !== id) return;
     const f = scrubFind(camTl.id, T);
     if (!f) { im.style.backgroundImage = ''; return; }
     // As big as the time-lapse picture's detail (up to 384 px wide).
@@ -5482,7 +5510,7 @@ $('ctl-now').onclick = () => { camTl.end = null; stopFocusPlayback(); camTl.load
     camTl.dragging = false; $('focus-surface').classList.remove('scrubbing');
     // Dropped at the end (now): back to live, as on Recordings.
     const [T] = tAt(e);
-    if (Date.now() - T < 8000) { camTl.end = null; stopFocusPlayback(); $('focus-sprite').hidden = true; camTl.load(); } else { camTl.playAt(T); camTl.draw(); }
+    if (Date.now() - T < 8000) { camTl.end = null; stopFocusPlayback(); camTl.dropPicture(); camTl.load(); } else { camTl.playAt(T); camTl.draw(); }
   };
   lane.addEventListener('pointerup', up); lane.addEventListener('pointercancel', up);
   lane.addEventListener('pointerleave', () => { lane.querySelector('.preview').hidden = true; });
@@ -6046,7 +6074,7 @@ function whenHd(it, still, player, done) {
 }
 function stopFocusPlayback(resub = true) {
   if (!focusPlayback) return;
-  focusPlayback = null;
+  focusPlayback = null; camTl.dropPicture();
   if (focusPlayer) focusPlayer.stop();
   if (focusPlayer) focusPlayer.setHidden(true);
   $('focus-img').hidden = false;
@@ -6242,7 +6270,8 @@ function setRecMode(mode) {
 const tlKey = () => [[...rec.cameras].sort().join(','), rec.from && rec.from.getTime(), rec.to && rec.to.getTime()].join('|');
 function resumeTimeline() {
   if (tl.key !== tlKey() || !document.querySelector('#tl-videos .surface') || Date.now() - (tl.loadedAt || 0) > 3 * 3600000) return false;
-  drawTimeline(); tlSync(true); prefetchSprites();
+  drawTimeline(); if (tl.backLive) tlGoLive(); else tlSync(true); prefetchSprites();
+  tl.backLive = false;
   refreshTimelineData();
   return true;
 }
@@ -6284,8 +6313,10 @@ function refreshTimelineData() {
   // (Counted on the server's clock: a browser a few minutes fast asked for
   // too little and new footage was missed until the page was reloaded.)
   if (!whole) q.set('since', Math.max(0, (tl.serverAt || tl.loadedAt || 0) - 120000));
+  const key = tlKey(), load = loadTimeline.n;
   return api('api/timeline?' + q).then(d => {
-    if (tl.dragging || page !== 'recordings') return;
+    // (Not an answer about the cameras or days chosen before.)
+    if (tl.dragging || page !== 'recordings' || key !== tlKey() || load !== loadTimeline.n) return;
     // A camera added or removed meanwhile: build the players afresh.
     const same = d.length === tl.data.length && d.every((c, i) => c.camera === tl.data[i].camera);
     if (!same && !whole) return refreshTimelineData.again = setTimeout(() => { tl.fullAt = 0; refreshTimelineData(); }, 100);
@@ -6674,9 +6705,11 @@ async function wireDescribeSearch() {
 let recKept = {mark: '', items: []};
 const recKey = (it) => it.camera + '/' + (it.event ? it.event.id : it.name);
 async function fetchRecordings() {
-  const had = recKept, q = recQuery();
+  const had = recKept, q = recQuery(), asked = String(q);
   q.set('mark', had.mark);
   const r = await api('api/recordings?' + q);
+  // (Another camera, day or kind chosen meanwhile: this answer is about the choice before.)
+  if (asked !== String(recQuery())) return null;
   let items = had.items;
   if (r.all) items = r.items;
   else if (r.items && (r.items.length || r.gone.length)) {
@@ -6710,6 +6743,7 @@ async function loadRecordings() {
   recShown = REC_STEP;
   try {
     const items = await fetchRecordings();
+    if (!items) return;
     if (rec.listItems) rec.listItems = items; else rec.items = items;
     // Searching by description: only the alerts that match (in time order).
     if (rec.describe) {
@@ -7217,7 +7251,9 @@ let alertIdx = -1;
 async function playItem(it, card, keep = false) {
   if (it.kept) return openKept(it, card);
   if (!it.play) return noVideo(it);
+  const mine = playItem.n = (playItem.n || 0) + 1;
   if (it.event && it.event.faces && it.event.faces.length) await loadKnownPeople();
+  if (mine !== playItem.n) return;  // (on to another alert, or closed, meanwhile)
   alertIdx = rec.items.indexOf(it);
   document.querySelectorAll('.rc.active').forEach(c => c.classList.remove('active'));
   if (card) card.classList.add('active');
@@ -7883,6 +7919,7 @@ $('ad-share').onclick = () => { const b = $('ad-sharebox'); if (!b.hidden && sha
 
 function closeAlert() {
   const dlg = $('alert-dialog');
+  playItem.n = (playItem.n || 0) + 1;
   if (recPlayer) recPlayer.stop();
   if (dlg.open) dlg.close();
   document.querySelectorAll('.rc.active').forEach(c => c.classList.remove('active'));
@@ -7958,8 +7995,14 @@ async function loadTimeline() {
   // Nothing to show yet: say so (and, when it takes long, why).
   const wait = $('tl-videos'), waitT = !wait.querySelector('.surface') ? setTimeout(() => { if (!wait.querySelector('.surface')) wait.innerHTML = '<div class="empty">Still loading the recordings… the drive with the older footage is slow to answer.</div>'; }, 6000) : null;
   if (waitT && !wait.innerHTML) wait.innerHTML = '<div class="empty">Loading the recordings…</div>';
-  try { tl.data = await api('api/timeline?' + q); } catch (e) { tl.data = []; toast(e.message, true); }
+  // (Other cameras or days chosen meanwhile: only the answer about the newest choice counts, whichever comes last.)
+  const mine = loadTimeline.n = (loadTimeline.n || 0) + 1;
+  let data = [], failed = null;
+  try { data = await api('api/timeline?' + q); } catch (e) { failed = e; }
   clearTimeout(waitT);
+  if (mine !== loadTimeline.n) return;
+  if (failed) toast(failed.message, true);
+  tl.data = data; tl.backLive = false;
   tl.loadedAt = tl.fullAt = Date.now();
   tlNoteServer(tl.data);
   tlDeepPoll();
@@ -8162,7 +8205,8 @@ function hlsFor(el, cam) {
       const now = Date.now();
       el._hlsErrs = (el._hlsErrs || []).filter(t => now - t < 300000).concat(now);
       if (el._hlsErrs.length >= 3) { el._noHls = now; el._hlsErrs = []; playbackNote(cam, 'failed 3 times: files for a minute', null); }
-      else el._hlsRetry = now + 5000;
+      // (Paused, nothing else asks again: it stayed at "trying again" until the page was loaded anew.)
+      else { el._hlsRetry = now + 5000; setTimeout(() => { if (el.isConnected && page === 'recordings') tlSync(true); }, 5100); }
     }
     leaveHls(el); tlSync(true);
   });
@@ -10114,11 +10158,11 @@ async function tlExtendBack() {
   tlExtending = true;
   try {
     while (tl.floor == null && tl.winStart < rec.from.getTime() + tl.zoom * 500 && page === 'recordings') {
-      const old = rec.from.getTime(), key = tlKey(), from = new Date(old - tlBackChunk());
+      const old = rec.from.getTime(), key = tlKey(), load = loadTimeline.n, from = new Date(old - tlBackChunk());
       const q = new URLSearchParams({from: from.toISOString(), to: new Date(Math.max(rec.to.getTime(), Date.now())).toISOString()});
       if (rec.cameras.size) q.set('cameras', [...rec.cameras].join(','));
       const d = await api('api/timeline?' + q);
-      if (tlKey() !== key) return;  // the filters changed meanwhile
+      if (tlKey() !== key || load !== loadTimeline.n) return;  // the filters changed meanwhile
       const earlier = d.some(c => c.segments.some(x => Date.parse(x.start) < old) || c.events.some(e => Date.parse(e.start) < old));
       tl.emptySteps = earlier ? 0 : (tl.emptySteps || 0) + 1;
       if (tl.emptySteps >= 2) { tl.floor = old; break; }
@@ -10950,12 +10994,17 @@ setInterval(() => {
 // A camera's current picture as the preview (scrubbing up to now).
 function liveStill(sp, cam) {
   const now = Date.now();
+  if (sp._liveCam && sp._liveCam !== cam) wipeSprite(sp);
   if (sp._liveAt && now - sp._liveAt < 2000 && sp._liveCam === cam) return;
   sp._liveAt = now; sp._liveCam = cam; sp._want = null;
   const url = `live/${enc(cam)}/frame.jpg?t=${now}`, im = new Image();
-  im.onload = () => { if (!sp._want) { if (sp._cv) sp._cv.hidden = true; sp.style.backgroundImage = `url("${url}")`; sp.style.backgroundSize = '100% 100%'; sp.style.backgroundPosition = '0 0'; } };
+  im.onload = () => { if (!sp._want && sp._liveCam === cam) { if (sp._cv) sp._cv.hidden = true; sp.style.backgroundImage = `url("${url}")`; sp.style.backgroundSize = '100% 100%'; sp.style.backgroundPosition = '0 0'; } };
   im.src = url;
 }
+// A time-lapse picture over a video goes, and one still on its way doesn't bring it back.
+function hideSprite(sp) { sp.hidden = true; sp._want = null; clearTimeout(sp._settle); }
+// Another camera there: nothing of the one before is left to stand in for its pictures.
+function wipeSprite(sp) { hideSprite(sp); sp._liveAt = 0; sp._liveCam = sp._drawn = sp._mv = null; sp.style.backgroundImage = 'none'; if (sp._cv) sp._cv.hidden = true; }
 // After scrubbing: keep the preview up until the video shows the new time
 // (hiding it at once showed black while the video loaded).
 function hideSpritesWhenReady() {

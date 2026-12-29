@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+* **Fixed: a frozen picture of another camera, until the page was refreshed.** Leaving an opened camera for another page (Settings, Recordings …) left its last picture on the page; every camera opened after that had it on top, live or recorded, while its own video played unseen underneath. Live video is now let go of when you leave, and nothing of the camera before stays.
+* **Fixed: other things that arrived too late and landed on the wrong camera.** A time-lapse picture still loading when you let go of the timeline could cover the video for good, or show up on the next camera. On Recordings and Alerts, a slow answer about the cameras chosen before could replace the ones chosen now. Going quickly through alerts could open the one before.
+* **Fixed: video that stopped and never started again.** On Recordings, “Couldn’t load this footage — trying again…” didn’t try again while paused. A live connection that hangs is now made again by itself, and a short network failure no longer leaves a camera on still pictures.
 * **Fixed: time-lapse pictures of a camera could be tilted, with black corners, while its video was straight.** Some cameras write an angle into their video. Browsers ignore it, but the program that makes GAZE's pictures turned them by it: time-lapse, alert pictures, and what motion detection and the AI look at. Now only **Rotate picture** in the camera's settings turns a picture. Pictures made earlier stay as they are until their footage goes; to make them again: Settings → Recording & storage → **Remake time-lapse…**
 
 ## 1.0.66 — December 2026
