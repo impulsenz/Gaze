@@ -75,7 +75,9 @@ const EXPECTED = [/\/live\/[^/]+\/(frame\.jpg|stream\.mjpeg)/, /\/snapshot\// /*
       where = `${theme} ${t}`;
       await page.goto(`${BASE}/${t}`);
       await page.waitForTimeout(700);
-      const text = (await page.locator('main').innerText().catch(() => '')).trim();
+      // (The first page on a busy computer can take a few seconds to start.)
+      let text = '';
+      for (let i = 0; i < 40 && !text; i++) { if (i) await page.waitForTimeout(250); text = (await page.locator('main').innerText().catch(() => '')).trim(); }
       if (!text) problems.push(`${where}: the page is empty`);
       if (SHOTS) { fs.mkdirSync(SHOTS, { recursive: true }); await page.screenshot({ path: path.join(SHOTS, `${theme}-${t.replace(/[#/]/g, '_')}.png`) }); }
       visited++;
