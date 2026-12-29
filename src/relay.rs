@@ -1168,8 +1168,16 @@ impl Relay {
     /// them. Never for copying (recording): this is a decoder setting.
     pub fn decode_input_args(&self) -> Vec<String> {
         let mut a: Vec<String> = DISCARD_DAMAGED.map(String::from).to_vec();
+        a.extend(self.own_angle_args());
         a.extend(self.input_args());
         a
+    }
+
+    /// For an ffmpeg that decodes this relay: an angle the camera writes into
+    /// its video is left alone (see `ffmpeg::NO_AUTOROTATE`), only "Rotate
+    /// picture" turns it.
+    pub fn own_angle_args(&self) -> Option<String> {
+        self.rotate.is_multiple_of(360).then(|| ffmpeg::NO_AUTOROTATE.to_string())
     }
 
     /// Picture size after rotation.

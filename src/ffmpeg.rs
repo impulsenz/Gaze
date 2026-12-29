@@ -642,7 +642,7 @@ pub struct ProbeResult {
 pub async fn probe(ffmpeg: &str, url: &str, transport: &str) -> ProbeResult {
     let mut res = ProbeResult::default();
     let mut cmd = crate::load::cmd(ffmpeg);
-    cmd.args(["-hide_banner", "-nostdin", "-nostats", "-loglevel", "level+info"])
+    cmd.args(["-hide_banner", "-nostdin", "-nostats", "-loglevel", "level+info", NO_AUTOROTATE])
         .args(input_args(ffmpeg, url, transport).await)
         .args(["-frames:v", "1", "-an", "-vf", "scale='min(640,iw)':-2", "-q:v", "4", "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1"])
         .stdin(Stdio::null())
@@ -803,11 +803,29 @@ pub async fn display_aspect(ffmpeg: &str, file: &std::path::Path) -> Option<f64>
     (w > 0.0 && h > 0.0).then_some(w * sar / h)
 }
 
+/// Some cameras write an angle into their video (H.264 "display orientation": how the camera hangs, by its own reckoning).
+/// Browsers ignore it and show the picture as it is; ffmpeg turns the picture by it, black corners and all, so time-lapse,
+/// alert and detection pictures were tilted beside a straight video. With this (before `-i`) ffmpeg leaves it alone too.
+pub const NO_AUTOROTATE: &str = "-noautorotate";
+
+/// Takes that angle out of the pictures, first in the filters of a video made anew: ffmpeg would write it into the new file.
+pub const NO_ANGLE: &str = "sidedata=mode=delete:type=DISPLAYMATRIX";
+
+/// What to say before `-i` when pictures are made from a recording: `NO_AUTOROTATE`, unless the file itself is marked as
+/// turned by "Rotate picture" (`Relay::input_args`): those ffmpeg must turn, as players do.
+pub async fn angle_args(file: &std::path::Path) -> Option<&'static str> {
+    let file = file.to_path_buf();
+    let turned = tokio::task::spawn_blocking(move || crate::hls::turned(&file)).await.ok().flatten();
+    (turned == Some(false)).then_some(NO_AUTOROTATE)
+}
+
 /// A small preview image of a recording.
 pub async fn thumbnail(ffmpeg: &str, file: &std::path::Path, out: &std::path::Path) -> Result<()> {
     let o = run(
         crate::load::background(&mut crate::load::cmd(ffmpeg))
-            .args(["-hide_banner", "-loglevel", "error", "-y", "-ss", "1", "-i"])
+            .args(["-hide_banner", "-loglevel", "error", "-y"])
+            .args(angle_args(file).await)
+            .args(["-ss", "1", "-i"])
             .arg(file)
             .args(["-frames:v", "1", "-vf", "scale=320:-2", "-q:v", "5", "-update", "1"])
             .arg(out),
@@ -878,6 +896,7 @@ async fn sprite_with(ffmpeg: &str, file: &std::path::Path, prefix: &std::path::P
     cmd.args(["-hide_banner", "-loglevel", "error"]);
     cmd.args(hw);
     cmd.args(["-skip_frame", "nokey"]);
+    cmd.args(angle_args(file).await);
     cmd.arg("-i")
         .arg(file)
         .args(["-an", "-vf", &vf, "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"])
@@ -1195,6 +1214,9 @@ async fn export_once(
         // (A piece is read from the whole picture before its start, with times below 0, and a bit past its end: `trim` leaves that out. Without
         // -copyts ffmpeg would move everything later instead, and the clock in the picture would be wrong.)
         cmd.arg("-copyts").args(&pre);
+        if let Some(p) = parts.first() {
+            cmd.args(angle_args(&p.0).await);
+        }
     }
     cmd.args(["-f", "concat", "-safe", "0", "-i"]).arg(&list);
     let silent = matches!(alike, Some((_, false)));
@@ -1205,7 +1227,7 @@ async fn export_once(
         Some((w, h)) => {
             crate::load::background(&mut cmd);
             // The encoder's own picture filter (VAAPI: upload to the card) goes after the resize.
-            let mut vf = format!("trim=start=0:end={total:.3},scale={w}:{h},setsar=1");
+            let mut vf = format!("{NO_ANGLE},trim=start=0:end={total:.3},scale={w}:{h},setsar=1");
             if let Some((fps, _)) = alike {
                 vf.push_str(&format!(",fps={fps}"));
             }
@@ -1282,9 +1304,11 @@ pub async fn shrink_to(ffmpeg: &str, input: &std::path::Path, out: &std::path::P
     let (rate, buf) = (format!("{kbps}k"), format!("{}k", kbps * 2));
     let o = run(
         crate::load::cmd(ffmpeg)
-            .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
+            .args(["-hide_banner", "-loglevel", "error", "-y"])
+            .args(angle_args(input).await)
+            .arg("-i")
             .arg(input)
-            .args(["-vf", "scale=-2:'min(720,ih)'", "-c:v", "libx264", "-preset", "veryfast", "-b:v", &rate, "-maxrate", &rate, "-bufsize", &buf])
+            .args(["-vf", &format!("{NO_ANGLE},scale=-2:'min(720,ih)'"), "-c:v", "libx264", "-preset", "veryfast", "-b:v", &rate, "-maxrate", &rate, "-bufsize", &buf])
             .args(["-c:a", "aac", "-b:a", "48k", "-ac", "1", "-movflags", "+faststart"])
             .arg(out),
         300,
@@ -1357,7 +1381,7 @@ pub async fn web_copy(ffmpeg: &str, hw: &crate::config::HardwareConfig, input: &
         WebPlan::Encode => {
             let enc = gpu_encoder(ffmpeg, hw).await.unwrap_or_else(|| "libx264".into());
             let args = encoder_args(&enc, false);
-            c.arg("-i").arg(input).args(["-map", "0:v:0", "-map", "0:a:0?"]).args(&args).args(["-c:a", "aac", "-b:a", "64k"]);
+            c.args(angle_args(input).await).arg("-i").arg(input).args(["-map", "0:v:0", "-map", "0:a:0?", "-vf", NO_ANGLE]).args(&args).args(["-c:a", "aac", "-b:a", "64k"]);
         }
     }
     c.args(["-movflags", "+faststart", "-f", "mp4"]).arg(out);
@@ -1553,6 +1577,68 @@ pub mod gaze_tests {
 
 #[cfg(test)]
 mod tests {
+    /// A camera that writes an angle into its video: pictures and videos made from it are straight, as browsers show it,
+    /// and a recording turned by "Rotate picture" is still turned. (Needs ffmpeg: skipped without.)
+    #[tokio::test]
+    async fn an_angle_in_the_video_tilts_no_picture() {
+        if !for_tests() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("gaze-angle-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = |n: &str| dir.join(n).to_string_lossy().into_owned();
+        let ff = |args: &[&str]| {
+            let o = std::process::Command::new("ffmpeg").args(["-v", "error", "-y"]).args(args).output().unwrap();
+            assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        };
+        let (plain, tilted, turned) = (p("plain.mp4"), p("tilted.mp4"), p("turned.mp4"));
+        // (Nothing dark in it: a tilted picture has black corners. In pieces, as GAZE records.)
+        let pieces = ["-movflags", "+frag_keyframe+empty_moov+default_base_moof"];
+        ff(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=white:s=320x180:r=5:d=4,drawbox=60:40:120:90:gray:fill,drawbox=200:20:80:120:0xc0c0c0:fill",
+            "-c:v",
+            "libx264",
+            "-g",
+            "5",
+            "-pix_fmt",
+            "yuv420p",
+            pieces[0],
+            pieces[1],
+            &plain,
+        ]);
+        ff(&["-i", &plain, "-c", "copy", "-bsf:v", "h264_metadata=display_orientation=insert:rotate=57", pieces[0], pieces[1], &tilted]);
+        ff(&["-display_rotation", "270", "-i", &plain, "-c", "copy", pieces[0], pieces[1], &turned]);
+        for (f, t) in [(&plain, false), (&tilted, false), (&turned, true)] {
+            assert_eq!(crate::hls::turned(std::path::Path::new(f)), Some(t), "{f}");
+        }
+        let light = |f: &crate::imgutil::Frame| f.rgb.iter().all(|&v| v > 80);
+        let tilted = std::path::Path::new(&tilted);
+        // (So the test is about something: ffmpeg by itself tilts it.)
+        ff(&["-i", &tilted.to_string_lossy(), "-frames:v", "1", &p("own.jpg")]);
+        assert!(!light(&crate::imgutil::decode_jpeg(&std::fs::read(p("own.jpg")).unwrap()).unwrap()));
+
+        thumbnail("ffmpeg", tilted, &dir.join("t.jpg")).await.unwrap();
+        assert!(light(&crate::imgutil::decode_jpeg(&std::fs::read(p("t.jpg")).unwrap()).unwrap()), "thumbnail");
+        assert!(light(&crate::identify::grab("ffmpeg", tilted, 1.0).await.unwrap()), "alert picture");
+        let i = sprite("ffmpeg", tilted, &dir.join("s"), 1.0, &[]).await.unwrap();
+        assert!(i.count >= 2, "{i:?}");
+        let page = crate::imgutil::decode_jpeg(&std::fs::read(p("s-000.jpg")).unwrap()).unwrap();
+        let first: Vec<u8> = (0..i.tile_height).flat_map(|y| page.rgb[(y * page.width * 3) as usize..][..(i.tile_width * 3) as usize].to_vec()).collect();
+        assert!(first.iter().all(|&v| v > 80), "time-lapse");
+        // A video made anew is straight, and doesn't carry the angle on.
+        let small = dir.join("small.mp4");
+        shrink_to("ffmpeg", tilted, &small, 5_000_000, 4.0).await.unwrap();
+        ff(&["-i", &small.to_string_lossy(), "-frames:v", "1", &p("small.jpg")]);
+        assert!(light(&crate::imgutil::decode_jpeg(&std::fs::read(p("small.jpg")).unwrap()).unwrap()), "smaller video");
+        // "Rotate picture" still turns.
+        let f = crate::identify::grab("ffmpeg", std::path::Path::new(&turned), 1.0).await.unwrap();
+        assert_eq!((f.width, f.height), (180, 320));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// An export that mixes the sub-stream (small H.264 with sound) and the
     /// main stream (larger H.265, another frame rate, no sound) decodes
     /// without a single error from start to end, at full length. (Joined

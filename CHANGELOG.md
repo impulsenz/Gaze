@@ -1,5 +1,9 @@
 # What's new in GAZE
 
+## Unreleased
+
+* **Fixed: time-lapse pictures of a camera could be tilted, with black corners, while its video was straight.** Some cameras write an angle into their video. Browsers ignore it, but the program that makes GAZE's pictures turned them by it: time-lapse, alert pictures, and what motion detection and the AI look at. Now only **Rotate picture** in the camera's settings turns a picture. Pictures made earlier stay as they are until their footage goes; to make them again: Settings → Recording & storage → **Remake time-lapse…**
+
 ## 1.0.66 — December 2026
 
 * **Fast playback stays smooth.** When a camera's video can't keep up at 4× or more (deep storage, a busy drive, many cameras), Recordings now plays its time-lapse pictures instead, at the speed you chose and with the blue time-lapse outline, rather than stopping and starting. The video comes back by itself once it keeps up again.

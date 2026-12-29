@@ -57,6 +57,47 @@ fn boxes(b: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
 }
 
 /// The video track of a `moov`: (track id, timescale, default sample duration).
+/// Is a video file marked as turned by a quarter or a half ("Rotate picture")? None when that can't be read.
+pub fn turned(path: &Path) -> Option<bool> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).ok()?;
+    let (mut at, len) = (0u64, f.metadata().ok()?.len());
+    // The index: at the front, or behind the video in some files.
+    while at + 8 <= len {
+        let mut head = [0u8; 16];
+        f.seek(SeekFrom::Start(at)).ok()?;
+        let n = if at + 16 <= len { 16 } else { 8 };
+        f.read_exact(&mut head[..n]).ok()?;
+        let (skip, size) = match be32(&head, 0)? {
+            0 => (8, len - at),
+            1 => (16, be64(&head, 8)?),
+            n => (8, u64::from(n)),
+        };
+        if size < skip {
+            return None;
+        }
+        if &head[4..8] == b"moov" {
+            let mut moov = Vec::new();
+            f.seek(SeekFrom::Start(at + skip)).ok()?;
+            f.take((size - skip).min(32 << 20)).read_to_end(&mut moov).ok()?;
+            return Some(boxes(&moov).filter(|(t, _)| t == b"trak").flat_map(|(_, b)| boxes(b)).any(|(t, b)| t == b"tkhd" && turned_track(b)));
+        }
+        at = at.checked_add(size)?;
+    }
+    None
+}
+
+/// The picture's matrix in a track's header: a quarter turn has nothing on its diagonal, a half turn is negative there.
+fn turned_track(tkhd: &[u8]) -> bool {
+    let m = if tkhd.first() == Some(&1) { 52 } else { 40 };
+    let v = |i: usize| be32(tkhd, m + 4 * i).map(|x| x as i32);
+    match (v(0), v(1)) {
+        (Some(0), Some(b)) => b != 0,
+        (Some(a), Some(0)) => a < 0,
+        _ => false,
+    }
+}
+
 fn video_track(moov: &[u8]) -> Option<(u32, u32, u32)> {
     let mut trex = HashMap::new();
     let mut found = None;

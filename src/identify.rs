@@ -38,7 +38,9 @@ const ONE_PICTURE: std::time::Duration = std::time::Duration::from_secs(180);
 pub(crate) async fn grab(ffmpeg: &str, file: &std::path::Path, offset: f64) -> anyhow::Result<Frame> {
     let mut cmd = crate::load::cmd(ffmpeg);
     crate::load::background(&mut cmd)
-        .args(["-hide_banner", "-loglevel", "error", "-ss", &format!("{offset:.2}"), "-i"])
+        .args(["-hide_banner", "-loglevel", "error"])
+        .args(crate::ffmpeg::angle_args(file).await)
+        .args(["-ss", &format!("{offset:.2}"), "-i"])
         .arg(file)
         .args(["-frames:v", "1", "-f", "image2pipe", "-c:v", "mjpeg", "-q:v", "2", "pipe:1"])
         .stdin(std::process::Stdio::null());
@@ -53,7 +55,9 @@ pub(crate) async fn grab(ffmpeg: &str, file: &std::path::Path, offset: f64) -> a
 pub(crate) async fn grab_jpeg(ffmpeg: &str, file: &std::path::Path, offset: f64, max_w: u32) -> anyhow::Result<Vec<u8>> {
     let mut cmd = crate::load::cmd(ffmpeg);
     crate::load::background(&mut cmd)
-        .args(["-hide_banner", "-loglevel", "error", "-ss", &format!("{offset:.2}"), "-i"])
+        .args(["-hide_banner", "-loglevel", "error"])
+        .args(crate::ffmpeg::angle_args(file).await)
+        .args(["-ss", &format!("{offset:.2}"), "-i"])
         .arg(file)
         .args(["-frames:v", "1", "-vf", &format!("scale='min({max_w},iw)':-2"), "-f", "image2pipe", "-c:v", "mjpeg", "-q:v", "4", "pipe:1"])
         .stdin(std::process::Stdio::null());
@@ -394,7 +398,9 @@ const ALIGN_H: usize = 54;
 async fn strip(ffmpeg: &str, file: &std::path::Path, from: f64, secs: f64) -> Vec<Vec<u8>> {
     let mut cmd = crate::load::cmd(ffmpeg);
     crate::load::background(&mut cmd)
-        .args(["-hide_banner", "-loglevel", "error", "-ss", &format!("{from:.2}"), "-i"])
+        .args(["-hide_banner", "-loglevel", "error"])
+        .args(crate::ffmpeg::angle_args(file).await)
+        .args(["-ss", &format!("{from:.2}"), "-i"])
         .arg(file)
         .args(["-t", &format!("{secs:.2}"), "-an", "-vf", &format!("fps=4,scale={ALIGN_W}:{ALIGN_H},format=gray"), "-f", "rawvideo", "pipe:1"])
         .stdin(std::process::Stdio::null());

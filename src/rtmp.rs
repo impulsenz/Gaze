@@ -80,6 +80,9 @@ async fn stream(mgr: &Arc<Manager>, cam: &CameraConfig) -> anyhow::Result<()> {
         // Decoded on the graphics card too (H.265 is the heavy part to decode).
         cmd.args(crate::ffmpeg::decode_args(&cfg.hardware, false));
     }
+    if convert {
+        cmd.args(relay.own_angle_args());
+    }
     cmd.args(relay.input_args());
     if !has_audio {
         cmd.args(["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"]);

@@ -2936,7 +2936,7 @@ async fn preview_stream(State(m): App, Path(token): Path<String>) -> Response {
     };
     let ffmpeg = m.config().server.ffmpeg_path;
     let mut cmd = crate::load::cmd(&ffmpeg);
-    cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error"])
+    cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error", ffmpeg::NO_AUTOROTATE])
         .args(ffmpeg::input_args(&ffmpeg, &url, &transport).await)
         .args(["-an", "-vf", "fps=5,scale='min(640,iw)':-2", "-q:v", "6", "-t", "600"])
         .args(ffmpeg::LIVE_JPEG)
@@ -4659,7 +4659,15 @@ async fn archive_file(State(m): App, user: Option<axum::Extension<CurrentUser>>,
 /// Save one picture of a video as `out` (`from`, `how`: more options before and after the video).
 async fn first_picture(ffmpeg: &str, video: &std::path::Path, from: &[&str], how: &[&str], out: &std::path::Path) -> bool {
     let mut cmd = crate::load::cmd(ffmpeg);
-    cmd.args(["-hide_banner", "-loglevel", "error", "-y"]).args(from).arg("-i").arg(video).args(["-frames:v", "1"]).args(how).arg(out).stdin(std::process::Stdio::null());
+    cmd.args(["-hide_banner", "-loglevel", "error", "-y"])
+        .args(ffmpeg::angle_args(video).await)
+        .args(from)
+        .arg("-i")
+        .arg(video)
+        .args(["-frames:v", "1"])
+        .args(how)
+        .arg(out)
+        .stdin(std::process::Stdio::null());
     crate::ran::output(&mut cmd, Duration::from_secs(300)).await.is_ok_and(|o| o.status.success()) && out.exists()
 }
 
@@ -5064,13 +5072,17 @@ async fn make_evidence_zip(
                 }
                 let dst = tmpdir.join(format!("evidence-web-{}-{n}.mp4", Local::now().format("%H%M%S%3f")));
                 let mut cmd = crate::load::cmd(&ffmpeg_path);
-                cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
+                cmd.args(["-hide_banner", "-loglevel", "error", "-y"])
+                    .args(ffmpeg::angle_args(&src).await)
+                    .arg("-i")
                     .arg(&src)
                     .args([
                         "-map",
                         "0:v:0",
                         "-map",
                         "0:a:0?",
+                        "-vf",
+                        ffmpeg::NO_ANGLE,
                         "-c:v",
                         "libx264",
                         "-preset",
@@ -5521,7 +5533,7 @@ async fn play_converted(State(m): App, Path((id, kind, name)): Path<(String, Str
     }
     let mut why = String::new();
     for gpu in tries {
-        let mut cmd = converter(&cfg.server.ffmpeg_path, hw, gpu, &src, &q);
+        let mut cmd = converter(&cfg.server.ffmpeg_path, hw, gpu, &src, ffmpeg::angle_args(&src).await, &q);
         cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
         let (mut child, said) = match crate::ran::start(&mut cmd, &format!("[{}] converting for a browser", c.cfg.name)) {
             Ok(c) => c,
@@ -5556,7 +5568,7 @@ async fn play_converted(State(m): App, Path((id, kind, name)): Path<(String, Str
 
 /// The ffmpeg command that converts a recording for the browser from `t`
 /// seconds (see `play_converted`).
-fn converter(ffmpeg: &str, hw: &crate::config::HardwareConfig, gpu: bool, src: &std::path::Path, q: &PlayQuery) -> tokio::process::Command {
+fn converter(ffmpeg: &str, hw: &crate::config::HardwareConfig, gpu: bool, src: &std::path::Path, angle: Option<&str>, q: &PlayQuery) -> tokio::process::Command {
     let encoder = if gpu { hw.resolved_encoder() } else { "libx264" };
     let mut out = ffmpeg::encoder_args(encoder, false);
     if encoder == "libx264" {
@@ -5580,11 +5592,12 @@ fn converter(ffmpeg: &str, hw: &crate::config::HardwareConfig, gpu: bool, src: &
         if gpu {
             cmd.args(ffmpeg::decode_args(hw, false));
         }
+        cmd.args(angle);
         cmd.args(["-ss", &format!("{:.3}", q.t.max(0.0))])
             .args(&len)
             .arg("-i")
             .arg(src)
-            .args(["-map", "0:v:0", "-map", "0:a:0?", "-vf", "scale='min(1920,iw)':-2"])
+            .args(["-map", "0:v:0", "-map", "0:a:0?", "-vf", &format!("{},scale='min(1920,iw)':-2", ffmpeg::NO_ANGLE)])
             .args(out)
             .args(["-c:a", "aac", "-b:a", "96k", "-f", "mp4", "-movflags", "frag_keyframe+empty_moov+default_base_moof", "pipe:1"]);
     }
@@ -5739,7 +5752,8 @@ async fn timelapse_export(State(m): App, user: Option<axum::Extension<CurrentUse
             if every >= 4 {
                 x.args(["-skip_frame", "nokey"]);
             }
-            x.args(["-ss", &format!("{at:.3}"), "-i"])
+            x.args(ffmpeg::angle_args(&file).await)
+                .args(["-ss", &format!("{at:.3}"), "-i"])
                 .arg(&file)
                 .args(["-t", &format!("{len:.3}"), "-map", "0:v:0", "-an"])
                 .args(["-vf", &format!("fps=1/{every},scale='min({width},iw)':-2"), "-f", "image2pipe", "-c:v", "mjpeg", "-q:v", "3", "pipe:1"])
