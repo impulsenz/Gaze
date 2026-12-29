@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## Unreleased
+## 1.0.66 — December 2026
 
 * **Fast playback stays smooth.** When a camera's video can't keep up at 4× or more (deep storage, a busy drive, many cameras), Recordings now plays its time-lapse pictures instead, at the speed you chose and with the blue time-lapse outline, rather than stopping and starting. The video comes back by itself once it keeps up again.
 * **NOW shows live in HD**, unless you chose the sub-stream for Recordings.
