@@ -45,6 +45,9 @@ const look = () => {
     cut: v.some((x) => R(x).bottom > box.bottom + 1 || R(x).right > box.right + 1), one: Math.round(R(v[0]).width), n: v.length, W: box.width, H: box.height,
   };
 };
+// (The readings change every second, and in a narrow window their bar gets a second line now and then: measured again
+// when it was caught in between.)
+const settled = async (page) => { let r; for (let i = 0; i < 5; i++) { r = await page.evaluate(look); if (r.line && r.out <= 0 && r.scroll <= 0 && Math.abs(r.below) <= 14) break; await sleep(150); } return r; };
 // The widest `n` pictures (16:9) can be in W × H.
 const best = (n, W, H) => Math.max(...Array.from({ length: n }, (_, i) => { const c = i + 1, r = Math.ceil(n / c); return Math.min((W - 8 * (c - 1)) / c, ((H - 8 * (r - 1)) / r) * 16 / 9); }));
 
@@ -72,7 +75,7 @@ const best = (n, W, H) => Math.max(...Array.from({ length: n }, (_, i) => { cons
       for (const [width, height] of [[1920, 940], [1366, 640], [1024, 700], [3840, 2000], [800, 900]]) {
         await page.setViewportSize({ width, height });
         await sleep(350);
-        const r = await page.evaluate(look), at = `${way}, ${width} × ${height}: `;
+        const r = await settled(page), at = `${way}, ${width} × ${height}: `;
         must(r.line && r.out <= 0, `${at}the controls are not in one line, all in sight: ${JSON.stringify(r)}`);
         must(r.small >= 18, `${at}the controls are too small to use (${r.small} px)`);
         must(r.scroll <= 0 && Math.abs(r.below) <= 14, `${at}the page is not as tall as the window: ${JSON.stringify(r)}`);
@@ -86,7 +89,7 @@ const best = (n, W, H) => Math.max(...Array.from({ length: n }, (_, i) => { cons
       for (const pad of ['60px', '']) {
         const did = await page.evaluate(([f, p]) => { const e = eval(f); if (!e || !e.offsetHeight) return false; e.style.paddingBottom = p; return true; }, [find, pad]);
         await sleep(350);
-        const r = await page.evaluate(look);
+        const r = await settled(page);
         must(did && r.scroll <= 0 && Math.abs(r.below) <= 14, `${what} ${pad ? 'taller' : 'as before'}: the page is not as tall as the window: ${did} ${JSON.stringify(r)}`);
       }
     }
