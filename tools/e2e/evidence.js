@@ -86,6 +86,7 @@ const ok = (yes, m) => { console.log(`${yes ? 'ok  ' : 'FAIL'} ${m}`); if (!yes)
     ok((await items()).find((x) => x.title === 'Yard clip').notes === 'Red van, two people', 'notes saved');
     // ◀ ▶ go through the case, pictures too.
     await page.click('#ad-prev');
+    await page.waitForSelector('#ad-pic', { state: 'visible', timeout: 10000 }).catch(() => {});  // (it has to load first)
     ok(await page.textContent('#ad-title') === 'Yard picture' && await page.isVisible('#ad-pic') && !await page.isVisible('#rp-video'), 'a picture is shown as one');
     ok(await page.isDisabled('#ad-prev'), 'nothing newer than the first');
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'evid-pic.png') });
