@@ -13,6 +13,7 @@
 * **Touch screens.** Two fingers zoom into a picture, one finger moves it, and a double tap shows the whole picture again (or opens a camera and goes back). In full screen a tap brings the controls.
 * **Phone and tablet: nothing lies on the video.** The timeline and the playback buttons are under the picture.
 * **Pop-out windows have the readings bar** at the bottom too.
+* **A message at the bottom of the screen goes away with a tap or click**, so it no longer lies over buttons on a phone.
 * **Fixed: the cards of faces to check** could be stretched far down the page.
 * **Removed:** the AI's second look in full quality (alerts are decided on the sub-stream, which is faster and lighter) with its HD tick, *Picture to case* in Recordings, *Where GAZE's share goes* in System, the data rate in the top bar, and the parcel before / after pictures in the alert window.
 

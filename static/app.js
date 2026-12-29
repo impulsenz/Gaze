@@ -387,7 +387,10 @@ function toast(msg, isError) {
     };
     tick(); setTimeout(tick, 400); setTimeout(tick, 1200);
   }
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; if (t.hidePopover) t.hidePopover(); }, isError ? Math.max(7000, msg.length * 60) : 3500);
+  const away = () => { clearTimeout(toastTimer); t.hidden = true; if (t.hidePopover) t.hidePopover(); };
+  clearTimeout(toastTimer); toastTimer = setTimeout(away, isError ? Math.max(7000, msg.length * 60) : 3500);
+  // (A tap puts it away: on a phone it lies over buttons. Not when some of its text was just selected, to copy.)
+  t.onclick = () => { if (!String(getSelection())) away(); };
 }
 
 function fullscreen(el) {

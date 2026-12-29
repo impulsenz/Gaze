@@ -508,7 +508,10 @@ function footage() {
   await until('the notice that the camera does not answer goes away', 15000, () => ph.evaluate(() => $('toast').hidden));
   await ph.evaluate(() => document.querySelector('#focus-activity .act').click()); await sleep(500);
   must(/Back to live/.test((await under()).says) && !await ph.locator('#focus-dock .ptz-ring').isVisible() && await ph.locator('#focus-dock .p-talk').isVisible(), 'the wrong buttons while an alert plays on a phone');
-  await ph.tap('#focus-live');
+  // (A notice may lie over the button: a tap puts it away.)
+  await ph.evaluate(() => toast('Over the buttons', true)); await ph.tap('#toast');
+  must(await ph.evaluate(() => $('toast').hidden), 'a tap does not put a notice away');
+  for (let i = 0; ; i++) { try { await ph.tap('#focus-live', { timeout: 1500 }); break; } catch (e) { if (i > 3) throw e; await ph.evaluate(() => $('toast').click()); } }
   const where = () => ph.evaluate(() => document.querySelector('.ptz-ov').parentElement.id);
   await ph.setViewportSize({ width: 730, height: 412 });
   await until('turned sideways, the controls are on the picture', 5000, async () => await where() === 'focus-surface');
