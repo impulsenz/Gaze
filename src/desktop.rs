@@ -166,11 +166,6 @@ pub async fn run(mgr: Arc<Manager>) {
                     told.insert(key);
                     continue;
                 }
-                // Confirmed by the AI: a chosen kind, and the full-quality
-                // check (if any) done and not turned down.
-                if e.hd_checking && (now - e.start).num_seconds() < 20 {
-                    continue;
-                }
                 if e.thumb.is_none() {
                     continue;
                 }
@@ -245,7 +240,6 @@ mod tests {
         };
         let person = ev(serde_json::json!([{"label": "person", "score": 0.9}]));
         let truck = ev(serde_json::json!([{"label": "truck", "score": 0.9}]));
-        let turned_down = ev(serde_json::json!([{"label": "person", "score": 0.9, "hd": false}]));
         let w = |n: &crate::config::NotifyConfig, cam: &str, e: &crate::events::Event| wanted(n, cam, e, &[], &[], true);
         let mut n = crate::config::NotifyConfig { objects: vec!["person".into()], cameras: vec!["front".into()], ..Default::default() };
         // Settings from before the table: as the other notifications.
@@ -257,7 +251,6 @@ mod tests {
         assert!(w(&n, "front", &person) && !w(&n, "front", &truck));
         assert!(w(&n, "back", &truck), "a truck is a vehicle");
         assert!(!w(&n, "back", &person) && !w(&n, "side", &person), "a camera not listed shows none");
-        assert!(!w(&n, "front", &turned_down));
         // The table: its Windows column, whatever phone and email get.
         let row = crate::config::ChannelKinds { phone: vec!["person".into()], email: vec![], windows: vec!["vehicle".into(), "known".into()] };
         n.per_camera.insert("front".into(), row);

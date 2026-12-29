@@ -1396,14 +1396,6 @@ pub struct DetectConfig {
     /// Objects the AI finds mostly inside the areas drawn to ignore are left
     /// out too (not only motion there), whatever started the look.
     pub ai_ignores_mask: bool,
-    /// What the AI finds in the sub-stream is checked in a full-quality
-    /// (main stream) picture: "off", "mark" (not confirmed: marked as such)
-    /// or "drop" (not confirmed: left out of the alert).
-    pub hd_check: String,
-    /// How many full-quality pictures that check may take, a moment apart,
-    /// to find what the sub-stream found (1 to 8): the first that shows it
-    /// confirms it.
-    pub hd_frames: u32,
     /// Seconds without moving before something counts as parked.
     pub parked_seconds: u32,
     /// Kinds of objects that stop alerting while they stand still.
@@ -1450,8 +1442,6 @@ impl Default for DetectConfig {
             ignore_animals: true,
             ignore_pets: false,
             ai_ignores_mask: true,
-            hd_check: "mark".into(),
-            hd_frames: 8,
             parked_seconds: 60,
             parked_objects: crate::stationary::PARKING.iter().map(|s| s.to_string()).collect(),
             packages: false,
@@ -1817,8 +1807,6 @@ impl CameraConfig {
                     d.ignore_animals = s.ignore_animals;
                     d.ignore_pets = s.ignore_pets;
                     d.ai_ignores_mask = s.ai_ignores_mask;
-                    d.hd_check = s.hd_check.clone();
-                    d.hd_frames = s.hd_frames;
                     d.parked_seconds = s.parked_seconds;
                     d.parked_objects = s.parked_objects.clone();
                     self.onvif_events = from.onvif_events;

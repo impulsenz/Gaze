@@ -6,10 +6,12 @@
 //   from there in standard quality. The time-lapse is there before anyone points at the timeline.
 // - All cameras, always in the same order, come in at the right edge, go away or stay, and a click changes the camera, also in full screen,
 //   with its own timeline and controls. Nothing goes on streaming behind.
+// - Full screen stays until its button: a double-click goes from all cameras to one and back.
+// - Groups are made, changed and opened by their cameras' pictures; what is written on the pictures can be hidden.
 // - A pop-out window goes full screen and back with a double-click, several cameras in standard quality (unless switched) and one alone in full; its cameras are chosen at its side.
 // - The same cameras are at the side of Live in full screen. Pop-out windows are listed by their pictures, also groups.
 // - "Hardware restart" is there only for a camera that takes the ONVIF login, and restarts it.
-// - On a phone held upright everything is on one screen, with the controls under the picture.
+// - On a phone held upright everything is on one screen, with the timeline and the controls under the picture; fingers zoom and move it.
 // - The camera's name and the time are drawn into saved videos where that is ticked, and only there.
 //
 //   cargo build && node tools/e2e/camera-view.js          # GAZE_BIN, GAZE_PORT (18220, and the next one); about 40 s, needs ffmpeg
@@ -98,7 +100,7 @@ function footage() {
     const surf = document.querySelector(s), p = surf.querySelector(':scope > .ptz-ov');
     if (!p || getComputedStyle(p).opacity < 0.9) return null;
     const a = surf.getBoundingClientRect(), b = p.getBoundingClientRect(), seen = (x) => x.offsetWidth > 0;
-    return { buttons: [...p.querySelectorAll('button, select')].filter(seen).map((x) => x.title.split(':')[0]).join(' | '), right: Math.round(a.right - b.right), middle: Math.round((b.top + b.bottom - a.top - a.bottom) / 2), shape: (b.width / b.height).toFixed(1) };
+    return { buttons: [...p.querySelectorAll('button, select')].filter(seen).map((x) => x.title.split(':')[0]).join(' | '), left: Math.round(b.left - a.left), middle: Math.round((b.top + b.bottom - a.top - a.bottom) / 2), shape: (b.width / b.height).toFixed(1) };
   }, sel);
   const same = async (id) => {
     await page.goto(`${BASE}/#live`);
@@ -118,7 +120,7 @@ function footage() {
     for (const [what, x] of [['on the grid', grid], ['opened', open], ['in full screen', full]]) {
       if (!x) { problems.push(`${id}: no controls ${what}`); continue; }
       if (x.buttons !== open.buttons) problems.push(`${id}: other buttons ${what}: ${x.buttons}`);
-      if (Math.abs(x.right - 12) > 3 || Math.abs(x.middle) > 3) problems.push(`${id}: at another place ${what}: ${JSON.stringify(x)}`);
+      if (Math.abs(x.left - 12) > 3 || Math.abs(x.middle) > 3) problems.push(`${id}: at another place ${what}: ${JSON.stringify(x)}`);
       if (!/talk/i.test(x.buttons)) problems.push(`${id}: no talk button ${what}`);
     }
     await page.evaluate(() => document.exitFullscreen()); await sleep(300);
@@ -228,7 +230,7 @@ function footage() {
   await page.evaluate(() => document.getElementById('focus-surface').requestFullscreen()); await sleep(400);
   await page.mouse.move(1439, 400); await until('the other cameras come in full screen', 2000, async () => (await tray()).on);
   const wide = await page.evaluate(() => $('focus-img').clientWidth);
-  await page.check('#cam-tray input'); await page.mouse.move(500, 300); await sleep(700);
+  await page.click('.ct-pin'); await page.mouse.move(500, 300); await sleep(700);
   must((await tray()).on, '"Keep on screen" did not keep them');
   must(await page.evaluate((w) => $('focus-img').clientWidth < w - 200, wide), 'kept on screen, they cover the picture');
   await shot('tray-full');
@@ -255,6 +257,12 @@ function footage() {
   await until('two columns are offered', 3000, async () => (await fits()).button);
   await page.hover('.ct-cam[data-tray=front]'); await page.mouse.wheel(0, 200);
   await until('the wheel scrolls the cameras', 3000, async () => (await fits()).top > 50);
+  must(await page.evaluate(() => { const b = document.querySelector('.ct-list'); return b.offsetWidth - b.clientWidth === 0; }), 'there is a scroll bar at the cameras');
+  // Dragged down again with the mouse: that opens no camera.
+  { const b = await page.locator('.ct-list').boundingBox(), was = await page.evaluate(() => location.hash);
+    await page.mouse.move(b.x + 100, b.y + 60); await page.mouse.down(); await page.mouse.move(b.x + 100, b.y + 330, { steps: 8 }); await page.mouse.up(); await sleep(600);
+    must((await fits()).top < 5, `dragging does not move the cameras: ${JSON.stringify(await fits())}`);
+    must(await page.evaluate(() => location.hash) === was, 'dragging the cameras opened one'); }
   await page.click('.ct-wide');
   await until('two columns', 3000, async () => (await fits()).wide > 450);
   must((await fits()).rest <= 1, `three cameras do not fit in two columns: ${JSON.stringify(await fits())}`);
@@ -264,22 +272,29 @@ function footage() {
   await page.goto(`${BASE}/#system`); await sleep(500);
   must(!(await tray()).on && await page.evaluate(() => liveExtra.size === 0 && !document.body.classList.contains('tray-on')), 'the other cameras stayed on another page');
 
-  // ---- out of full screen: the page works again ----
+  // ---- full screen stays until it is left, and then the page works again ----
   {
     // (The browser takes its time to go into full screen, as on a real screen: what comes in between counts.)
     const slow = await ctx.newPage(); slow.setDefaultTimeout(5000);
     await slow.addInitScript(() => { const go = Element.prototype.requestFullscreen; Element.prototype.requestFullscreen = function (o) { return new Promise((yes, no) => setTimeout(() => go.call(this, o).then(yes, no), 250)); }; });
     const twice = async (sel) => { const b = await slow.locator(sel).first().boundingBox(); await slow.mouse.dblclick(b.x + b.width / 2, b.y + b.height / 3); await sleep(900); };
     const is = () => slow.evaluate(() => { const f = document.fullscreenElement; return `${f ? f.id || f.tagName : 'none'} ${location.hash} ${document.getElementById('live-grid').offsetWidth > 0 ? 'grid' : 'one'}`; });
-    for (const [what, whole, wall, now] of [['Live in full screen', false, true, 'none #live grid'], ['the page, then Live in full screen', true, true, 'HTML #live grid'], ['a camera', false, false, 'none #live grid'], ['the page in full screen, then a camera', true, false, 'HTML #live grid']]) {
+    for (const [what, whole, wall, exit] of [['Live in full screen', false, true, '#wall-btn'], ['the page, then Live in full screen', true, true, '#wall-btn'], ['a camera', false, false, '#wall-btn'], ['the page in full screen, then a camera', true, false, '.p-exit']]) {
       await slow.goto('about:blank'); await slow.goto(`${BASE}/#live`); await slow.waitForSelector('.tile[data-id=front]'); await sleep(500);
       if (whole) { await slow.click('#app-fs'); await sleep(700); }
       if (wall) { await slow.click('#wall-btn'); await sleep(700); }
       await twice('.tile[data-id=front]');
-      if (!wall) { must((await is()) === 'focus-surface #live/front one', `${what}: a double-click did not open it in full screen: ${await is()}`); await twice('#focus-surface'); }
-      must((await is()) === now, `${what}, and a double-click to leave: ${await is()}`);
+      must((await is()) === 'focus-surface #live/front one', `${what}: a double-click did not open it in full screen: ${await is()}`);
+      if (exit !== '.p-exit') {
+        await twice('#focus-surface');
+        must((await is()) === 'live-grid #live grid', `${what}: a double-click again did not go back to all cameras in full screen: ${await is()}`);
+        await twice('.tile[data-id=back]'); must((await is()) === 'focus-surface #live/back one', `${what}: the next camera did not open in full screen: ${await is()}`);
+        await twice('#focus-surface'); await slow.mouse.move(700, 300); await slow.mouse.move(700, 5); await sleep(400);
+      } else { await slow.mouse.move(700, 300); await slow.mouse.move(700, 880); await sleep(400); }
+      await slow.click(exit); await sleep(700);
+      must(/^(none|HTML) #live grid$/.test(await is()), `${what}, and out of it by its button: ${await is()}`);
       await slow.click('header a[href="#system"]').then(() => sleep(200), () => {});
-      must((await slow.evaluate(() => location.hash)).startsWith('#system'), `${what}, left with a double-click: the buttons on the page don't work`);
+      must((await slow.evaluate(() => location.hash)).startsWith('#system'), `${what}, left by its button: the buttons on the page don't work`);
     }
     await slow.close();
   }
@@ -315,25 +330,47 @@ function footage() {
   const windows = async () => { await page.evaluate(() => paintPopMenu()); return page.evaluate(() => [...document.querySelectorAll('#pop-menu [data-open]')].map((b) => `${b.querySelector('.pm-name').textContent}: ${[...b.querySelectorAll('[data-cam]')].map((x) => x.dataset.cam).sort().join(' ')}`)); };
   const lists = (what, want) => { let l; return until(what, 5000, async () => { l = await windows(); return l.join(' | ') === want; }).then((ok) => ok || problems.push(l.join(' | '))); };
   await win1.evaluate(() => setGroup('g1'));
-  await lists('a group chosen in a new window: the window is that group', 'Outside: front gate');
+  await lists('a group chosen in a new window: that is under the groups', '');
   await win1.evaluate(() => { pickIds = ['back']; store.set('pick-cams', pickIds); setGroup(PICK); });
-  await lists('other cameras after it: the group stays, too', 'back: back | Outside: front gate');
+  await lists('other cameras after it', 'back: back');
   await win1.evaluate(() => setGroup(''));
   await win1.evaluate(() => setGroup('g1'));
-  await until('the same group again is there once', 5000, async () => (await windows()).filter((x) => /^Outside/.test(x)).length === 1);
-  await until('their pictures', 15000, () => page.evaluate(() => [...document.querySelectorAll('#pop-menu [data-open] img')].every((i) => !i.hidden)));
+  await until('the same group again is not in the list', 5000, async () => !(await windows()).some((x) => /^Outside/.test(x)));
+  must(await page.locator('#pop-menu [data-group=g1] [data-cam]').count() === 2, 'the group is not shown by its cameras');
+  await until('their pictures', 15000, () => page.evaluate(() => [...document.querySelectorAll('#pop-menu [data-open] img, #pop-menu [data-group] img')].every((i) => !i.hidden)));
   await page.evaluate(() => { $('pop-menu').hidden = false; });
   await shot('pop-menu');
   await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; }); await shot('pop-menu-day');
   await win1.close();
   await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
-  const [again] = await Promise.all([page.context().waitForEvent('page'), page.click('#pop-menu [data-open]:has-text("Outside")')]);
+  const [again] = await Promise.all([page.context().waitForEvent('page'), page.click('#pop-menu [data-group=g1]')]);
   await until('the saved group opens again', 10000, () => again.evaluate(() => [...document.querySelectorAll('#dash .tile')].map((x) => x.dataset.id).sort().join(' ') === 'front gate'));
   await again.close();
   await page.evaluate(() => { $('pop-menu').hidden = false; }); await windows();
   for (let n = await page.locator('#pop-menu [data-forget]').count(); n > 0; n--) { await page.hover('#pop-menu .pm-win:has([data-forget])'); await page.locator('#pop-menu [data-forget]').first().click(); }
   must((await windows()).length === 0, 'forgotten windows are still there');
-  await page.evaluate(() => { $('pop-menu').hidden = true; });
+  // A set of cameras saved under a name, there to open at once; and changed.
+  await page.click('#pop-menu [data-gnew]');
+  await page.fill('#f-grp .g-name', 'Yard'); await page.click('#f-grp .u-tiles [data-id=back]');
+  must(await page.locator('#f-grp [data-i="1"] [data-cam]').count() === 2, 'the small screen does not follow the cameras chosen');
+  await shot('groups');
+  await page.click('#f-grp .foot .primary');
+  await until('the set is saved', 5000, async () => (await (await ctx.request.get(`${BASE}/api/status`)).json()).dashboard.groups.some((g) => g.name === 'Yard' && g.cameras.join() === 'front,gate'));
+  await page.click('#pop-btn'); await page.hover('#pop-menu .pm-win:has-text("Yard")'); await page.click('#pop-menu .pm-win:has-text("Yard") [data-gedit]');
+  await page.click('#f-grp .u-tiles [data-id=gate]'); await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; }); await shot('groups-day'); await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
+  await page.click('#f-grp .foot .primary');
+  await until('the change is saved', 5000, async () => (await (await ctx.request.get(`${BASE}/api/status`)).json()).dashboard.groups.some((g) => g.name === 'Yard' && g.cameras.join() === 'front'));
+  await page.click('#grp-sel'); await shot('camera-menu'); await page.click('#cam-pick-menu [data-g=g1]');
+  await until('a group chosen by its picture', 3000, async () => await tiles() === 'front gate');
+  // What is written on the pictures, switched off here only.
+  const seen = (k) => page.evaluate((x) => [...document.querySelectorAll(`#dash [data-osd=${x}]`)].filter((e) => e.offsetWidth).length, k);
+  must(await seen('name') === 2 && await seen('clock') === 2, 'no names or clocks on the pictures');
+  await page.click('.osd-btn'); await page.click('.osd-menu label:has([value=name])');
+  must(await seen('name') === 0 && await seen('clock') === 2, 'the camera names are still on the pictures');
+  await shot('on-screen'); await page.reload(); await until('the pictures again', 8000, async () => await seen('clock') === 2);
+  must(await seen('name') === 0, 'switched off, they are back after a reload');
+  await page.click('.osd-btn'); await page.click('.osd-menu label:has([value="*"])'); must(await seen('name') === 2, 'they do not come back');
+  await page.click('.osd-btn'); await page.evaluate(() => setGroup(''));
 
   // ---- a user's cameras are chosen by their pictures ----
   await ctx.request.post(`${BASE}/api/users`, { data: { username: 'neighbour', password: 'neighbour-password-1', role: 'viewer', faces: true, cameras: ['gate'], expires: '', your_password: PASSWORD } });
@@ -364,22 +401,27 @@ function footage() {
   await is('another camera instead', { cams: 'back front', ticked: 'front back' });
   await winShot('pop');
   await win.mouse.move(500, 300); await sleep(700);
-  await win.dblclick('#dash .tile', { position: { x: 150, y: 90 } });
+  await win.dblclick('#dash .tile', { position: { x: 300, y: 40 } });
   await is('a double-click: full screen, several still in standard quality', { cams: 'back front', q: 'sub', full: true, wall: true });
   await win.mouse.move(1279, 400);
   await is('the cameras at the side in full screen', { ticked: 'front back' });
   await win.click('.ct-cam[data-tray=gate]');
   await is('one more in full screen', { cams: 'back front gate', q: 'sub', full: true });
-  await win.check('#cam-tray input'); await win.mouse.move(400, 300);
+  await win.click('.ct-pin'); await win.mouse.move(400, 300);
   await winShot('pop-full');
   must(await win.evaluate(() => [...document.querySelectorAll('#dash .tile')].every((x) => x.getBoundingClientRect().right <= $('cam-tray').getBoundingClientRect().left + 1)), 'the cameras at the side cover the pictures though they stay');
-  await win.dblclick('#dash .tile', { position: { x: 150, y: 90 } });
-  await is('a double-click again: back in the window', { cams: 'back front gate', q: 'sub', full: false, wall: false });
+  await win.dblclick('#dash .tile[data-id=front]', { position: { x: 300, y: 40 } });
+  await is('a double-click: that camera alone, still in full screen', { cams: 'front', full: true, wall: true });
+  await win.dblclick('#dash .tile', { position: { x: 300, y: 40 } });
+  await is('and again: all of them, in full screen', { cams: 'back front gate', full: true, wall: true });
+  await win.evaluate(() => exitWall());
+  await is('back in the window', { cams: 'back front gate', q: 'sub', full: false, wall: false });
+  await until('the readings at the bottom of the window', 5000, () => win.evaluate(() => $('hw-bar').getClientRects().length > 0 && /Storage free/.test($('hw-bar').textContent)));
   await win.click('#grid-stream [data-q=main]');
   await is('all switched to full quality', { cams: 'back front gate', q: 'main', hd: true });
-  await win.dblclick('#dash .tile', { position: { x: 150, y: 90 } });
+  await win.dblclick('#dash .tile', { position: { x: 300, y: 40 } });
   await is('switched to full quality, in full screen too', { cams: 'back front gate', q: 'main', full: true });
-  await win.dblclick('#dash .tile', { position: { x: 150, y: 90 } });
+  await win.evaluate(() => exitWall());
   await is('back in the window once more', { full: false, wall: false });
   await win.click('#grid-stream [data-q=sub]');
   await is('and switched back', { q: 'sub' });
@@ -388,7 +430,7 @@ function footage() {
   await is('a window with one camera shows it in full quality', { cams: 'front', q: 'main', hd: true, full: false });
   await win.click('.ct-cam[data-tray=gate]'); await win.click('.ct-cam[data-tray=back]');
   await is('several again: standard quality', { cams: 'back front gate', q: 'sub' });
-  await win.click('#dash .tile[data-id=front]', { position: { x: 150, y: 90 } });
+  await win.click('#dash .tile[data-id=front]', { position: { x: 300, y: 40 } });
   await is('one camera enlarged', { cams: 'front', q: 'main', ticked: 'front' });
   // Switched while by itself: among the others it stays as it was.
   must(await win.evaluate(() => { const c = cam('front'); switchStream(document.querySelector('#dash .tile')); const a = feedQ(c, 'focus') + feedQ(c, 'grid'); switchStream(document.querySelector('#dash .tile')); return a + feedQ(c, 'focus') + feedQ(c, 'grid'); }) === 'subsubmainsub', 'switching a camera by itself changes it among the others');
@@ -421,7 +463,7 @@ function footage() {
   /** What can be tapped under the picture, whether anything of it lies on the picture, and how far the page scrolls. */
   const under = () => ph.evaluate(() => {
     const seen = (x) => x.getClientRects().length > 0, pic = $('focus-surface').getBoundingClientRect(), bar = document.querySelector('header').getBoundingClientRect().top;
-    const b = [...document.querySelectorAll('.focus-head a, .focus-head select, #focus-dock button, #focus-dock select, .focus-actions button, .focus-actions a, #focus-activity')].filter(seen).map((x) => ({ x, r: x.getBoundingClientRect() }));
+    const b = [...document.querySelectorAll('.focus-head a, .focus-head select, #focus-dock button, #focus-dock select, .focus-actions button, .focus-actions a, #focus-activity, #cam-tl, #cam-tl > .row button, #cam-tl select, #focus-player-controls')].filter(seen).map((x) => ({ x, r: x.getBoundingClientRect() }));
     return { on: document.querySelectorAll('#focus-surface > .ptz-ov').length, says: b.map(({ x }) => x.textContent.trim()).join(' | '),
       over: b.filter(({ r }) => r.bottom > pic.top + 1 && r.top < pic.bottom - 1).length, out: b.filter(({ r }) => r.bottom > bar || r.right > innerWidth || r.left < 0).length,
       small: b.filter(({ r }) => r.height < 34 || r.width < 34).length, scroll: document.documentElement.scrollHeight - innerHeight, turn: document.querySelectorAll('#focus-dock .ptz-ring').length };
@@ -438,11 +480,33 @@ function footage() {
     if (process.env.SHOTS) { await until('its picture', 15000, () => ph.evaluate(() => mainReady(focusId))); await ph.screenshot({ path: path.join(process.env.SHOTS, `view-phone-${id}.png`) }); }
   }
   await ph.evaluate(() => { location.hash = '#live/front'; }); await sleep(700);
+  // Two fingers zoom into the picture, one moves it, two taps bring the whole of it back.
+  const fingers = await phone.newCDPSession(ph), touch = (type, ...pts) => fingers.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map(([x, y], id) => ({ x, y, id })) });
+  const zoom = () => ph.evaluate(() => { const z = $('focus-surface')._zoom; return z && { s: +z.s.toFixed(1), x: Math.round(z.x) }; });
+  await touch('touchStart', [180, 180]); await touch('touchStart', [180, 180], [230, 180]); await touch('touchMove', [155, 180], [255, 180]); await touch('touchMove', [130, 180], [280, 180]); await touch('touchEnd');
+  const z1 = await zoom(); must(z1 && z1.s === 3, `two fingers do not zoom into the picture: ${JSON.stringify(z1)}`);
+  await touch('touchStart', [200, 180]); await touch('touchMove', [230, 180]); await touch('touchMove', [260, 180]); await touch('touchEnd'); await sleep(100);
+  const z2 = await zoom(); must(z2 && z1 && z2.x - z1.x === 60, `one finger does not move it: ${JSON.stringify([z1, z2])}`);
+  must(!sent.some((x) => /front\/ptz\/move/.test(x)), 'fingers on a zoomed picture turned the camera');
+  if (process.env.SHOTS) await ph.screenshot({ path: path.join(process.env.SHOTS, 'view-phone-zoomed.png') });
+  await touch('touchStart', [200, 180]); await touch('touchEnd'); await sleep(80); await touch('touchStart', [200, 180]); await touch('touchEnd');
+  await until('two taps show the whole picture again', 2000, async () => !await zoom());
+  must(await ph.evaluate(() => !document.fullscreenElement && focusId === 'front'), 'the two taps did something else as well');
+  // The timeline under the picture: a finger along it shows the time-lapse, letting go plays.
+  { const l = await ph.locator('#ctl-lane').boundingBox();
+    await touch('touchStart', [l.x + l.width * .97, l.y + 45]); await touch('touchMove', [l.x + l.width * .95, l.y + 45]); await touch('touchMove', [l.x + l.width * .9, l.y + 45]);
+    await until('the time-lapse while dragging', 8000, () => ph.evaluate(() => !$('focus-sprite').hidden));
+    if (process.env.SHOTS) await ph.screenshot({ path: path.join(process.env.SHOTS, 'view-phone-drag.png') });
+    await touch('touchEnd');
+    await until('let go, it plays', 15000, () => ph.evaluate(() => !!focusPlayback && focusPlayer.video.readyState > 2)); await sleep(500);
+    const u = await under(); must(!u.over && !u.out && u.scroll <= 0, `playing on a phone, controls on the picture or off the screen: ${JSON.stringify(u)}`);
+    if (process.env.SHOTS) await ph.screenshot({ path: path.join(process.env.SHOTS, 'view-phone-play.png') });
+    await ph.tap('#focus-live'); await sleep(300); }
   await ph.tap('#focus-dock [data-ptz="1,0,0"]'); await sleep(200);
   must(sent.some((x) => /^POST \/api\/cameras\/front\/ptz\/move/.test(x)) && sent.some((x) => /^POST \/api\/cameras\/front\/ptz\/stop/.test(x)), 'the arrows under the picture do not turn the camera');
   // An alert plays: turning goes away, talking and the way back stay. Turned sideways and in full screen they are on the picture.
   await until('the notice that the camera does not answer goes away', 15000, () => ph.evaluate(() => $('toast').hidden));
-  await ph.tap('#focus-activity .act'); await sleep(500);
+  await ph.evaluate(() => document.querySelector('#focus-activity .act').click()); await sleep(500);
   must(/Back to live/.test((await under()).says) && !await ph.locator('#focus-dock .ptz-ring').isVisible() && await ph.locator('#focus-dock .p-talk').isVisible(), 'the wrong buttons while an alert plays on a phone');
   await ph.tap('#focus-live');
   const where = () => ph.evaluate(() => document.querySelector('.ptz-ov').parentElement.id);

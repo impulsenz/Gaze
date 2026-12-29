@@ -19,9 +19,6 @@ pub struct Label {
     /// Main colour of the object ("red", "white"...), for search.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
-    /// Checked in a full-quality picture: confirmed (true) or not (false).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hd: Option<bool>,
     /// When the AI first and last saw it in this alert (markers on the
     /// alert's video). Absent in alerts made before 1.0.5.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -83,10 +80,6 @@ pub struct Event {
     /// Why this looks suspicious (empty = not suspicious).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub suspicious: String,
-    /// What the AI found is being checked in a full-quality picture
-    /// (notifications wait for it).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub hd_checking: bool,
     /// The camera itself reported it (its own detection, over ONVIF).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub from_camera: bool,
@@ -233,10 +226,10 @@ impl Event {
 
     /// Reported by the camera itself (ONVIF). Alerts saved before this was
     /// marked: what the camera reports is given a score of exactly 1, which
-    /// GAZE's own AI never gives, and isn't checked in HD (sounds and
+    /// GAZE's own AI never gives (sounds and
     /// packages, GAZE's own, also get 1).
     pub fn by_camera(&self) -> bool {
-        self.from_camera || self.labels.iter().any(|l| l.score >= 1.0 && l.hd.is_none() && !matches!(l.label.as_str(), "sound" | "package"))
+        self.from_camera || self.labels.iter().any(|l| l.score >= 1.0 && !matches!(l.label.as_str(), "sound" | "package"))
     }
 
     #[cfg(test)]
@@ -757,14 +750,13 @@ mod tests {
             items: Vec::new(),
             notified: 0,
             suspicious: String::new(),
-            hd_checking: false,
             from_camera: false,
             hd_snap: None,
             meaning: None,
             seen: String::new(),
         };
         s.save_detected(e.clone());
-        e.labels.push(Label { label: "person".into(), score: 0.9, color: None, hd: None, first: None, last: None });
+        e.labels.push(Label { label: "person".into(), score: 0.9, color: None, first: None, last: None });
         s.save(e.clone());
         s.flush();
         let s2 = EventStore::open(&dir);

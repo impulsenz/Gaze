@@ -55,31 +55,6 @@ pub struct Current {
     pub gpu_temp: Option<f32>,
     /// How the GPU is read, e.g. "nvidia-smi".
     pub gpu_source: Option<String>,
-    /// Where GAZE's processor time goes: (what, % of the whole machine),
-    /// busiest first.
-    pub breakdown: Vec<(String, f32)>,
-}
-
-/// What an ffmpeg started by GAZE is doing, from its command line.
-fn job_of(args: &str) -> &'static str {
-    let a = args;
-    if a.contains("f32le") || a.contains("s16le") {
-        "Sound detection (listening)"
-    } else if a.contains("rawvideo") {
-        "Motion detection (decoding video)"
-    } else if a.contains("image2pipe") || a.contains("mjpeg") {
-        "Live pictures (JPEG)"
-    } else if a.contains("libx264") || a.contains("nvenc") || a.contains("_qsv") || a.contains("_amf") || a.contains("h264_mf") {
-        "Converting video (H.264)"
-    } else if a.contains("segment") {
-        "Recording"
-    } else if a.contains("frag_keyframe") {
-        "Live video and playback"
-    } else if a.contains("rtsp") || a.contains("relay") {
-        "Camera connections"
-    } else {
-        "Other video work"
-    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -246,20 +221,12 @@ impl Monitor {
             let mut nvr = 0.0f32;
             let mut nvr_mem = 0u64;
             let mut programs = 0u32;
-            let mut jobs: std::collections::HashMap<&'static str, f32> = Default::default();
             if let Some(pid) = pid {
                 for (p_pid, p) in sys.processes() {
                     if *p_pid == pid || p.parent() == Some(pid) {
                         nvr += p.cpu_usage();
                         nvr_mem += p.memory();
                         programs += (*p_pid != pid) as u32;
-                        let what = if *p_pid == pid {
-                            "GAZE itself (motion analysis, AI on the processor, pictures)"
-                        } else {
-                            let args: Vec<String> = p.cmd().iter().map(|a| a.to_string_lossy().into_owned()).collect();
-                            job_of(&args.join(" "))
-                        };
-                        *jobs.entry(what).or_default() += p.cpu_usage();
                     }
                 }
             }
@@ -313,13 +280,6 @@ impl Monitor {
                 gpu_name: card_name.clone().or_else(|| last_gpu.as_ref().and_then(|g| g.name.clone())),
                 gpu_temp: last_gpu.as_ref().and_then(|g| g.temp),
                 gpu_source: (source != GpuSource::None).then(|| format!("{source:?}")),
-                breakdown: {
-                    // (Scaled like the NVR's share above: % of the machine.)
-                    let k = if nvr > 0.0 { nvr_cpu / nvr } else { 1.0 / cores as f32 };
-                    let mut b: Vec<(String, f32)> = jobs.into_iter().map(|(w, v)| (w.to_string(), v * k)).filter(|x| x.1 >= 0.1).collect();
-                    b.sort_by(|a, c| c.1.total_cmp(&a.1));
-                    b
-                },
             };
             {
                 let mut f = self.fine.locked();

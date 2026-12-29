@@ -340,7 +340,7 @@ fn alerts_to_copy(cfg: &Config, place: &str, stores: &HashMap<String, Arc<EventS
 fn over(e: &Event, cam: &CameraConfig, going_on: bool, now: DateTime<Local>) -> bool {
     let since = (now - e.end).num_seconds();
     let clip_comes = cam.record_mode.event_clips() && e.clip.is_none() && since < 180;
-    !going_on && !clip_comes && since >= cam.detect.post_seconds as i64 + 10 && (!e.hd_checking || since > 600)
+    !going_on && !clip_comes && since >= cam.detect.post_seconds as i64 + 10
 }
 
 /// The recordings that aren't there yet.
@@ -1914,8 +1914,6 @@ mod tests {
         assert!(!over(&bare(40), &cam, false, now) && over(&bare(200), &cam, false, now));
         let no_clips = CameraConfig { record_mode: crate::config::RecordMode::Continuous, ..cam.clone() };
         assert!(over(&bare(40), &no_clips, false, now));
-        let checked = |ended| Event { hd_checking: true, ..alert("a", ended, &["person"]) };
-        assert!(!over(&checked(40), &cam, false, now) && over(&checked(700), &cam, false, now));
     }
 
     /// 24/7: only finished files, HD and SD as ticked, and of a camera that has no SD copy what it has.

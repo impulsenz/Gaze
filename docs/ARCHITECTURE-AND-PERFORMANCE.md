@@ -103,8 +103,7 @@ and GPU are while it runs.
 ### HD pictures for face recognition
 When a person is first seen (on the sub-stream) on a camera that keeps no HD
 video of that moment, one HD picture is taken from the main stream right
-then. It shares the decode with "double-check in HD" when that's on. Faces are
-looked for in it. Cameras that record HD already used the HD recording.
+then. Faces are looked for in it. Cameras that record HD already used the HD recording.
 
 ### Verified backups to a folder / NAS (`cloud.rs`)
 1. The copy is written as `<name>.partial`, flushed, and `fsync`ed.

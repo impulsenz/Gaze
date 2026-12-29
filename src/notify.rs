@@ -442,7 +442,7 @@ fn suspicious(cfg: &NotifyConfig, e: &Event) -> Option<String> {
 }
 
 fn what(e: &Event) -> String {
-    let mut v: Vec<String> = e.labels.iter().filter(|l| l.label != "motion" && l.hd != Some(false)).map(|l| cap(&l.label)).collect();
+    let mut v: Vec<String> = e.labels.iter().filter(|l| l.label != "motion").map(|l| cap(&l.label)).collect();
     v.dedup();
     if v.is_empty() { "Motion".into() } else { v.join(", ") }
 }
@@ -467,7 +467,7 @@ pub(crate) fn headline(names: &[String], e: &Event) -> String {
 /// `parcel_round`, once the parcel watch has decided, so not here.)
 pub(crate) fn kind_wanted(n: &NotifyConfig, camera: &str, channel: Channel, e: &Event) -> bool {
     let kinds = n.kinds_for(camera, channel);
-    e.labels.iter().any(|l| l.label != "package" && l.hd != Some(false) && kinds.iter().any(|k| k == crate::ai::canon(&l.label)))
+    e.labels.iter().any(|l| l.label != "package" && kinds.iter().any(|k| k == crate::ai::canon(&l.label)))
 }
 
 /// `channel` is told about an unknown person on this camera ("unknown" in
@@ -480,7 +480,7 @@ pub(crate) fn tells_unknown(n: &NotifyConfig, camera: &str, channel: Channel) ->
 /// been looked for (`looked`), none of the faces is a named person. With
 /// faces off every person counts as unknown.
 pub(crate) fn unknown_person(e: &Event, looked: bool) -> bool {
-    looked && e.labels.iter().any(|l| l.label == "person" && l.hd != Some(false)) && !e.faces.iter().any(|f| !f.ignored && f.name.is_some())
+    looked && e.labels.iter().any(|l| l.label == "person") && !e.faces.iter().any(|f| !f.ignored && f.name.is_some())
 }
 
 /// `channel` is told when a chosen known person or vehicle is recognised on
@@ -514,8 +514,7 @@ fn tells(n: &NotifyConfig, camera: &str, channel: Channel) -> bool {
 /// Could still turn out to be a chosen known person or vehicle that the
 /// phone or email is told about.
 fn may_be_known(n: &NotifyConfig, camera: &str, e: &Event) -> bool {
-    (tells_known(n, camera, Channel::Phone) || tells_known(n, camera, Channel::Email))
-        && e.labels.iter().any(|l| matches!(crate::ai::canon(&l.label), "person" | "vehicle") && l.hd != Some(false))
+    (tells_known(n, camera, Channel::Phone) || tells_known(n, camera, Channel::Email)) && e.labels.iter().any(|l| matches!(crate::ai::canon(&l.label), "person" | "vehicle"))
 }
 
 /// The names of the chosen known people and vehicles.
@@ -809,11 +808,6 @@ impl Notifier {
                         continue;
                     }
                 }
-                // Being checked in full quality: wait for the answer (a
-                // few seconds at most).
-                if e.hd_checking && (now - e.start).num_seconds() < 20 {
-                    continue;
-                }
                 let clip_wanted = to_mail && n.email.ready() && n.email.hd_clip;
                 // 1. The picture, right away.
                 if e.notified == 0 {
@@ -1074,7 +1068,7 @@ mod tests {
     fn plain_words_and_who_is_told() {
         let n = NotifyConfig { objects: vec!["vehicle".into()], ..Default::default() };
         let person = event(serde_json::json!([{"label": "person", "score": 0.9}]));
-        let car = event(serde_json::json!([{"label": "vehicle", "score": 0.9}, {"label": "person", "score": 0.8, "hd": false}]));
+        let car = event(serde_json::json!([{"label": "vehicle", "score": 0.9}]));
         // Words: the kinds, or the names; never the description.
         assert_eq!(headline(&[], &person), "Person");
         assert_eq!(headline(&[], &car), "Vehicle");

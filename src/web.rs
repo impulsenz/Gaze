@@ -3081,12 +3081,9 @@ async fn ai_test(State(m): App, Json(req): Json<AiTestReq>) -> Response {
         Ok(s) => s,
         Err(e) => return Json(json!({ "ok": false, "error": e.to_string(), "image": image })).into_response(),
     };
-    // As during an alert: the double-check model's answer counts when it
-    // ran, and what it found is checked in a full-quality picture (when
-    // the camera has the HD check on, or always here when it has a main
-    // stream to check with).
+    // As during an alert: the double-check model's answer counts when it ran.
     let finds = stages.last().map(|s| s.1.clone()).unwrap_or_default();
-    let mut out: Vec<serde_json::Value> = stages
+    let out: Vec<serde_json::Value> = stages
         .iter()
         .enumerate()
         .map(|(i, (model, d, ms))| {
@@ -3094,18 +3091,6 @@ async fn ai_test(State(m): App, Json(req): Json<AiTestReq>) -> Response {
                    "image": if i == 0 { image.clone() } else { None }})
         })
         .collect();
-    let watched: Vec<crate::ai::Detection> = finds.iter().filter(|d| c.cfg.detect.objects.contains(&d.label)).cloned().collect();
-    if c.cfg.has_sub() {
-        let t = Instant::now();
-        let ffmpeg = m.config().server.ffmpeg_path;
-        match crate::detect::hd_test(&ai, &c.cfg, &c.relay_main, &ffmpeg, &watched).await {
-            Ok((f, checks)) => out.push(json!({
-                "kind": "hd", "image": data_url(&f), "ms": t.elapsed().as_millis() as u64, "setting": c.cfg.detect.hd_check,
-                "detections": checks.iter().map(|(d, v)| json!({"x": d.x, "y": d.y, "w": d.w, "h": d.h, "label": v, "score": d.score, "ok": v.starts_with('✓')})).collect::<Vec<_>>(),
-            })),
-            Err(e) => out.push(json!({"kind": "hd", "error": format!("{e:#}"), "setting": c.cfg.detect.hd_check, "detections": []})),
-        }
-    }
     Json(json!({ "ok": true, "detections": finds, "image": image, "ms": t.elapsed().as_millis() as u64, "stages": out,
                  "watched": c.cfg.detect.objects }))
     .into_response()

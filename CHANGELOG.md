@@ -1,5 +1,21 @@
 # What's new in GAZE
 
+## Unreleased
+
+* **Fast playback stays smooth.** When a camera's video can't keep up at 4× or more (deep storage, a busy drive, many cameras), Recordings now plays its time-lapse pictures instead, at the speed you chose and with the blue time-lapse outline, rather than stopping and starting. The video comes back by itself once it keeps up again.
+* **NOW shows live in HD**, unless you chose the sub-stream for Recordings.
+* **Full screen stays until you leave it.** In Live's full screen a double-click opens a camera, still in full screen, and another one goes back to all cameras. It ends with **✕ Exit full screen** (or Esc).
+* **Live → ▤ On screen:** choose what is written on the live pictures (learned states, date and time, camera name, live badge …). Only for the browser you are in.
+* **Groups are shown by their cameras' pictures**, on a small screen as under **⧉ Pop out**. There, your groups are windows to open with a click; **Save a set of cameras** makes a new one, ✎ changes one, and 💾 turns a window you made into a group.
+* **New look for the camera controls.** They start at the left, in the middle, and stay where you drag them, for each camera. The arrows light up under the pointer, and zoom takes much less room.
+* **The timeline of an opened camera** plays HD where there is any, else the sub-stream.
+* **The cameras at the side** have no scroll bar and no header any more: turn the wheel, or drag them with the mouse or a finger. The 📌 at their edge keeps them on screen.
+* **Touch screens.** Two fingers zoom into a picture, one finger moves it, and a double tap shows the whole picture again (or opens a camera and goes back). In full screen a tap brings the controls.
+* **Phone and tablet: nothing lies on the video.** The timeline and the playback buttons are under the picture.
+* **Pop-out windows have the readings bar** at the bottom too.
+* **Fixed: the cards of faces to check** could be stretched far down the page.
+* **Removed:** the AI's second look in full quality (alerts are decided on the sub-stream, which is faster and lighter) with its HD tick, *Picture to case* in Recordings, *Where GAZE's share goes* in System, the data rate in the top bar, and the parcel before / after pictures in the alert window.
+
 ## 1.0.65 — December 2026
 
 * **Recordings fills your window, whatever its size.** The timeline and its buttons sit at the bottom, and the cameras get all the room above. From **Play** to **Picture to case** the buttons are always in one line: in a narrower window they first get a little smaller, then keep only their symbols (point at one for its name). It is worked out again whenever the window changes. With several cameras and a clip chosen, **⇩ Download** is now one list of the cameras.

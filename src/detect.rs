@@ -364,9 +364,6 @@ pub struct Detector {
     /// The full-quality stream, for checking what the AI found (none when
     /// the camera has no separate sub-stream: it's already the same).
     relay_main: Option<Arc<crate::relay::Relay>>,
-    /// Things the full-quality check didn't confirm: (label, box, when).
-    /// The same thing at the same spot isn't alerted on again for a while.
-    rejected: Mutex<Vec<(String, [f32; 4], Instant)>>,
     /// What the camera itself reported (ONVIF events), or a sound heard:
     /// (label, note, reported by the camera), to start or extend an alert on
     /// the next analysed frame.
@@ -384,123 +381,6 @@ pub struct Detector {
 /// How long a sighting keeps the AI looking at every analysed frame
 /// (following), and how long one look at the live boxes counts as watching.
 const FOLLOW_SECS: u64 = 3;
-
-/// What the full-quality picture showed for an object the AI found.
-#[derive(Debug, Clone, PartialEq)]
-enum HdVerdict {
-    /// The same thing (its score in full quality).
-    Confirmed(f32),
-    /// Something else that's watched for.
-    Relabel(String, f32),
-    /// Nothing there.
-    NotSeen,
-    /// Couldn't be checked (no picture from the camera).
-    Failed,
-}
-
-/// The results of one full-quality check: event, then (label, box, verdict).
-struct HdResult {
-    event: String,
-    checks: Vec<(String, [f32; 4], HdVerdict)>,
-}
-
-/// Is `d`'s middle within box `b` (grown by half its size each way: the
-/// full-quality picture is from a moment later)?
-fn same_spot(d: &Detection, b: [f32; 4]) -> bool {
-    let (cx, cy) = (d.x + d.w / 2.0, d.y + d.h / 2.0);
-    cx >= b[0] - b[2] * 0.5 && cx <= b[0] + b[2] * 1.5 && cy >= b[1] - b[3] * 0.5 && cy <= b[1] + b[3] * 1.5
-}
-
-/// Is `d` about the same box as `b` (x, y, w, h), allowing for a moment's
-/// movement: what a relabel in full quality needs (see `hd_verify_at`).
-fn same_box(d: &Detection, b: [f32; 4]) -> bool {
-    crate::ai::iou(d, &Detection { label: String::new(), score: 0.0, x: b[0], y: b[1], w: b[2], h: b[3] }) >= RELABEL_IOU
-}
-const RELABEL_IOU: f32 = 0.35;
-
-/// One object checked in a full-quality picture: a close-up around where
-/// the sub-stream saw it (the AI looks at a small picture: only a close-up
-/// gains from the detail).
-async fn hd_verify(ai: &crate::ai::Ai, f: &Frame, label: &str, b: [f32; 4], min_conf: f32, watched: &[String]) -> HdVerdict {
-    // A close-up first, then a wider look around the spot (the object may have moved, or
-    // fill the close-up differently from how the sub-stream saw it).
-    let mut best = hd_verify_at(ai, f, label, b, min_conf, watched, 2.2).await;
-    if !matches!(best, HdVerdict::Confirmed(_)) {
-        let wide = hd_verify_at(ai, f, label, b, min_conf, watched, 4.5).await;
-        best = better_verdict(best, wide);
-    }
-    best
-}
-
-/// The more convincing of two answers about the same object: confirmed (the surer
-/// one), then a different watched object, then not seen, then couldn't be checked.
-fn better_verdict(a: HdVerdict, b: HdVerdict) -> HdVerdict {
-    let rank = |v: &HdVerdict| match v {
-        HdVerdict::Confirmed(s) => (3, *s),
-        HdVerdict::Relabel(_, s) => (2, *s),
-        HdVerdict::NotSeen => (1, 0.0),
-        HdVerdict::Failed => (0, 0.0),
-    };
-    if rank(&b).0 > rank(&a).0 || (rank(&b).0 == rank(&a).0 && rank(&b).1 > rank(&a).1) { b } else { a }
-}
-
-async fn hd_verify_at(ai: &crate::ai::Ai, f: &Frame, label: &str, b: [f32; 4], min_conf: f32, watched: &[String], scale: f32) -> HdVerdict {
-    let (fw, fh) = (f.width as f32, f.height as f32);
-    let (cx, cy) = ((b[0] + b[2] / 2.0) * fw, (b[1] + b[3] / 2.0) * fh);
-    let cw = (b[2] * fw * scale).max(320.0).min(fw);
-    let ch = (b[3] * fh * scale).max(320.0).min(fh);
-    let (x0, y0) = ((cx - cw / 2.0).clamp(0.0, fw - cw), (cy - ch / 2.0).clamp(0.0, fh - ch));
-    let crop = crate::recog::crop(f, x0, y0, cw, ch);
-    let Ok(dets) = ai.detect(&crop).await else { return HdVerdict::Failed };
-    let (sw, sh) = (crop.width as f32, crop.height as f32);
-    let found: Vec<Detection> = dets
-        .into_iter()
-        .map(|d| Detection { x: (x0 + d.x * sw) / fw, y: (y0 + d.y * sh) / fh, w: d.w * sw / fw, h: d.h * sh / fh, ..d })
-        .filter(|d| d.score >= min_conf * 0.85 && same_spot(d, b))
-        .collect();
-    const VEHICLES: [&str; 5] = ["vehicle", "car", "truck", "bus", "motorcycle"];
-    let alike = |l: &str| l == label || (VEHICLES.contains(&l) && VEHICLES.contains(&label));
-    let best = |pick: &dyn Fn(&Detection) -> bool| found.iter().filter(|d| pick(d)).max_by(|a, b| a.score.total_cmp(&b.score)).cloned();
-    if let Some(d) = best(&|d| alike(&d.label)) {
-        return HdVerdict::Confirmed(d.score);
-    }
-    // Something else watched for counts only if it is the same thing: about
-    // the same box. A car beside a person (its middle near theirs) doesn't
-    // make the person a car.
-    match best(&|d| watched.contains(&d.label) && same_box(d, b)) {
-        Some(d) => HdVerdict::Relabel(d.label, d.score),
-        None => HdVerdict::NotSeen,
-    }
-}
-
-/// For the test in Settings: a full-quality picture now, and each find
-/// checked in it as during an alert ("confirmed", "seen as …", "not seen").
-pub async fn hd_test(
-    ai: &crate::ai::Ai,
-    cam: &crate::config::CameraConfig,
-    relay: &crate::relay::Relay,
-    ffmpeg: &str,
-    finds: &[Detection],
-) -> anyhow::Result<(Frame, Vec<(Detection, String)>)> {
-    let mut f = hd_frame(relay, ffmpeg).await?;
-    if !cam.privacy.is_empty() {
-        let mut px = (*f.rgb).clone();
-        cam.paint_privacy(&mut px, f.width, f.height);
-        f.rgb = Arc::new(px);
-    }
-    let d = &cam.detect;
-    let mut out = Vec::new();
-    for x in finds.iter().filter(|x| x.score >= d.min_confidence) {
-        let v = match hd_verify(ai, &f, &x.label, [x.x, x.y, x.w, x.h], d.min_confidence, &d.objects).await {
-            HdVerdict::Confirmed(s) => format!("✓ {} confirmed {:.0}%", x.label, s * 100.0),
-            HdVerdict::Relabel(l, s) => format!("↻ really a {l} {:.0}%", s * 100.0),
-            HdVerdict::NotSeen => format!("✗ {} not seen in HD", x.label),
-            HdVerdict::Failed => "couldn't check".to_string(),
-        };
-        out.push((x.clone(), v));
-    }
-    Ok((f, out))
-}
 
 /// What set off an alert that has nothing to see (a sound), to write on
 /// its picture: "Heard: smoke or fire alarm".
@@ -527,9 +407,6 @@ pub fn captioned(f: &Frame, text: &str) -> Frame {
     crate::draw::caption(&mut px, f.width, f.height, x, y, text, scale);
     Frame { width: f.width, height: f.height, rgb: Arc::new(px) }
 }
-
-/// How long between the full-quality pictures of one check.
-const HD_GAP: Duration = Duration::from_millis(500);
 
 /// A full-quality picture of this moment (at most 1920 px wide).
 pub async fn hd_frame(relay: &crate::relay::Relay, ffmpeg: &str) -> anyhow::Result<Frame> {
@@ -608,7 +485,6 @@ impl Detector {
             spot_empties: Mutex::new(None),
             parked: Mutex::new(crate::stationary::Stationary::open(Some(store.dir().join("parked.json")))),
             relay_main,
-            rejected: Mutex::new(Vec::new()),
             external: Mutex::new(Vec::new()),
             watched: Mutex::new(None),
             tracker: Mutex::new(crate::boxes::Tracker::default()),
@@ -801,7 +677,6 @@ impl Detector {
         let mut peak_at = Instant::now();
         // (The frame, the moment it shows (ms), what the AI found, a look for the boxes only.)
         let (ai_tx, mut ai_rx) = mpsc::channel::<(Frame, i64, Result<Vec<Detection>, AiError>, bool)>(4);
-        let (hd_tx, mut hd_rx) = mpsc::channel::<HdResult>(8);
         let mut ai_busy = false;
         let mut last_ai = Instant::now() - Duration::from_secs(3600);
         let mut fps_count = 0u32;
@@ -835,11 +710,7 @@ impl Detector {
                 }
                 Some((frame, shot_ms, res, boxes_only)) = ai_rx.recv() => {
                     ai_busy = false;
-                    self.handle_ai(frame, shot_ms, res, boxes_only, active, &hd_tx).await;
-                    continue;
-                }
-                Some(r) = hd_rx.recv() => {
-                    self.apply_hd(r, active);
+                    self.handle_ai(frame, shot_ms, res, boxes_only, active).await;
                     continue;
                 }
                 _ = tick.tick() => {
@@ -962,7 +833,7 @@ impl Detector {
                     }
                     match a.event.labels.iter_mut().find(|l| l.label == label) {
                         Some(l) => l.last = Some(now),
-                        None if label != "motion" => a.event.labels.push(Label { label: label.clone(), score: 1.0, color: None, hd: None, first: Some(now), last: Some(now) }),
+                        None if label != "motion" => a.event.labels.push(Label { label: label.clone(), score: 1.0, color: None, first: Some(now), last: Some(now) }),
                         None => {}
                     }
                     if !note.is_empty() && !a.event.notes.contains(&note) {
@@ -1058,7 +929,6 @@ impl Detector {
                 items: Vec::new(),
                 notified: 0,
                 suspicious: String::new(),
-                hd_checking: false,
                 from_camera: false,
                 hd_snap: None,
                 meaning: None,
@@ -1108,7 +978,7 @@ impl Detector {
     /// One AI look's results, for the picture of moment `shot_ms` (ms).
     /// `boxes_only`: a look taken with nothing moving, only for the live
     /// boxes (see `live_boxes`): it changes no alert.
-    async fn handle_ai(&self, frame: Frame, shot_ms: i64, res: Result<Vec<Detection>, AiError>, boxes_only: bool, active: &mut Option<Active>, hd_tx: &mpsc::Sender<HdResult>) {
+    async fn handle_ai(&self, frame: Frame, shot_ms: i64, res: Result<Vec<Detection>, AiError>, boxes_only: bool, active: &mut Option<Active>) {
         let d = &self.cam.detect;
         let dets = match res {
             Ok(d) if boxes_only => {
@@ -1227,15 +1097,6 @@ impl Detector {
                 }
             }
         }
-        // Not confirmed in full quality a moment ago, at the same spot: still
-        // nothing (no new alert for it).
-        {
-            let mut rj = self.rejected.locked();
-            rj.retain(|(_, _, t)| t.elapsed() < Duration::from_secs(120));
-            if !rj.is_empty() {
-                hits.retain(|h| !rj.iter().any(|(l, b, _)| *l == h.label && same_spot(h, *b)));
-            }
-        }
         // Zones: required areas, crossings, loitering.
         let mut zone_notes = Vec::new();
         if !self.cam.zones.is_empty() {
@@ -1259,7 +1120,7 @@ impl Detector {
         }
         a.last_activity = now;
         let mut new_labels = Vec::new();
-        let mut hd_checks: Vec<(String, [f32; 4])> = Vec::new();
+        let mut new_person = false;
         let mut changed = !a.qualified;
         for h in &hits {
             // The object's colour, measured from the pixels in its box.
@@ -1277,9 +1138,9 @@ impl Detector {
                     l.score = l.score.max(h.score);
                 }
                 None => {
-                    a.event.labels.push(Label { label: h.label.clone(), score: h.score, color, hd: None, first: Some(now), last: Some(now) });
+                    a.event.labels.push(Label { label: h.label.clone(), score: h.score, color, first: Some(now), last: Some(now) });
                     new_labels.push(format!("{} {:.0}%", h.label, h.score * 100.0));
-                    hd_checks.push((h.label.clone(), [h.x, h.y, h.w, h.h]));
+                    new_person |= h.label == "person";
                     changed = true;
                 }
             }
@@ -1299,80 +1160,22 @@ impl Detector {
         // full-quality video of this moment: one HD picture is kept for
         // face recognition (identify.rs uses it instead of the small frame).
         let hd_video_kept = self.cam.record_mode.continuous_stream() == Some(false) || self.cam.record_mode.event_clips();
-        let snap = (!hd_video_kept && a.event.hd_snap.is_none() && hd_checks.iter().any(|(l, _)| l == "person"))
-            .then(|| self.relay_main.clone())
-            .flatten()
-            .map(|r| (r, format!("{}-hdface.jpg", a.event.id), self.store.dir().to_path_buf()));
-        if let Some((_, name, _)) = &snap {
-            a.event.hd_snap = Some(name.clone());
-            changed = true;
-        }
-        let check = d.hd_check != "off" && !hd_checks.is_empty();
-        // Something new: checked in a full-quality picture (see apply_hd).
-        if (check || snap.is_some())
+        if new_person
+            && !hd_video_kept
+            && a.event.hd_snap.is_none()
             && let Some(relay) = self.relay_main.clone()
         {
-            if check {
-                a.event.hd_checking = true;
-                changed = true;
-            }
-            let (ai, tx, id, ffmpeg) = (self.ai.get(), hd_tx.clone(), a.event.id.clone(), self.env.ffmpeg_path.clone());
-            let (min_conf, watched) = (d.min_confidence, d.objects.clone());
-            let cam = self.cam.clone();
-            let hd_checks = if check { hd_checks } else { Vec::new() };
-            // (Only the face picture to take: one.)
-            let frames = if hd_checks.is_empty() { 1 } else { d.hd_frames.clamp(1, 8) as usize };
+            let name = format!("{}-hdface.jpg", a.event.id);
+            let (path, ffmpeg, cam) = (self.store.dir().join(&name), self.env.ffmpeg_path.clone(), self.cam.name.clone());
+            a.event.hd_snap = Some(name);
+            changed = true;
             tokio::spawn(async move {
-                // Several full-quality pictures, a moment apart (a single one can catch the object
-                // turned away, blurred or half hidden): each find is confirmed by the first picture
-                // that shows it. The alert waits for this at most a few seconds.
-                let started = Instant::now();
-                let mut verdicts: Vec<HdVerdict> = hd_checks.iter().map(|_| HdVerdict::Failed).collect();
-                for attempt in 0..frames {
-                    if attempt > 0 {
-                        if !verdicts.is_empty() && verdicts.iter().all(|v| matches!(v, HdVerdict::Confirmed(_))) || started.elapsed() > Duration::from_secs(12) {
-                            break;
-                        }
-                        tokio::time::sleep(HD_GAP).await;
-                    }
-                    match hd_frame(&relay, &ffmpeg).await {
-                        Ok(mut f) => {
-                            // (The face picture: as the camera sees it.)
-                            if attempt == 0
-                                && let Some((_, name, dir)) = &snap
-                            {
-                                let path = dir.join(name);
-                                let pic = f.clone();
-                                let saved = tokio::task::spawn_blocking(move || pic.jpeg(92).and_then(|j| Ok(crate::sync::write(&path, j)?))).await;
-                                if !matches!(saved, Ok(Ok(()))) {
-                                    tracing::debug!("[{}] HD face picture not saved", cam.name);
-                                }
-                            }
-                            // Privacy areas are black here too.
-                            if !cam.privacy.is_empty() {
-                                let mut px = (*f.rgb).clone();
-                                cam.paint_privacy(&mut px, f.width, f.height);
-                                f.rgb = Arc::new(px);
-                            }
-                            for (i, (label, b)) in hd_checks.iter().enumerate() {
-                                if matches!(verdicts[i], HdVerdict::Confirmed(_)) {
-                                    continue;
-                                }
-                                let v = hd_verify(&ai, &f, label, *b, min_conf, &watched).await;
-                                verdicts[i] = better_verdict(std::mem::replace(&mut verdicts[i], HdVerdict::Failed), v);
-                            }
-                        }
-                        Err(e) => {
-                            tracing::debug!("full-quality check: {e:#}");
-                            if attempt == 0 {
-                                break; // no picture at all: nothing to say (the check couldn't be made)
-                            }
-                        }
-                    }
-                }
-                let checks: Vec<(String, [f32; 4], HdVerdict)> = hd_checks.into_iter().zip(verdicts).map(|((l, b), v)| (l, b, v)).collect();
-                if check {
-                    let _ = tx.send(HdResult { event: id, checks }).await;
+                let saved = match hd_frame(&relay, &ffmpeg).await {
+                    Ok(f) => tokio::task::spawn_blocking(move || f.jpeg(92).and_then(|j| Ok(crate::sync::write(&path, j)?))).await.map_err(Into::into).and_then(|r| r),
+                    Err(e) => Err(e),
+                };
+                if let Err(e) = saved {
+                    tracing::debug!("[{cam}] HD face picture not saved: {e:#}");
                 }
             });
         }
@@ -1382,85 +1185,6 @@ impl Detector {
             self.store.save_detected(a.event.clone());
         }
         self.mark_active(a);
-    }
-
-    /// The full-quality check's answer: confirmed, something else, or not
-    /// seen (marked, or left out of the alert — the setting).
-    fn apply_hd(&self, r: HdResult, active: &mut Option<Active>) {
-        let drop = self.cam.detect.hd_check == "drop";
-        let is_active = active.as_ref().is_some_and(|a| a.event.id == r.event);
-        let Some(mut e) = (if is_active { active.as_ref().map(|a| a.event.clone()) } else { self.store.get(&r.event) }) else {
-            return;
-        };
-        let had_labels = !e.labels.is_empty();
-        for (label, b, v) in r.checks {
-            match v {
-                HdVerdict::Confirmed(s) => {
-                    if let Some(l) = e.labels.iter_mut().find(|l| l.label == label) {
-                        l.hd = Some(true);
-                        l.score = l.score.max(s);
-                    }
-                    info!(target: "event", alert = %format!("{}~{}", self.cam.id, r.event), "[{}] {label}: confirmed in full quality ({:.0}%)", self.cam.name, s * 100.0);
-                }
-                HdVerdict::Relabel(new, s) => {
-                    info!(target: "event", alert = %format!("{}~{}", self.cam.id, r.event), "[{}] {label}: a {new} in full quality ({:.0}%)", self.cam.name, s * 100.0);
-                    if e.labels.iter().any(|l| l.label == new) {
-                        e.labels.retain(|l| l.label != label);
-                        if let Some(l) = e.labels.iter_mut().find(|l| l.label == new) {
-                            l.hd = Some(true);
-                            l.score = l.score.max(s);
-                        }
-                    } else if let Some(l) = e.labels.iter_mut().find(|l| l.label == label) {
-                        l.label = new.clone();
-                        l.score = s;
-                        l.hd = Some(true);
-                    }
-                    // Only the box that was checked (others with the old
-                    // label are other objects: a person stays a person).
-                    for bx in e.boxes.iter_mut().filter(|bx| bx.label == label && same_box(&Detection { label: String::new(), score: 0.0, x: bx.x, y: bx.y, w: bx.w, h: bx.h }, b))
-                    {
-                        bx.label = new.clone();
-                    }
-                    e.notes.push(format!("Full-quality check: a {new}, not a {label}"));
-                }
-                HdVerdict::NotSeen => {
-                    self.rejected.locked().push((label.clone(), b, Instant::now()));
-                    if drop {
-                        info!(target: "event", alert = %format!("{}~{}", self.cam.id, r.event), "[{}] {label}: not seen in full quality — left out", self.cam.name);
-                        e.labels.retain(|l| l.label != label);
-                        e.boxes.retain(|bx| bx.label != label);
-                    } else {
-                        info!(target: "event", alert = %format!("{}~{}", self.cam.id, r.event), "[{}] {label}: not seen in full quality — marked", self.cam.name);
-                        if let Some(l) = e.labels.iter_mut().find(|l| l.label == label) {
-                            l.hd = Some(false);
-                        }
-                    }
-                }
-                HdVerdict::Failed => {}
-            }
-        }
-        e.labels.sort_by(|x, y| y.score.total_cmp(&x.score));
-        e.hd_checking = false;
-        // Nothing left that was found: no alert.
-        let gone = drop && had_labels && e.labels.is_empty() && e.items.is_empty();
-        if gone {
-            info!(target: "event", "[{}] alert dropped: nothing confirmed in full quality", self.cam.name);
-            self.store.delete(&e.id);
-        }
-        match active.as_mut().filter(|a| a.event.id == r.event) {
-            Some(a) => {
-                a.event = e;
-                if gone {
-                    // Kept going (unsaved) in case something real turns up.
-                    a.qualified = false;
-                    a.thumb_score = -1.0;
-                } else {
-                    self.store.save_detected(a.event.clone());
-                }
-            }
-            None if !gone => self.store.save(e),
-            None => {}
-        }
     }
 
     async fn save_thumb(&self, a: &mut Active, frame: &Frame, (x, y, w, h): (f32, f32, f32, f32), score: f32, boxes: Vec<SeenBox>) {
@@ -1616,7 +1340,7 @@ impl Detector {
                 e.notes.push(v.text.clone());
             }
             if !e.labels.iter().any(|l| l.label == "package") {
-                e.labels.push(Label { label: "package".into(), score: 1.0, color: None, hd: None, first: None, last: None });
+                e.labels.push(Label { label: "package".into(), score: 1.0, color: None, first: None, last: None });
             }
         };
         match active.as_mut().filter(|a| a.event.id == event && a.qualified) {
@@ -2216,16 +1940,6 @@ mod tests {
     }
 
     #[test]
-    fn a_car_beside_a_person_does_not_make_them_a_car() {
-        let det = |label: &str, x: f32, y: f32, w: f32, h: f32| Detection { label: label.into(), score: 0.9, x, y, w, h };
-        // A narrow person box at the edge of a big car box: middle close, boxes not alike.
-        let person = [0.80, 0.10, 0.05, 0.35];
-        assert!(!super::same_box(&det("car", 0.55, 0.05, 0.35, 0.50), person));
-        // The same thing seen a moment later, a little moved: alike.
-        assert!(super::same_box(&det("dog", 0.81, 0.12, 0.05, 0.33), person));
-    }
-
-    #[test]
     fn shadows_are_no_parcel() {
         // Measured on a real false alert (sun and shadows on a deck), and a
         // plain box drawn on the same spot.
@@ -2234,19 +1948,6 @@ mod tests {
         assert!(ai_yes(0.06, 0.18) && !ai_no(0.06, 0.18));
         assert!(!ai_yes(0.30, 0.36));
         assert!(ai_yes(0.7, 0.8));
-    }
-
-    #[test]
-    fn a_later_full_quality_picture_can_confirm_what_an_earlier_one_missed() {
-        use HdVerdict::*;
-        // Picture 1 saw nothing, picture 2 confirmed: confirmed. A confirmed find is never lost to a later miss.
-        assert_eq!(better_verdict(NotSeen, Confirmed(0.5)), Confirmed(0.5));
-        assert_eq!(better_verdict(Confirmed(0.5), NotSeen), Confirmed(0.5));
-        assert_eq!(better_verdict(Confirmed(0.5), Confirmed(0.7)), Confirmed(0.7), "the surer one");
-        // Seen as something else watched for beats not seen; a failed grab is the weakest.
-        assert_eq!(better_verdict(NotSeen, Relabel("dog".into(), 0.6)), Relabel("dog".into(), 0.6));
-        assert_eq!(better_verdict(Failed, NotSeen), NotSeen);
-        assert_eq!(better_verdict(Relabel("dog".into(), 0.6), Confirmed(0.4)), Confirmed(0.4));
     }
 
     fn frame(w: u32, h: u32, square: Option<(u32, u32, u32)>) -> Vec<u8> {

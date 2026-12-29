@@ -68,6 +68,15 @@ process.on('exit', stop);
     await page.click('#rv-tabs [data-v=check]');
     const cards = () => page.locator('.fc').count();
     must(await cards() === 60, `${await cards()} faces to check instead of 60`);
+    const tall = () => page.evaluate(() => Math.round(Math.max(...[...document.querySelectorAll('.fc')].map((x) => x.getBoundingClientRect().height))));
+    const height = await tall();
+    must(height < 420, `a card is ${height} px high`);
+    // (Two left: no taller than before.)
+    const few = await page.evaluate(() => { const all = [...document.querySelectorAll('.fc')], rest = all.slice(2); rest.forEach((x) => { x.style.display = 'none'; }); const h = Math.round(Math.max(...all.slice(0, 2).map((x) => x.getBoundingClientRect().height))); return h; });
+    must(few <= height, `with two cards left they are ${few} px high instead of ${height}`);
+    if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, 'faces-two.png') });
+    await page.evaluate(() => document.querySelectorAll('.fc').forEach((x) => { x.style.display = ''; }));
+    if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, 'faces-check.png') });
 
     // The same place on every card: long names and short ones.
     const places = await page.evaluate(() => [...new Set([...document.querySelectorAll('.fc')].map((c) => { const o = c.getBoundingClientRect(); return [...c.querySelectorAll('.fc-ok, .fc-unk, .fc-fix')].map((b) => { const r = b.getBoundingClientRect(); return [r.left - o.left, r.top - o.top, r.width].map(Math.round).join('/'); }).join(' ') + ` of ${Math.round(o.height)}`; }))]);
