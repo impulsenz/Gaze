@@ -6452,24 +6452,21 @@ async fn live_mjpeg(State(m): App, Path(id): Path<String>, Query(q): Query<Quali
     let live = c.live(q.q);
     let mut rx = live.subscribe();
     drop(c);
-    let every = q.fps.filter(|f| *f > 0.0).map(|f| Duration::from_secs_f32(1.0 / f.clamp(0.2, crate::live::BOOST_MAX as f32)));
+    let fps = q.fps.filter(|f| *f > 0.0).unwrap_or(live.watch_fps() as f32);
+    let mut pace = crate::live::Pace::new(fps);
     // Smoother than the live view runs at: make the stream that fast while this link is open.
-    let boost = q.fps.filter(|f| *f >= 1.0).map(|f| live.boost(f.round() as u32));
+    let boost = live.boost(fps.round() as u32);
     drop(live);
     let (tx, mut out) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(2);
     tokio::spawn(async move {
         let _boost = boost;
-        let mut last: Option<Instant> = None;
         while rx.changed().await.is_ok() {
             let Some((_, frame)) = rx.borrow_and_update().clone() else {
                 continue;
             };
-            if let (Some(e), Some(l)) = (every, last)
-                && l.elapsed() < e
-            {
+            if !pace.pass(Instant::now()) {
                 continue;
             }
-            last = Some(Instant::now());
             if tx.send(Ok(multipart_part(&frame))).await.is_err() {
                 break;
             }
@@ -7626,7 +7623,7 @@ async fn live_socket(mut socket: WebSocket, m: Arc<Manager>, vis: Option<Vec<Str
 
 /// Push one camera's frames to a socket, at most `fps` per second.
 async fn feed(m: Arc<Manager>, sub: WsSub, tx: tokio::sync::mpsc::Sender<Bytes>) {
-    let min_gap = Duration::from_secs_f32(1.0 / sub.fps.clamp(0.2, 30.0));
+    let mut pace = crate::live::Pace::new(sub.fps);
     let qb = (sub.q == Quality::Main) as u8;
     let id = sub.camera.as_bytes();
     loop {
@@ -7634,9 +7631,11 @@ async fn feed(m: Arc<Manager>, sub: WsSub, tx: tokio::sync::mpsc::Sender<Bytes>)
         let Some(c) = m.camera(&sub.camera) else {
             return;
         };
-        let mut rx = c.live(sub.q).subscribe();
-        drop(c);
-        let mut last = Instant::now() - min_gap;
+        let live = c.live(sub.q);
+        let mut rx = live.subscribe();
+        // (As fast as this page asks for, while it does.)
+        let _boost = live.boost(sub.fps.round() as u32);
+        drop((live, c));
         // Send the latest frame immediately, if there is one.
         let mut first = true;
         loop {
@@ -7651,10 +7650,9 @@ async fn feed(m: Arc<Manager>, sub: WsSub, tx: tokio::sync::mpsc::Sender<Bytes>)
                 }
             }
             let Some((_, jpg)) = frame else { continue };
-            if last.elapsed() < min_gap {
+            if !pace.pass(Instant::now()) {
                 continue;
             }
-            last = Instant::now();
             let mut msg = Vec::with_capacity(jpg.len() + id.len() + 2);
             msg.push(qb);
             msg.push(id.len() as u8);

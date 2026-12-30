@@ -558,19 +558,20 @@ impl Default for StorageConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct LiveConfig {
-    /// Frame rate of the grid (sub-stream) view.
+    /// Most still pictures a second in the grid (sub-stream), where a browser can't play the video itself
+    /// (0 = as many as the camera sends).
     pub fps: u32,
     /// Width of grid images in pixels (0 = native).
     pub width: u32,
     /// JPEG quality 2 (best) .. 31 (worst).
     pub quality: u32,
-    /// Frame rate of the full-quality view.
+    /// The same for an opened camera (full quality).
     pub hd_fps: u32,
 }
 
 impl Default for LiveConfig {
     fn default() -> Self {
-        Self { fps: 5, width: 960, quality: 6, hd_fps: 15 }
+        Self { fps: 0, width: 960, quality: 6, hd_fps: 0 }
     }
 }
 
@@ -2245,6 +2246,18 @@ impl Config {
             self.settings_version = 2;
             changed = true;
         }
+        // 1.0.70 (settings 3): still pictures come at the camera's own rate. The values GAZE itself had put there (5 in
+        // the grid, 15 opened) follow; a rate somebody chose stays.
+        if self.settings_version < 3 {
+            if self.live.fps == 5 {
+                self.live.fps = 0;
+            }
+            if self.live.hd_fps == 15 {
+                self.live.hd_fps = 0;
+            }
+            self.settings_version = 3;
+            changed = true;
+        }
         for c in &mut self.cameras {
             // Object recognition only runs on motion now.
             if c.detect.ai && !c.detect.motion {
@@ -2343,8 +2356,8 @@ impl Config {
             bail!("recordings folder is required");
         }
         let l = &self.live;
-        if l.fps == 0 || l.fps > 30 || l.hd_fps == 0 || l.hd_fps > 30 {
-            bail!("live view frame rate must be between 1 and 30");
+        if l.fps > 30 || l.hd_fps > 30 {
+            bail!("live view frame rate must be between 0 (the camera's own) and 30");
         }
         if !(2..=31).contains(&l.quality) {
             bail!("live view quality must be between 2 and 31");
@@ -2813,7 +2826,15 @@ mod tests {
         let mut m = Config { settings_version: 0, ..cfg.clone() };
         m.cameras[0].osd.detections_corner = "bl".into();
         m.migrate();
-        assert_eq!((m.cameras[0].osd.detections_corner.as_str(), m.settings_version), ("tc", 2));
+        assert_eq!((m.cameras[0].osd.detections_corner.as_str(), m.settings_version), ("tc", 3));
+        // Still pictures at the camera's own rate: GAZE's old values follow, a chosen one stays, also when it is 5 later.
+        let mut l = Config { settings_version: 2, ..cfg.clone() };
+        (l.live.fps, l.live.hd_fps) = (5, 20);
+        assert!(l.migrate());
+        assert_eq!((l.live.fps, l.live.hd_fps), (0, 20));
+        l.live.fps = 5;
+        l.migrate();
+        assert_eq!(l.live.fps, 5);
         let mut m2 = Config { settings_version: 1, ..cfg.clone() };
         m2.display.osd.detections_corner = "tl".into();
         m2.migrate();

@@ -792,8 +792,8 @@ function paintSnooze(c) {
 }
 
 // Live view as real video: the camera's own stream, repackaged by GAZE and
-// played by the browser (Media Source Extensions) behind a half-second
-// buffer that smooths out Wi-Fi gaps. The picture (JPEG) stream shows first
+// played by the browser (Media Source Extensions) behind a short
+// buffer that smooths out Wi-Fi gaps (see inHand). The picture (JPEG) stream shows first
 // and stays as the fallback; while the video plays it isn't sent at all.
 const MSE = window.ManagedMediaSource || window.MediaSource;
 // Live is always smooth video where the browser can play it (still pictures only when it can't: Live.noMse).
@@ -859,10 +859,13 @@ class LiveVideo {
     ws.binaryType = 'arraybuffer';
     this.queue = []; this.sb = null; this.head = new Uint8Array(0); this.opened = Date.now();
     this.lastT = -1; this.lastMove = performance.now();
+    this.near = false; this.most = this.mostOld = 0; this.looks = 0; this.came = 0; this.gap = this.gapOld = 0; this.gapAt = performance.now();
     clearInterval(this.timer); this.timer = setInterval(() => this.watch(), 500);
     ws.onmessage = (e) => {
       if (typeof e.data === 'string') { this.giveUp(); return; }  // (a turned picture, or one with private areas: stills)
-      const b = new Uint8Array(e.data);
+      const b = new Uint8Array(e.data), at = performance.now();
+      if (this.came) this.gap = Math.max(this.gap, (at - this.came) / 1000);
+      this.came = at;
       if (!this.sb) { this.head = concatBytes(this.head, b); if (!this.ms) this.setup(); return; }
       this.queue.push(b); this.pump();
     };
@@ -897,6 +900,11 @@ class LiveVideo {
       if (this.q === 'main' && this.id === focusId && typeof hideFocusLoading === 'function') hideFocusLoading();
       updateSubscriptions();
     });
+    // It ran out of video: a little more in hand from now on.
+    v.addEventListener('waiting', () => {
+      if (v !== this.video || !this.playing || v.seeking || !v.buffered.length) return;
+      if (v.buffered.end(v.buffered.length - 1) - v.currentTime < 0.15) this.more = Math.min(1, (this.more || 0) + 0.25);
+    });
     // Frames shown, for the frame-rate readout.
     if (v.requestVideoFrameCallback) {
       // Counted on the video's own clock (frames per second of video), so
@@ -930,14 +938,26 @@ class LiveVideo {
     ms.addEventListener('sourceopen', () => {
       if (this.ms !== ms) return;
       try { this.sb = ms.addSourceBuffer(mime); } catch (e) { this.giveUp(`${e.name}: ${e.message}`); return; }
-      this.sb.addEventListener('updateend', () => this.pump());
+      this.sb.addEventListener('updateend', () => {
+        const v = this.video;
+        // (The most in hand is right after a piece arrived.)
+        if (this.ms === ms && v.buffered.length) this.most = Math.max(this.most, v.buffered.end(v.buffered.length - 1) - v.currentTime);
+        this.pump();
+      });
       this.queue.unshift(this.head); this.pump();
     }, {once: true});
   }
-  // Stay close to live: a little faster when behind, a jump only when far
-  // behind. Some cameras (Tapo, many Wi-Fi ones) send video in bursts:
-  // half a second in hand rides those out without skipping, and catching
-  // up gently keeps motion smooth.
+  // How much video (seconds) to keep in hand: as much as the longest wait between two pieces in the last 20–40 s, and
+  // a little over. A camera that sends evenly is shown about a third of a second behind; one that sends in bursts
+  // (Tapo, many Wi-Fi ones) keeps enough to ride them out. Until that is known: 0.8 s.
+  inHand() {
+    const now = performance.now();
+    if (now - this.gapAt > 20000) { this.gapOld = this.gap; this.gap = 0; this.gapAt = now; }
+    const known = this.gapOld || now - this.gapAt > 8000;
+    return Math.min(2, Math.max(known ? 0.3 : 0.8, Math.max(this.gap, this.gapOld) + 0.2) + (this.more || 0));
+  }
+  // Stay close to live: at once when the video starts (it comes from the last whole picture on, seconds old with many
+  // cameras), then a little faster when behind, which keeps motion smooth, and a jump only when far behind.
   watch() {
     const v = this.video;
     if (this.dead) return;
@@ -958,8 +978,16 @@ class LiveVideo {
     for (let i = 0; i < v.buffered.length; i++) if (v.currentTime >= v.buffered.start(i) - 0.05 && v.currentTime <= v.buffered.end(i)) inside = true;
     if (!inside) for (let i = 0; i < v.buffered.length; i++) if (v.buffered.start(i) > v.currentTime) { v.currentTime = v.buffered.start(i) + 0.05; this.lastT = v.currentTime; break; }
     const end = v.buffered.end(v.buffered.length - 1), lag = end - v.currentTime;
-    if (lag > 3.5) { v.currentTime = end - 0.5; v.playbackRate = 1; this.lastT = v.currentTime; }  // a jump isn't playing
-    else v.playbackRate = lag > 1.6 ? 1.1 : lag > 0.9 ? 1.04 : 1;
+    const want = this.inHand();
+    if (lag - want > (this.near ? 2.5 : 0.4)) { v.currentTime = end - want; v.playbackRate = 1; this.lastT = v.currentTime; this.most = this.mostOld = 0; this.looks = 0; }  // a jump isn't playing
+    else {
+      // By the most there was in the last 2–4 s (between two bursts there is always less). Too little: a touch slower,
+      // before it runs out.
+      const over = Math.max(lag, this.most, this.mostOld) - want;
+      v.playbackRate = over > 0.7 ? 1.1 : over > 0.15 ? 1.05 : over < -0.1 && this.looks > 1 ? 0.95 : 1;
+      if (++this.looks % 4 === 0) { this.mostOld = this.most; this.most = 0; }
+    }
+    if (this.playing) this.near = true;
     if (v.paused) v.play().catch(() => {});
     if (!this.sb.updating && v.currentTime - v.buffered.start(0) > 20) try { this.sb.remove(0, v.currentTime - 10); } catch (_) {}
   }
@@ -998,7 +1026,7 @@ class LiveVideo {
   // Still pictures from now on. `why` goes in GAZE's log.
   giveUp(why, known = false) {
     if (why) pageFault(`live video (${this.q === 'main' ? 'HD' : 'sub-stream'}) shows as still pictures here: ${why}`, `format: ${this.codec || 'not known'}, ${this.head.length} bytes at the start`, this.id, known);
-    Live.noMse.add(this.key); this.close();
+    Live.noMse.add(this.key); this.close(); updateSubscriptions();
   }
   close() { this.dead = true; liveVideos.delete(this); this.hangUp(); this.stopPlaying(); this.video.remove(); }
 }
@@ -1131,7 +1159,10 @@ function updateSubscriptions() {
   for (const c of status.cameras) {
     if (!c.enabled) continue;
     const v = c.view || {};
-    const gridFps = v.grid_fps || l.fps, hdFps = v.hd_fps || l.hd_fps;
+    // Still pictures come as fast as the camera sends them (or as chosen) where they are what is watched; where the
+    // video is about to play they only stand in for a moment.
+    const stills = (q) => !liveVideoOn() || Live.noMse.has(Live.key(c.id, q));
+    const gridFps = v.grid_fps || l.fps || (stills('sub') ? 30 : 5), hdFps = v.hd_fps || l.hd_fps || (stills('main') ? 30 : 15);
     const focused = page === 'live' && ((focusId === c.id && !focusPlayback) || (!focusId && (inGrid.has(c.id) || wallSolo === c.id) && tileCtx(c.id) === 'focus'));
     const shown = inGrid.has(c.id)
       || (page === 'settings' && typeof section !== 'undefined' && section === 'cameras')
@@ -12626,9 +12657,9 @@ async function openCameraDialog(id, clone) {
           <div class="hint" style="margin:2px 0 0">The areas are only blacked out while GAZE is in a ticked mode (Home, Away or Night — the switch at the top). In the others the whole picture shows and is recorded; the camera reconnects for a moment when the mode changes. Recordings made while blacked out stay blacked out.</div></div>
         <h3>Live view</h3>
         <span></span><div class="hint" style="margin:0">Which stream the Live page shows (Stream 1 / Stream 2) is chosen on the Live page itself, for each camera or all of them.</div>
-        ${(() => { const v = c.view || {}, l = status.live, fpsOpts = (cur, def) => [0, 1, 2, 5, 10, 15, 20, 25, 30].map(f => `<option value="${f}" ${f === (cur || 0) ? 'selected' : ''}>${f ? f + ' fps' : 'Default (' + def + ')'}</option>`).join('');
-          return `<label for="c-vg">Smoothness in the grid${tip('Pictures per second (fps) in the Live grid. Higher is smoother but uses more of the computer. Default follows Settings → Live view & display.')}</label><div><select id="c-vg">${fpsOpts(v.grid_fps, l.fps)}</select></div>
-        <label for="c-vh">Smoothness when opened${tip('Pictures per second (fps) when you open this camera or watch it full screen.')}</label><div><select id="c-vh">${fpsOpts(v.hd_fps, l.hd_fps)}</select>
+        ${(() => { const v = c.view || {}, l = status.live, fpsOpts = (cur, def) => fpsChoices(cur, `Default (${def || 'as the camera sends'})`);
+          return `<label for="c-vg">Smoothness in the grid${tip('Only where a browser can’t play this camera’s video and gets still pictures instead. Default follows Settings → Live view & display.')}</label><div><select id="c-vg">${fpsOpts(v.grid_fps, l.fps)}</select></div>
+        <label for="c-vh">Smoothness when opened${tip('The same when you open this camera or watch it full screen.')}</label><div><select id="c-vh">${fpsOpts(v.hd_fps, l.hd_fps)}</select>
           <div class="hint">“Default” follows Settings → Live view &amp; display.</div></div>`; })()}
       </div>
 
@@ -14752,14 +14783,16 @@ async function renderWatchdog(body) {
 }
 
 // ---------- display ----------
+// The choices of a rate for live pictures; 0 is `none`.
+const fpsChoices = (cur, none) => [...new Set([0, 1, 2, 5, 10, 15, 20, 25, 30, cur || 0])].sort((a, b) => a - b).map(f => `<option value="${f}" ${f === (cur || 0) ? 'selected' : ''}>${f ? f + (f === 1 ? ' picture' : ' pictures') + ' per second' : none}</option>`).join('');
 const CLOCK_FORMATS = ['DD/MM/YYYY HH:mm:ss', 'DD/MM/YYYY h:mm:ss a', 'MM/DD/YYYY h:mm:ss A', 'YYYY-MM-DD HH:mm:ss', 'ddd D MMM YYYY HH:mm:ss', 'dddd D MMMM YYYY h:mm a', 'HH:mm:ss'];
 function renderDisplay(body) {
   const l = settings.live, d = settings.display;
   const custom = !CLOCK_FORMATS.includes(d.clock_format);
   body.innerHTML = `<form class="card" id="f-display"><h2>Live view</h2><div class="form">
-    <label for="l-fps">Smoothness in the grid${tip('Pictures per second (fps) for each camera in the Live grid. Higher is smoother but uses more of the computer and network. 5 is plenty for watching several cameras at once.')}</label><div class="row"><input type="number" id="l-fps" min="1" max="30" value="${l.fps}" style="width:110px"><span class="muted">pictures per second</span></div>
+    <label for="l-fps">Smoothness in the grid${tip('Live pictures play as video, as smooth as the camera sends it. This is only for where a browser can’t play that video (H.265 on some computers, turned pictures, private areas) and gets still pictures instead: a lower number uses less of the computer and network.')}</label><div><select id="l-fps">${fpsChoices(l.fps, 'As the camera sends')}</select></div>
     <label for="l-width">Picture size in the grid${tip('How wide (in pixels) each camera’s picture in the Live grid is made. Bigger is sharper on a large screen, but uses more of the computer and network. 640 suits most screens.')}</label><div><select id="l-width">${[[480, '480 (low)'], [640, '640'], [960, '960'], [1280, '1280 (HD)'], [1920, '1920'], [0, 'Native']].map(([v, t]) => `<option value="${v}" ${v === l.width ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
-    <label for="l-hd">Smoothness when opened${tip('Pictures per second when you open a camera or watch it full screen (full quality). Example: 15 looks smooth; 25–30 is as smooth as the camera.')}</label><div class="row"><input type="number" id="l-hd" min="1" max="30" value="${l.hd_fps}" style="width:110px"><span class="muted">pictures per second</span></div>
+    <label for="l-hd">Smoothness when opened${tip('The same when you open a camera or watch it full screen (full quality).')}</label><div><select id="l-hd">${fpsChoices(l.hd_fps, 'As the camera sends')}</select></div>
     <label for="l-q">Picture quality${tip('How much the live pictures are compressed to send to your browser. Higher looks cleaner but uses more network — choose Low for watching over mobile data. Recordings are not affected.')}</label><div><select id="l-q">${[[3, 'Very high'], [6, 'High'], [10, 'Medium'], [16, 'Low (saves bandwidth)']].map(([v, t]) => `<option value="${v}" ${v === l.quality ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
     <span></span><div class="hint">Day or night colours are chosen on each phone or computer itself: in the 👤 menu at the top right.</div>
     </div><div class="disp-split"><div class="disp-left"><h3>Overlays on live video</h3><div class="form">

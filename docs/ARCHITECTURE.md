@@ -243,9 +243,13 @@ Both timelines (along the bottom: `evMarks`; down the side: `drawVTimeline`) dra
 
 Settings → Live view (rate, width, picture quality) and each camera's own live-view options are not part of `RuntimeEnv`: `manager::apply` hands new values to the running `Live` streams, which start their ffmpeg (or detector-frame encoder) again; recording, detection and the camera connection carry on.
 
+These rates are only for **still pictures** (JPEG), shown where the browser can't play the video (`Live.noMse` in `app.js`); smooth video is the camera's own stream and always has its rate. 0, the default since 1.0.70 (`Config::migrate`, settings 3), means the camera's own rate: `Live::target_fps` then stays at an easy 5 (opened: 15) until somebody watches and asks for more through `Live::boost` (the page's socket, `web::feed`, or a camera link), so a single picture or the moment before the video plays starts nothing heavy. Where the camera sends no more than is asked for, every picture is passed on (no `fps` filter). `Pace` thins them out evenly for each viewer.
+
+**How far behind live smooth video is** (`LiveVideo.watch` and `inHand` in `app.js`): the player keeps as much in hand as the longest wait between two pieces in the last 20–40 s and a little over (0.3–2 s; 0.8 s until that is known, more after it ran out). It jumps there when the video starts, then plays 5–10 % faster or 5 % slower to get back to it.
+
 ## Camera links (`/live/{id}/stream.mjpeg?k=…&fps=`, `live.rs` `Live::boost`)
 
-A private camera link (Settings → Smart home) streams the same JPEG frames as the Live grid. A link asking for more pictures a second than the camera's live view makes holds a `Boost` guard while it is open: `Live::target_fps` is then the fastest of the view's rate and every open link's (up to `BOOST_MAX`, 30), and the live decoder restarts at that rate; it drops back when the link closes.
+A private camera link (Settings → Smart home) streams the same JPEG frames as the Live grid, at the view's own rate where it asks for none. A link asking for more pictures a second than the camera's live view makes holds a `Boost` guard while it is open: `Live::target_fps` is then the fastest of the view's rate and every open link's (up to `BOOST_MAX`, 30), and the live decoder restarts at that rate; it drops back when the link closes.
 
 ## Stalled-picture clock (`tickLiveClock`, `Live.lastFrame` in `app.js`)
 Live clocks (`.ov-clock`, and `.tl-t` on Live in Recordings) show the time now while pictures arrive; when the camera's last picture from either stream (`Live.stats` / `vstats`) is older than `LIVE_STALL_MS` (4 s) the clock stops at that picture's time and gets the `stalled` class (red). Grace after the page or connection resumes (`Live.resumedAt`); disabled cameras never count. Recorded footage: `tlSync` leaves the clock alone while the surface is `.stalled`, and the `Player` marks `.p-clock` stalled on the video's `waiting`.

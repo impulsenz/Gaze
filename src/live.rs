@@ -67,6 +67,29 @@ pub struct Live {
 /// Highest rate a camera link may ask for.
 pub const BOOST_MAX: u32 = 30;
 
+/// Passes on at most so many pictures a second, evenly. (Counted from when each one was due, not from when the last one
+/// came: pictures that come at just this rate, some a moment early, all pass. Before, 5 a second became 3.)
+pub struct Pace {
+    gap: Duration,
+    due: Option<Instant>,
+}
+
+impl Pace {
+    pub fn new(fps: f32) -> Self {
+        Self { gap: Duration::from_secs_f32(1.0 / fps.clamp(0.2, BOOST_MAX as f32)), due: None }
+    }
+
+    pub fn pass(&mut self, now: Instant) -> bool {
+        let due = self.due.unwrap_or(now);
+        if now + self.gap / 2 < due {
+            return false;
+        }
+        // (After a pause it doesn't make up for what it missed.)
+        self.due = Some(if due + self.gap / 2 < now { now } else { due } + self.gap);
+        true
+    }
+}
+
 /// Keeps a faster rate while it lives (see `Live::boost`).
 pub struct Boost {
     live: Arc<Live>,
@@ -126,19 +149,37 @@ impl Live {
         if f.1.elapsed() > Duration::from_secs(5) { 0.0 } else { f.2 }
     }
 
-    /// Frames per second this stream is produced at.
+    /// Frames per second this stream is produced at. (Set to the camera's own rate, it still runs at an easy one until
+    /// somebody watches these pictures, see `boost`: a single picture, or the moment before the video plays, needs no
+    /// more, and the grid's then come from motion detection without a program of their own.)
     pub fn target_fps(&self) -> u32 {
-        let base = {
-            let v = self.view.locked();
-            match self.quality {
-                Quality::Sub if v.grid_fps > 0 => v.grid_fps,
-                Quality::Sub => self.settings.locked().fps,
-                Quality::Main if v.hd_fps > 0 => v.hd_fps,
-                Quality::Main => self.settings.locked().hd_fps,
-            }
+        let set = self.view_fps();
+        let base = match self.quality {
+            _ if set > 0 => set,
+            Quality::Sub => 5,
+            Quality::Main => 15,
         };
         let boost = self.boosts.locked().iter().map(|(_, f)| *f).max().unwrap_or(0);
         base.max(boost)
+    }
+
+    /// The rate chosen for this view (0 = the camera's own).
+    fn view_fps(&self) -> u32 {
+        let v = self.view.locked();
+        match self.quality {
+            Quality::Sub if v.grid_fps > 0 => v.grid_fps,
+            Quality::Sub => self.settings.locked().fps,
+            Quality::Main if v.hd_fps > 0 => v.hd_fps,
+            Quality::Main => self.settings.locked().hd_fps,
+        }
+    }
+
+    /// The rate for somebody who watches and asks for no other.
+    pub fn watch_fps(&self) -> u32 {
+        match self.view_fps() {
+            0 => BOOST_MAX,
+            n => n,
+        }
     }
 
     /// Run at least `fps` (up to `BOOST_MAX`) while the returned guard lives:
@@ -379,13 +420,17 @@ impl Live {
             // Full quality, but no wider than 1920 px to keep JPEG encoding affordable.
             Quality::Main => 1920,
         };
-        let mut vf = format!("fps={fps}");
-        if let Some(f) = self.cam.view_filter() {
-            vf = format!("{f},{vf}");
+        // Every picture the camera sends, where that is no more than wanted (choosing pictures by the clock would repeat some).
+        let _ = self.relay.wait_info(Duration::from_secs(8)).await;
+        let all = self.relay.info().and_then(|i| i.fps).is_some_and(|own| own <= f64::from(fps) + 0.5);
+        let mut vf: Vec<String> = self.cam.view_filter().into_iter().collect();
+        if !all {
+            vf.push(format!("fps={fps}"));
         }
         if width > 0 {
-            vf.push_str(&format!(",scale='min({width},iw)':-2"));
+            vf.push(format!("scale='min({width},iw)':-2"));
         }
+        let vf = if vf.is_empty() { "null".to_string() } else { vf.join(",") };
         let url = self.url().to_string();
         let mut cmd = crate::load::cmd(&self.env.ffmpeg_path);
         cmd.args(["-hide_banner", "-loglevel", "error"]);
@@ -394,6 +439,7 @@ impl Live {
         }
         cmd.args(self.relay.decode_input_args())
             .args(["-an", "-vf", &vf, "-q:v", &live.quality.to_string()])
+            .args(if all { &["-fps_mode", "passthrough"][..] } else { &[] })
             .args(ffmpeg::LIVE_JPEG)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -495,6 +541,24 @@ pub fn next_jpeg(buf: &mut BytesMut, scan_from: &mut usize) -> Option<Bytes> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Pictures that come at the wanted rate all pass, also when they come a little unevenly; faster ones are thinned
+    /// out evenly, and a pause isn't made up for.
+    #[test]
+    fn paces_pictures() {
+        let start = Instant::now();
+        let passed = |fps: f32, at: &[u64]| {
+            let mut p = Pace::new(fps);
+            at.iter().filter(|ms| p.pass(start + Duration::from_millis(**ms))).count()
+        };
+        let uneven: Vec<u64> = (0..50).map(|i| i * 200 + [0, 30, 10, 45, 5][i as usize % 5]).collect();
+        assert_eq!(passed(5.0, &uneven), 50);
+        let thirty: Vec<u64> = (0..300).map(|i| i * 100 / 3).collect();
+        assert!((195..=205).contains(&passed(20.0, &thirty)), "{}", passed(20.0, &thirty));
+        assert!((48..=52).contains(&passed(5.0, &thirty)));
+        let pause: Vec<u64> = (0..10).chain(5000..5010).collect();
+        assert_eq!(passed(5.0, &pause), 2);
+    }
 
     #[test]
     fn splits_jpegs() {

@@ -1,5 +1,10 @@
 # What's new in GAZE
 
+## Unreleased
+
+* **Live view is closer to live.** A camera's video used to start a second and a half or more behind (as far back as the camera's last full picture) and took a long while to catch up. It now starts close to live and settles about a quarter of a second behind with a camera that sends evenly; a camera that sends in bursts keeps a little more in hand, so it doesn't stutter.
+* **Live pictures as smooth as the camera sends them, everywhere.** Where a browser can't play a camera's video (H.265 on some computers, turned pictures, private areas), GAZE shows still pictures instead. Those came at only 3 to 5 a second in the grid and at most 15 when opened; now they come at the camera's own rate, up to 30. To use less of the computer and network, choose a lower number under Settings → Live view & display. A number you had chosen yourself stays.
+
 ## 1.0.69 — December 2026
 
 * **Fixed: uninstalling GAZE hung on “Looking at what GAZE has on this computer…”.** It added up the size of every recording on every drive first. It no longer does, and nothing waits for it. Uninstalling from Windows (Settings → Apps) doesn't open the browser or ask you to sign in any more: a small Windows window asks, GAZE closes, removes itself and tells you when it is done. It works when GAZE doesn't start, too.
