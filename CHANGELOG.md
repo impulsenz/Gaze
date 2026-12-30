@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## Unreleased
+## 1.0.72 — December 2026
 
 * **Fixed: windows whose buttons did nothing.** Some windows (Daily summary, Time-lapse video, API tokens, Two-step sign-in, Windows Notifier, Uninstall, Add to a case …) stayed behind, hidden, when you closed them with Esc. Opened again, their buttons did nothing until the page was reloaded.
 * **Fixed: saving Settings → Notifications could lose the people and learned states chosen there.** That happened when the page couldn't fetch them for a moment: it showed none, and saved none. A settings page that can't be shown now says so, with **Try again**. Elsewhere, too, GAZE now says what it couldn't fetch or do, where it used to show nothing at all.
