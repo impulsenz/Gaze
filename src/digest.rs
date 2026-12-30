@@ -220,7 +220,7 @@ pub async fn send(mgr: &Manager, to: DateTime<Local>) -> anyhow::Result<usize> {
         actions: None,
         clip: None,
     };
-    crate::notify::send_now(&cfg.notify, msg).await?;
+    crate::notify::send_now(&cfg.notify, msg, None).await?;
     Ok(alerts)
 }
 
@@ -239,7 +239,7 @@ pub async fn run(mgr: Arc<Manager>) {
         tokio::time::sleep(Duration::from_secs(60)).await;
         let cfg = mgr.config();
         let (n, dg) = (&cfg.notify, &cfg.notify.digest);
-        if !(dg.enabled && n.delivers()) {
+        if !(dg.enabled && crate::notify::delivers(n)) {
             continue;
         }
         let now = Local::now();
@@ -267,7 +267,7 @@ pub async fn run(mgr: Arc<Manager>) {
             actions: None,
             clip: None,
         };
-        if let Err(e) = crate::notify::send_now(n, msg).await {
+        if let Err(e) = crate::notify::send_now(n, msg, None).await {
             tracing::warn!(target: "notify", "daily digest: {e:#}");
         }
     }

@@ -143,14 +143,24 @@ pub async fn send(cfg: &NotifyConfig, m: Message<'_>) -> Result<()> {
 }
 
 /// The same, but the email goes at once even when emails are collected:
-/// tests and the daily report.
-pub async fn send_now(cfg: &NotifyConfig, m: Message<'_>) -> Result<()> {
-    send_to(cfg, m, true, true, None, None).await
+/// tests and the daily report. `alert`: the one it shows ("<camera>~<alert id>").
+pub async fn send_now(cfg: &NotifyConfig, m: Message<'_>, alert: Option<String>) -> Result<()> {
+    send_to(cfg, m, true, true, alert, None).await
 }
 
 /// Send to the phone and/or email only (learned states choose their channels).
 pub async fn send_some(cfg: &NotifyConfig, m: Message<'_>, phone: bool, mail: bool) -> Result<()> {
     send_to(cfg, m, phone, mail, None, Some(String::new())).await
+}
+
+/// Phone notifications have a way out: ntfy, or Home Assistant's own app (mqtt.rs).
+pub fn to_phone(cfg: &NotifyConfig) -> bool {
+    cfg.phone() || crate::mqtt::tells()
+}
+
+/// Is any channel set up and switched on: the phone or email? Every channel that is gets every notification.
+pub fn delivers(cfg: &NotifyConfig) -> bool {
+    to_phone(cfg) || cfg.email.ready()
 }
 
 /// Send to some channels only (each still only if it is set up). Each
@@ -163,14 +173,19 @@ pub async fn send_some(cfg: &NotifyConfig, m: Message<'_>, phone: bool, mail: bo
 async fn send_to(cfg: &NotifyConfig, m: Message<'_>, phone: bool, mail: bool, alert: Option<String>, wait: Option<String>) -> Result<()> {
     let ntfy = phone && cfg.phone();
     let email = mail && cfg.email.ready();
-    if !ntfy && !email {
-        if !cfg.delivers() {
+    let hass = phone && crate::mqtt::tells();
+    if !ntfy && !email && !hass {
+        if !delivers(cfg) {
             bail!("switch on phone notifications (with a topic) or email first");
         }
         return Ok(());
     }
     let mut errors = Vec::new();
     let a = alert.unwrap_or_default();
+    if hass {
+        crate::mqtt::tell(&m, &a);
+        info!(target: "notify", alert = %a, "passed to Home Assistant (MQTT): {}", m.title);
+    }
     if ntfy {
         match send_ntfy(cfg, &m).await {
             Ok(()) => info!(target: "notify", alert = %a, "sent to the phone (ntfy): {}", m.title),
@@ -232,7 +247,7 @@ pub async fn warn_about(mgr: &Manager, camera: &str, open: &str, m: Message<'_>)
     if n.desktop {
         crate::desktop::tell(&mgr.data_dir, camera, &m.title, &m.body, open, None);
     }
-    if n.delivers() {
+    if delivers(n) {
         let title = m.title.clone();
         if let Err(e) = send(n, m).await {
             warn!(target: "health", "couldn't send \"{title}\": {e:#}");
@@ -305,6 +320,9 @@ pub async fn test_kind(mgr: &Manager, n: &NotifyConfig, kind: &str) -> Result<St
                 if phone && n.phone() {
                     sent.push("phone");
                 }
+                if phone && crate::mqtt::tells() {
+                    sent.push("Home Assistant");
+                }
                 if email && n.email.ready() {
                     sent.push("email");
                 }
@@ -343,7 +361,7 @@ pub fn clock(t: DateTime<Local>) -> String {
     if t.date_naive() == Local::now().date_naive() { t.format("%H:%M").to_string() } else { t.format("%-d %b %H:%M").to_string() }
 }
 
-fn phone_title(t: &str) -> String {
+pub(crate) fn phone_title(t: &str) -> String {
     if t.starts_with("GAZE") { t.to_string() } else { format!("GAZE: {t}") }
 }
 
@@ -743,7 +761,7 @@ impl Notifier {
                 let open = e.as_ref().map(|e| format!("#alerts?open={}~{}", e.camera, e.id)).unwrap_or_else(|| "#settings/parcels".into());
                 crate::desktop::tell(&mgr.data_dir, &rt.cfg.id, &rt.cfg.name, &format!("{head} at {}", clock(d.at)), &open, after.as_deref());
             }
-            if (n.parcels.phone && n.phone()) || (n.parcels.email && n.email.ready()) {
+            if (n.parcels.phone && to_phone(n)) || (n.parcels.email && n.email.ready()) {
                 let msg = Message { title, body, tags: "package", priority: 3, click: e.as_ref().and_then(|e| link(n, &cfg.server, e)), picture: after, actions: None, clip: None };
                 self.report(send_to(n, msg, n.parcels.phone, n.parcels.email, e.map(|e| format!("{}~{}", rt.cfg.id, e.id)), Some(String::new())).await);
             }
@@ -946,7 +964,7 @@ pub async fn run(mgr: Arc<Manager>) {
             continue;
         }
         n.parcel_round(&mgr).await;
-        if cfg.notify.delivers() {
+        if delivers(&cfg.notify) {
             n.round(&mgr).await;
         }
     }
@@ -1086,12 +1104,12 @@ mod tests {
         let email = crate::config::EmailConfig { enabled: true, host: "smtp.example.com".into(), to: "a@example.com".into(), ..Default::default() };
         // Email alone, with the phone switched off: delivered.
         let n = NotifyConfig { enabled: false, topic: "gaze-x".into(), email: email.clone(), ..Default::default() };
-        assert!(n.delivers() && !n.phone());
+        assert!(delivers(&n) && !n.phone());
         // The phone needs its switch and a topic.
         let n = NotifyConfig { enabled: true, topic: "gaze-x".into(), ..Default::default() };
-        assert!(n.delivers() && n.phone());
+        assert!(delivers(&n) && n.phone());
         let n = NotifyConfig { enabled: false, topic: "gaze-x".into(), ..Default::default() };
-        assert!(!n.delivers());
+        assert!(!delivers(&n));
     }
 
     #[test]

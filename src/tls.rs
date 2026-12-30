@@ -7,7 +7,9 @@
 use crate::sync::MutexExt;
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context as Cx, Poll};
 use std::time::Duration;
 use tracing::{info, warn};
 
@@ -145,7 +147,7 @@ pub async fn serve(mgr: Arc<crate::manager::Manager>, bind: String, port: u16) {
                 set(Status { on: true, port, source: source.clone(), error: None, trusted });
                 crate::launch::set_address(&mgr.data_dir, |a| a.https_port = port);
                 tries = 0;
-                match server.serve(app.clone().into_make_service_with_connect_info::<std::net::SocketAddr>()).await {
+                match server.map(Counting).serve(app.clone().into_make_service_with_connect_info::<std::net::SocketAddr>()).await {
                     Err(e) => e,
                     Ok(()) => return,
                 }
@@ -161,6 +163,68 @@ pub async fn serve(mgr: Arc<crate::manager::Manager>, bind: String, port: u16) {
         crate::launch::set_address(&mgr.data_dir, |a| a.https_port = 0);
         tokio::time::sleep(std::time::Duration::from_secs(if tries < 5 { 2 } else { 30 })).await;
         tries += 1;
+    }
+}
+
+/// Counts what goes out to other computers (`sysmon::SERVED`).
+#[derive(Clone)]
+struct Counting<A>(A);
+
+impl<A, S> axum_server::accept::Accept<tokio::net::TcpStream, S> for Counting<A>
+where
+    A: axum_server::accept::Accept<Counted, S>,
+{
+    type Stream = A::Stream;
+    type Service = A::Service;
+    type Future = A::Future;
+
+    fn accept(&self, stream: tokio::net::TcpStream, service: S) -> Self::Future {
+        let away = stream.peer_addr().is_ok_and(|a| !a.ip().to_canonical().is_loopback());
+        self.0.accept(Counted { stream, away }, service)
+    }
+}
+
+struct Counted {
+    stream: tokio::net::TcpStream,
+    away: bool,
+}
+
+impl Counted {
+    fn count(&self, r: Poll<std::io::Result<usize>>) -> Poll<std::io::Result<usize>> {
+        if let (true, Poll::Ready(Ok(n))) = (self.away, &r) {
+            crate::sysmon::SERVED.fetch_add(*n as u64, std::sync::atomic::Ordering::Relaxed);
+        }
+        r
+    }
+}
+
+impl tokio::io::AsyncRead for Counted {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Cx<'_>, buf: &mut tokio::io::ReadBuf<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.stream).poll_read(cx, buf)
+    }
+}
+
+impl tokio::io::AsyncWrite for Counted {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Cx<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
+        let r = Pin::new(&mut self.stream).poll_write(cx, buf);
+        self.count(r)
+    }
+
+    fn poll_write_vectored(mut self: Pin<&mut Self>, cx: &mut Cx<'_>, bufs: &[std::io::IoSlice<'_>]) -> Poll<std::io::Result<usize>> {
+        let r = Pin::new(&mut self.stream).poll_write_vectored(cx, bufs);
+        self.count(r)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.stream.is_write_vectored()
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Cx<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.stream).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Cx<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(cx)
     }
 }
 

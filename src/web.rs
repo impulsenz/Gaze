@@ -3023,7 +3023,17 @@ async fn live_boxes(State(m): App, user: Option<axum::Extension<CurrentUser>>, Q
             continue;
         }
         if let Some(d) = m.camera(id).and_then(|c| c.detector()) {
-            out.insert(id.to_string(), json!(d.live_boxes()));
+            let mut boxes = d.live_boxes();
+            // (Read as the boxes are asked for: inplate.rs.)
+            let plates = d.plates.locked().on_boxes(&boxes);
+            let mut all: Vec<_> = boxes.drain(..).map(|b| json!(b)).collect();
+            all.extend(plates.into_iter().map(|(b, text)| {
+                let mut v = json!(b);
+                v["name"] = json!(m.known.match_plate(&text));
+                v["text"] = json!(text);
+                v
+            }));
+            out.insert(id.to_string(), json!(all));
         }
     }
     Json(serde_json::Value::Object(out)).into_response()
@@ -4373,7 +4383,7 @@ async fn watchdog_install(State(m): App, Json(r): Json<WatchdogInstall>) -> Resp
     }
 }
 
-/// Settings → About → Uninstall GAZE: what would be removed (sizes are counted, so in the background).
+/// Settings → About → Uninstall GAZE: what would be removed (it looks on every drive, so in the background).
 async fn uninstall_plan(State(m): App) -> Response {
     let cfg = m.config();
     let data = m.data_dir.clone();
@@ -4386,24 +4396,26 @@ async fn uninstall_plan(State(m): App) -> Response {
 
 #[derive(Deserialize)]
 struct UninstallRequest {
-    #[serde(default)]
-    everything: bool,
-    #[serde(default)]
-    evidence: bool,
-    /// "DELETE", typed, when recordings are to go.
+    #[serde(flatten)]
+    what: crate::uninstall::What,
+    /// "DELETE", typed, when more than the program is to go.
     #[serde(default)]
     confirm: String,
 }
 
 /// Uninstall: hand the removal to the clean-up, then close GAZE.
 async fn uninstall_start(State(m): App, user: Option<axum::Extension<CurrentUser>>, Json(r): Json<UninstallRequest>) -> Response {
-    if r.everything && r.confirm.trim() != "DELETE" {
-        return err(StatusCode::BAD_REQUEST, "type DELETE to remove the recordings and data too");
+    if r.what.any() && r.confirm.trim() != "DELETE" {
+        return err(StatusCode::BAD_REQUEST, "type DELETE to delete that too");
+    }
+    // (The service has no access to the shortcuts and start-up entry of the person at the computer.)
+    if crate::winservice::installed() {
+        return err(StatusCode::CONFLICT, "GAZE runs as a Windows service here. Uninstall it on the computer itself: Windows Settings → Apps → Installed apps → GAZE → Uninstall.");
     }
     let cfg = m.config();
     let data = m.data_dir.clone();
     let who = user.as_ref().map(|u| u.0.0.username.clone()).unwrap_or_default();
-    match tokio::task::spawn_blocking(move || crate::uninstall::start(&cfg, &data, r.everything, r.everything && r.evidence)).await {
+    match tokio::task::spawn_blocking(move || crate::uninstall::start(&cfg, &data, r.what, "")).await {
         Ok(Ok(())) => {
             tracing::warn!(target: "event", "{who} uninstalled GAZE");
             let data = m.data_dir.clone();
@@ -5930,7 +5942,7 @@ async fn notify_test(State(m): App, Json(mut n): Json<crate::config::NotifyConfi
         actions: None,
         clip: None,
     };
-    match crate::notify::send_now(&n, msg).await {
+    match crate::notify::send_now(&n, msg, newest.map(|(c, e)| format!("{}~{}", c.cfg.id, e.id))).await {
         Ok(()) => Json(json!({"ok": true, "message": "Sent — check your phone"})).into_response(),
         Err(e) => bad(e),
     }

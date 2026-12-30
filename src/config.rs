@@ -114,11 +114,31 @@ pub struct MqttConfig {
     /// Send learned states (garage door open / closed …) as sensors, each
     /// with a "check now" button.
     pub states: bool,
+    /// Send each camera's picture about once a second.
+    pub live: bool,
+    /// Read number plates while the vehicle is in the picture (with `ai.plates`),
+    /// not only after an alert, and send them.
+    pub plates: bool,
+    /// Send every phone notification to `<prefix>/notify` too, for an
+    /// automation that passes it to the Home Assistant app.
+    pub notify: bool,
 }
 
 impl Default for MqttConfig {
     fn default() -> Self {
-        Self { enabled: false, host: String::new(), port: 1883, username: String::new(), password: String::new(), prefix: "gaze".into(), discovery: true, states: true }
+        Self {
+            enabled: false,
+            host: String::new(),
+            port: 1883,
+            username: String::new(),
+            password: String::new(),
+            prefix: "gaze".into(),
+            discovery: true,
+            states: true,
+            live: true,
+            plates: true,
+            notify: false,
+        }
     }
 }
 
@@ -957,11 +977,6 @@ impl NotifyConfig {
     /// Sends to the phone: switched on, with a topic.
     pub fn phone(&self) -> bool {
         self.enabled && !self.topic.trim().is_empty()
-    }
-    /// Is any channel set up and switched on: the phone (ntfy) or email?
-    /// Every channel that is gets every notification.
-    pub fn delivers(&self) -> bool {
-        self.phone() || self.email.ready()
     }
 }
 

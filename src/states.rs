@@ -1214,7 +1214,7 @@ pub fn channels_for(n: &crate::config::NotifyConfig, s: &State) -> crate::config
 async fn notify_change(mgr: &crate::manager::Manager, camera: &str, s: &State, old: &str, new: &str, shot: crate::imgutil::Frame) {
     let cfg = mgr.config().notify;
     let to = channels_for(&cfg, s);
-    let (phone, email, windows) = (to.phone && cfg.phone(), to.email && cfg.email.ready(), to.windows && cfg.desktop);
+    let (phone, email, windows) = (to.phone && crate::notify::to_phone(&cfg), to.email && cfg.email.ready(), to.windows && cfg.desktop);
     if !phone && !email && !windows {
         return;
     }

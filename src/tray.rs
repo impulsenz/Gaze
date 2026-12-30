@@ -45,7 +45,7 @@ type OnQuit = Box<dyn Fn(Action) + Send + Sync>;
 static INFO: OnceLock<(TrayInfo, OnQuit)> = OnceLock::new();
 
 #[cfg(windows)]
-pub use win::{attach_console, fatal, remove, start};
+pub use win::{attach_console, close_running, fatal, remove, start};
 
 #[cfg(not(windows))]
 pub fn attach_console() {}
@@ -76,6 +76,8 @@ mod win {
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
     const WM_TRAY: u32 = WM_APP + 1;
+    /// From `close_running`.
+    const WM_QUIT_GAZE: u32 = WM_APP + 2;
     const ID_OPEN: usize = 1;
     const ID_FOLDER: usize = 2;
     const ID_LOG: usize = 3;
@@ -145,6 +147,43 @@ mod win {
             unsafe {
                 SendMessageW(h, WM_CLOSE, 0, 0);
             }
+        }
+    }
+
+    /// Ask the GAZE (this same program) that runs for this user to close, as its menu's Quit does (uninstall.rs).
+    /// Was there one?
+    pub fn close_running() -> bool {
+        let class = w("GAZE.tray");
+        let (mut h, mut found) = (null_mut(), false);
+        // (One may be written the short way, C:\PROGRA~1.)
+        let real = |p: std::path::PathBuf| std::fs::canonicalize(&p).unwrap_or(p);
+        let me = std::env::current_exe().map(real).unwrap_or_default();
+        loop {
+            h = unsafe { FindWindowExW(null_mut(), h, class.as_ptr(), null()) };
+            if h.is_null() {
+                return found;
+            }
+            if program_of(h).is_some_and(|p| real(p.into()) == me) {
+                found |= unsafe { PostMessageW(h, WM_QUIT_GAZE, 0, 0) } != 0;
+            }
+        }
+    }
+
+    /// The program a window belongs to.
+    fn program_of(h: HWND) -> Option<String> {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+        let (mut pid, mut buf) = (0u32, [0u16; 1024]);
+        let mut len = buf.len() as u32;
+        unsafe {
+            GetWindowThreadProcessId(h, &mut pid);
+            let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if p.is_null() {
+                return None;
+            }
+            let ok = QueryFullProcessImageNameW(p, 0, buf.as_mut_ptr(), &mut len) != 0;
+            CloseHandle(p);
+            ok.then(|| String::from_utf16_lossy(&buf[..len as usize]))
         }
     }
 
@@ -386,6 +425,13 @@ mod win {
                 }
                 WM_TIMER if wp == TIMER_NOTIFY => {
                     show_new(hwnd);
+                    0
+                }
+                WM_QUIT_GAZE => {
+                    tracing::info!("GAZE closes: it is being uninstalled");
+                    if let Some((_, on_quit)) = INFO.get() {
+                        on_quit(Action::Quit);
+                    }
                     0
                 }
                 WM_CLOSE => {

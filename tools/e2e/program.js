@@ -11,6 +11,10 @@
 //   force three times just after that (Windows starts it again each time), the version before is back, and records.
 //   ("The version before" is GAZE under a lower number, its bytes changed; the update is GAZE as it was built.)
 //
+// - It is uninstalled as Windows' Installed apps does: it closes, and the program goes. Keeping the recordings and settings
+//   first; then, put back, with everything ticked in its window, and only a file that isn't GAZE's stays. (UNINSTALL_SHOT: a
+//   picture of that window.)
+//
 // With GAZE_RELEASED (the program of the newest release) it tries the step that every installation takes instead: that
 // one updates itself to this one, as a program and as a service. It records on, and the account, the sign-in, the
 // camera, the alerts and the recordings are still there.
@@ -230,6 +234,67 @@ async function asAProgram() {
 
 const ENDED = "GAZE wasn't closed the last time";
 
+/** Does what a person does in the "Uninstall GAZE" window that is there now, by the names on its controls. */
+function press(controls, shot) {
+  const r = powershell(`Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
+    $a = [System.Windows.Automation.AutomationElement]; $named = { param($n) New-Object System.Windows.Automation.PropertyCondition($a::NameProperty, $n) }
+    $todo = @(${controls.map(([n, how]) => `,@('${n}', '${how}')`).join(' + ')}); $first = $true
+    foreach ($c in $todo) {
+      $e = $null
+      for ($i = 0; $i -lt 90 -and -not $e; $i++) {
+        foreach ($w in $a::RootElement.FindAll('Children', (& $named 'Uninstall GAZE'))) { foreach ($x in $w.FindAll('Descendants', (& $named $c[0]))) { if ($x.Current.ControlType.ProgrammaticName -match 'Button|CheckBox') { $e = $x } } }
+        if (-not $e) { Start-Sleep -Milliseconds 500 }
+      }
+      if (-not $e) { "no '$($c[0])'"; exit 1 }
+      if ($c[1] -eq 'toggle') { $e.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle() }
+      if ($first -and '${shot || ''}') {
+        Start-Sleep -Seconds 1
+        $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $m = New-Object System.Drawing.Bitmap($b.Width, $b.Height)
+        [System.Drawing.Graphics]::FromImage($m).CopyFromScreen(0, 0, 0, 0, $m.Size); $m.Save('${shot || ''}')
+      }
+      $first = $false
+      if ($c[1] -eq 'press') { $e.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }
+    }`);
+  must(r.code === 0, `the uninstall window: ${r.out}`);
+}
+
+/** Uninstalled the way Windows' Installed apps does it: without the questions first (`--quiet`), then through its window. */
+async function uninstalls() {
+  const go = async (what, uninstall) => {
+    gaze = start();
+    await answers(PAGE, 60);
+    await records('before it is uninstalled');
+    const key = await until('GAZE among the installed apps', 30, () => powershell("(Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\GAZE').QuietUninstallString").out);
+    must(key.toLowerCase().startsWith(`"${EXE.toLowerCase()}" --uninstall --dir "`), `Windows would run: ${key}`);
+    const t = Date.now();
+    await uninstall();
+    must((await Promise.race([gaze.done, sleep(60).then(() => 'none')])) === 0, 'GAZE did not close by itself to be uninstalled');
+    await until('the program being gone', 60, () => !fs.existsSync(EXE));
+    must(!/GAZE/.test(powershell("Get-ChildItem 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall' -Name").out.split('\n').filter((l) => l.trim() === 'GAZE').join()), 'it is still among the installed apps');
+    say(`uninstalled ${what}: ${((Date.now() - t) / 1000).toFixed(0)} s`);
+  };
+  const program = fs.readFileSync(EXE);
+  const before = recorded();
+  await go('keeping the recordings', () => {
+    const r = run(EXE, ['--uninstall', '--dir', dir, config, '--quiet'], 120);
+    must(r.code === 0, `--uninstall: ${r.code} ${r.out}`);
+  });
+  must(recorded() >= before && fs.existsSync(config) && fs.existsSync(path.join(data, 'nvr.log')), 'recordings or settings are gone, though they were to be kept');
+  logged('GAZE closes: it is being uninstalled');
+  fs.writeFileSync(EXE, program);
+  fs.writeFileSync(path.join(footage, 'mine.txt'), "not GAZE's");
+  await go('with everything ticked', async () => {
+    const p = spawn(EXE, ['--uninstall', '--dir', dir, config], { stdio: 'ignore' });
+    const ended = new Promise((r) => p.on('exit', r));
+    press([['Delete everything, to start again fresh', 'toggle'], ['Uninstall', 'press']], process.env.UNINSTALL_SHOT);
+    press([['Yes', 'press']]);
+    must((await ended) === 0, 'the uninstall window: not done');
+  });
+  await until('everything of GAZE being gone', 60, () => fs.readdirSync(dir).join() === path.basename(footage) && fs.readdirSync(footage).join() === 'mine.txt')
+    .catch((e) => { throw new Error(`${e.message}: ${fs.readdirSync(dir)} / ${fs.readdirSync(footage)}`); });
+  press([['OK', 'press']]);
+}
+
 /** Windows shuts down, as far as GAZE can tell: its window is asked (WM_QUERYENDSESSION) and told (WM_ENDSESSION). */
 function shutsDown() {
   const calls = '[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t); '
@@ -392,6 +457,7 @@ async function fromTheRelease() {
     } else {
       await asAProgram();
       if (WIN) await asAService();
+      if (WIN) await uninstalls();
     }
     say('all right');
   } catch (e) {

@@ -2242,8 +2242,6 @@ function route() {
   if (want) { openAlertId = want; history.replaceState(null, '', '#' + h); }
   // The logs are under Settings now.
   if (h === 'logs') { location.replace('#settings/logs'); return; }
-  // Windows' Installed apps → GAZE → Uninstall.
-  if (h === 'uninstall') { location.replace('#settings/info'); if (isAdmin()) setTimeout(uninstallDialog, 300); return; }
   const [p0, sub, extra] = h.split('/');
   // Alerts and Recordings (timeline) share one page section.
   const p = p0 === 'alerts' ? 'recordings' : p0;
@@ -6253,9 +6251,10 @@ function paintBoxes(lay, boxes) {
       requestAnimationFrame(() => requestAnimationFrame(() => d.classList.remove('new')));
     }
     const kind = canonKind(b.label);
-    d.className = 'lb lb-' + (['person', 'vehicle'].includes(kind) ? kind : ['dog', 'cat', 'bird', 'horse', 'sheep', 'cow', 'bear'].includes(kind) ? 'animal' : 'other') + (d.classList.contains('new') ? ' new' : '');
+    d.className = 'lb lb-' + (['person', 'vehicle', 'plate'].includes(kind) ? kind : ['dog', 'cat', 'bird', 'horse', 'sheep', 'cow', 'bear'].includes(kind) ? 'animal' : 'other') + (d.classList.contains('new') ? ' new' : '');
     Object.assign(d.style, {left: b.x * 100 + '%', top: b.y * 100 + '%', width: b.w * 100 + '%', height: b.h * 100 + '%'});
-    const text = `${labelIcon(b.label)} ${b.label} ${Math.round(b.score * 100)}%`;
+    // (A number plate read on Live, inplate.rs: what it says, and whose it is.)
+    const text = b.text ? b.text + (b.name ? ` · ${b.name}` : '') : `${labelIcon(b.label)} ${b.label} ${Math.round(b.score * 100)}%`;
     if (d.firstChild.textContent !== text) d.firstChild.textContent = text;
   }
   for (const [id, d] of els) if (!keep.has(id)) { d.remove(); els.delete(id); }
@@ -15516,38 +15515,47 @@ async function renderSystemSettings(body) {
   wireDrives();
 }
 
-// Settings → About → Uninstall GAZE (also opened by Windows' Installed apps → Uninstall, as #uninstall): what
-// goes, a choice to keep or delete the recordings and data, and the Evidence Locker only when ticked. See uninstall.rs.
-async function uninstallDialog() {
+// Settings → About → Uninstall GAZE (Windows' Installed apps → Uninstall asks the same by itself, without the page):
+// the program goes; the footage, the settings and the Evidence Locker only when ticked. See uninstall.rs.
+function uninstallDialog() {
   const dlg = document.createElement('dialog'); dlg.className = 'wn-dlg';
-  dlg.innerHTML = `<div class="head"><h2>Uninstall GAZE</h2><span class="spacer"></span><button type="button" class="small" data-x>✕</button></div><div class="body"><p class="muted">Looking at what GAZE has on this computer…</p></div>`;
-  document.body.appendChild(dlg); dlg.showModal();
-  const close = () => { dlg.close(); dlg.remove(); };
-  dlg.querySelector('[data-x]').onclick = close;
-  let p; try { p = await api('api/uninstall'); } catch (e) { dlg.querySelector('.body').innerHTML = `<p class="errc">${esc(e.message)}</p>`; return; }
-  const always = ['the program and its shortcuts (desktop and Start menu)', 'starting with Windows, and GAZE in Windows’ Installed apps', p.service ? 'its Windows service' : '', p.watchdog ? 'the watchdog' : ''].filter(Boolean);
-  dlg.querySelector('.body').innerHTML = `
-    <p style="margin-top:0">Always removed: ${always.join(', ')}.</p>
-    <div><label class="ck"><input type="radio" name="un-what" value="keep" checked> <b>Keep my recordings, settings and evidence</b> <span class="muted small">— left where they are (${esc(p.data)}${p.footage.length ? ' and the recordings folders' : ''}); installing GAZE again picks them up</span></label></div>
-    <div style="margin-top:8px"><label class="ck"><input type="radio" name="un-what" value="all"> <b>Remove everything</b> <span class="muted small">— also settings, alerts, faces and learned states (${fmtBytes(p.data_bytes)}) and every camera's recordings (${fmtBytes(p.footage_bytes)})</span></label></div>
-    <div id="un-all" hidden style="margin:8px 0 0 24px">
-      ${p.footage.length ? `<details class="small"><summary>The recordings folders (${p.footage.length})</summary><ul>${p.footage.map(f => `<li>${esc(f.camera)}: ${esc(f.path)} <span class="muted">${fmtBytes(f.bytes)}</span></li>`).join('')}</ul><p class="muted">Only each camera's own folder goes; a folder you chose for them stays if anything else is in it.</p></details>` : ''}
-      ${p.cases ? `<label class="ck"><input type="checkbox" id="un-ev"> Also delete the Evidence Locker: ${p.cases} case${p.cases === 1 ? '' : 's'}${p.protected ? `, ${p.protected} protected item${p.protected === 1 ? '' : 's'}` : ''} (${fmtBytes(p.evidence_bytes)}) <span class="muted small">— unticked, it stays in ${esc(p.data)}\\cases</span></label>` : ''}
-      <p class="errc small">Deleted footage can't be brought back. Export anything you want to keep first (Evidence → Export).</p>
-      <div class="row" style="gap:8px"><label for="un-confirm" style="margin:0">Type <b>DELETE</b> to confirm</label><input id="un-confirm" autocomplete="off" style="width:160px"></div>
+  const tick = (k, name, about) => `<div style="margin-top:8px"><label class="ck"><input type="checkbox" class="un-t" value="${k}"> <b>${name}</b> <span class="muted small">— ${about}</span></label></div>`;
+  dlg.innerHTML = `<div class="head"><h2>Uninstall GAZE</h2><span class="spacer"></span><button type="button" class="small" data-x>✕</button></div><div class="body">
+    <p style="margin-top:0">GAZE will be removed from this computer, with its shortcuts and watchdog. Tick what should be deleted too. What isn't ticked stays, and GAZE uses it again if you install it later.</p>
+    <label class="ck"><input type="checkbox" id="un-every"> <b>Delete everything, to start again fresh</b></label>
+    <div style="margin:4px 0 0 24px">
+      ${tick('footage', 'Footage and alerts', "every camera's recordings, alerts, time-lapses and downloads, on every drive. Copies in a cloud backup stay")}
+      ${tick('settings', 'Settings and user accounts', 'cameras, users and passwords, known faces and vehicles, learned states, logs')}
+      ${tick('evidence', 'Evidence Locker', '<span id="un-cases">the cases you saved, with their copies of the footage</span>')}
+    </div>
+    <div id="un-all" hidden style="margin-top:12px">
+      <div id="un-list" class="muted small"></div>
+      <p class="errc small">This can't be undone. Export anything you want to keep first (Evidence → Export).</p>
+      <div class="row" style="gap:8px"><label for="un-confirm" style="margin:0">Type <b>DELETE</b> to confirm</label><input type="text" id="un-confirm" autocomplete="off" style="width:160px"></div>
     </div>
     <div class="actions"><button type="button" data-x>Cancel</button><button type="button" class="danger" id="un-go">Uninstall</button></div>
-    <p class="hint">GAZE closes, then removes itself. An installed GAZE app in Edge or Chrome stays in the browser: remove it there (edge://apps or chrome://apps).</p>`;
+    <p class="hint">GAZE closes, then removes itself. An installed GAZE app in Edge or Chrome stays in the browser: remove it there (edge://apps or chrome://apps).</p></div>`;
+  document.body.appendChild(dlg); dlg.showModal();
+  const close = () => { dlg.close(); dlg.remove(); };
   dlg.querySelectorAll('[data-x]').forEach(b => b.onclick = close);
-  const all = () => dlg.querySelector('input[name=un-what]:checked').value === 'all';
-  dlg.querySelectorAll('input[name=un-what]').forEach(r => r.onchange = () => { $('un-all').hidden = !all(); });
+  // (More about what goes, when it comes: it looks on every drive, and nothing waits for it.)
+  api('api/uninstall').then(p => {
+    if (!$('un-list')) return;
+    if (p.footage.length) $('un-list').innerHTML = `<details><summary>The recordings folders (${p.footage.length})</summary><ul>${p.footage.map(f => `<li>${esc(f.camera)}: ${esc(f.path)}</li>`).join('')}</ul><p>Only each camera's own folder goes; a folder you chose for them stays if anything else is in it.</p></details>`;
+    $('un-cases').textContent = p.cases ? `${p.cases} case${p.cases === 1 ? '' : 's'}${p.protected ? `, ${p.protected} protected item${p.protected === 1 ? '' : 's'}` : ''}, with their copies of the footage` : 'empty';
+  }, () => {});
+  const ticks = [...dlg.querySelectorAll('.un-t')], on = (k) => ticks.find(t => t.value === k).checked;
+  const show = () => { $('un-every').checked = ticks.every(t => t.checked); $('un-all').hidden = !ticks.some(t => t.checked); $('un-list').hidden = !on('footage'); };
+  ticks.forEach(t => t.onchange = show);
+  $('un-every').onchange = () => { ticks.forEach(t => { t.checked = $('un-every').checked; }); show(); };
   $('un-go').onclick = async () => {
-    const everything = all(), evidence = everything && !!$('un-ev') && $('un-ev').checked;
-    if (everything && $('un-confirm').value.trim() !== 'DELETE') { $('un-confirm').focus(); return toast('Type DELETE to remove the recordings and data too', true); }
-    if (!await askOk(everything ? `Uninstall GAZE and delete ${evidence ? 'everything, the Evidence Locker included' : 'its recordings and data'}?` : 'Uninstall GAZE? Your recordings, settings and evidence stay.', 'Uninstall')) return;
+    const what = {footage: on('footage'), settings: on('settings'), evidence: on('evidence')}, any = ticks.some(t => t.checked);
+    if (any && $('un-confirm').value.trim() !== 'DELETE') { $('un-confirm').focus(); return toast('Type DELETE to delete that too', true); }
+    if (!any && !await askOk('Uninstall GAZE? Your footage, settings and evidence stay.', 'Uninstall')) return;
     $('un-go').disabled = true; $('un-go').textContent = 'Uninstalling…';
     try {
-      const r = await api('api/uninstall', {method: 'POST', json: {everything, evidence, confirm: everything ? 'DELETE' : ''}});
+      const r = await api('api/uninstall', {method: 'POST', json: {...what, confirm: any ? 'DELETE' : ''}});
+      if (what.settings) localStorage.clear();
       dlg.querySelector('.body').innerHTML = `<p><b>${esc(r.message)}.</b></p><p class="muted">You can close this window. Thank you for using GAZE.</p>`;
     } catch (e) { toast(e.message, true); $('un-go').disabled = false; $('un-go').textContent = 'Uninstall'; }
   };
@@ -17477,7 +17485,7 @@ const ntRow = (n, cam) => {
 function parcelNotifyCard() {
   const n = settings.notify, p = n.parcels || {left: true, taken: true, unsure: true, phone: true, email: true, windows: true};
   const on = n.objects.includes('package');
-  const ch = [['phone', 'Phone (ntfy)', n.enabled && !!n.topic, 'phone notifications aren\u2019t switched on'],
+  const ch = [['phone', 'Phone', (n.enabled && !!n.topic) || !!(settings.mqtt && settings.mqtt.enabled && settings.mqtt.notify), 'phone notifications aren\u2019t switched on'],
     ['email', 'Email', !!(n.email && n.email.enabled && n.email.host && n.email.to), 'email isn\u2019t set up'],
     ['windows', 'Windows, on this computer', n.desktop !== false, 'Windows notifications are off']];
   return `<div class="card pkg-notify"><h2>🔔 Parcel notifications${tip('Sent once GAZE has decided, after the visit and the wait set above — with the picture of the spot after. The cameras chosen, Home / Away / Night and snoozing on the Notifications page apply; the \u201chow often\u201d limit doesn\u2019t (parcels are few).')}</h2>
@@ -17597,6 +17605,35 @@ function renderVoice(body) {
   };
   $('f-tts').onsubmit = (e) => { e.preventDefault(); saveSettings({tts: form()}, 'Voice settings saved'); };
 }
+// "notify.mobile_app_my_phone", "Mobile_App_My Phone" or just "My Phone" → "mobile_app_my_phone".
+const haPhone = (s) => {
+  const x = s.trim().toLowerCase().replace(/^notify\./, '').replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').replace(/^mobile_app_/, '');
+  return x && 'mobile_app_' + x;
+};
+/** The Home Assistant automation that hands GAZE's notifications (mqtt.rs, `<prefix>/notify`) to a phone: the picture is
+ *  that camera's "Last alert" image, found by its `gaze` attribute (its name may have been changed there). */
+const haAutomation = (prefix, phone) => `alias: GAZE alerts on my phone
+description: Passes the alerts of GAZE to the Home Assistant app
+mode: queued
+max: 20
+triggers:
+  - trigger: mqtt
+    topic: ${JSON.stringify((prefix.trim().replace(/^\/+|\/+$/g, '') || 'gaze') + '/notify')}
+actions:
+  - action: notify.${phone}
+    data:
+      title: "{{ trigger.payload_json.title }}"
+      message: "{{ trigger.payload_json.message }}"
+      data: >-
+        {% set m = trigger.payload_json %}
+        {% set pictures = states.image | selectattr('attributes.gaze', 'defined')
+           | selectattr('attributes.gaze', 'eq', m.camera) | map(attribute='entity_id') | list %}
+        {% set d = {'group': 'GAZE', 'channel': 'GAZE', 'ttl': 0, 'priority': 'high'} %}
+        {% if m.tag %}{% set d = dict(d, tag=m.tag) %}{% endif %}
+        {% if m.url %}{% set d = dict(d, url=m.url, clickAction=m.url) %}{% endif %}
+        {% if m.camera and pictures %}{% set d = dict(d, image='/api/image_proxy/' ~ pictures[0]) %}{% endif %}
+        {{ d }}
+`;
 function renderSmartHome(body) {
   const q = settings.mqtt || {}, st = q.status || {};
   const hooks = JSON.parse(JSON.stringify(settings.webhooks || []));
@@ -17605,7 +17642,7 @@ function renderSmartHome(body) {
       <a href="#" data-to="f-mqtt"><b>🏠 Home Assistant</b><span class="muted small">${st.connected ? '<span class="okc">● Connected</span>' : q.enabled ? '<span class="errc">● Not connected</span>' : 'MQTT · off'}</span></a>
       <a href="#" data-to="sh-links"><b>🔗 Camera links</b><span class="muted small">Tablets, dashboards</span></a>
       <a href="#" data-to="sh-hooks"><b>📡 Webhooks</b><span class="muted small">${hooks.filter(h => h.enabled).length ? hooks.filter(h => h.enabled).length + ' on' : 'none on'}</span></a></div>
-    <form class="card" id="f-mqtt"><h2>Home Assistant (MQTT)${tip('MQTT is how home automation systems talk to each other. Home Assistant gets a sensor for motion and for each object on every camera, the last alert picture, an \u201calert\u201d event, whether each camera is online, and a Home / Away / Night switch. Example automation: turn the porch light on when Front Door sees a person after dark.')}</h2>
+    <form class="card" id="f-mqtt"><h2>Home Assistant (MQTT)${tip('MQTT is how home automation systems talk to each other. Home Assistant gets, for every camera, a sensor for motion (something is moving now) and one for each object (on while it is in the picture, also when parked or standing still) with how many there are, a live picture, the last alert picture, an \u201calert\u201d event, whether each camera is online, and a Home / Away / Night switch. Example automation: turn the porch light on when Front Door sees a person after dark.')}</h2>
     <p class="muted" style="margin-top:0">${st.connected ? '<span class="okc">● Connected</span>' : q.enabled ? `<span class="errc">● Not connected${st.error ? ': ' + esc(st.error) : ''}</span>` : 'Off.'} In Home Assistant, install the <b>Mosquitto broker</b> add-on and the MQTT integration, then enter its address here.</p>
     <div class="form">
       <span></span><label class="check"><input type="checkbox" id="q-on" ${q.enabled ? 'checked' : ''}> Connect to an MQTT broker</label>
@@ -17614,6 +17651,15 @@ function renderSmartHome(body) {
       <label for="q-prefix">Topic prefix${tip('Every message GAZE sends starts with this, e.g. gaze/front_door/person. Only change it if you run more than one GAZE.')}</label><div><input type="text" id="q-prefix" value="${esc(q.prefix || 'gaze')}" style="width:160px"></div>
       <span></span><label class="check"><input type="checkbox" id="q-disc" ${q.discovery !== false ? 'checked' : ''}> Add everything to Home Assistant automatically${tip('Home Assistant \u201cdiscovery\u201d: each camera appears as a device with its sensors, without writing any YAML.')}</label>
       <span></span><label class="check"><input type="checkbox" id="q-states" ${q.states !== false ? 'checked' : ''}> Send learned states${tip('Each learned state (Settings \u2192 Learned states: garage door open / closed \u2026) becomes a sensor on its camera, with the score and when it was last checked as attributes, and a \u201ccheck now\u201d button. Example automation: close the garage door at 22:00 if it is open.')}</label>
+      <span></span><label class="check"><input type="checkbox" id="q-live" ${q.live !== false ? 'checked' : ''}> Send a live picture of each camera${tip('A \u201cLive picture\u201d camera appears on each camera in Home Assistant by itself, with a new picture about every second. For smooth video, add the camera\u2019s own link from \u201cCamera links\u201d below to Home Assistant instead (MJPEG IP Camera).')}</label>
+      <span></span><label class="check"><input type="checkbox" id="q-plates" ${q.plates !== false ? 'checked' : ''}> Send the number plates in the picture${tip('A \u201cNumber plate\u201d sensor on each camera that looks for vehicles: the plate GAZE can read now, or \u201cNo plate\u201d. With more than one they are separated by commas; whose vehicle it is (Settings \u2192 People & vehicles) is in its attributes. While a vehicle moves, GAZE reads the camera\u2019s full-quality picture twice a second, which takes some processor time.')}${settings.ai && settings.ai.plates === false ? ' <span class="muted small">Reading number plates is off (Settings \u2192 People &amp; vehicles)</span>' : ''}</label>
+      <span></span><div><label class="check"><input type="checkbox" id="q-notify" ${q.notify ? 'checked' : ''}> Send alerts to the Home Assistant app${tip('Everything ticked for the phone under Settings \u2192 Notifications (and Parcels, Learned states) also goes to Home Assistant, which passes it to its app on your phone, with the picture. How often, Home / Away / Night and snoozing apply as they do there. It works with or without ntfy; with both you are told twice.')}</label>
+        <details class="q-states" id="q-ha" ${q.notify ? '' : 'hidden'}><summary>Set it up in Home Assistant (once)</summary>
+          <ol class="steps">
+            <li>In Home Assistant, open Developer tools → Actions and type <code>notify.mobile_app</code>: your phone is in the list. Enter its name here: <input type="text" id="q-ha-phone" placeholder="mobile_app_my_phone" autocapitalize="off" spellcheck="false" style="width:220px"></li>
+            <li><button type="button" class="small" id="q-ha-copy">📋 Copy the automation</button></li>
+            <li>In Home Assistant: Settings → Automations &amp; scenes → Create automation → Create new automation → ⋮ → Edit in YAML. Replace what is there with it, and save.</li>
+            <li><button type="button" class="small" id="q-ha-test">Send a test</button> after saving this page. (It goes to every phone and email channel that is on.)</li></ol></details></div>
     </div><div id="q-st-list"></div><div class="actions"><button class="primary">Save</button></div></form>`;
   const draw = () => {
     $('wh-list').innerHTML = hooks.length ? hooks.map((h, i) => `<div class="wh card" data-i="${i}" style="margin:0 0 10px;padding:12px">
@@ -17709,9 +17755,19 @@ function renderSmartHome(body) {
   }).catch(() => {});
   $('wh-add').onclick = () => { hooks.push({name: '', enabled: true, url: '', cameras: [], objects: [], picture: false}); draw(); };
   $('wh-save').onclick = () => saveSettings({webhooks: hooks}, 'Webhooks saved');
+  $('q-notify').onchange = () => { $('q-ha').hidden = !chk('q-notify'); $('q-ha').open = chk('q-notify'); };
+  $('q-ha-copy').onclick = () => {
+    const phone = haPhone(val('q-ha-phone'));
+    if (!phone) { $('q-ha-phone').focus(); return toast('Enter your phone’s name in Home Assistant first', true); }
+    copyText(haAutomation(val('q-prefix'), phone), 'Automation copied');
+  };
+  $('q-ha-test').onclick = async () => {
+    if (!(settings.mqtt || {}).notify) return toast('Tick it and save first', true);
+    try { await api('api/notify/test', {method: 'POST', json: settings.notify}); toast('Sent — check your phone'); } catch (e) { toast(e.message, true); }
+  };
   $('f-mqtt').onsubmit = async (e) => {
     e.preventDefault();
-    await saveSettings({mqtt: {enabled: chk('q-on'), host: val('q-host').trim(), port: Math.round(num('q-port')) || 1883, username: val('q-user').trim(), password: val('q-pass'), prefix: val('q-prefix').trim() || 'gaze', discovery: chk('q-disc'), states: chk('q-states')}}, 'Saved — connecting');
+    await saveSettings({mqtt: {enabled: chk('q-on'), host: val('q-host').trim(), port: Math.round(num('q-port')) || 1883, username: val('q-user').trim(), password: val('q-pass'), prefix: val('q-prefix').trim() || 'gaze', discovery: chk('q-disc'), states: chk('q-states'), live: chk('q-live'), plates: chk('q-plates'), notify: chk('q-notify')}}, 'Saved — connecting');
     setTimeout(async () => { await loadSettings().catch(() => {}); if (section === 'smarthome') renderSmartHome(body); }, 2500);
   };
 }
@@ -17725,7 +17781,7 @@ function renderOverview(body) {
   const on = cams.filter(c => c.enabled), off = on.filter(c => camState(c).cls === 'retrying'), conn = on.filter(c => camState(c).cls === 'connecting');
   const rec = on.filter(c => ['recording', 'armed'].includes(camState(c).cls));
   const ai = settings.ai && settings.ai.provider !== 'none', aiCams = on.filter(c => c.ai).length;
-  const phone = n.enabled && !!n.topic, mail = !!(n.email && n.email.enabled && n.email.host && n.email.to);
+  const hass = !!(settings.mqtt && settings.mqtt.enabled && settings.mqtt.notify), phone = (n.enabled && !!n.topic) || hass, mail = !!(n.email && n.email.enabled && n.email.host && n.email.to);
   const mode = (settings.modes && settings.modes.current) || 'home';
   const disk = status && status.disk, freePct = disk && disk.total ? Math.round(disk.free / disk.total * 100) : null;
   const errs = (status && status.problems && status.problems.errors) || 0;
@@ -17739,7 +17795,7 @@ function renderOverview(body) {
     [!on.length ? 'warn' : off.length ? 'warn' : 'ok', '📷', 'Cameras', !on.length ? 'No cameras yet' : `${on.length} camera${on.length === 1 ? '' : 's'}${off.length ? ` — <b>${off.length} offline</b>: ${off.map(c => esc(c.name)).join(', ')}` : conn.length ? ` — ${conn.length} connecting` : ', all connected'}`, 'cameras', on.length ? 'Cameras' : 'Add a camera'],
     [on.length && !rec.length && !conn.length ? 'warn' : 'ok', '⏺', 'Recording', `${rec.length} of ${on.length} recording or ready to record${freePct != null ? ` · ${fmtBytes(disk.free)} free (${freePct}%)` : ''}`, 'storage', 'Recording & storage'],
     [ai ? 'ok' : 'off', '🧠', 'Object recognition (AI)', ai ? `On — used by ${aiCams} camera${aiCams === 1 ? '' : 's'}` : 'Off: alerts come from motion only', 'ai', 'AI & models'],
-    [phone ? 'ok' : 'off', '📱', 'Phone notifications', phone ? 'On' : 'Off', 'notify', 'Notifications'],
+    [phone ? 'ok' : 'off', '📱', 'Phone notifications', hass ? 'On, through Home Assistant' : phone ? 'On' : 'Off', 'notify', 'Notifications'],
     [mail ? 'ok' : 'off', '✉️', 'Email', mail ? `To ${esc(n.email.to)}` : 'Not set up', 'notify', 'Notifications'],
     ['ok', '🏠', 'Home / Away / Night', `Now: <b>${esc(mode[0].toUpperCase() + mode.slice(1))}</b>`, 'modes', 'Modes'],
     backup(null),
@@ -17865,7 +17921,7 @@ async function renderNotify(body) {
       ${states.length ? `<table class="users small nt nt-st"><thead><tr><th>State</th><th>Camera</th><th>Tell</th><th></th></tr></thead><tbody>${states.map(x => { const c = stCh(x), cn = (status.cameras.find(k => k.id === x.camera) || {}).name || ''; return `<tr><td>${esc(x.name)}</td><td class="muted">${esc(cn)}</td><td>${NT_CH.map(([ch, ic, cname]) => `<button type="button" class="nt-t nt-s" data-field data-s="${esc(x.id)}" data-ch="${ch}" aria-pressed="${!!c[ch]}" title="${esc(x.name)} → ${cname}" aria-label="${esc(x.name)} to ${cname}">${ic}</button>`).join('')}</td><td><button type="button" class="small nt-try" data-k="state:${esc(x.id)}" title="Send a test of this notification">Test</button></td></tr>`; }).join('')}</tbody></table>` : '<p class="muted">No learned states yet: teach one under <a href="#settings/states">Settings → Learned states</a>.</p>'}
     </div>
     <div class="card"><h2>Phone</h2>
-    <p class="muted" style="margin-top:0">Notifications on your phone through <b>ntfy</b>, a free notification app (Android and iPhone).</p>
+    <p class="muted" style="margin-top:0">Notifications on your phone through <b>ntfy</b>, a free notification app (Android and iPhone). Using Home Assistant? Its app can get them instead: <a href="#settings/smarthome">Smart home</a>.</p>
     <ol class="steps">
       <li>Install the <b>ntfy</b> app on your phone.</li>
       <li>In the app, tap <b>+</b> and subscribe to your topic: <code id="n-sub"></code> <button type="button" class="small" id="n-copy">Copy</button></li>

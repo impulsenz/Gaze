@@ -186,6 +186,8 @@ pub struct DetectStatus {
     /// while it is on screen). Filled by `Detector::status`.
     pub on_screen: Vec<String>,
     pub event_active: bool,
+    /// What is in the picture now, moving or not, and how many (inview.rs; for MQTT). Filled by `Detector::status`.
+    pub in_view: std::collections::BTreeMap<String, usize>,
     pub last_event: Option<DateTime<Local>>,
     /// What the AI found in its latest look (for PTZ follow), and when.
     #[serde(skip)]
@@ -359,6 +361,10 @@ pub struct Detector {
     spot_last: Mutex<Instant>,
     /// The taught empty pictures' signatures, and when they were read.
     spot_empties: Mutex<Option<(Instant, Vec<Vec<f32>>)>>,
+    /// What is in the picture now, also standing still (for Home Assistant).
+    in_view: Mutex<crate::inview::InView>,
+    /// The number plates there now (inplate.rs).
+    pub plates: Mutex<crate::inplate::Plates>,
     /// Parked vehicles (no alerts until they move).
     parked: Mutex<crate::stationary::Stationary>,
     /// The full-quality stream, for checking what the AI found (none when
@@ -381,6 +387,17 @@ pub struct Detector {
 /// How long a sighting keeps the AI looking at every analysed frame
 /// (following), and how long one look at the live boxes counts as watching.
 const FOLLOW_SECS: u64 = 3;
+
+/// What an AI look is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Look {
+    /// Something moves (or the camera follows people): alerts and all else.
+    Motion,
+    /// Nothing moves, someone watches the live boxes (`live_boxes`): it changes no alert.
+    Boxes,
+    /// Nothing moves: only what is in the picture (inview.rs). No alert, no boxes, no badge.
+    Quiet,
+}
 
 /// What set off an alert that has nothing to see (a sound), to write on
 /// its picture: "Heard: smoke or fire alarm".
@@ -489,6 +506,8 @@ impl Detector {
             watched: Mutex::new(None),
             tracker: Mutex::new(crate::boxes::Tracker::default()),
             live: Mutex::new(Vec::new()),
+            in_view: Mutex::new(crate::inview::InView::default()),
+            plates: Mutex::new(crate::inplate::Plates::default()),
         })
     }
 
@@ -516,8 +535,14 @@ impl Detector {
         self.live.locked().iter().map(|b| crate::boxes::Aged { age: (now - b.t).max(0), b: b.clone() }).collect()
     }
 
+    /// Does someone look at the boxes on Live now?
+    pub fn watched(&self) -> bool {
+        self.watched.locked().is_some_and(|t| t.elapsed() < Duration::from_secs(FOLLOW_SECS))
+    }
+
     pub fn status(&self) -> DetectStatus {
         let mut s = self.status.locked().clone();
+        s.in_view = self.in_view.locked().there(Instant::now());
         if s.seen_at.is_some_and(|t| t.elapsed() < Duration::from_secs(ON_SCREEN_SECS)) {
             for b in &s.seen_now {
                 if !s.on_screen.contains(&b.label) {
@@ -675,10 +700,11 @@ impl Detector {
         let frame_len = (w * h * 3) as usize;
         let mut motion = MotionDetector::new(w, h, MotionSettings::from(d));
         let mut peak_at = Instant::now();
-        // (The frame, the moment it shows (ms), what the AI found, a look for the boxes only.)
-        let (ai_tx, mut ai_rx) = mpsc::channel::<(Frame, i64, Result<Vec<Detection>, AiError>, bool)>(4);
+        // (The frame, the moment it shows (ms), what the AI found, what the look was for.)
+        let (ai_tx, mut ai_rx) = mpsc::channel::<(Frame, i64, Result<Vec<Detection>, AiError>, Look)>(4);
         let mut ai_busy = false;
         let mut last_ai = Instant::now() - Duration::from_secs(3600);
+        let mut last_quiet = last_ai;
         let mut fps_count = 0u32;
         let mut fps_since = Instant::now();
         let mut tick = tokio::time::interval(Duration::from_secs(1));
@@ -708,9 +734,9 @@ impl Detector {
                     }
                     frame_started = Instant::now();
                 }
-                Some((frame, shot_ms, res, boxes_only)) = ai_rx.recv() => {
+                Some((frame, shot_ms, res, look)) = ai_rx.recv() => {
                     ai_busy = false;
-                    self.handle_ai(frame, shot_ms, res, boxes_only, active).await;
+                    self.handle_ai(frame, shot_ms, res, look, active).await;
                     continue;
                 }
                 _ = tick.tick() => {
@@ -747,7 +773,7 @@ impl Detector {
             // Frames are analysed a moment after they arrive: the decoder
             // reports damage on a separate channel, sometimes after the
             // broken frame itself has come out.
-            let delay = if self.watched.locked().is_some_and(|t| t.elapsed() < Duration::from_secs(FOLLOW_SECS)) { ANALYSIS_DELAY_WATCHED } else { ANALYSIS_DELAY };
+            let delay = if self.watched() { ANALYSIS_DELAY_WATCHED } else { ANALYSIS_DELAY };
             while pending.front().is_some_and(|(_, at)| at.elapsed() >= delay) {
                 let (frame, at) = pending.pop_front().unwrap();
                 let damaged = damaged_at.locked().is_some_and(|t| t + Duration::from_millis(1500) >= at);
@@ -868,7 +894,7 @@ impl Detector {
                 // person standing still keeps their box; such looks change no
                 // alert.
                 let ai = self.ai.get();
-                let watched = self.watched.locked().is_some_and(|t| t.elapsed() < Duration::from_secs(FOLLOW_SECS));
+                let watched = self.watched();
                 let seen_recently = {
                     let s = self.status.locked();
                     !s.seen_now.is_empty() && s.seen_at.is_some_and(|t| t.elapsed() < Duration::from_secs(FOLLOW_SECS))
@@ -876,9 +902,22 @@ impl Detector {
                 let boxes_only = !(moving || look_anyway);
                 let every = if seen_recently || watched { d.ai_interval.min(1.0 / d.fps.max(1) as f64) } else { d.ai_interval };
                 let every = if boxes_only && !seen_recently { every.max(1.0) } else { every };
-                if d.ai && ai.enabled() && !ai_busy && (!boxes_only || watched) && last_ai.elapsed().as_secs_f64() >= every * crate::load::ai_slowdown() {
+                let wanted = (!boxes_only || watched) && last_ai.elapsed().as_secs_f64() >= every * crate::load::ai_slowdown();
+                // Nothing moving and nobody watching: a quiet look now and then, so Home Assistant
+                // knows of a parked car or someone standing still (inview.rs). Only with MQTT on.
+                let quiet = !wanted && boxes_only && !settling && crate::mqtt::on() && {
+                    let due = self.in_view.locked().due(&d.parked_objects).as_secs_f64().max(1.0);
+                    last_ai.elapsed().min(last_quiet.elapsed()).as_secs_f64() >= due * crate::load::ai_slowdown()
+                };
+                if d.ai && ai.enabled() && !ai_busy && (wanted || quiet) {
                     ai_busy = true;
-                    last_ai = Instant::now();
+                    let look = if quiet {
+                        last_quiet = Instant::now();
+                        Look::Quiet
+                    } else {
+                        last_ai = Instant::now();
+                        if boxes_only { Look::Boxes } else { Look::Motion }
+                    };
                     let tx = ai_tx.clone();
                     let f = frame.clone();
                     // Where the motion is, for a closer look if the whole
@@ -895,7 +934,7 @@ impl Detector {
                         {
                             dets.extend(more.into_iter().map(|x| Detection { x: ox + x.x * sw, y: oy + x.y * sh, w: x.w * sw, h: x.h * sh, ..x }));
                         }
-                        let _ = tx.send((f, shot_ms, res, boxes_only)).await;
+                        let _ = tx.send((f, shot_ms, res, look)).await;
                     });
                 }
             }
@@ -976,12 +1015,10 @@ impl Detector {
     }
 
     /// One AI look's results, for the picture of moment `shot_ms` (ms).
-    /// `boxes_only`: a look taken with nothing moving, only for the live
-    /// boxes (see `live_boxes`): it changes no alert.
-    async fn handle_ai(&self, frame: Frame, shot_ms: i64, res: Result<Vec<Detection>, AiError>, boxes_only: bool, active: &mut Option<Active>) {
+    async fn handle_ai(&self, frame: Frame, shot_ms: i64, res: Result<Vec<Detection>, AiError>, look: Look, active: &mut Option<Active>) {
         let d = &self.cam.detect;
         let dets = match res {
-            Ok(d) if boxes_only => {
+            Ok(d) if look != Look::Motion => {
                 self.status.locked().ai_error = None;
                 d
             }
@@ -1022,6 +1059,14 @@ impl Detector {
                 keep
             });
         }
+        {
+            let found: Vec<(&str, f32)> =
+                best.iter().filter(|x| d.objects.contains(&x.label) && crate::zones::counts(&self.cam.zones, x)).map(|x| (x.label.as_str(), x.score)).collect();
+            self.in_view.locked().look(Instant::now(), &found, d.min_confidence);
+        }
+        if look == Look::Quiet {
+            return;
+        }
         let mut hits: Vec<Detection> = best.iter().filter(|x| x.score >= d.min_confidence && d.objects.contains(&x.label)).cloned().collect();
         {
             let mut s = self.status.locked();
@@ -1040,7 +1085,7 @@ impl Detector {
                 *self.spot_living.locked() = Some((Instant::now(), on.iter().any(|x| x.label == "person")));
             }
         }
-        if boxes_only {
+        if look == Look::Boxes {
             return;
         }
         // For "ignore animals": what this look found.

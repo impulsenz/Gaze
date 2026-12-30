@@ -60,6 +60,8 @@ pub fn face_quality(f: &Face) -> f32 {
 #[derive(Debug, Clone)]
 pub struct Plate {
     pub text: String,
+    /// Its place in the picture (x, y, w, h: shares of the width and height).
+    pub at: [f32; 4],
 }
 
 /// Plate readings less sure than this are ignored (a wrong plate is worse
@@ -195,7 +197,8 @@ impl Recog {
                     && text.len() >= 3
                     && confidence >= PLATE_MIN_CONFIDENCE
                 {
-                    out.push(Plate { text });
+                    let (fw, fh) = (f.width as f32, f.height as f32);
+                    out.push(Plate { text, at: [x / fw, y / fh, w / fw, h / fh] });
                 }
             }
             Ok(out)

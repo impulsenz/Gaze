@@ -81,7 +81,7 @@ pub struct Aged {
 
 impl Tracked {
     /// Where the box would be at `t` (ms), moving on as it was.
-    fn at(&self, t: i64) -> Detection {
+    pub fn at(&self, t: i64) -> Detection {
         let s = (t - self.t) as f32 / 1000.0;
         Detection { label: String::new(), score: 0.0, x: self.x + self.vx * s, y: self.y + self.vy * s, w: self.w, h: self.h }
     }

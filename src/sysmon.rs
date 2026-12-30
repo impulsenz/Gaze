@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Mutex;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use sysinfo::{ProcessesToUpdate, System};
 use tracing::{info, warn};
@@ -187,10 +187,10 @@ impl Monitor {
         let mut nets = sysinfo::Networks::new_with_refreshed_list().ok();
         let mut net_at = std::time::Instant::now();
         let mut backup = BackupShare::default();
-        // Windows: the adapters' own byte counters (`win_net_octets`), the
-        // last totals read.
+        let mut own = OwnShare::default();
+        // Windows: the adapters' own byte counters, as they were.
         #[cfg(windows)]
-        let mut win_net: Option<(u64, u64)> = None;
+        let mut win_net: Option<Vec<Adapter>> = None;
         loop {
             tick.tick().await;
             if let Some(n) = nets.as_mut() {
@@ -207,12 +207,27 @@ impl Monitor {
                 tx += n.transmitted();
             }
             #[cfg(windows)]
-            if let Some(now) = win_net_octets() {
-                // (A counter that went back — adapter restarted: one 0.)
-                if let Some(was) = win_net {
-                    (rx, tx) = (now.0.saturating_sub(was.0), now.1.saturating_sub(was.1));
+            if let Some(now) = win_adapters() {
+                if let Some(was) = &win_net {
+                    (rx, tx) = moved(was, &now);
                 }
                 win_net = Some(now);
+            }
+            let sent = crate::cloud::SENT.load(Ordering::Relaxed);
+            let ours = (RECEIVED.load(Ordering::Relaxed), SERVED.load(Ordering::Relaxed) + sent);
+            let counted = rx;
+            let ((rx, tx), say) = own.at_least((rx, tx), ours, secs);
+            if say {
+                #[cfg(windows)]
+                let adapters = format!("{:?}", win_net.as_deref().unwrap_or_default());
+                #[cfg(not(windows))]
+                let adapters = "";
+                warn!(
+                    detail = %adapters,
+                    "network traffic: Windows counts less than GAZE receives from its cameras ({:.0} of {:.0} kB/s): this computer's network adapter doesn't count it (seen with VirtIO on virtual machines). GAZE's own traffic is shown",
+                    counted as f32 / secs / 1000.0,
+                    rx as f32 / secs / 1000.0
+                );
             }
             sys.refresh_cpu_usage();
             sys.refresh_memory();
@@ -266,7 +281,7 @@ impl Monitor {
                 gpu_mem: last_gpu.as_ref().and_then(|g| g.mem),
                 net_in: rx as f32 / secs,
                 net_out: tx as f32 / secs,
-                net_backup: backup.share(crate::cloud::SENT.load(Ordering::Relaxed), tx, secs) as f32 / secs,
+                net_backup: backup.share(sent, tx, secs) as f32 / secs,
             };
             crate::load::update(s.cpu, s.gpu);
             crate::load::update_memory(s.ram, nvr_mem, programs);
@@ -376,16 +391,55 @@ impl BackupShare {
     }
 }
 
-/// The computer talking to itself (not network traffic).
-/// Windows: bytes received and sent so far by every network adapter that
-/// is a device (real, or a virtual machine's — VirtIO, Hyper-V, VMware),
-/// connected and up; not the filter layers stacked on each adapter (they
-/// count the same bytes again), loopback or tunnels. sysinfo's own list
-/// guesses at this and can leave a virtual machine's adapter out (all 0
-/// on a Proxmox VM). None if Windows can't list them.
+/// Bytes GAZE itself received from cameras, and sent to who looks at its page, over the network since it started
+/// (`relay.rs`, `tls.rs`; backups count in `cloud::SENT`).
+pub static RECEIVED: AtomicU64 = AtomicU64::new(0);
+pub static SERVED: AtomicU64 = AtomicU64::new(0);
+
+/// A network adapter as Windows lists it: what it is, and the bytes it counted so far.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Debug, Clone, PartialEq)]
+struct Adapter {
+    index: u32,
+    kind: AdapterKind,
+    name: String,
+    rx: u64,
+    tx: u64,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum AdapterKind {
+    /// A real one, or a virtual machine's (VirtIO, Hyper-V, VMware).
+    Device,
+    /// One Windows doesn't call a device: a VPN, a bridge, some virtual ones.
+    Other,
+    /// A filter layer on an adapter: it counts the adapter's bytes again.
+    Layer,
+}
+
+/// The bytes that came in and went out between two looks at the adapters. The devices' together, or what one of the
+/// others counted if that is more: on some virtual machines (Proxmox) the adapter itself counts nothing, or isn't
+/// called a device. (An adapter that wasn't there before, or was restarted, begins at 0.)
+#[cfg_attr(not(windows), allow(dead_code))]
+fn moved(was: &[Adapter], now: &[Adapter]) -> (u64, u64) {
+    let (mut devices, mut others) = ((0, 0), (0, 0));
+    for a in now {
+        let Some(b) = was.iter().find(|b| b.index == a.index) else { continue };
+        let (rx, tx) = (a.rx.saturating_sub(b.rx), a.tx.saturating_sub(b.tx));
+        match a.kind {
+            AdapterKind::Device => devices = (devices.0 + rx, devices.1 + tx),
+            _ => others = (rx.max(others.0), tx.max(others.1)),
+        }
+    }
+    (devices.0.max(others.0), devices.1.max(others.1))
+}
+
+/// Windows: every adapter that is up, without loopback and tunnels, with its byte counters. sysinfo's own list guesses
+/// at this and can leave a virtual machine's adapter out. None if Windows can't list them.
 #[cfg(windows)]
-fn win_net_octets() -> Option<(u64, u64)> {
-    use windows_sys::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_ROW2, MIB_IF_TABLE2};
+fn win_adapters() -> Option<Vec<Adapter>> {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_TABLE2};
     const IF_TYPE_SOFTWARE_LOOPBACK: u32 = 24;
     const IF_TYPE_TUNNEL: u32 = 131;
     const OPER_UP: i32 = 1;
@@ -397,20 +451,54 @@ fn win_net_octets() -> Option<(u64, u64)> {
             return None;
         }
         let rows = std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize);
-        // Up, not a filter layer, loopback or tunnel; devices first, and if
-        // Windows marks none as one (some virtual adapters), all of those.
-        let up: Vec<_> = rows
+        let all = rows
             .iter()
-            .filter(|r| r.InterfaceAndOperStatusFlags._bitfield & 2 == 0 && r.OperStatus == OPER_UP && r.Type != IF_TYPE_SOFTWARE_LOOPBACK && r.Type != IF_TYPE_TUNNEL)
+            .filter(|r| r.OperStatus == OPER_UP && r.Type != IF_TYPE_SOFTWARE_LOOPBACK && r.Type != IF_TYPE_TUNNEL)
+            .map(|r| {
+                let flags = r.InterfaceAndOperStatusFlags._bitfield;
+                let len = r.Description.iter().position(|c| *c == 0).unwrap_or(r.Description.len());
+                Adapter {
+                    index: r.InterfaceIndex,
+                    kind: match flags {
+                        f if f & 2 != 0 => AdapterKind::Layer,
+                        f if f & 1 != 0 => AdapterKind::Device,
+                        _ => AdapterKind::Other,
+                    },
+                    name: String::from_utf16_lossy(&r.Description[..len]),
+                    rx: r.InOctets,
+                    tx: r.OutOctets,
+                }
+            })
             .collect();
-        let device = |r: &&MIB_IF_ROW2| r.InterfaceAndOperStatusFlags._bitfield & 1 != 0;
-        let counted: Vec<_> = if up.iter().any(device) { up.into_iter().filter(device).collect() } else { up };
-        let (rx, tx) = counted.iter().fold((0u64, 0u64), |a, r| (a.0 + r.InOctets, a.1 + r.OutOctets));
         FreeMibTable(table as *const _);
-        Some((rx, tx))
+        Some(all)
     }
 }
 
+/// GAZE's own traffic since the last look: never more than the computer's, so the least that the computer's can be. That
+/// is what is shown where the adapter's driver doesn't count.
+#[derive(Default)]
+struct OwnShare {
+    rx: u64,
+    tx: u64,
+    /// Seconds in a row that Windows counted less than half of what GAZE received.
+    short: f32,
+    told: bool,
+}
+
+impl OwnShare {
+    /// `rx`, `tx`: as the adapters counted. `own`: GAZE's own totals. Also: say (once) that the adapters don't count?
+    fn at_least(&mut self, (rx, tx): (u64, u64), own: (u64, u64), secs: f32) -> ((u64, u64), bool) {
+        let (r, t) = (own.0.saturating_sub(self.rx), own.1.saturating_sub(self.tx));
+        (self.rx, self.tx) = own;
+        self.short = if r as f32 > 10_000.0 * secs && rx < r / 2 { self.short + secs } else { 0.0 };
+        let say = self.short > 60.0 && !self.told;
+        self.told |= say;
+        ((rx.max(r), tx.max(t)), say)
+    }
+}
+
+/// The computer talking to itself (not network traffic).
 fn is_loopback(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     n == "lo" || n.starts_with("lo0") || n.contains("loopback")
@@ -924,6 +1012,23 @@ pub fn disk_id(path: &std::path::Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn network_traffic_is_found_where_the_adapter_does_not_count() {
+        let a = |index, kind, rx, tx| Adapter { index, kind, name: String::new(), rx, tx };
+        use AdapterKind::*;
+        // An ordinary computer: two adapters, each with a layer that counts the same.
+        let was = [a(1, Device, 100, 10), a(2, Device, 0, 0), a(3, Layer, 100, 10)];
+        assert_eq!(moved(&was, &[a(1, Device, 1100, 60), a(2, Device, 500, 5), a(3, Layer, 1100, 60), a(4, Device, 9_999_999, 9)]), (1500, 55));
+        // The adapter counts nothing, or isn't called a device while an idle one is.
+        assert_eq!(moved(&[a(1, Device, 0, 0), a(3, Layer, 50, 5)], &[a(1, Device, 0, 0), a(3, Layer, 850, 25)]), (800, 20));
+        assert_eq!(moved(&[a(1, Device, 0, 0), a(2, Other, 50, 5)], &[a(1, Device, 40, 0), a(2, Other, 850, 25)]), (800, 20));
+        // Nothing counts at all: what GAZE itself received, and the log says so once.
+        let mut own = OwnShare::default();
+        assert_eq!(own.at_least((5_000_000, 70), (1_000_000, 50), 2.0), ((5_000_000, 70), false));
+        let said: Vec<bool> = (2..60).map(|n| own.at_least((0, 0), (n * 1_000_000, 50 * n), 2.0)).inspect(|x| assert_eq!(x.0, (1_000_000, 50))).map(|x| x.1).collect();
+        assert_eq!(said.iter().filter(|x| **x).count(), 1);
+    }
 
     #[test]
     fn folders_on_one_disk_are_told_from_those_on_another() {

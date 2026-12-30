@@ -216,6 +216,8 @@ dt { color: var(--muted); } dd { margin: 0; text-align: right; word-break: break
 .live-boxes .lb-person span { background: var(--cat-person); }
 .live-boxes .lb-vehicle { border-color: var(--accent); }
 .live-boxes .lb-vehicle span { background: var(--accent); }
+.live-boxes .lb-plate { border-color: var(--text); z-index: 1; }
+.live-boxes .lb-plate span { background: var(--text); color: var(--bg); left: 50%; bottom: auto; top: 100%; transform: translateX(-50%); border-radius: 3px; letter-spacing: .04em; }
 .live-boxes .lb-animal { border-color: var(--amber); }
 .live-boxes .lb-animal span { background: var(--amber); }
 .live-boxes-btn.on, .rec-boxes-btn.on { background: var(--accent2); border-color: var(--accent); }

@@ -1,5 +1,17 @@
 # What's new in GAZE
 
+## Unreleased
+
+* **Fixed: uninstalling GAZE hung on “Looking at what GAZE has on this computer…”.** It added up the size of every recording on every drive first. It no longer does, and nothing waits for it. Uninstalling from Windows (Settings → Apps) doesn't open the browser or ask you to sign in any more: a small Windows window asks, GAZE closes, removes itself and tells you when it is done. It works when GAZE doesn't start, too.
+* **Choose what goes when you uninstall.** Tick **Footage and alerts**, **Settings and user accounts** and **Evidence Locker**, or **Delete everything, to start again fresh**, which leaves nothing of GAZE on the computer. Nothing is ticked at first; what you don't tick stays, and GAZE uses it again if you install it later.
+* **Number plates on the live picture.** With **AI boxes** on, a plate GAZE can read gets a box of its own with its text (and the owner's name, for a vehicle you named). Home Assistant gets a **Number plate** sensor for each camera with the plates in the picture now. It needs **Read number plates** (Settings → AI) and a main stream in which you can read the plate yourself.
+* **Fixed: network traffic stayed at 0 on some virtual machines (Proxmox).** GAZE now also looks at adapters that Windows doesn't call a network card. Where the adapter's driver doesn't count at all, it shows the traffic GAZE itself has with your cameras, viewers and backups, and says so in the log.
+* **Fixed: Home Assistant said “Clear” while a car or a person was in the picture.** The person, vehicle, dog … sensors were only on during an alert, so a parked car or someone standing still didn't count. Now a sensor is on for as long as the thing is in the picture, moving or not, and goes off shortly after it has left. Zones that alerts are limited to, and ignored areas, count here too. The **Motion** sensor still means that something is moving. While Home Assistant (MQTT) is on, the AI looks at a still picture now and then for this: every 10 to 60 seconds per camera.
+* **How many people and vehicles, in Home Assistant.** Each camera there also gets a number for each kind it watches for (**Person count**, **Vehicle count** …): how many are in the picture now. The person and vehicle sensors carry it too, as `count`.
+* **A live picture of each camera in Home Assistant, by itself.** Each camera there gets a **Live picture**, new about every second (Settings → Smart home to switch it off). For smooth video, add the camera's own link from **Camera links** on the same page.
+* **GAZE's alerts in the Home Assistant app.** Tick **Send alerts to the Home Assistant app** under Settings → Smart home, and copy the ready-made automation into Home Assistant once. What is ticked for the phone under Notifications then arrives there with its picture, with or without ntfy; a tap opens the alert in GAZE.
+* **Fixed: the last alert was announced to Home Assistant again** when GAZE was restarted within two minutes of it.
+
 ## 1.0.68 — December 2026
 
 * **First start without internet.** GAZE still downloads the video software it needs (ffmpeg) by itself; there is nothing to install. If the download fails, it now tries again until it works. The page says what is wrong, with **Try again now** and what to do on a computer without internet: copy two files into a folder, and GAZE starts using them by itself.

@@ -59,6 +59,12 @@ pub fn foot(d: &Detection) -> [f32; 2] {
     [d.x + d.w / 2.0, (d.y + d.h).min(1.0)]
 }
 
+/// Would the required areas let an alert about this through? (True without any.)
+pub fn counts(zones: &[ZoneConfig], d: &Detection) -> bool {
+    let mut required = zones.iter().filter(|z| z.kind == "area" && z.required).peekable();
+    required.peek().is_none() || required.any(|z| (z.objects.is_empty() || z.objects.contains(&d.label)) && inside(&z.points, foot(d)))
+}
+
 struct Track {
     label: String,
     pos: [f32; 2],
@@ -265,6 +271,16 @@ mod tests {
 
     fn zone(name: &str, kind: &str, points: Vec<[f32; 2]>) -> ZoneConfig {
         ZoneConfig { name: name.into(), kind: kind.into(), points, ..Default::default() }
+    }
+
+    #[test]
+    fn required_areas_decide_what_counts() {
+        let mut porch = zone("Porch", "area", vec![[0.0, 0.0], [0.5, 0.0], [0.5, 1.0], [0.0, 1.0]]);
+        assert!(counts(std::slice::from_ref(&porch), &det("person", 0.8, 0.5)), "not required: everywhere counts");
+        porch.required = true;
+        porch.objects = vec!["person".into()];
+        let z = [porch];
+        assert!(counts(&z, &det("person", 0.2, 0.5)) && !counts(&z, &det("person", 0.8, 0.5)) && !counts(&z, &det("vehicle", 0.2, 0.5)));
     }
 
     #[test]

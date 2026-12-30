@@ -47,7 +47,7 @@ kept, where and for how long, in graphs, with an easy way to delete what you no 
 **Evidence Locker** — cases that keep copies of important clips and pictures safe from clean-up, with notes,
 and an export that opens in any browser.
 
-**Smart home** — Home Assistant over MQTT (sensors, alert pictures, mode switch, learned states) and
+**Smart home** — Home Assistant over MQTT (sensors, live and alert pictures, alerts in its phone app, mode switch, learned states) and
 webhooks.
 
 **System** — processor, graphics card, memory and disk history, drive health, how many days fit, logs,

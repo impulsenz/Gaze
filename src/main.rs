@@ -44,6 +44,8 @@ mod identify;
 mod imgutil;
 mod inbox;
 mod infer;
+mod inplate;
+mod inview;
 mod jobs;
 mod known;
 mod launch;
@@ -204,6 +206,11 @@ fn main() -> Result<()> {
             let _ = std::env::set_current_dir(b);
         }
     }
+    // Windows' Installed apps → GAZE → Uninstall.
+    #[cfg(windows)]
+    if args.iter().any(|a| a == "--uninstall") {
+        std::process::exit(uninstall::by_windows(&path, &args));
+    }
     #[cfg(windows)]
     match mode {
         Mode::Install => {
@@ -239,16 +246,7 @@ fn main() -> Result<()> {
                 // open it instead of complaining that the port is taken.
                 // Started by Windows at sign-in (--dir): nothing to do.
                 let at = launch::address_of(&path);
-                // Windows' Installed apps → Uninstall: GAZE's own uninstall page (started first if need be).
-                let uninstalling = args.iter().any(|a| a == "--uninstall");
-                if uninstalling {
-                    launch::OPEN_PAGE.get_or_init(|| "#uninstall".into());
-                }
                 if launch::running(at.port) {
-                    if uninstalling {
-                        let _ = load::std_cmd("explorer").arg(format!("{}#uninstall", at.url())).spawn();
-                        return Ok(());
-                    }
                     if dir.is_none() {
                         launch::open_ui(at.url(), &std::path::absolute("nvr-data").unwrap_or_default());
                     }
@@ -263,7 +261,7 @@ fn main() -> Result<()> {
             if launch::install_if_downloaded(dir.is_some() || path != std::path::Path::new("nvr.toml")) {
                 return Ok(());
             }
-            if args.iter().any(|a| a == "--open" || a == "--uninstall") {
+            if args.iter().any(|a| a == "--open") {
                 launch::OPEN_WHEN_READY.store(true, std::sync::atomic::Ordering::SeqCst);
             }
         }
@@ -541,6 +539,7 @@ async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
     job(&mgr, "health warnings", health::run);
     job(&mgr, "time-lapses", longlapse::run);
     job(&mgr, "MQTT", mqtt::run);
+    job(&mgr, "number plates now", inplate::run);
     job(&mgr, "learned states", states::run);
     job(&mgr, "drive health", smart::run);
     job(&mgr, "daily summary", digest::run);
@@ -626,7 +625,8 @@ async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
     if with_tray {
         launch::make_shortcuts(&std::path::absolute(&mgr.data_dir).unwrap_or(mgr.data_dir.clone()));
         if let Ok(exe) = std::env::current_exe() {
-            std::thread::spawn(move || uninstall::register(&exe));
+            let settings = mgr.cfg_path.clone();
+            std::thread::spawn(move || uninstall::register(&exe, &settings));
         }
     }
     // Started from the shortcut: open GAZE now it's ready.
@@ -635,14 +635,7 @@ async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(800));
             let url = launch::first_url(&settings, https_port > 0);
-            match launch::OPEN_PAGE.get() {
-                // A page of GAZE (the app shortcut would open the front page).
-                #[cfg(windows)]
-                Some(page) => {
-                    let _ = load::std_cmd("explorer").arg(format!("{url}{page}")).spawn();
-                }
-                _ => launch::open_ui(url, &std::path::absolute(&d).unwrap_or(d.clone())),
-            }
+            launch::open_ui(url, &std::path::absolute(&d).unwrap_or(d.clone()));
         });
     }
 

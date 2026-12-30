@@ -724,6 +724,7 @@ impl Relay {
         let mut got = false;
         // What came, how long it took to begin, and whether ffmpeg ended by itself.
         let (mut bytes, mut first, mut by_itself) = (0u64, None, false);
+        let from_network = !["://127.", "://localhost", "@127.", "@localhost"].iter().any(|h| self.url.contains(h));
         let mut another_way = None;
         // When the camera last sent video, and when anything at all. (Looked at with every idle check: a time limit on the
         // read itself would start anew each time the idle check comes in between.)
@@ -749,6 +750,9 @@ impl Relay {
                     };
                     last_of_all = Instant::now();
                     bytes += n as u64;
+                    if from_network {
+                        crate::sysmon::RECEIVED.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
+                    }
                     buf.extend_from_slice(&chunk[..n]);
                     // Resynchronise if needed, then forward whole packets.
                     while !buf.is_empty() && buf[0] != 0x47 {
@@ -1291,10 +1295,14 @@ pub async fn grab_rgb_live(relay: &Relay, ffmpeg: &str, w: u32, h: u32) -> anyho
 
 /// Start an ffmpeg that turns a relay's video into so many RGB frames.
 fn start_grab(relay: &Relay, ffmpeg: &str, frames: u32, w: u32, h: u32) -> anyhow::Result<(Child, Arc<Said>)> {
-    let mut cmd = crate::load::cmd(ffmpeg);
+    grab_with(relay, &["-frames:v", &frames.to_string(), "-vf", &format!("scale={w}:{h}")], crate::load::cmd(ffmpeg))
+}
+
+fn grab_with(relay: &Relay, args: &[&str], mut cmd: tokio::process::Command) -> anyhow::Result<(Child, Arc<Said>)> {
     cmd.args(["-hide_banner", "-loglevel", "error"])
         .args(relay.decode_input_args())
-        .args(["-frames:v", &frames.to_string(), "-vf", &format!("scale={w}:{h}"), "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"])
+        .args(args)
+        .args(["-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1302,6 +1310,50 @@ fn start_grab(relay: &Relay, ffmpeg: &str, frames: u32, w: u32, h: u32) -> anyho
     let (mut child, said) = crate::ran::start(&mut cmd, &format!("[{}] {}: a picture", relay.name, relay.label))?;
     said.listen(child.stderr.take());
     Ok((child, said))
+}
+
+/// A relay's pictures, a few a second, for as long as this is kept (inplate.rs).
+pub struct Pictures {
+    latest: tokio::sync::watch::Receiver<Option<crate::imgutil::Frame>>,
+    _child: Child,
+    _stop: tokio_util::sync::DropGuard,
+}
+
+impl Pictures {
+    /// `per_second` pictures, at most `widest` wide. The first is that of the latest keyframe: up to a few seconds old.
+    pub async fn start(relay: &Relay, ffmpeg: &str, per_second: u32, widest: u32) -> anyhow::Result<Self> {
+        let _connect = relay.subscribe();
+        let info = relay.wait_info(Duration::from_secs(10)).await;
+        let (sw, sh) = info.and_then(|i| Some((i.width?, i.height?))).map(|(w, h)| relay.rotated(w, h)).ok_or_else(|| anyhow::anyhow!("its picture size is not known"))?;
+        let w = sw.clamp(2, widest) & !1;
+        let h = ((w as f32 * sh as f32 / sw.max(1) as f32).round() as u32).max(2) & !1;
+        let mut cmd = crate::load::cmd(ffmpeg);
+        crate::load::background(&mut cmd);
+        let (mut child, said) = grab_with(relay, &["-vf", &format!("fps={per_second},scale={w}:{h}")], cmd)?;
+        let stop = CancellationToken::new();
+        let _feed = feed(relay.subscribe(), child.stdin.take().unwrap(), stop.clone(), &said);
+        let mut out = child.stdout.take().unwrap();
+        let (tx, latest) = tokio::sync::watch::channel(None);
+        // (Read on while the last one is looked at, so the next is never an old one.)
+        tokio::spawn(async move {
+            loop {
+                let mut rgb = vec![0u8; (w * h * 3) as usize];
+                if out.read_exact(&mut rgb).await.is_err() || tx.send(Some(crate::imgutil::Frame { width: w, height: h, rgb: Arc::new(rgb) })).is_err() {
+                    return;
+                }
+            }
+        });
+        Ok(Self { latest, _child: child, _stop: stop.drop_guard() })
+    }
+
+    /// The newest picture not given yet, waiting for it if need be.
+    pub async fn next(&mut self) -> anyhow::Result<crate::imgutil::Frame> {
+        match tokio::time::timeout(Duration::from_secs(15), self.latest.changed()).await {
+            Ok(Ok(())) => self.latest.borrow_and_update().clone().ok_or_else(|| anyhow::anyhow!("no picture")),
+            Ok(Err(_)) => anyhow::bail!("its video ended"),
+            Err(_) => anyhow::bail!("no picture for 15 seconds"),
+        }
+    }
 }
 
 /// Grab one RGB frame (scaled to `w`×`h`) from a relay.
