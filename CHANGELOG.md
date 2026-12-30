@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## Unreleased
+## 1.0.71 — December 2026
 
 * **How sure the AI must be, for each kind of object.** A camera now has a slider for **Person**, one for **Vehicle** and one for anything else you tick under Alert on (camera window → AI), instead of one for everything. They start at the number the camera had.
 * **Private cameras at Home, Away or Night.** For each camera you choose what it does in each mode (camera window → Recording → Home, Away and Night): as always, **Not recorded** (live view and alerts carry on), or **Private**. A private camera is disconnected from GAZE: no picture and no sound on any page, link, broadcast or in Home Assistant, no recording and no alerts, until the mode changes. Footage recorded before stays. Nothing changes until you choose it for a camera.
