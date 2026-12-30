@@ -559,14 +559,21 @@ impl Default for StorageConfig {
 #[serde(default)]
 pub struct LiveConfig {
     /// Most still pictures a second in the grid (sub-stream), where a browser can't play the video itself
-    /// (0 = as many as the camera sends).
+    /// (0 = as many as the camera sends; left out of the file then: GAZE before 1.0.70 can't read a file with 0 here,
+    /// and an update that goes wrong goes back to the version before).
+    #[serde(skip_serializing_if = "none")]
     pub fps: u32,
     /// Width of grid images in pixels (0 = native).
     pub width: u32,
     /// JPEG quality 2 (best) .. 31 (worst).
     pub quality: u32,
     /// The same for an opened camera (full quality).
+    #[serde(skip_serializing_if = "none")]
     pub hd_fps: u32,
+}
+
+fn none(n: &u32) -> bool {
+    *n == 0
 }
 
 impl Default for LiveConfig {
@@ -2832,6 +2839,10 @@ mod tests {
         (l.live.fps, l.live.hd_fps) = (5, 20);
         assert!(l.migrate());
         assert_eq!((l.live.fps, l.live.hd_fps), (0, 20));
+        // Going back to the version before must work: it takes 1 to 30 only.
+        let file = toml::to_string(&l.live).unwrap();
+        assert!(!file.contains("\nfps") && !file.starts_with("fps") && file.contains("hd_fps = 20"), "{file}");
+        assert_eq!(toml::from_str::<LiveConfig>(&file).unwrap(), l.live);
         l.live.fps = 5;
         l.migrate();
         assert_eq!(l.live.fps, 5);
