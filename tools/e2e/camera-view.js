@@ -12,6 +12,7 @@
 // - The same cameras are at the side of Live in full screen. Pop-out windows are listed by their pictures, also groups.
 // - "Hardware restart" is there only for a camera that takes the ONVIF login, and restarts it.
 // - On a phone held upright everything is on one screen, with the timeline and the controls under the picture; fingers zoom and move it.
+// - On a phone the cameras and the day are chosen in the bar at the bottom, and nothing is left at the top of Live and Recordings.
 // - The camera's name and the time are drawn into saved videos where that is ticked, and only there.
 //
 //   cargo build && node tools/e2e/camera-view.js          # GAZE_BIN, GAZE_PORT (18220, and the next one); about 40 s, needs ffmpeg
@@ -527,6 +528,48 @@ function footage() {
   await until('in full screen a phone has the controls on the picture', 5000, async () => await where() === 'focus-surface');
   await ph.evaluate(() => document.exitFullscreen());
   await until('after full screen the controls are under the picture', 5000, async () => await where() === 'focus-dock' && (await under()).scroll <= 0);
+
+  // The cameras and the day are chosen in the bar at the bottom.
+  const seen2 = (s) => ph.locator(s).isVisible(), phShot = async (n) => { if (process.env.SHOTS) { await sleep(700); await ph.screenshot({ path: path.join(process.env.SHOTS, `view-phone-${n}.png`) }); } };
+  /** A sheet lies wholly between the top of the screen and the bar, and is what a finger there touches. */
+  const sheet = (s) => ph.evaluate((q) => { const r = document.querySelector(q).getBoundingClientRect(), bar = document.querySelector('header').getBoundingClientRect().top;
+    return r.height > 80 && r.top >= 0 && r.bottom <= bar && r.left >= 0 && r.right <= innerWidth && !!document.elementFromPoint(r.left + r.width / 2, r.bottom - 6).closest(q); }, s);
+  const phTiles = () => ph.evaluate(() => [...document.querySelectorAll('#dash .tile')].map((x) => x.dataset.id).sort().join(' '));
+  const top = (s) => ph.evaluate((q) => Math.round(document.querySelector(q).getBoundingClientRect().top), s);
+  // (A phone's groups are its own.)
+  await ctx.request.put(`${BASE}/api/dashboard?device=mobile`, { data: { groups: [{ id: 'g1', name: 'Outside', cameras: ['front', 'gate'] }] } });
+  await ph.reload(); await until('the group on a phone', 8000, () => ph.evaluate(() => !!status && groups().some((g) => g.id === 'g1') && !!focusId));
+  await ph.tap('#cam-tab'); // (from an opened camera: Live, with the menu)
+  await until('Cameras opens from an opened camera', 5000, () => seen2('#cam-pick-menu')); await sleep(300);
+  must(await sheet('#cam-pick-menu'), 'the camera menu is not a sheet above the bar'); await phShot('cameras');
+  await ph.tap('#cam-pick-menu [data-g=g1]');
+  await until('a group chosen in the bar', 5000, async () => await phTiles() === 'front gate');
+  must(!await seen2('#cam-pick-menu') && await ph.evaluate(() => $('cam-tab').innerText.includes('Outside')), 'the bar does not say which group is shown');
+  must(!await seen2('#grp-sel') && await top('#dash') <= 10, 'something is left at the top of Live'); await phShot('live');
+  await ph.tap('#cam-tab'); await ph.tap('#cam-tab'); must(!await seen2('#cam-pick-menu'), 'a second tap does not close the camera menu');
+  await ph.tap('#cam-tab'); await ph.tap('#cam-pick-menu [data-g=""]'); await until('all cameras again', 5000, async () => await phTiles() === 'back front gate');
+  must(!await seen2('#day-tab'), 'Live has a day tab');
+  await ph.tap('nav a[data-page=recordings]'); await until('the day has a tab on Recordings', 5000, () => seen2('#day-tab')); await sleep(500);
+  must(!await seen2('#f-date-btn') && !await seen2('#f-cams-btn') && await top('#tl-videos') <= 10, 'something is left at the top of Recordings'); await phShot('recordings');
+  await ph.tap('#cam-tab'); must(await sheet('#f-cams-pop'), 'the cameras of Recordings are not a sheet above the bar'); await phShot('recordings-cameras');
+  await ph.tap('#f-cams-pop .fc-only[data-id=front]'); must(/front/.test(await ph.innerText('#cam-tab')), 'the bar does not say which camera Recordings shows');
+  await ph.tap('#day-tab'); must(!await seen2('#f-cams-pop') && await sheet('#f-date-pop'), 'the days are not a sheet above the bar'); await phShot('recordings-day');
+  await ph.tap('#f-date-pop [data-nav="-1"]'); must(await seen2('#f-date-pop'), 'another month closes the days');
+  await ph.tap('#f-date-pop [data-p="0"]'); must(!await seen2('#f-date-pop') && /Today/.test(await ph.innerText('#day-tab')), 'the bar does not say which day is shown');
+  await sleep(500); must(await ph.evaluate(() => { const r = $('tl-allcams').getBoundingClientRect(); return r.top > innerHeight / 2 && r.bottom <= document.querySelector('header').getBoundingClientRect().top && document.documentElement.scrollHeight <= innerHeight; }), 'All cameras is not at the bottom of Recordings'); await phShot('recordings-one');
+  await ph.tap('#tl-allcams'); await until('every camera again', 5000, async () => /Cameras/.test(await ph.innerText('#cam-tab')));
+  must(await ph.evaluate(() => [...document.querySelectorAll('header nav > *, #um-btn')].filter((x) => x.offsetWidth).every((x) => x.offsetWidth >= 48 && x.scrollWidth <= x.offsetWidth + 1)), 'the tabs do not fit the bar');
+  // How far the recording is loaded is on the timeline, and after Pause it goes on loading. (The stand-in footage is of "front".)
+  await ph.evaluate((t) => { rec.cameras = new Set(['front']); camsLabel(); reloadRec(); return new Promise((r) => setTimeout(() => { jumpTo(t); r(); }, 1500)); }, ALERT.getTime() - 25 * 60000);
+  await ph.evaluate(() => { if (!tl.playing) $('tl-play').click(); });
+  const ahead = () => ph.evaluate(() => { const l = loadedTo(); return { secs: l ? (l.to - tl.T) / 1000 : 0, end: !!(l && l.end), says: $('vready-says').innerText, bar: $('vready').getBoundingClientRect().height, idle: [...document.querySelectorAll('#tl-videos .surface')].every((x) => !x._h || x._h.idle), hls: [...document.querySelectorAll('#tl-videos .surface')].map((x) => x._mode).join() }; });
+  await until('it says how far the recording is loaded', 20000, async () => { const a = await ahead(); return a.secs > 5 && /loaded/.test(a.says); });
+  await sleep(1500); const run1 = await ahead(); await phShot('loaded-playing');
+  await ph.evaluate(() => $('tl-play').click()); await until('paused, it goes on loading', 20000, async () => (await ahead()).secs >= 118); await sleep(1000);
+  const paused = await ahead(); console.log('loaded ahead:', JSON.stringify({ run1, paused })); await phShot('loaded-paused');
+  must(/✓/.test(paused.says) && paused.bar > run1.bar && paused.idle && paused.secs < 200, `loading after Pause does not show or does not end: ${JSON.stringify({ run1, paused })}`);
+  await ph.tap('nav a[data-page=alerts]'); await sleep(500); must(!await seen2('#day-tab'), 'Alerts has two day buttons');
+  await ph.tap('#cam-tab'); must(await sheet('#f-cams-pop'), 'the cameras of Alerts are not a sheet above the bar'); await phShot('alerts-cameras');
   await phone.close();
 
   for (const p of problems) console.error('FAIL: ' + p);

@@ -1213,11 +1213,11 @@ table.where td:first-child { width: 44px; }
 .ov.free > * { white-space: nowrap; }
 
 /* ===================== Phones: touch first ===================== */
-.phone-only { display: none; }
+.phone-only, .bar-tab { display: none; }
 #um-btn .ni-more { display: none; font-style: normal; }
 @media (max-width: 760px) {
   .phone-only { display: block; }
-  /* Tab bar: four equal tabs — Live, Alerts, Recordings, More. Everything else (the other
+  /* Tab bar: equal tabs — Live, Alerts, Recordings, Cameras (which to show), on Recordings the day, More. Everything else (the other
      pages, Home / Away / Night, full screen, delete footage, updates, the account) is in the More sheet;
      the readings bar is left out (System has them). */
   header .brand, header #dl-chip, header #upd-btn, header #wd-chip, header #app-fs, header #wipe-btn, header .mode-menu, #hw-bar { display: none !important; }
@@ -1241,10 +1241,21 @@ table.where td:first-child { width: 44px; }
   .psn-go { display: flex; gap: 8px; justify-content: center; margin: 16px 0 18px; }
   .psn-go .btn { min-height: 48px; padding: 0 18px; display: inline-flex; align-items: center; }
   .psn-anyway { background: none; border: 0; color: var(--muted); text-decoration: underline; }
-  nav { width: 100%; gap: 0; flex: 1; min-width: 0; }
-  nav a { flex-direction: column; justify-content: center; gap: 2px; padding: 0 2px; border-bottom: 0; border-top: 2px solid transparent; position: relative; flex: 1 1 0; min-width: 0; min-height: 56px; font-size: 11.5px; }
+  nav { display: contents; }
+  nav a, .bar-tab { display: flex; align-items: center; align-self: stretch; flex-direction: column; justify-content: center; gap: 2px; padding: 0 2px; border-bottom: 0; border-top: 2px solid transparent; position: relative; flex: 1 1 0; min-width: 0; min-height: 56px; font-size: 11.5px; }
   nav .ni { display: block; line-height: 1; font-size: 22px; }
-  .user-menu { flex: 0 0 25%; min-width: 0; display: flex; align-items: stretch; height: 100%; }
+  .bar-tab { border-width: 2px 0 0; border-radius: 0; background: none; color: var(--muted); }
+  .bar-tab[hidden] { display: none; }
+  .bar-tab span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bar-tab.set { color: var(--accent); font-weight: 600; }
+  /* What Cameras and the day open: a sheet above the tab bar, as More is. */
+  .cam-pick-menu.sheet, #page-recordings .filters .popover.sheet { position: fixed; left: 8px; right: 8px; top: auto; bottom: calc(66px + env(safe-area-inset-bottom)); width: auto; min-width: 0; max-width: none;
+    max-height: calc(100vh - 90px); max-height: calc(100dvh - 90px); overflow-y: auto; padding: 12px; border-radius: 14px; box-shadow: 0 -8px 30px var(--feed-shadow); z-index: 60; }
+  .popover.sheet .fc-list { max-height: none; }
+  /* Live: the cameras are chosen in the tab bar (in full screen and in a pop-out window, which have none, still here). */
+  body:not(.popout) #live-grid:not(.wall) #grp-sel { display: none; }
+  body:not(.popout) #live-grid:not(.wall) .dash-bar { margin: 0 !important; }
+  .user-menu { flex: 1 1 0; min-width: 0; display: flex; align-items: stretch; height: 100%; }
   .user-menu[hidden] { display: none; }
   #um-btn { width: 100%; min-height: 56px; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
     border: 0; border-top: 2px solid transparent; border-radius: 0; background: none; padding: 0 2px; font-size: 11.5px; color: var(--muted); }
@@ -1321,15 +1332,16 @@ table.where td:first-child { width: 44px; }
   .surface.has-pov:not(.pov-idle) .pov-osdbox .ov.bl, .surface.has-pov:not(.pov-idle) .pov-osdbox .ov.br,
   .surface.has-pov:not(.pov-idle) .pov-osdbox .ov.bc { bottom: 70px; }
 
-  /* Recordings (app.js wirePhoneTimeline, phCams): one screen, nothing to scroll. Along the top the day and the
-     cameras to review, then their pictures, the timeline down the rest of the screen (the moment shown is the
+  /* Recordings (app.js wirePhoneTimeline; the cameras and the day are in the tab bar): one screen, nothing to scroll: the pictures, the timeline down the rest of the screen (the moment shown is the
      line across it; drag it, flick it, tap an alert), and play, alerts, speed, zoom and live under a thumb.
      Clip editing, downloads, the key and the layout choices stay on the computer. */
   #rec-timeline { display: flex; flex-direction: column; gap: 6px; height: calc(100vh - 80px - env(safe-area-inset-bottom)); height: calc(100dvh - 80px - env(safe-area-inset-bottom)); }
-  #rec-timeline > .tl-top { flex: none; margin: 0; padding: 0; background: none; border: 0; box-shadow: none; flex-wrap: nowrap; }
+  #rec-timeline > .tl-top { order: 1; z-index: auto; flex: none; margin: 0; padding: 0; background: none; border: 0; box-shadow: none; flex-wrap: nowrap; }
   #rec-timeline .tl-top-l { flex: 1; flex-wrap: nowrap; }
   #rec-timeline .tl-top .filters { flex-wrap: nowrap; min-width: 0; flex: 1; }
-  #rec-timeline .tl-top .filters .dropdown:has(#f-cams-btn), #rec-timeline .tl-top .spacer, #rec-timeline .tl-top-r, .dt-w { display: none; }
+  /* (Only ← Back and ▦ All cameras are left of it, at the bottom, while there are any.) */
+  #rec-timeline > .tl-top:has(#tl-back[hidden]):has(#tl-allcams[hidden]) { position: absolute; }
+  #rec-timeline .tl-top #f-cams-btn, #rec-timeline .tl-top #f-date-btn, #rec-timeline .tl-top .spacer, #rec-timeline .tl-top-r, .dt-w { display: none; }
   #f-date-btn { min-width: 46px; height: 46px; padding: 0; font-size: 20px; justify-content: center; }
   #f-date-btn.set { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent2); }
   #rec-timeline .tl-videos { flex: none; gap: 4px; }
@@ -1347,23 +1359,15 @@ table.where td:first-child { width: 44px; }
   .tl-videos.ph-many .ov-rclock { display: none; }
   .tl-videos.ph-many .ovtext.name { font-size: 11px; }
   .tl-videos.ph-many .fsbtn { min-width: 30px; min-height: 30px; font-size: 14px; padding: 0; }
-  /* The cameras to review: a picture of each, in a row that scrolls sideways; chosen ones outlined. */
-  .ph-cams { display: flex; gap: 6px; flex: 1; min-width: 0; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; padding: 2px; }
-  .ph-cams::-webkit-scrollbar { display: none; }
-  .ph-cams button { flex: none; position: relative; width: 76px; height: 44px; min-height: 0; padding: 0; border-radius: 8px; overflow: hidden; background: var(--panel2); border: 2px solid var(--border); color: var(--text); }
-  .ph-cams button.on { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent2); }
-  .ph-cams .ph-all { width: 52px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0; font-size: 12px; font-weight: 600; }
-  .ph-cams .ph-all i { font-style: normal; font-size: 17px; line-height: 1; }
-  .ph-cams .fc-pic { position: absolute; inset: 0; background: var(--pic-glass); }
-  .ph-cams .fc-pic img { width: 100%; height: 100%; object-fit: cover; display: block; }
-  .ph-cams .fc-pic img:not([src]) { visibility: hidden; }
-  .ph-cams .fc-none { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; font-size: 16px; opacity: .6; }
-  .ph-cams .fc-nopic .fc-none { display: flex; }
-  .ph-cams .fc-name { position: absolute; left: 0; right: 0; bottom: 0; padding: 8px 4px 2px; font-size: 10.5px; line-height: 1.1; text-align: left;
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--pic-text); background: linear-gradient(transparent, var(--pic-glass)); }
   /* The timeline: the line across it is the moment shown, its time (and day) beside it in big figures. */
   #rec-timeline .vhead { height: 2px; margin-top: -1px; }
   #rec-timeline .vhead em { font-size: 13px; padding: 3px 8px; }
+  /* How far the video is loaded: a bright stretch from the line on (paintAhead), and in words under its right end;
+     while it is paused and loading, the words fill up. */
+  .vready { position: absolute; left: 58px; min-height: 3px; z-index: 3; pointer-events: none; border-radius: 0 0 4px 4px; background: color-mix(in srgb, var(--accent) 55%, transparent); border-bottom: 2px solid var(--accent); }
+  .vready-says { position: absolute; right: 4px; top: 5px; padding: 4px 8px; border-radius: 6px; font: 600 12px/1.1 system-ui; font-variant-numeric: tabular-nums; white-space: nowrap;
+    color: var(--text); border: 1px solid var(--border); background: linear-gradient(90deg, var(--accent2) var(--of, 0%), transparent 0) var(--panel); box-shadow: 0 1px 4px var(--tl-shadow); }
+  .vready-says.more { border-color: var(--accent); }
   .vfuture { position: absolute; left: 0; right: 0; bottom: 0; background: repeating-linear-gradient(135deg, transparent 0 6px, var(--panel2) 6px 12px); opacity: .6; pointer-events: none; }
   .tl-axis span { font-size: 10.5px; }
 

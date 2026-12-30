@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## 1.0.67 — December 2026
+## 1.0.68 — December 2026
 
 * **First start without internet.** GAZE still downloads the video software it needs (ffmpeg) by itself; there is nothing to install. If the download fails, it now tries again until it works. The page says what is wrong, with **Try again now** and what to do on a computer without internet: copy two files into a folder, and GAZE starts using them by itself.
 * **🚨 Siren sounds at once**, without asking first. Press it again to stop.
@@ -10,6 +10,14 @@
 * **Fixed: other things that arrived too late and landed on the wrong camera.** A time-lapse picture still loading when you let go of the timeline could cover the video for good, or show up on the next camera. On Recordings and Alerts, a slow answer about the cameras chosen before could replace the ones chosen now. Going quickly through alerts could open the one before.
 * **Fixed: video that stopped and never started again.** On Recordings, “Couldn’t load this footage — trying again…” didn’t try again while paused. A live connection that hangs is now made again by itself, and a short network failure no longer leaves a camera on still pictures.
 * **Fixed: time-lapse pictures of a camera could be tilted, with black corners, while its video was straight.** Some cameras write an angle into their video. Browsers ignore it, but the program that makes GAZE's pictures turned them by it: time-lapse, alert pictures, and what motion detection and the AI look at. Now only **Rotate picture** in the camera's settings turns a picture. Pictures made earlier stay as they are until their footage goes; to make them again: Settings → Recording & storage → **Remake time-lapse…**
+
+## 1.0.67 — December 2026
+
+* **On a phone, choose cameras in the bar at the bottom.** The camera list at the top of Live is now the **▦ Cameras** tab, within reach of your thumb. It says which group you are looking at, and opens as a sheet above the bar.
+* **Recordings on a phone has nothing at the top any more.** The cameras are under the same tab, and the day has a tab of its own, **📅**. The pictures and the timeline get the room. **← Back** and **▦ All cameras** are at the bottom while there is something to go back to.
+* **See how far a recording is loaded, on a phone.** The timeline in Recordings has a bright stretch from the line on, as far as the video is there for every camera shown, and says it in words (*20 s loaded*).
+* **Pause to let it load, on a phone.** After **❚❚ Pause** the video goes on loading: up to 2 minutes ahead for one camera, 1½ minutes for up to four, 1 minute for more. Then **▶ Play** runs without stopping. It loads no further, to spare your phone's memory and data.
+* **Fixed: going to another month closed the calendar** in Alerts and Recordings.
 
 ## 1.0.66 — December 2026
 

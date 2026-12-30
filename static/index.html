@@ -40,6 +40,9 @@ addEventListener('load', function () {
     <a href="#evidence" data-page="evidence"><i class="ni">🗄️</i><span>Evidence</span></a>
     <a href="#system" data-page="system"><i class="ni">📊</i><span>System</span></a>
     <a href="#settings" data-page="settings" class="admin-only"><i class="ni">⚙️</i><span>Settings</span> <span class="badge" id="log-badge" hidden></span></a>
+    <!-- Phones: what is shown, in the tab bar too (app.js barTabs): the cameras, and on Recordings the day. -->
+    <button type="button" class="bar-tab" id="cam-tab" title="Which cameras to show" aria-haspopup="true"><i class="ni">▦</i><span>Cameras</span></button>
+    <button type="button" class="bar-tab" id="day-tab" title="Which day to show" aria-haspopup="true" hidden><i class="ni">📅</i><span>Day</span></button>
   </nav>
   <!-- Insights ▾ (outside the nav, which scrolls sideways and would cut it off). -->
   <div class="popover ins-pop" id="ins-pop" hidden>
@@ -215,8 +218,6 @@ addEventListener('load', function () {
         <button id="f-date-btn">📅 Today</button>
         <div class="popover" id="f-date-pop" hidden></div>
       </div>
-      <!-- Recordings on a phone: the cameras to review, a picture of each (app.js phCams). -->
-      <div class="ph-cams" id="ph-cams" hidden></div>
       <div class="dropdown list-only">
         <button id="f-view-btn" title="How the alerts are laid out">View ▾</button>
         <div class="popover f-view-pop" id="f-view-pop" hidden>
