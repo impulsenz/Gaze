@@ -3,8 +3,8 @@
 The stream addresses, control ports and speaker addresses in
 `static/camera-brands.json` were checked against these pages on 25 December
 2026. Makers' own pages came first; then programs that talk to cameras
-themselves (Frigate, go2rtc, Scrypted, ZoneMinder); then published lists and
-forums. Several pages can't be opened from the development sessions and were
+themselves; then published lists and
+forums. (Not every page used is listed.) Several pages can't be opened from the development sessions and were
 read only as a search engine shows them.
 
 **No address was tried on a real camera.** The entries that rest on one
@@ -42,11 +42,7 @@ reports that an entry is wrong, the log says what the camera answered.
 
 ## Programs that talk to cameras themselves
 
-* [Frigate: camera specific settings](https://docs.frigate.video/configuration/camera_specific/)
 * go2rtc: [the program](https://github.com/AlexxIT/go2rtc), [Hikvision's speaker](https://go2rtc.org/internal/isapi/), [RTSP and two-way audio](https://raw.githubusercontent.com/AlexxIT/go2rtc/HEAD/internal/rtsp/README.md), [issue 1860](https://github.com/AlexxIT/go2rtc/issues/1860)
-* [Scrypted: preparing a camera](https://docs.scrypted.app/camera-preparation)
-* [Shinobi: two-way audio](https://docs.shinobi.video/monitors/two-way-audio)
-* ZoneMinder: [VStarcam CS662](https://wiki.zoneminder.com/Vstarcam_CS662), [GeoVision](https://wiki.zoneminder.com/Geovision), [D-Link](https://forums.zoneminder.com/viewtopic.php?p=132251)
 * [Home Assistant: EZVIZ](https://www.home-assistant.io/integrations/ezviz/)
 * [Homebridge: Eufy streaming settings](https://github.com/homebridge-eufy-security/plugin/wiki/Streaming-Settings)
 
@@ -55,18 +51,16 @@ reports that an entry is wrong, the log says what the camera answered.
 Read in published answers of such cameras; not tried on the cameras themselves.
 
 * [IPCameraScanner](https://uithub.com/andy521/IPCameraScanner), [RTSP sign-in of many cameras](https://yurichev.com/blog/RTSP_auth/), nmap's service list (facts only)
-* [Axis](https://developer.axis.com/video-streaming-and-recording/video-streaming/how-to-guides/rtsp/); Reolink: [go2rtc 331](https://github.com/AlexxIT/go2rtc/issues/331), [Monocle forum](https://forum.monoclecam.com/topic/1133/reolink-e1-outdoor-401-unauthorized); Tapo: [Scrypted 327](https://github.com/koush/scrypted/issues/327); Hikvision: [Media3 357](https://github.com/androidx/media/issues/357), [ExoPlayer 9800](https://github.com/google/ExoPlayer/issues/9800); [VIVOTEK](https://live-devel.live555.narkive.com/72EOarGA/vivatek-digest-authentication)
+* [Axis](https://developer.axis.com/video-streaming-and-recording/video-streaming/how-to-guides/rtsp/); Reolink: [go2rtc 331](https://github.com/AlexxIT/go2rtc/issues/331); Hikvision: [Media3 357](https://github.com/androidx/media/issues/357), [ExoPlayer 9800](https://github.com/google/ExoPlayer/issues/9800); [VIVOTEK](https://live-devel.live555.narkive.com/72EOarGA/vivatek-digest-authentication)
 
 ## Published lists
 
-* iSpyConnect: [Hikvision](https://www.ispyconnect.com/camera/hikvision), [Avigilon](https://www.ispyconnect.com/camera/avigilon), [TVT](https://www.ispyconnect.com/camera/tvt), [DoorBird](https://www.ispyconnect.com/camera/doorbird), [Tenda](https://www.ispyconnect.com/camera/tenda), [GeoVision](https://www.ispyconnect.com/camera/geovision), [YCC365](https://www.ispyconnect.com/camera/ycc365-plus), [Tiandy](https://www.ispyconnect.com/camera/tiandy)
 * SmartRTSP: [table](https://www.smartrtsp.com/guides/ip-camera-rtsp-url-table), [Grandstream](https://www.smartrtsp.com/cameras/grandstream), [Eufy](https://www.smartrtsp.com/cameras/eufy), [Tiandy](https://www.smartrtsp.com/cameras/tiandy)
 * [SCW: addresses of nearly every maker](https://www.getscw.com/decoding/rtsp)
 * [AvertX: addresses of other makers](https://www.avertx.com/faqs/list-of-thirdparty-camera-rtsp-urls/)
 * [EIZO, for i-PRO](https://www.eizoglobal.com/support/db/faq/231?page=1)
-* [Camlytics: YCC365](https://camlytics.com/camera/ycc365)
 
 ## Forums and reports, by brand
 
-* No-name cameras: [CamHi / SV3C](https://www.ipcamtalk.com/posts/811176), [XMeye (Xiongmai): its control port, in a security report](https://luismirandaacebedo.github.io/CVE-2025-65857), [V380](https://community.home-assistant.io/t/v380s-camera/50446), [VStarcam C29S](https://community.netcamstudio.com/t/help-connecting-vstarcam-c29s/2738), [Yoosee](https://community.home-assistant.io/t/cant-ptz-control-yoosee-ip-camera/288069), [YCC365](https://www.ipcamtalk.com/threads/ycc365-plus.38903), [Tuya](https://anjielo.com/en-ie/blogs/news/how-to-connect-a-tuya-smart-camera-to-an-anjielo-video-doorbell-via-home-assistant)
-* [Zosi](https://ipcamtalk.com/posts/758045), [Swann](https://community.home-assistant.io/t/swann-dvr-cctv-systems-and-ha/239349?page=3), [Tenda CP3](https://community.home-assistant.io/t/linking-tenda-cp3-camera/483050), [D-Link DCS-8000LHV2](https://community.home-assistant.io/t/d-link-dcs-8000lhv2-integration/232283), [Aqara G5 Pro](https://smarthomescene.com/reviews/aqara-g5-pro-camera-review-and-frigate-setup), [Hikvision doorbells' speaker](https://community.home-assistant.io/t/hikvision-doorbell-2-way-audio-stream/963528), [DoorBird in Avycon's recorders](https://avycon.freshdesk.com/support/solutions/articles/36000296102-doorbird-integration-with-avycon-recorders), [Panasonic (in Japanese)](https://kinoshita-hidetoshi.github.io/Programing-Items/cpp_vs/connect_camera/connect_with_rtsp.html)
+* No-name cameras: [CamHi / SV3C](https://www.ipcamtalk.com/posts/811176), [XMeye (Xiongmai): its control port, in a security report](https://luismirandaacebedo.github.io/CVE-2025-65857), [V380](https://community.home-assistant.io/t/v380s-camera/50446), [Yoosee](https://community.home-assistant.io/t/cant-ptz-control-yoosee-ip-camera/288069), [YCC365](https://www.ipcamtalk.com/threads/ycc365-plus.38903), [Tuya](https://anjielo.com/en-ie/blogs/news/how-to-connect-a-tuya-smart-camera-to-an-anjielo-video-doorbell-via-home-assistant)
+* [Zosi](https://ipcamtalk.com/posts/758045), [Swann](https://community.home-assistant.io/t/swann-dvr-cctv-systems-and-ha/239349?page=3), [Tenda CP3](https://community.home-assistant.io/t/linking-tenda-cp3-camera/483050), [D-Link DCS-8000LHV2](https://community.home-assistant.io/t/d-link-dcs-8000lhv2-integration/232283), [Hikvision doorbells' speaker](https://community.home-assistant.io/t/hikvision-doorbell-2-way-audio-stream/963528), [DoorBird in Avycon's recorders](https://avycon.freshdesk.com/support/solutions/articles/36000296102-doorbird-integration-with-avycon-recorders), [Panasonic (in Japanese)](https://kinoshita-hidetoshi.github.io/Programing-Items/cpp_vs/connect_camera/connect_with_rtsp.html)

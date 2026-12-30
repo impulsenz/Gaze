@@ -1168,8 +1168,7 @@ impl Relay {
     /// pictures (motion detection and so the time-lapse, alert pictures,
     /// snapshots): damaged frames are dropped, not passed on. ffmpeg's H.264
     /// decoder otherwise outputs a frame with lost packets (green or magenta
-    /// smears until the next keyframe); other viewers such as Blue Iris drop
-    /// them. Never for copying (recording): this is a decoder setting.
+    /// smears until the next keyframe). Never for copying (recording): this is a decoder setting.
     pub fn decode_input_args(&self) -> Vec<String> {
         let mut a: Vec<String> = DISCARD_DAMAGED.map(String::from).to_vec();
         a.extend(self.own_angle_args());
