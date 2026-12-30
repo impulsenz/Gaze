@@ -156,7 +156,7 @@ Who is told what (`notify.per_camera`, the table on Settings → Notifications):
 
 Runs `smartctl --scan -j`, then `smartctl -a -j` per drive (the program is optional and external; nothing is linked). `parse` turns one drive's JSON into `Drive` (health `ok` / `warning` / `failing` / `unknown`); `run` rescans every 6 h and tells `notify::send` once per new problem. Shown in Settings → Network & system; `/api/smart` is admin only. Read-only: recording and storage never consult it.
 
-Backup (Settings → Backup, `export_config` / `import_config` in `web/setup.rs`): a .zip of settings, users, people, learned data and, optionally, the **Evidence Locker** (`locker/cases.json` + `locker/<case>/<file>`, stored not compressed). The export is written to `nvr-data/tmp/` and streamed (a locker can be many gigabytes); the import streams the upload to a file first. Importing adds cases that aren't here and never replaces or changes one that is (`cases::import_case`).
+Backup (Settings → Backup, `export_config` / `import_config` in `web/setup.rs`): a .zip of settings, users, people, learned data and, optionally, the **Evidence Locker** (`locker/cases.json` + `locker/<case>/<file>`, stored not compressed), inside a file locked with the password of the account that exports it (`.gaze`, `locked.rs`: Argon2id, ChaCha20-Poly1305 in pieces of 64 KB; its first 46 bytes tell whether a password is the right one, which the page asks `POST /api/config/import/check` before it sends the file). An import takes two passwords, the account's and the file's (`X-Gaze-Password`, `X-Gaze-File-Password`); the page asks for the second only when the first doesn't open the file. It is unlocked into `nvr-data/tmp/`, removed afterwards. The .zip and .toml files of older versions, without a lock, are still imported. With "Keep this NVR's login" the account that imports keeps its password, two-step sign-in, tokens and role (`Users::import`, `keep`). The export is written to `nvr-data/tmp/` and streamed (a locker can be many gigabytes); the import streams the upload to a file first. Importing adds cases that aren't here and never replaces or changes one that is (`cases::import_case`).
 
 Recordings timeline (`drawTimeline`, `drawVTimeline`, `tlMerged`): merged by default (one lane of every camera's footage and alerts, along the bottom or down the side), or one lane per camera; the choice is `localStorage` `tl-merge`. The per-camera blue time-lapse strip exists only in the by-camera lanes.
 
@@ -391,7 +391,10 @@ deep storage <archive dir>/<camera folder>/*.mp4     archive::retention (days, G
 * An alert card's hover preview (`hoverPreview`, starting on `pointerenter`; `hoverSources` lists the ways to play it, each tried when the one before fails: light footage, full-quality clip, the clip converted by the server as a whole, `play_converted` with `len`; the card's own `pointerenter` warms the HLS playlist) plays the alert's
   `preview` (`library::preview_at`: the sub-stream timeline copy, else a local
   sub-stream continuous recording) and falls back to `play` (the HD clip); opening
-  the alert always plays `play`.
+  the alert always plays `play`. Which part: the activity and, on each side, a
+  share of the alert's whole video (`previewPart`; `Item::video_secs`; View →
+  extra before and after, this browser's `rec-around`, 20 %, at most 30 s). Light
+  footage whose file ends before the alert does (`preview_short`) comes after the clip.
 * Recordings timeline drawing (`drawTimeline`): while it slides (drag past the edge, wheel), `slideDraw` →
   `tlSlideFrame` moves a drawing three views wide (`drawTimeline(true)`: `.lw` / `.axw`, `--slide`) and redraws
   only when half the margin is used; the drag's end draws it normally. Alert cards (`evMarks`) are grouped by

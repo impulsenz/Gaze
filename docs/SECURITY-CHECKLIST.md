@@ -72,6 +72,9 @@ X-1 in `TECH-DEBT.md`.
       `new_ways_into_an_account_need_the_password_again` finds the handlers.
       A password change signs out every other session; API tokens stay
       unless the owner removes them too (another GAZE may record with one).
+- [ ] The exported setup leaves GAZE only locked with the password of the
+      account that exports it (`locked.rs`), and is never written unlocked while
+      it is made. Neither password is logged. A new export of settings does the same.
 - [ ] An account whose access has ended (`User::expires`, Settings → Users) is
       refused everywhere a user is looked up: password sign-in (`Users::check`,
       told only with the right password), sessions (`session_user`) and API

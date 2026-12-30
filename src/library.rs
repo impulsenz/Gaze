@@ -54,6 +54,14 @@ pub struct Item {
     /// None when there is none (the preview then plays `play`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preview: Option<Play>,
+    /// The light footage's file ends before the alert does (it goes on in the
+    /// next file): the preview plays the alert's own clip first then.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub preview_short: bool,
+    /// How long an alert's video is (what is kept from before and after the
+    /// activity included): the preview plays a part of it around the activity.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub video_secs: Option<f64>,
 }
 
 pub struct Query {
@@ -161,15 +169,13 @@ pub fn play_at(rt: &CameraRuntime, recs: &[Recording], e: Option<&Event>, t: Dat
 /// the light copy kept for the timeline (`tl`), else a continuous recording
 /// of the sub stream. `play` is what the alert plays already: kept when it is
 /// sub-stream footage itself. (`recs`: the local recordings, read only when
-/// there is no light copy: footage in deep storage is not previewed.)
-fn preview_at<'a>(rt: &CameraRuntime, tl: &[Recording], recs: impl FnOnce() -> &'a [Recording], e: &Event, play: Option<&Play>) -> Option<Play> {
+/// there is no light copy: footage in deep storage is not previewed.) With it:
+/// does the file end before the alert does?
+fn preview_at<'a>(rt: &CameraRuntime, tl: &[Recording], recs: impl FnOnce() -> &'a [Recording], e: &Event, play: Option<&Play>) -> Option<(Play, bool)> {
     let t = e.start;
-    let at = |r: &Recording, url: String| Play {
-        url,
-        offset: ((t - r.start).num_milliseconds() as f64 / 1000.0 - 3.0).max(0.0),
-        file_start: r.start,
-        kind: "recording",
-        name: r.name.clone(),
+    let at = |r: &Recording, url: String| {
+        let offset = ((t - r.start).num_milliseconds() as f64 / 1000.0 - 3.0).max(0.0);
+        (Play { url, offset, file_start: r.start, kind: "recording", name: r.name.clone() }, r.end + CDuration::seconds(2) < e.end)
     };
     let covers = |r: &&Recording| r.start <= t && t <= r.end + CDuration::seconds(2);
     if let Some(r) = tl.iter().find(covers) {
@@ -298,6 +304,8 @@ pub fn search(mgr: &Manager, q: &Query) -> Vec<Item> {
                     seen: true,
                     backed_up: false,
                     preview: None,
+                    preview_short: false,
+                    video_secs: None,
                 });
             }
         }
@@ -322,7 +330,10 @@ pub fn search(mgr: &Manager, q: &Query) -> Vec<Item> {
                 continue;
             }
             let play = if e.clip.is_some() && e.clip_start.is_some() { play_at(&rt, &[], Some(&e), e.start) } else { play_at(&rt, recs(), Some(&e), e.start) };
-            let preview = preview_at(&rt, tl(), local, &e, play.as_ref());
+            let (preview, preview_short) = preview_at(&rt, tl(), local, &e, play.as_ref()).map_or((None, false), |(p, short)| (Some(p), short));
+            let d = &rt.cfg.detect;
+            let before = e.clip_start.map_or(d.pre_seconds as f64, |t| (e.start - t).num_milliseconds() as f64 / 1000.0);
+            let video_secs = Some((before.max(0.0) + (e.end - e.start).num_milliseconds() as f64 / 1000.0 + d.post_seconds as f64).round());
             // Its full-quality clip is still to come (saved a few seconds
             // after the activity stops); meanwhile it plays from the
             // continuous recording, if there is one.
@@ -350,6 +361,8 @@ pub fn search(mgr: &Manager, q: &Query) -> Vec<Item> {
                 seen: mgr.seen.is_seen(&e.id, e.start),
                 backed_up: backed.as_ref().is_some_and(|b| crate::backup::has_alert(b, &e.id)),
                 preview,
+                preview_short,
+                video_secs,
                 // (Without the picture's numbers for description search: ten times the rest, and the page has no use for them.)
                 event: Some(Event { meaning: e.meaning.map(|m| crate::events::Meaning { text: m.text, ..Default::default() }), ..e }),
             });

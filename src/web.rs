@@ -209,6 +209,7 @@ pub fn router(mgr: Arc<Manager>) -> Router {
         .route("/api/alerts/unseen", post(alerts_unseen))
         .route("/api/config/export", post(export_config))
         .route("/api/config/locker", get(locker_size))
+        .route("/api/config/import/check", post(import_check))
         .route("/api/config/import", post(import_config).layer(DefaultBodyLimit::disable()))
         .route("/api/cameras", get(list_cameras).post(add_camera))
         .route("/api/cameras/{id}", put(update_camera).delete(delete_camera))

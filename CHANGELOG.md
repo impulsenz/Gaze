@@ -1,5 +1,12 @@
 # What's new in GAZE
 
+## Unreleased
+
+* **The exported setup is locked with your password.** The file from Settings → Backup → **Download backup** can no longer be opened and read by whoever gets hold of it: it needs the password you typed when you exported it, and GAZE asks for that on import. Change your password later, and the file keeps the one it was made with. It can't be opened without it, so don't forget it. Files exported before this still import; they have no lock, so make a new one and delete them.
+* **Alert previews show more than the activity.** Putting the pointer on an alert (or tapping it on a phone) now also plays some of the video from before and after the activity: 20% of the alert's whole video on each side, at most 30 seconds. Choose 0 to 50% on the Alerts page, under **View**.
+* **Fixed: alert previews stopped too soon.** They began a little early but ran only as long as the activity, so its last 3 seconds were never shown. An alert whose light footage ends halfway, because it goes on in the next file, now plays from its own clip instead.
+* **Fixed: importing a setup could change your own password back.** With “Keep this NVR's login” ticked, a backup that included passwords still put back the password your account had then.
+
 ## 1.0.72 — December 2026
 
 * **Fixed: windows whose buttons did nothing.** Some windows (Daily summary, Time-lapse video, API tokens, Two-step sign-in, Windows Notifier, Uninstall, Add to a case …) stayed behind, hidden, when you closed them with Esc. Opened again, their buttons did nothing until the page was reloaded.

@@ -32,8 +32,8 @@ impl Drop for TempDownload {
     }
 }
 
-/// Send a ZIP made for this download, then delete it.
-pub(super) async fn send_zip(path: PathBuf, name: String) -> Response {
+/// Send a file made for this download, then delete it.
+pub(super) async fn send_made(path: PathBuf, name: String) -> Response {
     let file = match tokio::fs::File::open(&path).await {
         Ok(f) => f,
         Err(e) => return bad(e.into()),
@@ -42,7 +42,7 @@ pub(super) async fn send_zip(path: PathBuf, name: String) -> Response {
     let body = Body::from_stream(TempDownload { stream: Some(tokio_util::io::ReaderStream::new(file)), path });
     (
         [
-            (header::CONTENT_TYPE, "application/zip".to_string()),
+            (header::CONTENT_TYPE, if name.ends_with(".zip") { "application/zip" } else { "application/octet-stream" }.to_string()),
             (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{name}\"")),
             (header::CONTENT_LENGTH, len.to_string()),
         ],
@@ -54,7 +54,7 @@ pub(super) async fn send_zip(path: PathBuf, name: String) -> Response {
 #[derive(Deserialize)]
 pub(super) struct ExportCfgQuery {
     /// The password of the account asking (admin): a backup holds the
-    /// whole setup.
+    /// whole setup, and is locked with it.
     #[serde(default)]
     password: String,
     #[serde(default)]
@@ -82,13 +82,16 @@ pub(super) struct ExportCfgQuery {
 
 /// Backup format (manifest.json in the .zip). Version 1 (before 0.6.89)
 /// had no manifest. Every version reads every older backup; an older GAZE
-/// reading a newer backup ignores the settings it doesn't know.
+/// reading a newer backup ignores the settings it doesn't know. Since
+/// 1.0.73 the .zip is inside a file locked with a password (`locked.rs`).
 const BACKUP_FORMAT: u32 = 2;
 
-/// Download the whole setup as one backup file (.zip): settings, cameras
+/// Download the whole setup as one backup file: settings, cameras
 /// and profiles (settings.toml), users with their layouts (users.json), and
 /// people & vehicles with their photos (known.json, known/). Without
-/// `passwords`, every password, key and token is left out.
+/// `passwords`, every password, key and token is left out. The file is a
+/// .zip locked with the password of the account asking: nobody can open it
+/// without. It is locked as it is written, never on the drive unlocked.
 pub(super) async fn export_config(State(m): App, user: Viewer, ConnectInfo(addr): ConnectInfo<SocketAddr>, Json(q): Json<ExportCfgQuery>) -> Response {
     // The administrator's own password again (a signed-in browser left
     // open isn't enough to take the whole setup away).
@@ -100,17 +103,20 @@ pub(super) async fn export_config(State(m): App, user: Viewer, ConnectInfo(addr)
             return err(StatusCode::FORBIDDEN, "that password isn't right — enter your own (administrator) password to export");
         }
     }
+    if q.password.is_empty() {
+        return err(StatusCode::BAD_REQUEST, "enter a password: the backup is locked with it");
+    }
     let mut cfg = m.config();
     if !q.passwords {
         cfg.remove_secrets();
     }
     // Written to a file (the Evidence Locker can be many gigabytes), then sent.
-    let tmp = m.data_dir.join("tmp").join(format!("backup-{}.zip", Local::now().format("%Y%m%d%H%M%S%3f")));
+    let tmp = m.data_dir.join("tmp").join(format!("backup-{}.gaze", Local::now().format("%Y%m%d%H%M%S%3f")));
     let (m2, tmp2) = (m.clone(), tmp.clone());
     let res = tokio::task::spawn_blocking(move || {
         use std::io::Write;
         let _ = std::fs::create_dir_all(tmp2.parent().unwrap_or(std::path::Path::new(".")));
-        let mut z = zip::ZipWriter::new(std::fs::File::create(&tmp2)?);
+        let mut z = zip::ZipWriter::new_stream(crate::locked::Locker::new(std::io::BufWriter::new(std::fs::File::create(&tmp2)?), &q.password)?);
         let opt = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
         let mut parts = Vec::new();
         if q.settings {
@@ -177,7 +183,7 @@ pub(super) async fn export_config(State(m): App, user: Viewer, ConnectInfo(addr)
             }))?
             .as_bytes(),
         )?;
-        z.finish()?;
+        z.finish()?.into_inner().finish()?;
         anyhow::Ok(())
     })
     .await;
@@ -186,7 +192,7 @@ pub(super) async fn export_config(State(m): App, user: Viewer, ConnectInfo(addr)
         Err(e) => Err(anyhow::anyhow!("{e}")),
     };
     match res {
-        Ok(()) => send_zip(tmp, format!("gaze-backup-{}.zip", Local::now().format("%Y-%m-%d"))).await,
+        Ok(()) => send_made(tmp, format!("gaze-backup-{}.gaze", Local::now().format("%Y-%m-%d"))).await,
         Err(e) => {
             let _ = std::fs::remove_file(&tmp);
             bad(e)
@@ -204,12 +210,39 @@ pub(super) struct ImportQuery {
     keep_login: bool,
 }
 
-/// Restore a backup: the .zip from Export, or an older settings-only .toml.
+/// A password sent in a header (as base64 of UTF-8).
+fn header_password(headers: &HeaderMap, name: &str) -> Option<String> {
+    let b = base64::engine::general_purpose::STANDARD.decode(headers.get(name)?).ok()?;
+    String::from_utf8(b).ok()
+}
+
+#[derive(Deserialize)]
+pub(super) struct ImportCheck {
+    /// The first bytes of the file (base64; `locked::HEAD` of them say enough).
+    head: String,
+    password: String,
+}
+
+/// Before a backup is sent (it can be many gigabytes): is it locked, and is this its password? (Admin only: /api/config/.)
+pub(super) async fn import_check(Json(q): Json<ImportCheck>) -> Response {
+    let head = base64::engine::general_purpose::STANDARD.decode(&q.head).unwrap_or_default();
+    if !crate::locked::is_locked(&head) {
+        return Json(json!({ "locked": false, "opens": true })).into_response();
+    }
+    match check_password_blocking(move || crate::locked::opens(&head, &q.password)).await {
+        Some(Ok(opens)) => Json(json!({ "locked": true, "opens": opens })).into_response(),
+        Some(Err(e)) => bad(e),
+        None => bad(anyhow::anyhow!("the password couldn't be checked")),
+    }
+}
+
+/// Restore a backup: the locked file from Export, the .zip of a GAZE before 1.0.73, or an older settings-only .toml.
+/// A locked one needs the password it was made with: in a header of its own, else the administrator's is tried.
 /// Passwords the backup left out are kept from the settings in use. It can bring accounts along, so it needs the
 /// administrator's password too (in a header, as base64 of UTF-8: the body is the file).
 pub(super) async fn import_config(State(m): App, Query(q): Query<ImportQuery>, admin: Admin, body: Body) -> Response {
-    let given = admin.headers.get("x-gaze-password").and_then(|v| base64::engine::general_purpose::STANDARD.decode(v).ok()).and_then(|b| String::from_utf8(b).ok());
-    if let Err(res) = admin.password_again(&m, &given.unwrap_or_default()).await {
+    let given = header_password(&admin.headers, "x-gaze-password").unwrap_or_default();
+    if let Err(res) = admin.password_again(&m, &given).await {
         // (Taken to its end: a browser still sending doesn't show the answer.)
         let mut rest = body.into_data_stream();
         while let Some(Ok(_)) = futures_util::StreamExt::next(&mut rest).await {}
@@ -218,12 +251,35 @@ pub(super) async fn import_config(State(m): App, Query(q): Query<ImportQuery>, a
     // The upload goes to a file first (a backup with an Evidence Locker can be
     // many gigabytes), and is read from there.
     let tmp = m.data_dir.join("tmp").join(format!("import-{}.zip", Local::now().format("%Y%m%d%H%M%S%3f")));
-    let res = import_config_inner(&m, q, body, &tmp).await;
+    let unlock = header_password(&admin.headers, "x-gaze-file-password").unwrap_or(given);
+    let me = q.keep_login.then(|| admin.name.clone());
+    let res = import_config_inner(&m, q, me, body, &tmp, unlock).await;
     let _ = std::fs::remove_file(&tmp);
+    let _ = std::fs::remove_file(unlocked(&tmp));
     match res {
         Ok((n, restart, what)) => Json(json!({ "ok": true, "cameras": n, "restart_required": restart, "message": format!("Imported {what}.") })).into_response(),
         Err(e) => bad(e),
     }
+}
+
+/// Where a locked upload is unlocked to.
+fn unlocked(tmp: &std::path::Path) -> PathBuf {
+    tmp.with_extension("unlocked.zip")
+}
+
+/// The upload itself, or, when it is locked, what is in it (unlocked beside it, in GAZE's own data folder; the
+/// upload is deleted, so that a big one isn't there twice for long).
+fn unlock_upload(tmp: &std::path::Path, password: &str) -> anyhow::Result<PathBuf> {
+    use std::io::Read;
+    let mut head = Vec::new();
+    std::fs::File::open(tmp)?.take(crate::locked::HEAD as u64).read_to_end(&mut head)?;
+    if !crate::locked::is_locked(&head) {
+        return Ok(tmp.to_path_buf());
+    }
+    let to = unlocked(tmp);
+    crate::locked::unlock(std::io::BufReader::new(std::fs::File::open(tmp)?), password, std::io::BufWriter::new(std::fs::File::create(&to)?))?;
+    std::fs::remove_file(tmp)?;
+    Ok(to)
 }
 
 /// Put the Evidence Locker of a backup (`locker/…`) back: cases already here
@@ -260,12 +316,15 @@ fn import_locker(zip_path: &std::path::Path) -> anyhow::Result<Option<(usize, us
     Ok(Some((added, skipped)))
 }
 
-async fn import_config_inner(m: &Arc<Manager>, q: ImportQuery, body: Body, tmp: &std::path::Path) -> anyhow::Result<(usize, bool, String)> {
+/// `me`: the account that signs in as before ("Keep this NVR's login").
+async fn import_config_inner(m: &Arc<Manager>, q: ImportQuery, me: Option<String>, body: Body, tmp: &std::path::Path, password: String) -> anyhow::Result<(usize, bool, String)> {
     save_upload(body, tmp, u64::MAX).await?;
+    let up = tmp.to_path_buf();
+    let tmp = check_password_blocking(move || unlock_upload(&up, &password)).await.ok_or_else(|| anyhow::anyhow!("the backup couldn't be opened"))??;
 
     async {
         // Every file in the backup except the locker's (at most 500 MB unpacked).
-        let tp = tmp.to_path_buf();
+        let tp = tmp.clone();
         let (is_zip, files, plain) = tokio::task::spawn_blocking(move || {
             use std::io::Read;
             let mut head = [0u8; 2];
@@ -304,7 +363,7 @@ async fn import_config_inner(m: &Arc<Manager>, q: ImportQuery, body: Body, tmp: 
             Some(b) => Some(String::from_utf8(b)?),
             None if manifest.is_some() => None,
             None if is_zip => anyhow::bail!("this .zip isn't a GAZE backup (no settings.toml in it)"),
-            None => Some(String::from_utf8(body.clone()).map_err(|_| anyhow::anyhow!("choose the backup file made by Export (.zip or .toml)"))?),
+            None => Some(String::from_utf8(body.clone()).map_err(|_| anyhow::anyhow!("choose the backup file made by Export (.gaze, or .zip or .toml from an older GAZE)"))?),
         };
         let users = read("users.json");
         let known = read("known.json");
@@ -325,7 +384,7 @@ async fn import_config_inner(m: &Arc<Manager>, q: ImportQuery, body: Body, tmp: 
             tracing::info!("importing a backup made by GAZE {v}");
         }
         if let Some(u) = users {
-            let (got, skipped) = m.users.import(&u)?;
+            let (got, skipped) = m.users.import(&u, me.as_deref())?;
             parts.push(format!("{got} user(s) with their layouts"));
             if skipped > 0 {
                 parts.push(format!("{skipped} new user(s) skipped — the backup has no passwords; add them in Settings → Users"));
@@ -348,7 +407,7 @@ async fn import_config_inner(m: &Arc<Manager>, q: ImportQuery, body: Body, tmp: 
             parts.push("which alerts were viewed".to_string());
         }
         if is_zip {
-            let tp = tmp.to_path_buf();
+            let tp = tmp.clone();
             if let Some((added, skipped)) = tokio::task::spawn_blocking(move || import_locker(&tp)).await?? {
                 parts.push(format!("{added} Evidence Locker case(s){}", if skipped > 0 { format!(" ({skipped} already here, left as they are)") } else { String::new() }));
             }

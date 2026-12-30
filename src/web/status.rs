@@ -514,7 +514,7 @@ pub(super) async fn get_logs(Query(q): Query<LogQuery>) -> Response {
 pub(super) async fn log_report(State(m): App, user: Viewer) -> Response {
     let mut now = status_value(&m, &user, "").await;
     match crate::report::make(&m, now["cameras"].take()).await {
-        Ok(path) => send_zip(path, format!("GAZE-report-{}.zip", Local::now().format("%Y-%m-%d-%H%M"))).await,
+        Ok(path) => send_made(path, format!("GAZE-report-{}.zip", Local::now().format("%Y-%m-%d-%H%M"))).await,
         Err(e) => bad(e),
     }
 }

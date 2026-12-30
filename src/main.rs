@@ -54,6 +54,7 @@ mod library;
 mod live;
 mod livemux;
 mod load;
+mod locked;
 mod logfile;
 mod logs;
 mod longlapse;

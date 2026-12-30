@@ -4118,7 +4118,7 @@ $('nc-file').onchange = async () => {
   const pw = await askPassword('to import a setup', 'Import'); if (!pw) return;
   const b = $('nc-import'); b.disabled = true; b.textContent = 'Importing…';
   try {
-    const r = await importSetup(f, true, pw);
+    const r = await importSetup(f, true, pw); if (!r) return;
     toast(r.message + (r.restart_required ? ' Restart GAZE to use the new web address.' : ''));
     await loadSettings(); await refreshStatus(); await loadKnownPeople();
   } catch (e) { toast(e.message, true); } finally { b.disabled = false; b.textContent = '⤓ Import settings'; }
@@ -7057,8 +7057,8 @@ function downloadItem(it) {
   else exportVideo(it.camera, new Date(it.start).getTime() - 5000, Math.max(new Date(it.end).getTime(), new Date(it.start).getTime() + 10000) + 5000);
 }
 // Putting the pointer on an alert card's picture plays (at once; its list of pieces is asked for when the pointer reaches the card) the alert there, from the light sub-stream
-// footage when there is some (`preview`; opening the alert still plays full quality): muted, from its start to its end
-// and round again, a line along the bottom showing how far. Where the pointer is sets the speed, as holding in an opened
+// footage when there is some (`preview`; opening the alert still plays full quality): muted, the activity with
+// some of the video before and after it (previewPart) and round again, a line along the bottom showing how far. Where the pointer is sets the speed, as holding in an opened
 // alert does (`scrubSpeed`, shown by a thin bar of the zones along the bottom): 1× in the middle, 5× and 10× forward towards the right,
 // 1×, 5× and 10× backwards towards the left (back through the start goes round to the end) — until the pointer leaves (a click still opens
 // it). One at a time; not on touch screens. What doesn't play is tried another way (hoverSources), and the card says so
@@ -7106,13 +7106,23 @@ function stopHoverPreview(th) {
 // whole (`conv`) so that it can be gone through backwards too. `it.pvAt`: the first of them not known to fail.
 function hoverSources(it) {
   const out = [];
-  for (const pl of [it.preview && {...it.preview, stream: 'sub'}, it.play]) {
+  const light = it.preview && {...it.preview, stream: 'sub'};
+  // (Light footage that ends in the middle of the alert, as its file did: the alert's own clip has all of it.)
+  for (const pl of it.preview_short && it.play && it.play.kind === 'clip' ? [it.play, light] : [light, it.play]) {
     if (!pl || noNativePlayback.has(playerKey({...pl, camera: it.camera}))) continue;
     if (pl.kind !== 'clip' && hlsReady() && /^media\/[^/]+\/(rec|tl)\//.test(pl.url)) out.push({pl, hls: pl.url.replace(/^media\//, 'api/hls-file/')});
     out.push({pl, url: pl.url});
   }
   if (it.play && convertedUrl(it.play.url)) out.push({pl: it.play, conv: true});
   return out;
+}
+// Which part of a file the preview plays, in seconds: the activity, and View → "extra before and after" (% of the
+// alert's whole video, at most 30 s) on each side of it. The file may begin later or end sooner (`ended`).
+function previewPart(it, pl) {
+  if (it.kept) return [pl.offset || 0, 6];  // (evidence: all that was kept, see `go`)
+  const act = Math.max(0, (new Date(it.end) - new Date(it.start)) / 1000), at = Math.max(0, (new Date(it.start) - new Date(pl.file_start)) / 1000);
+  const more = Math.min(30, (it.video_secs || act + 18) * store.get('rec-around', 20) / 100), from = Math.max(0, at - more);
+  return [from, Math.max(6, at + act + more - from)];
 }
 // tap: played on a phone by tapping the card (phonePlay): at normal speed, with the sound as the alert
 // window last had it, controls on the picture.
@@ -7121,9 +7131,10 @@ function startHoverPreview(th, it, tap = false) {
   if (!pl || !th.isConnected || (!tap && !th.matches(':hover')) || (HOVER_PV.cur && HOVER_PV.cur.th === th)) return;
   stopHoverPreview();
   th.querySelector(':scope > .pv-no')?.remove();
+  const [start, wanted] = previewPart(it, pl);
+  let len = wanted;
   // (The converted video begins there.)
-  const from = src.conv ? 0 : pl.offset || 0;
-  let len = Math.max(6, (new Date(it.end) - new Date(it.start)) / 1000);
+  const from = src.conv ? 0 : start;
   const v = document.createElement('video');
   v.className = 'rc-pv'; v.playsInline = true;
   v.muted = tap ? store.get('alert-muted', false) : true; v.volume = store.get('volume', 1);
@@ -7154,7 +7165,7 @@ function startHoverPreview(th, it, tap = false) {
     tag.textContent = b ? (speed < 2 ? `\u25c0\ufe0e 1\u00d7` : `\u23ea ${speed}\u00d7`) : `${speed}\u00d7 \u23e9`;
     drive();
   };
-  const go = () => { if (it.kept && isFinite(v.duration)) len = v.duration; v.currentTime = from; p.ready = true; drive(); };
+  const go = () => { if (isFinite(v.duration)) len = it.kept ? v.duration : Math.max(1, Math.min(len, v.duration - from)); v.currentTime = from; p.ready = true; drive(); };
   // It didn't play: the next way (for as long as the page shows this alert).
   const fail = (why) => {
     if (HOVER_PV.cur !== p) return;
@@ -7205,7 +7216,7 @@ function startHoverPreview(th, it, tap = false) {
   if (!src.conv) { v.src = pl.url; return; }
   p.get = new AbortController();
   tag.hidden = false; tag.textContent = 'Converting\u2026';
-  fetch(`${convertedAt(pl.url, pl.offset || 0)}&len=${Math.min(120, Math.ceil(len) + 4)}`, {signal: p.get.signal}).then(async (r) => {
+  fetch(`${convertedAt(pl.url, start)}&len=${Math.min(120, Math.ceil(len) + 4)}`, {signal: p.get.signal}).then(async (r) => {
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `HTTP ${r.status}`);
     const b = await r.blob(); if (HOVER_PV.cur !== p) return;
     tag.hidden = !p.goBack && p.speed < 2; p.zone = undefined; if (HOVER_PV.at && !tap) p.steer(HOVER_PV.at); else tag.hidden = true;
@@ -7318,6 +7329,9 @@ function applyRecCols() {
 }
 $('rec-cols').onchange = (e) => { store.set('rec-cols', +e.target.value || 0); applyRecCols(); };
 applyRecCols();
+// How much more than the activity the preview on a card plays, on each side: % of the alert's whole video (remembered).
+$('rec-around').value = store.get('rec-around', 20);
+$('rec-around').onchange = (e) => store.set('rec-around', +e.target.value);
 $('rec-collapse').onclick = () => {
   const keys = [...new Set(recList().map(it => groupOf(it.start, recGroup).key))];
   if (keys.some(k => !recFolded.has(k))) keys.forEach(k => recFolded.add(k)); else keys.forEach(k => recFolded.delete(k));
@@ -15248,8 +15262,19 @@ async function paintCloudStatus() {
 
 // ---------- backup ----------
 // The body is the file, so the password goes in a header (base64: a header can't carry every letter).
-const importSetup = (file, keepLogin, password) => api('api/config/import?keep_login=' + keepLogin, {method: 'POST', body: file,
-  headers: {'Content-Type': 'application/octet-stream', 'X-Gaze-Password': btoa(String.fromCharCode(...new TextEncoder().encode(password)))}});
+const b64 = (bytes) => btoa(String.fromCharCode(...bytes)), b64Text = (text) => b64(new TextEncoder().encode(text));
+// A backup is locked with the password of the account that made it. Usually that is the one just given; if it isn't,
+// it is asked for (and tried on the file's first bytes, before all of it is sent). null: cancelled.
+async function importSetup(file, keepLogin, password) {
+  const head = b64(new Uint8Array(await file.slice(0, 64).arrayBuffer()));
+  let key = password;
+  for (let n = 0; !(await api('api/config/import/check', {method: 'POST', json: {head, password: key}})).opens; n++) {
+    key = await askText(`${n ? 'That password doesn’t open this backup.' : 'This backup is locked with another password.'}\nEnter the password that the account that made it had at that time:`, '', {password: true, current: true, ok: 'Import'});
+    if (!key) return null;
+  }
+  return api('api/config/import?keep_login=' + keepLogin, {method: 'POST', body: file,
+    headers: {'Content-Type': 'application/octet-stream', 'X-Gaze-Password': b64Text(password), 'X-Gaze-File-Password': b64Text(key)}});
+}
 function renderBackup(body) {
   body.innerHTML = `<div class="card"><h2>Export setup</h2>
     <p class="muted" style="margin-top:0">One file with everything you've set up, to restore after reinstalling or to copy to another computer: every camera and its settings, zones and masks, modes, notifications, smart-home links, users with their settings, camera access and layouts, People &amp; vehicles with all their face and vehicle recognition data, and which alerts were viewed. Recordings, alerts and Evidence Locker footage are not included (download evidence from its case).</p>
@@ -15260,12 +15285,12 @@ function renderBackup(body) {
       <label class="check"><input type="checkbox" id="bk-st" checked> Learned states (garage door open / shut…) with their example pictures</label>
       <label class="check"><input type="checkbox" id="bk-lrn" checked> What GAZE has learned along the way (which alerts have been viewed)</label>
       <label class="check"><input type="checkbox" id="bk-lck" disabled> <span id="bk-lck-t">Evidence Locker — checking…</span></label></div>
-    <label class="check"><input type="checkbox" id="bk-pw"> Include passwords, keys and tokens${tip('Camera passwords, users’ passwords (stored scrambled) and two-step sign-in, API tokens, notification and MQTT passwords, live-streaming keys. Without them, importing on this computer keeps the passwords it has now; on a new computer you type them in again.')} (keep the file somewhere safe)</label>
-    <div class="row" style="margin-top:8px"><input type="password" id="bk-pass" placeholder="Your password (to confirm it's you)" autocomplete="current-password" style="max-width:300px"><button class="primary" id="bk-export">⇩ Download backup</button></div>
-    <div class="hint">A backup made by this version can be imported by later versions, and older versions read what they know of it.</div></div>
+    <label class="check"><input type="checkbox" id="bk-pw"> Include passwords, keys and tokens${tip('Camera passwords, users’ passwords (stored scrambled) and two-step sign-in, API tokens, notification and MQTT passwords, live-streaming keys. Without them, importing on this computer keeps the passwords it has now; on a new computer you type them in again.')}</label>
+    <div class="row" style="margin-top:8px"><input type="password" id="bk-pass" placeholder="Your password (locks the file)" autocomplete="current-password" style="max-width:300px"><button class="primary" id="bk-export">⇩ Download backup</button></div>
+    <div class="hint">The file is locked with the password you type here: nobody can open it or read your settings without it, and importing asks for it. If you change your password later, this file keeps the one it was made with. A forgotten password can't be recovered, so the file is then of no use. Later versions of GAZE can import it; versions before 1.0.73 can't.</div></div>
     <div class="card"><h2>Import setup</h2>
-    <p class="muted" style="margin-top:0">Replaces all cameras and settings with the ones in the backup. Cameras not in it are removed (their recordings stay on disk). Users and People &amp; vehicles in the backup are added or updated; others here are kept. Passwords the backup doesn't have are kept from this computer.</p>
-    <input type="file" id="bk-file" accept=".zip,.toml,application/zip,text/plain">
+    <p class="muted" style="margin-top:0">Replaces all cameras and settings with the ones in the backup. Cameras not in it are removed (their recordings stay on disk). Users and People &amp; vehicles in the backup are added or updated; others here are kept. Passwords the backup doesn't have are kept from this computer. A locked backup needs the password it was made with.</p>
+    <input type="file" id="bk-file" accept=".gaze,.zip,.toml,application/zip,text/plain">
     <label class="check"><input type="checkbox" id="bk-keep" checked> Keep this NVR's login and web address</label>
     <div class="actions"><button id="bk-import" class="danger">Import</button></div><div id="bk-result"></div></div>`;
   // The Evidence Locker: every case with its notes, videos and pictures (can be large, so it starts unticked).
@@ -15283,7 +15308,7 @@ function renderBackup(body) {
     try {
       const r = await fetch('api/config/export', {method: 'POST', headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({password: pw, passwords: chk('bk-pw'), settings: chk('bk-set'), people: chk('bk-ppl'), users: chk('bk-usr'), learned: chk('bk-lrn'), states: chk('bk-st'), locker: chk('bk-lck')})});
-      await saveAnswer(r, 'gaze-backup.zip');
+      await saveAnswer(r, 'gaze-backup.gaze');
       $('bk-pass').value = '';
       toast('Backup downloaded');
     } catch (e) { toast(e.message, true); } finally { b.disabled = false; }
@@ -15294,7 +15319,7 @@ function renderBackup(body) {
     if (!await askOk('Replace all cameras and settings with the imported file?')) return;
     const pw = await askPassword('to import a setup', 'Import'); if (!pw) return;
     try {
-      const r = await importSetup(f, chk('bk-keep'), pw);
+      const r = await importSetup(f, chk('bk-keep'), pw); if (!r) return;
       $('bk-result').innerHTML = `<div class="ok" style="margin-top:8px">✓ ${esc(r.message)}${r.restart_required ? ' Restart GAZE to use the new web address.' : ''}</div>`;
       toast(r.message);
       await loadSettings(); await refreshStatus(); await loadKnownPeople();

@@ -132,7 +132,7 @@ addEventListener('load', function () {
           <button class="primary" id="nc-scan" title="Look for cameras on this computer's network (ONVIF and RTSP)">🔍 Scan network for cameras</button>
           <button type="button" id="nc-add">+ Add a camera by hand</button>
           <button type="button" id="nc-import" title="Moving from another GAZE? Bring in its cameras and settings from a backup file (Settings → Export / import setup)">⤓ Import settings</button>
-          <input type="file" id="nc-file" accept=".zip,.toml,application/zip,text/plain" hidden>
+          <input type="file" id="nc-file" accept=".gaze,.zip,.toml,application/zip,text/plain" hidden>
         </div>
         <details class="nc-more"><summary class="muted small">Cameras on another network?</summary>
           <input type="text" id="nc-nets" placeholder="Also search e.g. 192.168.5.0/24" title="Networks this computer isn't directly on (behind a router), separated by commas" style="width:260px;margin-top:6px"></details>
@@ -225,6 +225,8 @@ addEventListener('load', function () {
           <select id="rec-cols"><option value="">Auto</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option>7</option><option>8</option><option>9</option><option>10</option></select>
           <label class="small muted" for="rec-group">Group by</label>
           <select id="rec-group"><option value="day">Day</option><option value="part">Time of day</option><option value="hour">Hour</option></select>
+          <label class="small muted" for="rec-around" title="The video played on a card (pointer on its picture, or a tap on a phone) also shows this much of the alert’s whole video from before the activity, and as much from after it: at most 30 seconds on each side">Preview: extra before and after</label>
+          <select id="rec-around"><option value="0">None (only the activity)</option><option value="10">10% of the video</option><option value="20">20% of the video</option><option value="30">30% of the video</option><option value="40">40% of the video</option><option value="50">50% of the video</option></select>
           <button type="button" class="small" id="rec-collapse" title="Fold every group away, or open them all again (or click a group's own heading)">− Fold all groups</button>
         </div>
       </div>

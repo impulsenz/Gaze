@@ -51,6 +51,23 @@ test('alert hover', { toml: cam('front'), files, view: { width: 1400, height: 90
     await sleep(150);
     must(await th.evaluate((el) => !el.querySelector('video, .scrub-guide')), `${id}: still playing after the pointer left`);
   }
+  // From before the activity to after it: 20% of the alert's whole video (24 s: 3 before, 6 of activity, 15 after) on each
+  // side, as chosen under View; none: the activity alone, all of it.
+  const part = (percent) => page.evaluate((n) => {
+    if (n != null) { $('rec-around').value = n; $('rec-around').onchange({ target: $('rec-around') }); }
+    const it = document.querySelector('.rc[data-eid=light]')._it;
+    return [previewPart(it, it.preview), previewPart(it, it.play)].map((x) => x.map((y) => Math.round(y * 10) / 10).join());
+  }, percent);
+  for (const [percent, light, clip] of [[null, '55.2,15.6', '0,13.8'], ['0', '60,6', '3,6'], ['50', '48,30', '0,21']]) {
+    const got = await part(percent);
+    must(got[0] === light && got[1] === clip, `the part played with ${percent ?? 'the usual'} %: ${got.join(' and ')}, not ${light} and ${clip}`);
+  }
+  await part('20');
+  const lit = await page.locator('.rc[data-eid=light] .thumb').boundingBox();
+  await page.mouse.move(lit.x + lit.width * 0.5, lit.y + lit.height / 2);
+  const first = await until('the light footage is not played', 8000, () => page.evaluate(() => { const v = document.querySelector('.rc[data-eid=light] video'); return v && v.videoWidth && v.currentTime > 1 && v.currentTime; }));
+  must(first >= 55 && first < 60, `played from ${first} s, not from before the activity (55.2)`);
+  await page.mouse.move(5, 5);
   // Opened: the picture over its bar stays as it is when a drag, or Ctrl + A, selects what is around it (it went blue).
   await page.locator('.rc[data-eid=damaged] .thumb').click();
   const bar = page.locator('#rp-controls .scrub'), look = bar.locator('.preview');

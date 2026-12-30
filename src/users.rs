@@ -471,9 +471,11 @@ impl Users {
 
     /// From a backup: accounts here are updated (role, cameras, layouts —
     /// and the password etc. when the backup has them); new ones are added
-    /// when the backup has their password. Returns (updated or added,
+    /// when the backup has their password. `keep`: the account that signs in
+    /// as it does now (its password, two-step sign-in, tokens and role stay;
+    /// only its layouts come from the backup). Returns (updated or added,
     /// skipped for want of a password).
-    pub fn import(&self, json: &[u8]) -> Result<(usize, usize)> {
+    pub fn import(&self, json: &[u8], keep: Option<&str>) -> Result<(usize, usize)> {
         let incoming: Vec<User> = serde_json::from_slice(json)?;
         let (mut n, mut skipped) = (0, 0);
         {
@@ -482,6 +484,10 @@ impl Users {
                 let Ok(name) = check_name(&u.username) else { continue };
                 u.username = name;
                 match users.iter_mut().find(|x| x.username.eq_ignore_ascii_case(&u.username)) {
+                    Some(x) if keep.is_some_and(|k| k.eq_ignore_ascii_case(&x.username)) => {
+                        x.layouts = u.layouts;
+                        n += 1;
+                    }
                     Some(x) => {
                         x.role = u.role;
                         x.cameras = u.cameras;
@@ -1170,8 +1176,16 @@ mod tests {
         heard("a last day");
         u.logout(&t);
         heard("a sign-out");
-        u.import(&u.export(true)).unwrap();
+        u.import(&u.export(true), None).unwrap();
         heard("accounts from a backup");
+        // The account that imports keeps its own password when asked to; without that, the backup's comes back.
+        let old = u.export(true);
+        u.new_password("told", "a newer password").unwrap();
+        u.import(&old, Some("Told")).unwrap();
+        assert!(u.check("told", "a newer password", "192.0.2.1").is_ok());
+        u.import(&old, None).unwrap();
+        assert!(u.check("told", "another password", "192.0.2.1").is_ok());
+        heard("a password from a backup");
         // The accounts file can't be written: the change counts, so it is told.
         std::fs::remove_file(&u.file).unwrap();
         std::fs::create_dir_all(u.file.join("in the way")).unwrap();
