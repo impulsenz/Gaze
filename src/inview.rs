@@ -40,14 +40,15 @@ pub struct InView {
 }
 
 impl InView {
-    /// One look's results: (kind, confidence) of each thing that counts for this camera.
-    pub fn look(&mut self, now: Instant, found: &[(&str, f32)], min_confidence: f32) {
+    /// One look's results: (kind, confidence) of each thing that counts for this camera. `sure`: how sure the AI must be of a kind.
+    pub fn look(&mut self, now: Instant, found: &[(&str, f32)], sure: impl Fn(&str) -> f32) {
         self.looked = Some(now);
         let count = |label: &str, from: f32| found.iter().filter(|(l, c)| *l == label && *c >= from).count();
         for (label, s) in &mut self.there {
-            let (sure, any) = (count(label, min_confidence), count(label, STAYS.min(min_confidence)));
+            let need = sure(label);
+            let (certain, any) = (count(label, need), count(label, STAYS.min(need)));
             if any >= s.count {
-                *s = Seen::new(now, sure.max(s.count));
+                *s = Seen::new(now, certain.max(s.count));
                 continue;
             }
             (s.missed, s.most) = (s.missed + 1, s.most.max(any));
@@ -56,8 +57,8 @@ impl InView {
             }
         }
         self.there.retain(|_, s| s.count > 0);
-        for (label, _) in found.iter().filter(|(_, c)| *c >= min_confidence) {
-            self.there.entry(label.to_string()).or_insert_with(|| Seen::new(now, count(label, min_confidence)));
+        for (label, _) in found.iter().filter(|(l, c)| *c >= sure(l)) {
+            self.there.entry(label.to_string()).or_insert_with(|| Seen::new(now, count(label, sure(label))));
         }
     }
 
@@ -99,20 +100,20 @@ mod tests {
         let at = |s: u64| t + Duration::from_secs(s);
         let still = ["vehicle".to_string()];
         assert_eq!(v.due(&still), Duration::ZERO, "a first look finds what is already there");
-        v.look(at(0), &[("vehicle", 0.8)], 0.5);
+        v.look(at(0), &[("vehicle", 0.8)], |_| 0.5);
         assert_eq!(there(&v, at(1)), [is("vehicle", 1)]);
         assert_eq!(v.due(&still), Duration::from_secs(30));
         // Less sure now and then, or missed once: still there.
-        v.look(at(30), &[("vehicle", 0.35)], 0.5);
-        v.look(at(60), &[], 0.5);
+        v.look(at(30), &[("vehicle", 0.35)], |_| 0.5);
+        v.look(at(60), &[], |_| 0.5);
         assert_eq!((there(&v, at(61)), v.due(&still)), (vec![is("vehicle", 1)], Duration::from_secs(5)));
-        v.look(at(65), &[("vehicle", 0.7)], 0.5);
+        v.look(at(65), &[("vehicle", 0.7)], |_| 0.5);
         // It drives off: many quick looks don't end it at once, ten seconds do.
         for i in 66..70 {
-            v.look(at(i), &[], 0.5);
+            v.look(at(i), &[], |_| 0.5);
         }
         assert_eq!(there(&v, at(70)), [is("vehicle", 1)]);
-        v.look(at(76), &[], 0.5);
+        v.look(at(76), &[], |_| 0.5);
         assert!(v.there(at(76)).is_empty());
         assert_eq!(v.due(&still), Duration::from_secs(60));
     }
@@ -120,9 +121,9 @@ mod tests {
     #[test]
     fn a_person_standing_still_is_there_and_weak_sightings_are_not() {
         let (mut v, t) = (InView::default(), Instant::now());
-        v.look(t, &[("person", 0.4)], 0.5);
+        v.look(t, &[("person", 0.4)], |_| 0.5);
         assert!(v.there(t).is_empty(), "below the camera's confidence");
-        v.look(t, &[("person", 0.6), ("vehicle", 0.9)], 0.5);
+        v.look(t, &[("person", 0.6), ("vehicle", 0.9)], |_| 0.5);
         assert_eq!(there(&v, t), [is("person", 1), is("vehicle", 1)]);
         assert_eq!(v.due(&["vehicle".into()]), Duration::from_secs(10));
         // Nobody has looked for a long time: not known, so not claimed.
@@ -134,21 +135,21 @@ mod tests {
         let (mut v, t) = (InView::default(), Instant::now());
         let at = |s: u64| t + Duration::from_secs(s);
         let (p, weak) = (("person", 0.8), ("person", 0.35));
-        v.look(at(0), &[p, weak], 0.5);
+        v.look(at(0), &[p, weak], |_| 0.5);
         assert_eq!(there(&v, at(0)), [is("person", 1)], "one that is not sure isn't counted");
-        v.look(at(1), &[p, p, p], 0.5);
+        v.look(at(1), &[p, p, p], |_| 0.5);
         assert_eq!(there(&v, at(1)), [is("person", 3)]);
         // One is hidden behind another for a moment, or less sure.
-        v.look(at(2), &[p, p], 0.5);
-        v.look(at(3), &[p, p, weak], 0.5);
+        v.look(at(2), &[p, p], |_| 0.5);
+        v.look(at(3), &[p, p, weak], |_| 0.5);
         assert_eq!(there(&v, at(3)), [is("person", 3)]);
         // One has left; then all.
         for i in [5, 9, 13] {
-            v.look(at(i), &[p, p], 0.5);
+            v.look(at(i), &[p, p], |_| 0.5);
         }
         assert_eq!(there(&v, at(13)), [is("person", 2)]);
         for i in [15, 19, 23] {
-            v.look(at(i), &[], 0.5);
+            v.look(at(i), &[], |_| 0.5);
         }
         assert!(v.there(at(23)).is_empty());
     }

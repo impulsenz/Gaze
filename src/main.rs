@@ -12,6 +12,7 @@ mod buffer;
 mod camcheck;
 mod camclock;
 mod camlog;
+mod camstats;
 mod cases;
 mod clip;
 mod clock;

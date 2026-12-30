@@ -568,7 +568,11 @@ function explainError(e, why) {
   if (/Connection refused|timed out|No route/i.test(e)) return e + ' — camera not reachable; check the IP address and that RTSP is turned on.';
   return e;
 }
+// What stands in place of a camera's picture before there is one, or when there won't be (camera window → Recording →
+// Home, Away and Night).
+const picText = (c) => c.mode_use === 'private' ? `🔒 Private while GAZE is on ${(MODE_INFO[status.mode && status.mode.effective] || MODE_INFO.home)[1]}` : c.enabled ? 'Connecting…' : 'Camera disabled';
 function camState(c) {
+  if (c.mode_use === 'private') return {cls: 'disabled', text: 'Private'};
   if (!c.enabled) return {cls: 'disabled', text: 'Disabled'};
   if (c.streams && c.streams.main && c.streams.main.state === 'retrying') return {cls: 'retrying', text: 'Offline'};
   const rec = c.recorder || c.buffer;
@@ -581,6 +585,7 @@ function camState(c) {
     return c.detect && c.detect.event_active ? {cls: 'recording', text: 'REC'} : {cls: 'armed', text: 'Armed'};
   }
   if (c.record_mode === 'off') return {cls: 'idle', text: 'Live'};
+  if (c.mode_use === 'norecord') return {cls: 'idle', text: 'Not recording'};
   if (rec && !rec.scheduled) return {cls: 'idle', text: 'Off schedule'};
   return {cls: 'idle', text: 'Idle'};
 }
@@ -2468,6 +2473,22 @@ function askInstallWatchdog() {
   };
   dlg.showModal();
 }
+// A camera that has just become private (or is shown again): its last picture goes from this page at once.
+const privateNow = new Set();
+function paintPrivate() {
+  for (const c of status.cameras) {
+    const is = c.mode_use === 'private';
+    if (is === privateNow.has(c.id)) continue;
+    if (is) privateNow.add(c.id); else privateNow.delete(c.id);
+    for (const q of ['main', 'sub']) Live.urls.delete(Live.key(c.id, q));
+    // (The tiles are drawn again by `dashKey`.)
+    document.querySelectorAll(`#cam-tray [data-tray="${CSS.escape(c.id)}"]`).forEach(b => {
+      b.querySelectorAll('video.live-v').forEach(v => v.remove()); b.classList.remove('mse');
+      b.querySelector('img').removeAttribute('src'); const m = b.querySelector('.msg'); m.hidden = false; m.textContent = picText(c);
+    });
+    if (page === 'live' && focusId === c.id && !focusPlayback) bindFocusImage(c);
+  }
+}
 async function refreshStatus(pushed) {
   // (`pushed`: the status the live socket just brought; otherwise it is asked for.)
   if (pushed) status = pushed;
@@ -2510,6 +2531,7 @@ async function refreshStatus(pushed) {
     document.documentElement.classList.toggle('no-timelapse', !TIMELAPSE);
   }
   paintMode();
+  paintPrivate();
   // A camera now watches for something else: redo the chips.
   const kinds = filterTypes().map(t => t[0]).join();
   if (kinds !== refreshStatus.kinds) { const was = refreshStatus.kinds; refreshStatus.kinds = kinds; if (was != null) renderFilters(); }
@@ -4052,7 +4074,7 @@ function renderDash() {
     el.className = 'surface tile';
     el.dataset.id = c.id;
     el.dataset.q = q;
-    el.innerHTML = `<img alt=""><div class="msg">${c.enabled ? 'Connecting…' : 'Camera disabled'}</div>${overlayHtml(c, q)}${editing ? '<div class="rz"></div>' : ''}`;
+    el.innerHTML = `<img alt=""><div class="msg">${esc(picText(c))}</div>${overlayHtml(c, q)}${editing ? '<div class="rz"></div>' : ''}`;
     const img = el.querySelector('img');
     img.onload = () => { el.querySelector('.msg').hidden = true; };
     // Coming back to the Live page: the last picture seen is there from the
@@ -4957,7 +4979,7 @@ function bindFocusImage(c) {
   surf.querySelectorAll(':scope > video.live-v').forEach(v => v.remove());
   surf.classList.remove('mse');
   img.removeAttribute('src');
-  $('focus-msg').hidden = false; $('focus-msg').textContent = 'Connecting…';
+  $('focus-msg').hidden = false; $('focus-msg').textContent = picText(c);
   img.onload = () => { $('focus-msg').hidden = true; };
   focusUnbind = bindLive(img, c.id, q);
   offlineAfter($('focus-msg'), img, c.id);
@@ -12310,7 +12332,7 @@ function renderCameras(body) {
     const det = cfg.remote ? '' : cfg.detect.ai ? '<span class="chip ai">AI</span>' : cfg.detect.motion ? '<span class="chip">Motion</span>' : '';
     // (Icons on the name's line, next to AI: no extra line on the card.)
     const feats = [cfg.ptz && cfg.ptz.enabled ? '<span class="chip" title="Pan / tilt / zoom">PTZ</span>' : '', cfg.talk ? '<span class="chip ico" title="Talk through its speaker">🎙</span>' : '', cfg.sound && cfg.sound.enabled ? '<span class="chip ico" title="Sound detection">🔊</span>' : '', (cfg.privacy || []).length ? '<span class="chip ico" title="Privacy areas">🙈</span>' : ''].join('');
-    el.innerHTML = `<div class="surface camprev"><img alt=""><div class="msg">${cfg.enabled ? 'Connecting…' : 'Camera off'}</div><div class="st">${c ? livePillHtml(c) : ''}</div></div>
+    el.innerHTML = `<div class="surface camprev"><img alt=""><div class="msg">${cfg.enabled ? esc(c ? picText(c) : 'Connecting…') : 'Camera off'}</div><div class="st">${c ? livePillHtml(c) : ''}</div></div>
       <div class="cam-body"><div class="cam-name"><b>${esc(cfg.name)}</b>${det}${feats}<span class="cam-sub" title="${esc(mode)}">${esc(mode)}</span></div>
         ${c && c.record_check ? `<div class="warnc small">⚠ ${esc(c.record_check)}</div>` : ''}
         ${sched ? `<div class="cam-chips">${sched}</div>` : ''}
@@ -12563,6 +12585,28 @@ function stopPreviews() { previewImgs.splice(0).forEach(i => i.removeAttribute('
 
 // Changes each time a camera's settings window is opened.
 let camDlgGen = 0;
+// Camera window → AI: how sure the AI must be, a slider for each kind of object ticked under "Alert on".
+const confUI = {
+  base: 0.7, of: {}, shown: '',
+  start(d) { this.base = d.min_confidence; this.of = {...(d.confidence || {})}; this.shown = ''; this.draw(); },
+  // Another camera's.
+  copy(d) {
+    const had = Object.keys(this.of); this.start(d);
+    for (const k of had) this.of[k] ??= this.base; // (saving merges: a value that is to go is written over)
+    $('d-confs').dispatchEvent(new Event('change', {bubbles: true}));
+  },
+  get(k) { return this.of[k] ?? this.base; },
+  draw() {
+    const box = $('d-confs'); if (!box) return;
+    const kinds = [...document.querySelectorAll('#d-objs input:checked')].map(i => i.value), key = kinds.join('|') || '-';
+    if (key === this.shown) return;
+    this.shown = key;
+    const name = (k) => k[0].toUpperCase() + k.slice(1);
+    box.innerHTML = kinds.map(k => { const v = Math.round(this.get(k) * 100); return `<div class="row d-conf"><span>${esc(labelIcon(k))} ${esc(name(k))}</span><input type="range" min="5" max="95" value="${v}" data-kind="${esc(k)}" aria-label="How sure the AI must be of: ${esc(name(k))}"><b>${v}%</b></div>`; }).join('')
+      || '<div class="hint" style="margin:0">Tick what to alert on above first.</div>';
+    box.querySelectorAll('input').forEach(i => i.oninput = () => { this.of[i.dataset.kind] = +i.value / 100; i.nextElementSibling.textContent = i.value + '%'; });
+  },
+};
 async function openCameraDialog(id, clone) {
   camDlgGen++;
   await Promise.all([loadBrands(), !settings && loadSettings().catch(() => {}), !sysinfo && api('api/system').then(r => { sysinfo = r; }, () => {})]);
@@ -12681,6 +12725,9 @@ async function openCameraDialog(id, clone) {
         <div class="sched"><div class="chips" id="c-days">${DAYS.map((d, i) => `<label><input type="checkbox" value="${i}" ${c.schedule.days.includes(i) ? 'checked' : ''}>${d}</label>`).join('')}</div>
           <div class="row" style="margin-top:8px"><input type="time" id="c-start" value="${esc(c.schedule.start)}" style="width:auto"><span class="muted">to</span><input type="time" id="c-end" value="${esc(c.schedule.end)}" style="width:auto"></div>
           <div class="hint">If the end is earlier than the start, recording runs overnight. Same start and end = all day.</div></div>
+        <h3>Home, Away and Night${tip('What this camera does while GAZE is in each mode (the switch at the top of the page, a schedule, who is home, or Home Assistant). Example: a camera in the living room is private at Home and records when you are Away.')}</h3>
+        ${Object.entries(MODE_INFO).map(([k, [ic, t]]) => `<label for="c-use-${k}">${ic} ${t}</label><div><select id="c-use-${k}">${[['', 'As always'], ['norecord', 'Not recorded (live view and alerts carry on)'], ['private', 'Private: no picture, no sound, no recording']].map(([v, x]) => `<option value="${v}" ${((c.mode_use || {})[k] || '') === v ? 'selected' : ''}>${x}</option>`).join('')}</select></div>`).join('')}
+        <span></span><div class="hint" style="margin-top:0">Private: GAZE disconnects from the camera, so nobody can see or hear it live, on any page, link or Home Assistant, and there are no alerts from it. What was recorded before stays. The camera starts again by itself, within seconds, when the mode changes. It only stops GAZE: the camera's own app and memory card aren't affected.</div>
         <h3>Video</h3>
         <span></span><div><label class="check"><input type="checkbox" id="c-tlcopy" ${c.timeline_copy !== false ? 'checked' : ''}> Also record the sub-stream, for a quick timeline</label>
           <div class="hint">With “HD 24/7”: the sub-stream is recorded too, so the timeline opens and scrubs instantly (alerts and downloads still use HD). Uses roughly 5–15% extra space.</div></div>
@@ -12770,8 +12817,8 @@ async function openCameraDialog(id, clone) {
         <div><div class="chips" id="d-objs">${objs.map(o => `<label><input type="checkbox" value="${o}" ${c.detect.objects.includes(o) ? 'checked' : ''}>${o}</label>`).join('')}</div>
           ${more.length ? `<details class="more-objs"><summary>More things to watch for…</summary><div class="chips" id="d-more">${more.map(o => `<label><input type="checkbox" value="${o}">${o}</label>`).join('')}</div>
             <div class="hint">Tick one to add it to the list above.</div></details>` : ''}</div>
-        <label for="d-conf">How sure the AI must be${tip('The AI gives each thing it finds a score: how sure it is. Lower finds more (and more mistakes); higher is stricter. Example: at 50% a person it’s 70% sure about alerts; a shadow it’s 30% sure about doesn’t.')}</label>
-        <div class="row"><input type="range" id="d-conf" min="5" max="95" value="${Math.round(c.detect.min_confidence * 100)}" style="flex:1"><span id="d-conf-v" class="muted" style="width:40px">${Math.round(c.detect.min_confidence * 100)}%</span></div>
+        <label>How sure the AI must be${tip('The AI gives each thing it finds a score: how sure it is. Lower finds more (and more mistakes); higher is stricter. Example: with Person at 50% someone it’s 70% sure about alerts; a shadow it’s 30% sure about doesn’t. Each kind you alert on has its own slider: a camera that mistakes a bin for a person but never misses a car needs only Person higher.')}</label>
+        <div id="d-confs"></div>
         <label for="d-trig">What makes an alert</label>
         <div><select id="d-trig"><option value="motion">Any motion</option><option value="objects">Only recognized objects (ignores trees, shadows, rain)</option></select>${tip('Any motion: every movement can become an alert, and the AI adds what it saw. Only recognized objects: an alert only when the AI finds something ticked above — far fewer alerts from wind, rain and headlights.')}
           <label class="check" style="margin-top:6px;display:flex"><input type="checkbox" id="d-animals" ${c.detect.ignore_animals !== false ? 'checked' : ''}> Check motion with AI first — no alert when it's a cat (or another animal you don't watch for)${tip('With “Any motion”, the AI looks at each movement before it becomes an alert. If it’s an animal that isn’t ticked above (and nothing you do watch for), it isn’t kept. Tick “cat” above to get alerts for cats.')}</label>
@@ -12979,7 +13026,7 @@ async function openCameraDialog(id, clone) {
     const r = await api('api/ptz/test', {method: 'POST', json: {camera: camBody}}).catch(e => ({ok: false, error: e.message}));
     $('p-result').innerHTML = r.ok ? `<span class="ok">✓ PTZ works.</span> ${r.presets.length} preset(s)${r.presets.length ? ': ' + r.presets.map(p => esc(p.name)).join(', ') : ''}.` : `<span class="err">✗ ${esc(r.error)}</span>`;
   };
-  $('d-conf').oninput = () => $('d-conf-v').textContent = val('d-conf') + '%';
+  confUI.start(c.detect); $('d-objs').closest('[data-tab]').addEventListener('change', () => confUI.draw());
   setupBrand(!id || !!clone);
   // A new camera: the cameras found on the network (not yet added) to pick
   // the address from. Picking one when adding fills in the brand and name.
@@ -13134,7 +13181,7 @@ function fillCamera(from, parts) {
       put('d-pre', d.pre_seconds); put('d-post', d.post_seconds); put('d-join', d.join_seconds); put('d-fps', d.fps);
     },
     ai() {
-      put('d-ai', d.ai); put('d-conf', Math.round(d.min_confidence * 100)); put('d-trig', d.trigger); put('d-int', d.ai_interval); put('d-animals', d.ignore_animals);
+      put('d-ai', d.ai); confUI.copy(d); put('d-trig', d.trigger); put('d-int', d.ai_interval); put('d-animals', d.ignore_animals);
       // (Ignoring pets goes with neither alerting on dogs and cats nor following them: off while the list changes.)
       put('d-pets', false); tick(['#d-objs', '#d-more'], canonKinds(d.objects), 'd-objs'); put('d-pets', d.ignore_pets);
       put('d-mask-ai', d.ai_ignores_mask);
@@ -13879,6 +13926,7 @@ function collectCamera() {
     record_audio: chk('c-audio'), transcode: chk('c-transcode'), record_fps: num('c-fps'), segment_seconds: num('c-seg'),
     storage_dir: val('c-dir').trim(), retention_days: Math.round(num('c-ret')), max_storage_gb: num('c-max'),
     rotate: +val('c-rotate') || 0, zones: dlgZones.map(z => ({...z})),
+    mode_use: Object.fromEntries(Object.keys(MODE_INFO).map(k => [k, val('c-use-' + k)])),
     timeline_copy: $('c-tlcopy') ? chk('c-tlcopy') : true, onvif_events: chk('c-onvif-ev'), onvif_motion: chk('c-onvif-mo'), set_clock: chk('c-clock'), privacy: privacyValue(), privacy_modes: [...document.querySelectorAll('.c-priv-mode')].filter(x => x.checked).map(x => x.value), stream_live: chk('c-rtmp-on'), stream_url: rtmpJoin(val('c-rtmp-to'), val('c-rtmp')), stream_saved: rtmpSaved(), dewarp: {enabled: chk('c-fe'), yaw: num('c-fe-yaw'), pitch: num('c-fe-pitch'), width: num('c-fe-width'), lens: num('c-fe-lens')},
     osd: readOsd(),
     // (Which stream the grid shows is chosen on the Live page; the stored value is kept as it was.)
@@ -13888,7 +13936,7 @@ function collectCamera() {
       patrol: $('p-patrol').dataset.loaded ? [...document.querySelectorAll('#p-patrol input:checked')].map(i => i.value) : ((cameraCfgs.find(x => x.id === editingId) || {ptz: {}}).ptz.patrol || []), patrol_seconds: Math.max(0, Math.round(num('p-patrol-s')) || 0), roam: chk('p-roam'),
       follow: chk('p-follow'), follow_objects: [...document.querySelectorAll('#p-follow-objs input:checked')].map(i => i.value)},
     detect: {...camKeep.detect, motion: chk('d-motion'), min_contrast: num('d-contrast'), min_object_px: Math.round(num('d-objpx')),
-      make_time_ms: Math.round(num('d-make') * 1000), min_travel_px: Math.round(num('d-travel')), mask: maskValue(), ai: chk('d-ai'), objects, min_confidence: num('d-conf') / 100,
+      make_time_ms: Math.round(num('d-make') * 1000), min_travel_px: Math.round(num('d-travel')), mask: maskValue(), ai: chk('d-ai'), objects, min_confidence: confUI.base, confidence: confUI.of,
       trigger: val('d-trig'), pre_seconds: Math.round(num('d-pre')), post_seconds: Math.round(num('d-post')), join_seconds: Math.max(0, Math.round(num('d-join')) || 0), fps: Math.round(num('d-fps')), ai_interval: num('d-int'), ignore_parked: chk('d-parked'), ignore_animals: chk('d-animals'), ignore_pets: chk('d-pets'), ai_ignores_mask: chk('d-mask-ai'), parked_seconds: Math.max(10, Math.round(num('d-parked-s')) || 60),
       parked_objects: [...document.querySelectorAll('#d-parked-objs input:checked, #d-parked-more input:checked')].map(i => i.value)},
   };
@@ -17667,8 +17715,29 @@ actions:
         {% if m.camera and pictures %}{% set d = dict(d, image='/api/image_proxy/' ~ pictures[0]) %}{% endif %}
         {{ d }}
 `;
+// A name as it is in a topic (`slug` in mqtt.rs).
+const mqSlug = (x) => String(x).toLowerCase().replace(/[^a-z0-9]/g, '_');
+/** An example for Home Assistant: the camera says something when it sees a person (mqtt.rs, `<prefix>/<camera>/say`). */
+const haSayAutomation = (prefix, c, text) => {
+  const t = (prefix.trim().replace(/^\/+|\/+$/g, '') || 'gaze') + '/' + mqSlug(c.id);
+  return `alias: ${JSON.stringify(c.name + ' speaks to people')}
+description: The camera says this when a person comes into its picture. Change the text, or the trigger, as you like.
+mode: single
+triggers:
+  - trigger: mqtt
+    topic: ${JSON.stringify(t + '/person')}
+    payload: "ON"
+actions:
+  - action: mqtt.publish
+    data:
+      topic: ${JSON.stringify(t + '/say')}
+      payload: ${JSON.stringify(text || 'Hello, can I help you?')}
+  - delay: "00:01:00"
+`;
+};
 function renderSmartHome(body) {
   const q = settings.mqtt || {}, st = q.status || {};
+  const talkers = cameraCfgs.filter(c => c.enabled && c.talk);
   const hooks = JSON.parse(JSON.stringify(settings.webhooks || []));
   const objs = [...new Set(['person', 'vehicle', 'bicycle', 'dog', 'cat', 'package', ...status.cameras.flatMap(c => c.watch || [])]), 'motion'];
   body.innerHTML = `<div class="sh-nav">
@@ -17693,6 +17762,19 @@ function renderSmartHome(body) {
             <li><button type="button" class="small" id="q-ha-copy">📋 Copy the automation</button></li>
             <li>In Home Assistant: Settings → Automations &amp; scenes → Create automation → Create new automation → ⋮ → Edit in YAML. Replace what is there with it, and save.</li>
             <li><button type="button" class="small" id="q-ha-test">Send a test</button> after saving this page. (It goes to every phone and email channel that is on.)</li></ol></details></div>
+      <span></span><details class="q-states" id="q-more"><summary>What automations can use</summary>
+          <p>Everything is on the camera's own device in Home Assistant, or on GAZE's, ready for automations:</p>
+          <ul><li><b>Moving a camera</b> (pan / tilt / zoom turned on): buttons to turn, zoom and go to the home position, a <b>Preset</b> list, and switches for <b>Roam between presets</b> and <b>Follow people</b>. For a longer or slower move, publish for example <code>{"pan": 0.5, "seconds": 2}</code> to <code>${esc(q.prefix || 'gaze')}/&lt;camera&gt;/ptz/set</code> (pan, tilt and zoom from -1 to 1).</li>
+            <li><b>Each camera's statistics</b>: alerts, people, vehicles, animals, packages and motion today, known people and number plates today, and the last of each. The seven-day figures are on “Alerts in 7 days”; the details are its attributes. Counted once a minute.</li>
+            <li><b>The computer</b>: CPU, GPU and memory in use (the average of 30 seconds), and each drive's free space, health and temperature.</li>
+            <li><b>Home, Away and Night</b>: the <b>Mode</b> list switches GAZE, and with it the cameras that are private in a mode.</li></ul></details>
+      <span></span><details class="q-states" id="q-say"><summary>Speak through a camera from Home Assistant</summary>${talkers.length ? `
+          <p>Each camera with two-way audio (${talkers.map(c => esc(c.name)).join(', ')}) has two more controls in Home Assistant, on its device:</p>
+          <ul><li><b>Say</b>: a box for any text (up to 255 characters). The camera says it when you press Enter, and the box is empty again when it is done.</li>
+            <li><b>Say a sentence</b>: a list of your ready phrases (<a href="#settings/voice">Settings → Voice, siren &amp; talking</a>). Choosing one says it.</li></ul>
+          <p>In an automation, add the action <b>Text: Set value</b> or <b>Select: Select option</b> and choose the camera's <b>Say</b> or <b>Say a sentence</b>. Or start from this example, which speaks when a person is seen:</p>
+          <div class="row"><select id="q-say-cam" data-nosave title="Camera">${talkers.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}</select><button type="button" class="small" id="q-say-copy">📋 Copy the example automation</button></div>`
+        : '<p>No camera has two-way audio on. Turn it on in the camera\u2019s settings; the camera then gets a \u201cSay\u201d text box and a list of your ready phrases in Home Assistant.</p>'}</details>
     </div><div id="q-st-list"></div><div class="actions"><button class="primary">Save</button></div></form>`;
   const draw = () => {
     $('wh-list').innerHTML = hooks.length ? hooks.map((h, i) => `<div class="wh card" data-i="${i}" style="margin:0 0 10px;padding:12px">
@@ -17779,11 +17861,10 @@ function renderSmartHome(body) {
   // The learned states and their topics.
   api('api/states').then(list => {
     const box = $('q-st-list'); if (!box || !list.length) return;
-    const slug = (x) => String(x).toLowerCase().replace(/[^a-z0-9]/g, '_');
     const p = (q.prefix || 'gaze').replace(/^\/+|\/+$/g, '') || 'gaze';
     const camName = (id) => (status.cameras.find(c => c.id === id) || {}).name || id;
     box.innerHTML = `<details class="q-states"><summary>Learned states sent (${list.length})</summary><table class="users small"><thead><tr><th>State</th><th>Now</th><th>Topic</th></tr></thead><tbody>
-      ${list.map(st => `<tr><td>${esc(st.name)} <span class="muted">· ${esc(camName(st.camera))}</span></td><td>${esc((st.current || {}).label || '—')}</td><td><code>${esc(`${p}/${slug(st.camera)}/state/${slug(st.name)}`)}</code></td></tr>`).join('')}</tbody></table>
+      ${list.map(st => `<tr><td>${esc(st.name)} <span class="muted">· ${esc(camName(st.camera))}</span></td><td>${esc((st.current || {}).label || '—')}</td><td><code>${esc(`${p}/${mqSlug(st.camera)}/state/${mqSlug(st.name)}`)}</code></td></tr>`).join('')}</tbody></table>
       <div class="hint">Publish anything to <code>…/check</code> after a topic to make GAZE look now.</div></details>`;
   }).catch(() => {});
   $('wh-add').onclick = () => { hooks.push({name: '', enabled: true, url: '', cameras: [], objects: [], picture: false}); draw(); };
@@ -17794,6 +17875,7 @@ function renderSmartHome(body) {
     if (!phone) { $('q-ha-phone').focus(); return toast('Enter your phone’s name in Home Assistant first', true); }
     copyText(haAutomation(val('q-prefix'), phone), 'Automation copied');
   };
+  if ($('q-say-copy')) $('q-say-copy').onclick = () => copyText(haSayAutomation(val('q-prefix'), talkers.find(c => c.id === val('q-say-cam')), ((settings.tts || {}).phrases || [])[0]), 'Automation copied');
   $('q-ha-test').onclick = async () => {
     if (!(settings.mqtt || {}).notify) return toast('Tick it and save first', true);
     try { await api('api/notify/test', {method: 'POST', json: settings.notify}); toast('Sent — check your phone'); } catch (e) { toast(e.message, true); }
@@ -17850,13 +17932,16 @@ function renderModes(body) {
   const camOn = (k, id) => !md[k] || !md[k].cameras || !md[k].cameras.length || md[k].cameras.includes(id);
   const talkers = status.cameras.some(c => c.talk);
   const mqPre = esc((settings.mqtt && settings.mqtt.prefix) || 'gaze');
-  body.innerHTML = `<div class="card"><h2>Home, Away and Night${tip('Like an alarm system: switch modes with the button at the top of every page. Each mode chooses which cameras notify you — on the phone, by email and in Windows notifications alike — and whether cameras with a speaker warn a person they see. Recording and alerts carry on in every mode. Example: Home = only the driveway; Away = everything; Night = everything outside.')}</h2>
+  body.innerHTML = `<div class="card"><h2>Home, Away and Night${tip('Like an alarm system: switch modes with the button at the top of every page. Each mode chooses which cameras notify you — on the phone, by email and in Windows notifications alike — and whether cameras with a speaker warn a person they see. Recording and alerts carry on in every mode, except on a camera set otherwise (camera window \u2192 Recording \u2192 Home, Away and Night). Example: Home = only the driveway; Away = everything; Night = everything outside.')}</h2>
     <p class="muted" style="margin-top:0">Choose which cameras send notifications in each mode, and what cameras with a speaker do when they see a person; then switch with the mode button at the top (now: <b>${esc((MODE_INFO[status.mode.current] || MODE_INFO.away)[1])}</b>).</p>
     <table class="modes"><thead><tr><th></th>${modeKeys.map(k => `<th>${MODE_INFO[k][0]} ${MODE_INFO[k][1]}</th>`).join('')}</tr></thead><tbody>
       <tr class="mode-on"><td><b>Notifications</b></td>${modeKeys.map(k => `<td><label class="check"><input type="checkbox" class="md-on" data-m="${k}" ${md[k] && md[k].notify ? 'checked' : ''}> On</label></td>`).join('')}</tr>
       ${status.cameras.map(c => `<tr><td>${esc(c.name)}</td>${modeKeys.map(k => `<td><input type="checkbox" class="md-cam" data-m="${k}" value="${esc(c.id)}" ${camOn(k, c.id) ? 'checked' : ''}></td>`).join('')}</tr>`).join('')}
       <tr class="mode-on"><td><b>When a person is seen</b>${tip('Cameras ticked in that mode that have a speaker (two-way audio on, camera window \u2192 Recording) answer by themselves: a spoken warning (the first of the siren\u2019s warnings, Settings \u2192 Voice & talking, in the voice chosen there) or the siren itself, for its set time. Once every 3 minutes at most per camera; not on a snoozed camera. Example: Home = nothing, Away = the siren, Night = a spoken warning.')}${talkers ? '' : '<div class="hint">No camera has two-way audio on, so this does nothing yet.</div>'}</td>${modeKeys.map(k => `<td><select class="md-resp" data-m="${k}">${[['', 'Nothing'], ['say', 'Spoken warning'], ['siren', 'Siren']].map(([v, l]) => `<option value="${v}"${((md[k] && md[k].respond) || '') === v ? ' selected' : ''}>${l}</option>`).join('')}</select></td>`).join('')}</tr>
     </tbody></table>
+    ${(() => { const u = modeKeys.map(k => { const of = (w) => status.cameras.filter(c => (c.mode_uses || {})[k] === w).map(c => esc(c.name)).join(', '), p = of('private'), n = of('norecord');
+      return p || n ? `<li>${MODE_INFO[k][0]} <b>${MODE_INFO[k][1]}</b>: ${[p && '🔒 private: ' + p, n && 'not recorded: ' + n].filter(Boolean).join('; ')}</li>` : ''; }).join('');
+      return `<div class="hint" style="margin-top:10px">${u ? `Cameras that are private or not recorded:<ul style="margin:4px 0">${u}</ul>` : ''}A camera can also be private (no picture, no recording) or not recorded in a mode: Settings → Cameras → the camera → Recording → Home, Away and Night.</div>`; })()}
     <label class="check" style="margin-top:10px"><input type="checkbox" id="md-auto" ${md.auto_night ? 'checked' : ''}> While at Home, switch to Night by itself during the night hours${tip('Uses the \u201cAt night\u201d hours of Settings \u2192 Notifications. Example: Home all day, then Night from 23:00 to 06:00 without touching anything. Away stays Away.')}</label>
     <h3 style="margin-top:18px">Switch by who is home${tip('Away when everyone has left, Home when someone comes back. Night is left alone, except that leaving switches it to Away. The mode button still works as before; the next arrival or departure switches again.')}</h3>
     <label>Phones on the home Wi-Fi${tip('One address or name per line, e.g. 192.168.1.40. Give each phone a fixed address in the router (\u201cDHCP reservation\u201d) and turn off \u201cprivate Wi-Fi address\u201d for the home network, or the address changes. GAZE asks each phone every 30 seconds. Phones asleep may not answer for a while: that is what the minutes below are for.')}

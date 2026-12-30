@@ -183,7 +183,7 @@ pub async fn run(mgr: Arc<Manager>) {
     let mut tasks: HashMap<String, (CameraConfig, tokio::task::JoinHandle<()>)> = HashMap::new();
     loop {
         let cfg = mgr.config();
-        let want: Vec<CameraConfig> = cfg.cameras.iter().filter(|c| c.enabled && c.onvif_events).cloned().collect();
+        let want: Vec<CameraConfig> = cfg.cameras.iter().filter(|c| c.enabled && c.onvif_events && mgr.camera(&c.id).is_none_or(|rt| rt.mode_use != "private")).cloned().collect();
         tasks.retain(|id, (c, h)| {
             let keep = want.iter().any(|w| w == c) && !h.is_finished();
             if !keep {

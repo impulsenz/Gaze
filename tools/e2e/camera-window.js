@@ -31,12 +31,12 @@ const UNUSUAL = {
   stream_live: true, stream_url: 'rtmp://127.0.0.1:1/live2/abcd', stream_saved: [{ service: 'twitch', stream_url: 'rtmp://live.twitch.tv/app/efgh' }],
   privacy: [[0.1, 0.1, 0.25, 0.25]], privacy_modes: ['home'], archive_mode: 'custom', archive_after_hours: 77, archive_retention_days: 222, onvif_events: true, onvif_motion: true, set_clock: true, rotate: 180,
   zones: [{ name: 'Gate', kind: 'line', points: [[0.1, 0.2], [0.8, 0.9]], objects: ['person'], required: true, loiter_seconds: 0, direction: 'in', distance_m: 0 }],
-  detect: { motion: true, mask: '160x90:10,5,14385', min_contrast: 31, min_object_px: 444, make_time_ms: 900, min_travel_px: 60, ai: true, objects: ['person'], min_confidence: 0.55, trigger: 'motion',
+  detect: { motion: true, mask: '160x90:10,5,14385', min_contrast: 31, min_object_px: 444, make_time_ms: 900, min_travel_px: 60, ai: true, objects: ['person'], min_confidence: 0.55, confidence: { person: 0.45 }, trigger: 'motion',
     pre_seconds: 7, post_seconds: 21, join_seconds: 99, fps: 4, ai_interval: 0.9, ignore_parked: false, ignore_animals: false, ignore_pets: true, ai_ignores_mask: false,
     parked_seconds: 88, parked_objects: ['vehicle', 'dog'], packages: true, package_mask: '160x90:500,9,13891', package_left_seconds: 44, package_taken_seconds: 55 },
   osd: { custom: true, show_name: false, name_corner: 'tr', show_clock: false, clock_corner: 'bl', clock_format: 'DD/MM/YYYY HH:mm:ss', show_status: false, status_corner: 'br', show_detections: false,
     detections_corner: 'bc', show_states: false, states_corner: 'tc', show_fps: true, fps_corner: 'ml', text: 'North side', text_corner: 'mr' },
-  view: { grid_fps: 5, hd_fps: 15 },
+  view: { grid_fps: 5, hd_fps: 15 }, mode_use: { night: 'private' },
   ptz: { enabled: true, host: '10.0.0.99', port: 8123, username: 'mover', password: 'move-pw', speed: 0.7, invert_pan: true, invert_tilt: true, patrol: ['1', '2'], patrol_seconds: 44, roam: false, follow: true,
     follow_objects: ['vehicle'] },
 };
@@ -94,6 +94,13 @@ const UNUSUAL = {
     await save();
     check(`${id}: opened and saved, and it has changed`, before, await camera(id));
   }
+
+  // Private at night no more.
+  await open('special');
+  await page.evaluate(() => { $('c-use-night').value = ''; $('c-use-night').dispatchEvent(new Event('change', { bubbles: true })); });
+  await save();
+  check('as always at night again', { ...special, mode_use: undefined }, await camera('special'));
+  await put('special', { mode_use: special.mode_use });
 
   // Changed somewhere else while the window is open: what the window doesn't show is as it was set there.
   await open('special');

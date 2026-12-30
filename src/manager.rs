@@ -61,6 +61,8 @@ pub struct CameraRuntime {
     pub mux_sub: Arc<crate::livemux::LiveMux>,
     cancel: CancellationToken,
     tasks: Mutex<Vec<JoinHandle<()>>>,
+    /// What the mode (Home / Away / Night) has it do: `CameraConfig::mode_use`.
+    pub mode_use: String,
 }
 
 /// One of a camera's jobs, started again if a fault stops it.
@@ -70,8 +72,12 @@ fn kept<F: Future<Output = ()> + Send + 'static>(camera: &str, what: &str, start
 }
 
 impl CameraRuntime {
-    fn start(cfg: CameraConfig, dir: PathBuf, env: Arc<RuntimeEnv>, live: LiveConfig, ai: Arc<AiHandle>, events: Arc<EventStore>) -> Arc<Self> {
+    fn start(cfg: CameraConfig, dir: PathBuf, env: Arc<RuntimeEnv>, live: LiveConfig, ai: Arc<AiHandle>, events: Arc<EventStore>, mode_use: &str) -> Arc<Self> {
         let cancel = CancellationToken::new();
+        // Private: its connections are ended before they begin, so nothing can ask the camera for a picture or sound.
+        if mode_use == "private" {
+            cancel.cancel();
+        }
         let mut tasks = Vec::new();
         let segment = cfg.segment_seconds(env.segment_seconds);
 
@@ -83,7 +89,9 @@ impl CameraRuntime {
             relay_main.clone()
         };
 
-        let recorder = cfg.record_mode.continuous_stream().map(|use_sub| {
+        // (`cfg.record_mode` stays as it is: what was recorded before is found by it.)
+        let records = mode_use.is_empty();
+        let recorder = cfg.record_mode.continuous_stream().filter(|_| records).map(|use_sub| {
             let spec = RecSpec {
                 label: if use_sub && cfg.has_sub() { "recording (sub-stream)" } else { "recording" },
                 relay: if use_sub { relay_sub.clone() } else { relay_main.clone() },
@@ -93,7 +101,7 @@ impl CameraRuntime {
             };
             Recorder::new(cfg.clone(), spec, env.clone(), cancel.clone())
         });
-        let (buffer_recorder, event_buffer) = if cfg.record_mode.event_clips() {
+        let (buffer_recorder, event_buffer) = if records && cfg.record_mode.event_clips() {
             let buf = EventBuffer::new(&dir, &cfg.name, &env.ffmpeg_path, cfg.detect.pre_seconds, events.clone());
             let spec =
                 RecSpec { label: "event buffer", relay: relay_main.clone(), dir: buf.dir.clone(), prefix: buffer::PREFIX.into(), segment_seconds: buffer::BUFFER_SEGMENT_SECONDS };
@@ -105,7 +113,7 @@ impl CameraRuntime {
         };
         // HD 24/7: also record the sub-stream, for a timeline that opens and
         // scrubs instantly (small files the browser can play directly).
-        let timeline_recorder = (cfg.timeline_copy && cfg.has_sub() && cfg.record_mode.continuous_stream() == Some(false)).then(|| {
+        let timeline_recorder = (records && cfg.timeline_copy && cfg.has_sub() && cfg.record_mode.continuous_stream() == Some(false)).then(|| {
             let mut c = cfg.clone();
             c.transcode = false;
             c.record_fps = 0;
@@ -164,6 +172,7 @@ impl CameraRuntime {
             mux_sub: mux_sub.clone(),
             cancel,
             tasks: Mutex::new(tasks),
+            mode_use: mode_use.to_string(),
             cfg,
         })
     }
@@ -332,6 +341,8 @@ pub struct Manager {
     pub previews: Mutex<HashMap<String, (String, String, Instant)>>,
     /// ONVIF (PTZ) clients per camera, keeping discovered service addresses.
     pub onvif: Mutex<HashMap<String, Arc<crate::onvif::Onvif>>>,
+    /// Somebody switched Home / Away / Night (`privacy_watch`).
+    mode_changed: tokio::sync::Notify,
 }
 
 /// Alerts, notifications and recordings name a camera: two with one name couldn't be told apart.
@@ -386,6 +397,7 @@ impl Manager {
             usage: Mutex::new(UsageReport::default()),
             previews: Mutex::new(HashMap::new()),
             onvif: Mutex::new(HashMap::new()),
+            mode_changed: Default::default(),
         });
         let cams: Vec<_> = config.cameras.iter().map(|c| m.start_camera(c)).collect();
         *m.cameras.writer() = cams;
@@ -424,7 +436,9 @@ impl Manager {
             cam.sound.enabled = false;
             cam.onvif_events = false;
         }
-        CameraRuntime::start(cam, dir, Arc::new(RuntimeEnv::from(&cfg)), cfg.live.clone(), self.ai.clone(), store)
+        let does = cam.use_in(&mode).to_string();
+        cam.enabled &= does != "private";
+        CameraRuntime::start(cam, dir, Arc::new(RuntimeEnv::from(&cfg)), cfg.live.clone(), self.ai.clone(), store, &does)
     }
 
     pub fn config(&self) -> Config {
@@ -553,6 +567,8 @@ impl Manager {
         {
             rt.live_sub.set_view(cam.view.clone());
             rt.live_main.set_view(cam.view.clone());
+            // (What it does in this mode may be another thing now.)
+            self.mode_changed.notify_one();
             return Ok(cam);
         }
         // The camera carries on in its new folder at once; what it recorded
@@ -757,22 +773,36 @@ impl Manager {
         self.commit(cfg)
     }
 
-    /// Privacy areas follow the mode: when Home, Away or Night changes (also by
-    /// itself at night), the cameras whose areas turn on or off reconnect.
+    /// Privacy areas and what a camera does in a mode (`mode_use`) follow the mode: when Home, Away or Night changes
+    /// (also by itself at night), the cameras it makes a difference to start again. At once when somebody switched it.
     pub async fn privacy_watch(self: Arc<Self>) {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(5));
         loop {
-            tick.tick().await;
+            tokio::select! {
+                _ = tick.tick() => {}
+                _ = self.mode_changed.notified() => {}
+            }
             let cfg = self.config();
             let mode = cfg.modes.effective(crate::notify::is_night(&cfg.notify, crate::clock::Local::now())).to_string();
-            for cam in cfg.cameras.iter().filter(|c| !c.privacy.is_empty()) {
-                let Some(rt) = self.camera(&cam.id) else { continue };
-                if cam.privacy_on_in(&mode) != !rt.cfg.privacy.is_empty() {
-                    info!("[{}] privacy areas {} ({mode} mode)", cam.name, if cam.privacy_on_in(&mode) { "on" } else { "off" });
-                    let _g = self.edit.lock().await;
-                    self.restart_camera(cam).await;
-                }
+            let differs = |c: &CameraConfig| self.camera(&c.id).is_some_and(|rt| c.privacy_on_in(&mode) != !rt.cfg.privacy.is_empty() || c.use_in(&mode) != rt.mode_use);
+            if !cfg.cameras.iter().any(&differs) {
+                continue;
             }
+            // (As they are saved now: a camera may have been changed or deleted while the lock was waited for.)
+            let _g = self.edit.lock().await;
+            let cfg = self.config();
+            let mut todo: Vec<&CameraConfig> = cfg.cameras.iter().filter(|c| differs(c)).collect();
+            // Cameras that go private first.
+            todo.sort_by_key(|c| c.use_in(&mode) != "private");
+            for cam in &todo {
+                let does = match cam.use_in(&mode) {
+                    "private" => "private: not shown and not recorded",
+                    "norecord" => "not recorded",
+                    _ => "as always",
+                };
+                info!("[{}] {mode} mode: {does}{}", cam.name, if cam.privacy_on_in(&mode) { ", privacy areas on" } else { "" });
+            }
+            futures_util::future::join_all(todo.into_iter().map(|cam| self.restart_camera(cam))).await;
         }
     }
 
@@ -784,7 +814,9 @@ impl Manager {
         let _g = self.edit.lock().await;
         let mut cfg = self.config();
         cfg.modes.current = mode.to_string();
-        self.commit(cfg)
+        self.commit(cfg)?;
+        self.mode_changed.notify_one();
+        Ok(())
     }
 
     /// Save what each mode does.

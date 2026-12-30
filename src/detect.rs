@@ -923,12 +923,12 @@ impl Detector {
                     // Where the motion is, for a closer look if the whole
                     // picture shows nothing (small or far-away objects).
                     let near = m.as_ref().and_then(|m| m.objects.first()).map(|o| (o.x, o.y, o.w, o.h));
-                    let (want, min_conf) = (d.objects.clone(), d.min_confidence);
+                    let want = d.clone();
                     let shot_ms = shot.timestamp_millis();
                     tokio::spawn(async move {
                         let mut res = ai.detect(&f).await;
                         if let Ok(dets) = &mut res
-                            && !dets.iter().any(|x| x.score >= min_conf && want.contains(&x.label))
+                            && !dets.iter().any(|x| want.wants(&x.label, x.score))
                             && let Some((crop, [ox, oy, sw, sh])) = near.and_then(|n| zoom_on(&f, n))
                             && let Ok(more) = ai.detect(&crop).await
                         {
@@ -1062,12 +1062,12 @@ impl Detector {
         {
             let found: Vec<(&str, f32)> =
                 best.iter().filter(|x| d.objects.contains(&x.label) && crate::zones::counts(&self.cam.zones, x)).map(|x| (x.label.as_str(), x.score)).collect();
-            self.in_view.locked().look(Instant::now(), &found, d.min_confidence);
+            self.in_view.locked().look(Instant::now(), &found, |l| d.sure(l));
         }
         if look == Look::Quiet {
             return;
         }
-        let mut hits: Vec<Detection> = best.iter().filter(|x| x.score >= d.min_confidence && d.objects.contains(&x.label)).cloned().collect();
+        let mut hits: Vec<Detection> = best.iter().filter(|x| d.wants(&x.label, x.score)).cloned().collect();
         {
             let mut s = self.status.locked();
             s.seen_now = hits.iter().map(|x| SeenBox { label: x.label.clone(), score: x.score, x: x.x, y: x.y, w: x.w, h: x.h }).collect();
@@ -1093,7 +1093,7 @@ impl Detector {
             a.ai_looks += 1;
             let animal = best.iter().any(|x| {
                 let l = x.label.as_str();
-                x.score >= d.min_confidence.min(0.4)
+                x.score >= d.sure(l).min(0.4)
                     && ((d.ignore_animals && crate::ai::ANIMALS.contains(&l)) || (d.ignore_pets && crate::ai::PETS.contains(&l)))
                     && !d.objects.contains(&x.label)
             });
@@ -1111,7 +1111,7 @@ impl Detector {
             let mut others: Vec<Detection> = hits.into_iter().filter(|h| !kinds.contains(&h.label)).collect();
             let candidates: Vec<Detection> = best.iter().filter(|x| x.score >= 0.3 && kinds.contains(&x.label)).cloned().collect();
             let (keep, notes) = self.parked.locked().filter(candidates, kinds, Duration::from_secs(d.parked_seconds.max(10) as u64));
-            others.extend(keep.into_iter().filter(|x| x.score >= d.min_confidence && d.objects.contains(&x.label)));
+            others.extend(keep.into_iter().filter(|x| d.wants(&x.label, x.score)));
             hits = others;
             let parked = self.parked.locked().parked();
             self.status.locked().parked = parked;

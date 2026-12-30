@@ -12,6 +12,8 @@
 //!   gaze/mode, gaze/mode/set        home / away / night
 //!   gaze/presence/set               home / not_home: someone is home or not
 //!                                   (switches Home / Away, presence.rs)
+//!   gaze/system                     JSON: how busy the computer is and how
+//!                                   full and healthy its drives are
 //!   gaze/notify                     JSON of each phone notification: title,
 //!                                   message, url, tag, urgent, camera (the
 //!                                   `gaze` attribute of its alert picture)
@@ -26,10 +28,23 @@
 //!   gaze/<camera>/event             JSON of each new alert
 //!   gaze/<camera>/snapshot          the alert's picture (JPEG)
 //!   gaze/<camera>/snapshot/attributes  JSON: gaze, "<prefix>/<camera>"
+//!   gaze/<camera>/say               text for the camera's speaker to say
+//!                                   (cameras with two-way audio)
+//!   gaze/<camera>/say/state         what it is saying, "" when done
+//!   gaze/<camera>/say/phrase        the same when it is a ready phrase, else "None"
+//!   gaze/<camera>/say/attributes    JSON: last, result ("said" or why not), at
+//!   gaze/<camera>/ptz/set           move it: left, right, up, down, zoom_in,
+//!                                   zoom_out, stop, home, {"preset": "Gate"},
+//!                                   {"pan": 0.5, "seconds": 2} … (`ptz_auto::parse`)
+//!   gaze/<camera>/ptz/preset        the preset it was last sent to, or "None"
+//!   gaze/<camera>/ptz/roam, …/follow  ON / OFF
+//!   gaze/<camera>/stats             JSON: what Insights counts for it, today
+//!                                   and over 7 days (camstats.rs)
 //!   gaze/<camera>/state/<name>      a learned state's label (open, closed …)
 //!   gaze/<camera>/state/<name>/attributes  JSON: score, since, checked
 //!   gaze/<camera>/state/<name>/check       anything: look now
 
+use crate::config::CameraConfig;
 use crate::manager::Manager;
 use crate::sync::MutexExt;
 use rumqttc::{AsyncClient, Event, LastWill, MqttOptions, Packet, QoS};
@@ -129,6 +144,169 @@ async fn send_live(mgr: &Manager, client: &AsyncClient, p: &str, last: &mut Hash
     }
 }
 
+/// What a camera is saying for Home Assistant, and how it went.
+#[derive(Default, Clone)]
+struct Saying {
+    /// Texts being said or waiting their turn.
+    waiting: usize,
+    now: String,
+    last: Option<serde_json::Value>,
+}
+static SAYING: Mutex<Option<HashMap<String, Saying>>> = Mutex::new(None);
+/// An automation gone wild doesn't keep a camera talking for hours: more than this many waiting are refused.
+const SAY_WAITING: usize = 5;
+
+fn saying<T>(camera: &str, f: impl FnOnce(&mut Saying) -> T) -> T {
+    f(SAYING.locked().get_or_insert_with(HashMap::new).entry(camera.to_string()).or_default())
+}
+
+/// The camera a `<prefix>/<camera><end>` topic names.
+fn camera_of<'a>(cameras: &'a [CameraConfig], p: &str, topic: &str, end: &str) -> Option<&'a CameraConfig> {
+    let id = topic.strip_prefix(p)?.strip_prefix('/')?.strip_suffix(end)?;
+    cameras.iter().find(|c| c.enabled && slug(&c.id) == id)
+}
+
+/// The camera a `<prefix>/<camera>/say` topic names, if it can talk.
+fn camera_to_talk<'a>(cameras: &'a [CameraConfig], p: &str, topic: &str) -> Option<&'a CameraConfig> {
+    camera_of(cameras, p, topic, "/say").filter(|c| c.talk)
+}
+
+/// Home Assistant moves a camera (`ptz_auto::ask`).
+fn move_camera(mgr: &Arc<Manager>, p: &str, topic: &str, text: &str) {
+    let cfg = mgr.config();
+    let Some(cam) = camera_of(&cfg.cameras, p, topic, "/ptz/set").filter(|c| c.ptz.enabled) else {
+        return warn!("MQTT: {topic}: there is no such camera, or its pan / tilt / zoom is off");
+    };
+    let Some(what) = crate::ptz_auto::parse(text) else {
+        return warn!("[{}] MQTT: {:?} isn't something this camera's movement understands", cam.name, text.chars().take(100).collect::<String>());
+    };
+    let (mgr, id, name) = (mgr.clone(), cam.id.clone(), cam.name.clone());
+    tokio::spawn(async move {
+        info!("[{name}] {what:?} (MQTT)");
+        if let Err(e) = crate::ptz_auto::ask(&mgr, &id, what).await {
+            warn!("[{name}] MQTT: the camera couldn't be moved: {e:#}");
+        }
+    });
+}
+
+/// A camera's presets as Home Assistant's list has them (each name once), and the one it was last sent to.
+fn presets(k: &crate::ptz_auto::Known) -> (Vec<String>, String) {
+    let name = |p: &crate::onvif::Preset| if p.name.trim().is_empty() { p.token.clone() } else { p.name.trim().to_string() };
+    let mut out: Vec<String> = Vec::new();
+    for n in k.presets.iter().map(name) {
+        if !out.contains(&n) {
+            out.push(n);
+        }
+    }
+    let at = k.presets.iter().find(|p| !k.at.is_empty() && p.token == k.at).map_or_else(|| "None".to_string(), name);
+    (out, at)
+}
+
+/// Home Assistant has a camera say something, after what it is already saying (`siren::say` keeps the order).
+fn say(mgr: &Arc<Manager>, p: &str, topic: &str, text: &str) {
+    let text = text.trim().to_string();
+    let cfg = mgr.config();
+    let Some(cam) = camera_to_talk(&cfg.cameras, p, topic).cloned() else {
+        return warn!("MQTT: {topic}: there is no such camera, or its two-way audio is off");
+    };
+    if text.is_empty() {
+        return;
+    }
+    let taken = saying(&cam.id, |s| {
+        let room = s.waiting < SAY_WAITING;
+        if room {
+            s.waiting += 1;
+            s.now = text.clone();
+        }
+        room
+    });
+    if !taken {
+        return warn!("[{}] MQTT: not said, {SAY_WAITING} texts are waiting already", cam.name);
+    }
+    let mgr = mgr.clone();
+    tokio::spawn(async move {
+        let r = crate::siren::say(&mgr, &cam, &text, "Home Assistant (MQTT)").await;
+        if let Err(e) = &r {
+            warn!("[{}] MQTT: couldn't say what Home Assistant asked for: {e:#}", cam.name);
+        }
+        saying(&cam.id, |s| {
+            s.waiting -= 1;
+            if s.waiting == 0 {
+                s.now.clear();
+            }
+            s.last = Some(json!({"last": text, "result": r.map_or_else(|e| format!("{e:#}"), |_| "said".into()), "at": crate::clock::Local::now().to_rfc3339()}));
+        });
+    });
+}
+
+/// How often the computer's readings go out.
+const SYSTEM_EVERY: Duration = Duration::from_secs(30);
+
+/// The computer GAZE runs on, for `<prefix>/system`.
+fn system(mgr: &Arc<Manager>, cfg: &crate::config::Config) -> serde_json::Value {
+    let pct = |v: f32| v.round() as i64;
+    let load = mgr.monitor.average(SYSTEM_EVERY.as_secs() as i64);
+    let disks: serde_json::Map<String, serde_json::Value> = crate::web::all_disks(mgr, cfg).iter().filter_map(|d| Some((slug(d["label"].as_str()?), room(d)))).collect();
+    let drives: serde_json::Map<String, serde_json::Value> = crate::smart::overview()
+        .drives
+        .iter()
+        .map(|d| (slug(&d.name), json!({"health": d.health, "temperature": d.temperature_c, "model": d.model, "problems": d.problems})))
+        .collect();
+    json!({
+        "cpu": load.map(|l| pct(l.0)), "gaze_cpu": load.map(|l| pct(l.1)), "memory": load.map(|l| pct(l.2)), "gpu": load.and_then(|l| l.3).map(pct),
+        "gpu_temperature": mgr.monitor.current().gpu_temp.map(pct), "has_gpu": mgr.monitor.current().gpu_source.is_some(), "disks": disks, "drives": drives,
+    })
+}
+
+/// A drive's room as Home Assistant gets it (nulls: it can't be read now).
+fn room(d: &serde_json::Value) -> serde_json::Value {
+    let gb = |k: &str| d[k].as_f64().map(|b| (b / 1e8).round() / 10.0);
+    let used = d["free"].as_f64().zip(d["total"].as_f64()).filter(|(_, t)| *t > 0.0).map(|(f, t)| ((1.0 - f / t) * 1000.0).round() / 10.0);
+    json!({"free_gb": gb("free"), "total_gb": gb("total"), "used": used})
+}
+
+/// What there is to read in `system`: Home Assistant is told anew when that changes (a graphics card's first reading, a
+/// backup drive). (key, name, where in the JSON, its unit, device class and icon)
+type Reading = (String, String, String, &'static str, &'static str, &'static str);
+fn readings(v: &serde_json::Value) -> Vec<Reading> {
+    let mut out: Vec<Reading> = Vec::new();
+    for (k, name, unit, class, icon) in [
+        ("cpu", "CPU", "%", "", "mdi:cpu-64-bit"),
+        ("gaze_cpu", "CPU used by GAZE", "%", "", "mdi:cpu-64-bit"),
+        ("memory", "Memory", "%", "", "mdi:memory"),
+        ("gpu", "GPU", "%", "", "mdi:expansion-card"),
+        ("gpu_temperature", "GPU temperature", "°C", "temperature", ""),
+    ] {
+        if !k.starts_with("gpu") || !v[k].is_null() || (k == "gpu" && v["has_gpu"] == true) {
+            out.push((k.into(), name.into(), k.into(), unit, class, icon));
+        }
+    }
+    for k in v["disks"].as_object().into_iter().flat_map(|m| m.keys()) {
+        let name = crate::notify::cap(&k.replace('_', " "));
+        out.push((format!("{k}_free"), format!("{name} free space"), format!("disks.{k}.free_gb"), "GB", "data_size", "mdi:harddisk"));
+        out.push((format!("{k}_used"), format!("{name} drive used"), format!("disks.{k}.used"), "%", "", "mdi:harddisk"));
+    }
+    for (k, d) in v["drives"].as_object().into_iter().flatten() {
+        let what = d["model"].as_str().filter(|m| !m.trim().is_empty()).unwrap_or(k);
+        out.push((format!("drive_{k}_health"), format!("Drive health {what}"), format!("drives['{k}'].health"), "", "", "mdi:harddisk-plus"));
+        if !d["temperature"].is_null() {
+            out.push((format!("drive_{k}_temperature"), format!("Drive temperature {what}"), format!("drives['{k}'].temperature"), "°C", "temperature", ""));
+        }
+    }
+    out
+}
+
+/// The ready phrases as Home Assistant's list has them: each once.
+fn phrases(cfg: &crate::config::Config) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec::new();
+    for p in cfg.tts.phrases.iter().map(|p| p.trim()).filter(|p| !p.is_empty()) {
+        if !out.contains(&p) {
+            out.push(p);
+        }
+    }
+    out
+}
+
 fn slug(s: &str) -> String {
     s.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' }).collect()
 }
@@ -177,6 +355,15 @@ async fn session(mgr: &Arc<Manager>, cfg: &crate::config::MqttConfig) {
                 Ok(Event::Incoming(Packet::Publish(m))) if m.topic == set_topic => {
                     let _ = tx.send(Ok(String::from_utf8_lossy(&m.payload).trim().to_lowercase())).await;
                 }
+                // Something to say or a camera to move, passed on as "do:<topic>" and the text on the next lines. (Not one the
+                // broker had kept: that would be done again at every connection.)
+                Ok(Event::Incoming(Packet::Publish(m))) if m.topic.starts_with(&pfx) && (m.topic.ends_with("/say") || m.topic.ends_with("/ptz/set")) => {
+                    if m.retain {
+                        warn!("MQTT: {}: a kept (retained) message isn't acted on; send it without \"retain\"", m.topic);
+                    } else {
+                        let _ = tx.send(Ok(format!("do:{}\n{}", m.topic, String::from_utf8_lossy(&m.payload)))).await;
+                    }
+                }
                 // "Check now" on a learned state: passed on as its topic.
                 Ok(Event::Incoming(Packet::Publish(m))) if m.topic.starts_with(&pfx) && m.topic.ends_with("/check") => {
                     let _ = tx.send(Ok(m.topic.clone())).await;
@@ -197,9 +384,12 @@ async fn session(mgr: &Arc<Manager>, cfg: &crate::config::MqttConfig) {
     let mut seen_events: HashSet<String> = mgr.cameras().iter().flat_map(|rt| recent_alerts(rt).into_iter().filter(|e| e.thumb.is_some()).map(|e| alert_key(rt, &e))).collect();
     let mut first = true;
     let mut live: HashMap<String, usize> = HashMap::new();
+    // Counted once a minute.
+    let mut stats_at: Option<Instant> = None;
     // Discovery topics last announced, and what the learned states were then.
     let mut announced: HashSet<String> = HashSet::new();
     let mut states_sig = String::new();
+    let mut system_at: Option<Instant> = None;
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     loop {
         tokio::select! {
@@ -214,6 +404,8 @@ async fn session(mgr: &Arc<Manager>, cfg: &crate::config::MqttConfig) {
                     let _ = client.subscribe(format!("{p}/mode/set"), QoS::AtLeastOnce).await;
                     let _ = client.subscribe(format!("{p}/presence/set"), QoS::AtLeastOnce).await;
                     let _ = client.subscribe(format!("{p}/+/state/+/check"), QoS::AtLeastOnce).await;
+                    let _ = client.subscribe(format!("{p}/+/say"), QoS::AtLeastOnce).await;
+                    let _ = client.subscribe(format!("{p}/+/ptz/set"), QoS::AtLeastOnce).await;
                     if started.discovery {
                         announced = discovery(mgr, &client, &p, &HashSet::new()).await;
                         states_sig = states_signature(mgr);
@@ -226,6 +418,11 @@ async fn session(mgr: &Arc<Manager>, cfg: &crate::config::MqttConfig) {
                         None => warn!("MQTT presence: {word:?} isn't home or not_home"),
                     }
                 }
+                Some(Ok(cmd)) if cmd.starts_with("do:") => match cmd["do:".len()..].split_once('\n') {
+                    Some((topic, text)) if topic.ends_with("/say") => say(mgr, &p, topic, text),
+                    Some((topic, text)) => move_camera(mgr, &p, topic, text),
+                    None => {}
+                },
                 Some(Ok(cmd)) if cmd.ends_with("/check") => {
                     if let Some(st) = state_for_topic(mgr, &p, &cmd) {
                         info!("learned states: {} checked now (MQTT)", st.name);
@@ -254,7 +451,7 @@ async fn session(mgr: &Arc<Manager>, cfg: &crate::config::MqttConfig) {
                 // Settings changed: start again with the new ones.
                 if mgr.config().mqtt != started { break; }
                 if !connected { continue; }
-                // A learned state added, renamed or removed: announce again.
+                // A learned state or a ready phrase added, renamed or removed, a camera that can talk now: announce again.
                 if started.discovery {
                     let sig = states_signature(mgr);
                     if sig != states_sig {
@@ -263,6 +460,16 @@ async fn session(mgr: &Arc<Manager>, cfg: &crate::config::MqttConfig) {
                     }
                 }
                 publish_state(mgr, &client, &p, &mut sent, &mut seen_events).await;
+                if system_at.is_none_or(|t| t.elapsed() >= SYSTEM_EVERY) || !sent.contains_key(&format!("{p}/system")) {
+                    system_at = Some(Instant::now());
+                    put(&client, &mut sent, format!("{p}/system"), system(mgr, &mgr.config()).to_string()).await;
+                }
+                if stats_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(60)) || first_time(&sent, &p) {
+                    stats_at = Some(Instant::now());
+                    for (id, v) in stats(mgr).await {
+                        put(&client, &mut sent, format!("{p}/{id}/stats"), v).await;
+                    }
+                }
                 send_told(&client, &p).await;
                 if started.live {
                     send_live(mgr, &client, &p, &mut live).await;
@@ -273,6 +480,27 @@ async fn session(mgr: &Arc<Manager>, cfg: &crate::config::MqttConfig) {
     let _ = client.publish(format!("{p}/available"), QoS::AtLeastOnce, true, "offline").await;
     let _ = client.disconnect().await;
     pump.abort();
+}
+
+/// Nothing counted has been sent over this connection yet.
+fn first_time(sent: &HashMap<String, String>, p: &str) -> bool {
+    !sent.keys().any(|t| t.starts_with(p) && t.ends_with("/stats"))
+}
+
+/// Every camera's figures (camstats.rs), counted away from the async threads.
+async fn stats(mgr: &Arc<Manager>) -> Vec<(String, String)> {
+    let m = mgr.clone();
+    let count = move || {
+        let now = crate::clock::Local::now();
+        let states = m.states.all();
+        let one = |rt: &Arc<crate::manager::CameraRuntime>| {
+            let mine: Vec<_> = states.iter().filter(|s| s.camera == rt.cfg.id).map(|s| (s.clone(), m.states.history(&s.id))).collect();
+            let v = crate::camstats::figures(rt.events.between(now - crate::clock::Duration::days(8), now), &mine, now, |p| m.known.match_plate(p));
+            (slug(&rt.cfg.id), v.to_string())
+        };
+        m.cameras().iter().map(one).collect()
+    };
+    tokio::task::spawn_blocking(count).await.unwrap_or_default()
 }
 
 async fn put(client: &AsyncClient, sent: &mut HashMap<String, String>, topic: String, value: String) {
@@ -325,6 +553,22 @@ async fn publish_state(mgr: &Arc<Manager>, client: &AsyncClient, p: &str, sent: 
             put(client, sent, format!("{p}/{id}/plate"), if now.is_empty() { "No plate".into() } else { now.join(", ") }).await;
         }
         put(client, sent, format!("{p}/{id}/snapshot/attributes"), json!({"gaze": format!("{p}/{id}")}).to_string()).await;
+        if rt.cfg.talk {
+            let s = saying(&rt.cfg.id, |s| s.clone());
+            let phrase = phrases(&cfg).into_iter().find(|x| *x == s.now).unwrap_or("None").to_string();
+            put(client, sent, format!("{p}/{id}/say/state"), s.now.chars().take(255).collect()).await;
+            put(client, sent, format!("{p}/{id}/say/phrase"), phrase).await;
+            if let Some(l) = s.last {
+                put(client, sent, format!("{p}/{id}/say/attributes"), l.to_string()).await;
+            }
+        }
+        // (As saved now: these change without the camera starting again.)
+        if let Some(c) = cfg.cameras.iter().find(|c| c.id == rt.cfg.id && c.enabled && c.ptz.enabled) {
+            crate::ptz_auto::keep_known(mgr, &c.id);
+            put(client, sent, format!("{p}/{id}/ptz/preset"), presets(&crate::ptz_auto::known(&c.id)).1).await;
+            put(client, sent, format!("{p}/{id}/ptz/roam"), onoff(c.ptz.roaming())).await;
+            put(client, sent, format!("{p}/{id}/ptz/follow"), onoff(c.ptz.follow)).await;
+        }
         // Learned states (garage door: open / closed …).
         if cfg.mqtt.states {
             for st in mgr.states.all().into_iter().filter(|st| st.camera == rt.cfg.id) {
@@ -375,10 +619,18 @@ async fn publish_state(mgr: &Arc<Manager>, client: &AsyncClient, p: &str, sent: 
 
 /// Home Assistant discovery: every sensor, the alert pictures and the mode
 /// switch appear in Home Assistant by themselves, grouped per camera.
-/// What the discovery messages of learned states and number plates depend on.
-fn states_signature(mgr: &Manager) -> String {
+/// What the discovery messages of learned states, number plates, what cameras can say and the computer depend on.
+fn states_signature(mgr: &Arc<Manager>) -> String {
     let cfg = mgr.config();
-    let plates = if cfg.ai.plates { "plates;" } else { "" }.to_string();
+    let mut plates = if cfg.ai.plates { "plates;" } else { "" }.to_string();
+    let talk: Vec<&str> = cfg.cameras.iter().filter(|c| c.enabled && c.talk).map(|c| c.id.as_str()).collect();
+    if !talk.is_empty() {
+        plates += &format!("{};{};", talk.join(","), phrases(&cfg).join("|"));
+    }
+    plates += &readings(&system(mgr, &cfg)).iter().map(|r| format!("{},", r.0)).collect::<String>();
+    for c in cfg.cameras.iter().filter(|c| c.enabled && c.ptz.enabled) {
+        plates += &format!("{}:{};", c.id, presets(&crate::ptz_auto::known(&c.id)).0.join("|"));
+    }
     if !cfg.mqtt.states {
         return plates;
     }
@@ -411,6 +663,19 @@ async fn discovery(mgr: &Arc<Manager>, client: &AsyncClient, p: &str, before: &H
         json!({"name": "Mode", "unique_id": format!("{p}_mode"), "state_topic": format!("{p}/mode"), "command_topic": format!("{p}/mode/set"),
                "options": ["home", "away", "night"], "icon": "mdi:shield-home", "availability": avail, "device": gaze_dev}),
     )];
+    for (k, name, at, unit, class, icon) in readings(&system(mgr, &cfg)) {
+        let mut v = json!({"name": name, "unique_id": format!("{p}_system_{k}"), "state_topic": format!("{p}/system"),
+            "value_template": format!("{{{{ value_json.{at} }}}}"), "availability": avail, "device": gaze_dev});
+        if !unit.is_empty() {
+            (v["unit_of_measurement"], v["state_class"]) = (json!(unit), json!("measurement"));
+        }
+        for (key, x) in [("device_class", class), ("icon", icon)] {
+            if !x.is_empty() {
+                v[key] = json!(x);
+            }
+        }
+        out.push(msg(format!("homeassistant/sensor/{p}_system_{k}/config"), v));
+    }
     // Switched off: taken out, also when announced before GAZE started.
     let mut gone = Vec::new();
     for c in &cfg.cameras {
@@ -446,6 +711,87 @@ async fn discovery(mgr: &Arc<Manager>, client: &AsyncClient, p: &str, before: &H
             ));
         } else {
             gone.push(format!("homeassistant/sensor/{}/config", uid("plate")));
+        }
+        // Its speaker: a box for any text, and the ready phrases (Settings → Voice, siren & talking) as a list.
+        let (text, list) = (format!("homeassistant/text/{}/config", uid("say")), format!("homeassistant/select/{}/config", uid("say_phrase")));
+        let ready = phrases(&cfg);
+        if c.enabled && c.talk {
+            out.push(msg(
+                text,
+                json!({"name": "Say", "unique_id": uid("say"), "command_topic": format!("{p}/{id}/say"), "state_topic": format!("{p}/{id}/say/state"),
+                       "json_attributes_topic": format!("{p}/{id}/say/attributes"), "max": 255, "icon": "mdi:bullhorn", "availability": avail, "device": dev}),
+            ));
+        } else {
+            gone.push(text);
+        }
+        if c.enabled && c.talk && !ready.is_empty() {
+            out.push(msg(
+                list,
+                json!({"name": "Say a sentence", "unique_id": uid("say_phrase"), "command_topic": format!("{p}/{id}/say"), "state_topic": format!("{p}/{id}/say/phrase"),
+                       "options": ready, "icon": "mdi:bullhorn-variant", "availability": avail, "device": dev}),
+            ));
+        } else {
+            gone.push(list);
+        }
+        // What Insights counts for it.
+        for (k, name, at, attributes, icon, number) in crate::camstats::SENSORS {
+            // (Nobody yet: "None", and no attributes.)
+            let mut v = json!({"name": name, "unique_id": uid(k), "state_topic": format!("{p}/{id}/stats"), "icon": icon, "availability": avail, "device": dev,
+            "value_template": match at.split_once('.') {
+                Some((of, _)) if !number => format!("{{{{ value_json.{at} if value_json.{of} else 'None' }}}}"),
+                _ => format!("{{{{ value_json.{at} }}}}"),
+            }});
+            if number {
+                v["state_class"] = json!("measurement");
+            }
+            if !attributes.is_empty() {
+                v["json_attributes_topic"] = v["state_topic"].clone();
+                v["json_attributes_template"] = json!(format!("{{{{ (value_json.{attributes} or {{}}) | tojson }}}}"));
+            }
+            out.push(msg(format!("homeassistant/sensor/{}/config", uid(k)), v));
+        }
+        // Moving it: a button a step, the presets as a list, roaming and following.
+        let ptz = c.enabled && c.ptz.enabled;
+        let set = format!("{p}/{id}/ptz/set");
+        for (k, name, icon) in [
+            ("left", "Turn left", "mdi:arrow-left-bold"),
+            ("right", "Turn right", "mdi:arrow-right-bold"),
+            ("up", "Turn up", "mdi:arrow-up-bold"),
+            ("down", "Turn down", "mdi:arrow-down-bold"),
+            ("zoom_in", "Zoom in", "mdi:magnify-plus"),
+            ("zoom_out", "Zoom out", "mdi:magnify-minus"),
+            ("home", "Home position", "mdi:home-import-outline"),
+        ] {
+            let (k, t) = (uid(&format!("ptz_{k}")), k);
+            let topic = format!("homeassistant/button/{k}/config");
+            if ptz {
+                out.push(msg(topic, json!({"name": name, "unique_id": k, "command_topic": set, "payload_press": t, "icon": icon, "availability": avail, "device": dev})));
+            } else {
+                gone.push(topic);
+            }
+        }
+        for (k, name, icon) in [("roam", "Roam between presets", "mdi:rotate-360"), ("follow", "Follow people", "mdi:account-eye")] {
+            let topic = format!("homeassistant/switch/{}/config", uid(&format!("ptz_{k}")));
+            if ptz {
+                out.push(msg(
+                    topic,
+                    json!({"name": name, "unique_id": uid(&format!("ptz_{k}")), "command_topic": set, "payload_on": format!("{k}_on"), "payload_off": format!("{k}_off"),
+                           "state_topic": format!("{p}/{id}/ptz/{k}"), "state_on": "ON", "state_off": "OFF", "icon": icon, "availability": avail, "device": dev}),
+                ));
+            } else {
+                gone.push(topic);
+            }
+        }
+        let list = format!("homeassistant/select/{}/config", uid("ptz_preset"));
+        let places = presets(&crate::ptz_auto::known(&c.id)).0;
+        if ptz && !places.is_empty() {
+            out.push(msg(
+                list,
+                json!({"name": "Preset", "unique_id": uid("ptz_preset"), "command_topic": set, "command_template": "{{ {'preset': value} | tojson }}",
+                       "state_topic": format!("{p}/{id}/ptz/preset"), "options": places, "icon": "mdi:map-marker", "availability": avail, "device": dev}),
+            ));
+        } else {
+            gone.push(list);
         }
         for st in states.iter().filter(|st| st.camera == c.id) {
             let k = format!("state_{}", slug(&st.name));
@@ -495,6 +841,44 @@ async fn discovery(mgr: &Arc<Manager>, client: &AsyncClient, p: &str, before: &H
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_camera_that_can_talk_is_spoken_through() {
+        let cam = |id: &str, enabled, talk| CameraConfig { id: id.into(), enabled, talk, ..Default::default() };
+        let cams = [cam("Front Door", true, true), cam("yard", true, false), cam("gate", false, true)];
+        let id = |topic: &str| camera_to_talk(&cams, "gaze", topic).map(|c| c.id.clone());
+        assert_eq!(id("gaze/front_door/say").as_deref(), Some("Front Door"));
+        for t in ["gaze/yard/say", "gaze/gate/say", "gaze/nobody/say", "gazette/front_door/say", "gaze/front_door/x/say", "gaze/say"] {
+            assert_eq!(id(t), None, "{t}");
+        }
+    }
+
+    #[test]
+    fn the_computer_as_home_assistant_gets_it() {
+        assert_eq!(room(&json!({"free": 250e9, "total": 1000e9})), json!({"free_gb": 250.0, "total_gb": 1000.0, "used": 75.0}));
+        assert_eq!(room(&json!({"free": null, "total": null})), json!({"free_gb": null, "total_gb": null, "used": null}));
+        let v = json!({"cpu": 5, "gaze_cpu": 1, "memory": 40, "gpu": null, "gpu_temperature": null, "disks": {"deep_storage": {}},
+            "drives": {"_dev_sda": {"health": "ok", "temperature": 31, "model": "WD Purple"}}});
+        let r = readings(&v);
+        let keys: Vec<&str> = r.iter().map(|r| r.0.as_str()).collect();
+        assert_eq!(keys, ["cpu", "gaze_cpu", "memory", "deep_storage_free", "deep_storage_used", "drive__dev_sda_health", "drive__dev_sda_temperature"]);
+        assert_eq!((r[3].1.as_str(), r[5].1.as_str()), ("Deep storage free space", "Drive health WD Purple"));
+    }
+
+    #[test]
+    fn presets_as_a_list() {
+        let p = |token: &str, name: &str| crate::onvif::Preset { token: token.into(), name: name.into() };
+        let k = |at: &str| crate::ptz_auto::Known { presets: vec![p("1", "Gate"), p("2", ""), p("3", "Gate"), p("4", "Yard ")], at: at.into(), ..Default::default() };
+        assert_eq!(presets(&k("4")), (vec!["Gate".into(), "2".into(), "Yard".into()], "Yard".into()));
+        assert_eq!((presets(&k("")).1, presets(&k("9")).1), ("None".into(), "None".into()));
+    }
+
+    #[test]
+    fn each_ready_phrase_once() {
+        let mut cfg = crate::config::Config::default();
+        cfg.tts.phrases = vec!["Hello".into(), " Hello ".into(), "".into(), "Please leave now.".into()];
+        assert_eq!(phrases(&cfg), ["Hello", "Please leave now."]);
+    }
 
     #[test]
     fn a_phone_notification_as_home_assistant_gets_it() {

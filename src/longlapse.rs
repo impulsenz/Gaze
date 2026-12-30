@@ -238,11 +238,11 @@ pub async fn make_video(mgr: &Manager, id: &str, opts: VideoOpts, dl: Option<&st
 fn concat_list(pics: &[PathBuf], fps: u32) -> String {
     let mut s = String::new();
     for p in pics {
-        s.push_str(&format!("file '{}'\nduration {:.6}\n", p.display().to_string().replace('\\', "/").replace('\'', "'\\''"), 1.0 / fps as f64));
+        s.push_str(&format!("file '{}'\nduration {:.6}\n", crate::ffmpeg::concat_path(p), 1.0 / fps as f64));
     }
     // (The last picture is listed again: concat drops the duration of the final one.)
     if let Some(p) = pics.last() {
-        s.push_str(&format!("file '{}'\n", p.display().to_string().replace('\\', "/").replace('\'', "'\\''")));
+        s.push_str(&format!("file '{}'\n", crate::ffmpeg::concat_path(p)));
     }
     s
 }
@@ -377,6 +377,10 @@ mod tests {
         // The list ffmpeg reads: one line per picture, quotes safe, the last listed again.
         let list = concat_list(&[PathBuf::from("/x/it's/2026-11-01.jpg"), PathBuf::from("/x/2026-11-02.jpg")], 10);
         assert!(list.contains("it'\\''s") && list.matches("file '").count() == 3 && list.contains("duration 0.100000"), "{list}");
+        // GAZE's folder is `./nvr-data`: ffmpeg would look for that inside the list's own folder.
+        let near = concat_list(&[PathBuf::from("./nvr-data/longlapse/a/2026-11-01.jpg")], 10);
+        let here = std::env::current_dir().unwrap().display().to_string().replace('\\', "/").replace('\'', "'\\''");
+        assert!(near.starts_with(&format!("file '{here}/")) && !near.contains("'./"), "{near}");
         // A thumbnail is made once.
         let t = thumbnail(&d, "2026-11-01.jpg").unwrap();
         assert!(t.is_file() && thumbnail(&d, "2026-11-01.jpg").unwrap() == t);

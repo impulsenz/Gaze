@@ -531,6 +531,7 @@ pub fn parse_presets(xml: &str) -> Vec<Preset> {
         let close = after.find("Preset>").unwrap_or(after.len());
         let name = tag_text(&after[..close], "Name").unwrap_or_default();
         if let Some(token) = token {
+            let (token, name) = (xml_unescape(&token), xml_unescape(&name));
             let name = if name.is_empty() { format!("Preset {token}") } else { name };
             out.push(Preset { token, name });
         }
@@ -570,8 +571,8 @@ mod tests {
         assert_eq!(ptz_profile(profiles).as_deref(), Some("Profile_1"));
         let profiles = r#"<trt:Profiles token="a"><tt:Name>x</tt:Name></trt:Profiles><trt:Profiles token="b"><tt:PTZConfiguration token="p"><tt:Name>y</tt:Name></tt:PTZConfiguration></trt:Profiles>"#;
         assert_eq!(ptz_profile(profiles).as_deref(), Some("b"), "the one that can move");
-        let presets = r#"<tptz:GetPresetsResponse><tptz:Preset token="1"><tt:Name>Gate</tt:Name><tt:PTZPosition/></tptz:Preset><tptz:Preset token="2"><tt:Name>Drive</tt:Name></tptz:Preset></tptz:GetPresetsResponse>"#;
-        assert_eq!(parse_presets(presets), vec![Preset { token: "1".into(), name: "Gate".into() }, Preset { token: "2".into(), name: "Drive".into() }]);
+        let presets = r#"<tptz:GetPresetsResponse><tptz:Preset token="1"><tt:Name>Gate</tt:Name><tt:PTZPosition/></tptz:Preset><tptz:Preset token="2"><tt:Name>Drive &amp; path</tt:Name></tptz:Preset></tptz:GetPresetsResponse>"#;
+        assert_eq!(parse_presets(presets), vec![Preset { token: "1".into(), name: "Gate".into() }, Preset { token: "2".into(), name: "Drive & path".into() }]);
         let fault = r#"<s:Fault><s:Reason><s:Text xml:lang="en">Sender not Authorized</s:Text></s:Reason></s:Fault>"#;
         assert_eq!(tag_text(fault, "Text").as_deref(), Some("Sender not Authorized"));
     }

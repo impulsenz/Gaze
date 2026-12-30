@@ -463,6 +463,14 @@ async fn recordings_disk(dir: &std::path::Path) -> Option<(u64, u64)> {
     }
 }
 
+/// The recordings' drive and `other_disks`, as last known.
+pub fn all_disks(m: &Arc<Manager>, cfg: &Config) -> Vec<serde_json::Value> {
+    let s = disk_known(&cfg.storage.dir);
+    let mut v = vec![json!({"label": "Recordings", "free": s.map(|x| x.0), "total": s.map(|x| x.1)})];
+    v.extend(other_disks(m, cfg));
+    v
+}
+
 /// The hardware bar's other storage: deep storage, and where the backup goes: a folder or a NAS share, or a cloud
 /// account (`cloud_space`). `reachable: false` until a first reading, and while it fails.
 fn other_disks(m: &Arc<Manager>, cfg: &Config) -> Vec<serde_json::Value> {
@@ -539,6 +547,9 @@ async fn status_value(m: &Arc<Manager>, user: &Option<axum::Extension<CurrentUse
                 "site": crate::remote::from_where(&cfg, cur).map(|(s, _)| &s.id),
                 "there": cur.remote.is_some(),
                 "enabled": c.cfg.enabled,
+                // What the mode has it do now ("private", "norecord", ""), and in each mode.
+                "mode_use": c.mode_use,
+                "mode_uses": cur.mode_use,
                 "record_mode": c.cfg.record_mode,
                 "has_sub": c.cfg.has_sub(),
                 // Whether it sends sound (null until its streams are known): the page gets sound ready only where there is some.
@@ -2646,15 +2657,6 @@ async fn device_reboot(State(m): App, Path(id): Path<String>) -> Response {
     }
 }
 
-fn ptz_target(m: &Manager, id: &str) -> anyhow::Result<crate::onvif::Target> {
-    let cfg = m.config();
-    let cam = cfg.cameras.iter().find(|c| c.id == id).ok_or_else(|| anyhow::anyhow!("camera not found"))?;
-    if !cam.ptz.enabled {
-        anyhow::bail!("PTZ is not turned on for this camera (camera settings → Camera control)");
-    }
-    crate::onvif::Target::from(cam, &cam.ptz)
-}
-
 #[derive(Deserialize)]
 struct PtzMove {
     #[serde(default)]
@@ -2666,33 +2668,21 @@ struct PtzMove {
 }
 
 async fn ptz_move(State(m): App, Path(id): Path<String>, Json(mv): Json<PtzMove>) -> Response {
-    crate::ptz_auto::manual(&id);
-    let r = async {
-        let t = ptz_target(&m, &id)?;
-        let cfg = m.config();
-        // (The camera can be deleted between the two lookups.)
-        let p = &cfg.cameras.iter().find(|c| c.id == id).ok_or_else(|| anyhow::anyhow!("camera not found"))?.ptz;
-        let (sx, sy) = (if p.invert_pan { -1.0 } else { 1.0 }, if p.invert_tilt { -1.0 } else { 1.0 });
-        m.onvif(&id).move_continuous(&t, mv.pan * p.speed * sx, mv.tilt * p.speed * sy, mv.zoom * p.speed).await
-    }
-    .await;
-    match r {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+    match crate::ptz_auto::turn(&m, &id, mv.pan, mv.tilt, mv.zoom).await {
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => bad(e),
     }
 }
 
 async fn ptz_stop(State(m): App, Path(id): Path<String>) -> Response {
-    let r = async { m.onvif(&id).stop(&ptz_target(&m, &id)?).await }.await;
-    match r {
+    match crate::ptz_auto::stop(&m, &id).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => bad(e),
     }
 }
 
 async fn ptz_presets(State(m): App, Path(id): Path<String>) -> Response {
-    let r = async { m.onvif(&id).presets(&ptz_target(&m, &id)?).await }.await;
-    match r {
+    match crate::ptz_auto::presets(&m, &id).await {
         Ok(p) => Json(p).into_response(),
         Err(e) => bad(e),
     }
@@ -2707,9 +2697,7 @@ struct PresetReq {
 }
 
 async fn ptz_goto(State(m): App, Path(id): Path<String>, Json(r): Json<PresetReq>) -> Response {
-    crate::ptz_auto::manual(&id);
-    let res = async { m.onvif(&id).goto_preset(&ptz_target(&m, &id)?, &r.token).await }.await;
-    match res {
+    match crate::ptz_auto::goto(&m, &id, &r.token).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => bad(e),
     }
@@ -2762,7 +2750,7 @@ async fn ptz_patrol_put(State(m): App, Path(id): Path<String>, Json(r): Json<Pat
 
 /// Delete a preset (also taken out of the roaming list).
 async fn ptz_delete_preset(State(m): App, Path((id, token)): Path<(String, String)>) -> Response {
-    let res = async { m.onvif(&id).remove_preset(&ptz_target(&m, &id)?, &token).await }.await;
+    let res = async { m.onvif(&id).remove_preset(&crate::ptz_auto::movable(&m, &id)?.1, &token).await }.await;
     if let Err(e) = res {
         return bad(e);
     }
@@ -2781,7 +2769,7 @@ async fn ptz_save_preset(State(m): App, Path(id): Path<String>, Json(r): Json<Pr
     if r.name.trim().is_empty() {
         return err(StatusCode::BAD_REQUEST, "enter a name for the preset");
     }
-    let res = async { m.onvif(&id).set_preset(&ptz_target(&m, &id)?, r.name.trim()).await }.await;
+    let res = async { m.onvif(&id).set_preset(&crate::ptz_auto::movable(&m, &id)?.1, r.name.trim()).await }.await;
     match res {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => bad(e),

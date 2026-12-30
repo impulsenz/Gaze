@@ -7,10 +7,15 @@
 //!   back (first roam preset, or the camera's home position).
 //!
 //! While the camera moves itself, its movement isn't counted as motion.
+//!
+//! Also the moves asked for by hand, on the page or by Home Assistant (mqtt.rs), and what is known of each camera's
+//! presets.
 
+use crate::config::CameraConfig;
 use crate::manager::Manager;
-use crate::onvif::Target;
+use crate::onvif::{Preset, Target};
 use crate::sync::MutexExt;
+use anyhow::{Context, Result};
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
@@ -45,6 +50,197 @@ pub fn reset(camera: &str) {
 }
 static RESET: LazyLock<Mutex<Vec<String>>> = LazyLock::new(Default::default);
 
+/// A camera that can be moved, and how to reach it.
+pub fn movable(mgr: &Manager, id: &str) -> Result<(CameraConfig, Target)> {
+    let cam = mgr.config().cameras.into_iter().find(|c| c.id == id).context("camera not found")?;
+    if !cam.ptz.enabled {
+        anyhow::bail!("PTZ is not turned on for this camera (camera settings → Camera control)");
+    }
+    let t = Target::from(&cam, &cam.ptz)?;
+    Ok((cam, t))
+}
+
+/// What is known of a camera's presets without asking it.
+#[derive(Default, Clone)]
+pub struct Known {
+    pub presets: Vec<Preset>,
+    /// The token of the preset it was last sent to ("" once it was moved away from there).
+    pub at: String,
+    pub asked: Option<Instant>,
+    /// Counts the moves: only the latest one's stop counts.
+    pub moves: u64,
+}
+static KNOWN: LazyLock<Mutex<HashMap<String, Known>>> = LazyLock::new(Default::default);
+const ASK_PRESETS: Duration = Duration::from_secs(600);
+
+fn known_mut<T>(camera: &str, f: impl FnOnce(&mut Known) -> T) -> T {
+    f(KNOWN.locked().entry(camera.to_string()).or_default())
+}
+
+pub fn known(camera: &str) -> Known {
+    KNOWN.locked().get(camera).cloned().unwrap_or_default()
+}
+
+/// A camera's presets, asked now.
+pub async fn presets(mgr: &Manager, id: &str) -> Result<Vec<Preset>> {
+    known_mut(id, |k| k.asked = Some(Instant::now()));
+    let (_, t) = movable(mgr, id)?;
+    let v = mgr.onvif(id).presets(&t).await?;
+    known_mut(id, |k| k.presets = v.clone());
+    Ok(v)
+}
+
+/// Keep `known` up to date (for Home Assistant): asked in the background every ten minutes.
+pub fn keep_known(mgr: &Arc<Manager>, id: &str) {
+    if known(id).asked.is_none_or(|t| t.elapsed() > ASK_PRESETS) {
+        let (mgr, id) = (mgr.clone(), id.to_string());
+        known_mut(&id, |k| k.asked = Some(Instant::now()));
+        tokio::spawn(async move {
+            if let Err(e) = presets(&mgr, &id).await {
+                tracing::debug!("[{id}] its presets couldn't be read: {e:#}");
+            }
+        });
+    }
+}
+
+/// Start moving (speeds from -1 to 1, of the camera's own speed setting) until `stop`.
+pub async fn turn(mgr: &Manager, id: &str, pan: f32, tilt: f32, zoom: f32) -> Result<u64> {
+    manual(id);
+    let (cam, t) = movable(mgr, id)?;
+    let n = known_mut(id, |k| {
+        k.at.clear();
+        k.moves += 1;
+        k.moves
+    });
+    let p = &cam.ptz;
+    let (sx, sy) = (if p.invert_pan { -1.0 } else { 1.0 }, if p.invert_tilt { -1.0 } else { 1.0 });
+    mgr.onvif(id).move_continuous(&t, pan * p.speed * sx, tilt * p.speed * sy, zoom * p.speed).await?;
+    Ok(n)
+}
+
+pub async fn stop(mgr: &Manager, id: &str) -> Result<()> {
+    mgr.onvif(id).stop(&movable(mgr, id)?.1).await
+}
+
+pub async fn goto(mgr: &Manager, id: &str, token: &str) -> Result<()> {
+    manual(id);
+    let (_, t) = movable(mgr, id)?;
+    known_mut(id, |k| k.moves += 1);
+    mgr.onvif(id).goto_preset(&t, token).await?;
+    known_mut(id, |k| k.at = token.to_string());
+    Ok(())
+}
+
+/// What Home Assistant can ask of a camera's movement.
+#[derive(Debug, PartialEq)]
+pub enum Ask {
+    /// Pan, tilt, zoom (-1 to 1) for so many seconds, then stop.
+    Step(f32, f32, f32, f32),
+    Stop,
+    Home,
+    /// A preset by its name or token.
+    Preset(String),
+    Roam(bool),
+    Follow(bool),
+}
+
+/// The longest a single step moves.
+const STEP_MAX: f32 = 10.0;
+
+/// A word (`left`, `zoom_in`, `stop`, `home`, `roam_on` …), `{"preset": "Gate"}`, or `{"pan": 0.5, "tilt": 0, "zoom": 0,
+/// "seconds": 2}`.
+pub fn parse(text: &str) -> Option<Ask> {
+    let text = text.trim();
+    let step = |p, t, z| Some(Ask::Step(p, t, z, 0.5));
+    match text.to_ascii_lowercase().as_str() {
+        "left" => return step(-1.0, 0.0, 0.0),
+        "right" => return step(1.0, 0.0, 0.0),
+        "up" => return step(0.0, 1.0, 0.0),
+        "down" => return step(0.0, -1.0, 0.0),
+        "zoom_in" => return step(0.0, 0.0, 1.0),
+        "zoom_out" => return step(0.0, 0.0, -1.0),
+        "stop" => return Some(Ask::Stop),
+        "home" => return Some(Ask::Home),
+        "roam_on" => return Some(Ask::Roam(true)),
+        "roam_off" => return Some(Ask::Roam(false)),
+        "follow_on" => return Some(Ask::Follow(true)),
+        "follow_off" => return Some(Ask::Follow(false)),
+        _ => {}
+    }
+    let v: serde_json::Value = serde_json::from_str(text).ok()?;
+    if let Some(p) = v.get("preset") {
+        let name = p.as_str().map_or_else(|| p.to_string(), String::from);
+        return (!name.trim().is_empty()).then_some(Ask::Preset(name));
+    }
+    let n = |k: &str| v.get(k).and_then(|x| x.as_f64()).unwrap_or(0.0) as f32;
+    let (pan, tilt, zoom) = (n("pan").clamp(-1.0, 1.0), n("tilt").clamp(-1.0, 1.0), n("zoom").clamp(-1.0, 1.0));
+    let seconds = v.get("seconds").and_then(|x| x.as_f64()).unwrap_or(0.5) as f32;
+    ((pan, tilt, zoom) != (0.0, 0.0, 0.0)).then_some(Ask::Step(pan, tilt, zoom, seconds.clamp(0.1, STEP_MAX)))
+}
+
+/// Do what Home Assistant asked. The camera's own movement isn't counted as motion.
+pub async fn ask(mgr: &Arc<Manager>, id: &str, what: Ask) -> Result<()> {
+    match what {
+        Ask::Step(pan, tilt, zoom, seconds) => {
+            let time = Duration::from_secs_f32(seconds);
+            settle_until(id, Instant::now() + time + SETTLE_AFTER);
+            let n = turn(mgr, id, pan, tilt, zoom).await?;
+            tokio::time::sleep(time).await;
+            // (Another move has taken over: that one stops it.)
+            if known(id).moves == n {
+                stop(mgr, id).await?;
+                settle_until(id, Instant::now() + SETTLE_AFTER);
+            }
+        }
+        Ask::Stop => {
+            manual(id);
+            known_mut(id, |k| k.moves += 1);
+            stop(mgr, id).await?;
+        }
+        Ask::Home => {
+            manual(id);
+            let (_, t) = movable(mgr, id)?;
+            known_mut(id, |k| {
+                k.at.clear();
+                k.moves += 1;
+            });
+            settle_until(id, Instant::now() + Duration::from_secs(6));
+            mgr.onvif(id).home(&t).await?;
+        }
+        Ask::Preset(name) => {
+            let find = |v: &[Preset]| v.iter().find(|p| p.name.trim().eq_ignore_ascii_case(name.trim())).or(v.iter().find(|p| p.token == name)).map(|p| p.token.clone());
+            // (One saved a moment ago isn't known yet: ask the camera.)
+            let token = match find(&known(id).presets) {
+                Some(t) => t,
+                None => find(&presets(mgr, id).await?).with_context(|| format!("it has no preset {name:?}"))?,
+            };
+            settle_until(id, Instant::now() + Duration::from_secs(6));
+            goto(mgr, id, &token).await?;
+        }
+        Ask::Roam(_) | Ask::Follow(_) => {
+            let (cam, _) = movable(mgr, id)?;
+            if what == Ask::Roam(true) && cam.ptz.patrol.len() < 2 {
+                anyhow::bail!("choose at least two presets to roam between first (the camera's presets on the Live page)");
+            }
+            mgr.update_camera(
+                id,
+                |c| {
+                    match what {
+                        Ask::Roam(on) => c.ptz.roam = Some(on),
+                        Ask::Follow(on) => c.ptz.follow = on,
+                        _ => {}
+                    }
+                    Ok(())
+                },
+                false,
+            )
+            .await?;
+            reset(id);
+        }
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 struct State {
     next: usize,
@@ -77,6 +273,10 @@ pub async fn run(mgr: Arc<Manager>) {
         }
         let cfg = mgr.config();
         for cam in cfg.cameras.iter().filter(|c| c.enabled && c.ptz.enabled && (c.ptz.follow || c.ptz.roaming())) {
+            // (Private in this mode: it stays as it is.)
+            if mgr.camera(&cam.id).is_some_and(|rt| rt.mode_use == "private") {
+                continue;
+            }
             let st = states.entry(cam.id.clone()).or_default();
             let p = &cam.ptz;
             let stay = Duration::from_secs(p.patrol_seconds as u64);
@@ -111,6 +311,7 @@ pub async fn run(mgr: Arc<Manager>) {
                     if !st.following {
                         st.following = true;
                         st.moving_since = None;
+                        known_mut(&cam.id, |k| k.at.clear());
                         // Stop where it is (a roam move may be under way).
                         let _ = onvif.stop(&t).await;
                         info!("[{}] following a {}", cam.name, b.label);
@@ -179,6 +380,7 @@ pub async fn run(mgr: Arc<Manager>) {
                     st.next_at = Some(Instant::now() + Duration::from_secs(10));
                     settle_until(&cam.id, Instant::now());
                 } else {
+                    known_mut(&cam.id, |k| k.at = tok.clone());
                     st.moving_since = Some(Instant::now());
                 }
                 st.next = (st.next + 1) % p.patrol.len();
@@ -190,6 +392,19 @@ pub async fn run(mgr: Arc<Manager>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_home_assistant_asks() {
+        assert_eq!(parse(" Left "), Some(Ask::Step(-1.0, 0.0, 0.0, 0.5)));
+        assert_eq!(parse("zoom_in"), Some(Ask::Step(0.0, 0.0, 1.0, 0.5)));
+        assert_eq!(parse(r#"{"preset": "Gate"}"#), Some(Ask::Preset("Gate".into())));
+        assert_eq!(parse(r#"{"preset": 3}"#), Some(Ask::Preset("3".into())));
+        assert_eq!(parse(r#"{"pan": 5, "seconds": 600}"#), Some(Ask::Step(1.0, 0.0, 0.0, STEP_MAX)));
+        assert_eq!(parse("roam_off"), Some(Ask::Roam(false)));
+        for bad in ["", "sideways", "{}", r#"{"pan": 0}"#, r#"{"preset": ""}"#, "7"] {
+            assert_eq!(parse(bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn nudges_towards_whats_off_centre() {

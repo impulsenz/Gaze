@@ -1,5 +1,14 @@
 # What's new in GAZE
 
+## Unreleased
+
+* **How sure the AI must be, for each kind of object.** A camera now has a slider for **Person**, one for **Vehicle** and one for anything else you tick under Alert on (camera window → AI), instead of one for everything. They start at the number the camera had.
+* **Private cameras at Home, Away or Night.** For each camera you choose what it does in each mode (camera window → Recording → Home, Away and Night): as always, **Not recorded** (live view and alerts carry on), or **Private**. A private camera is disconnected from GAZE: no picture and no sound on any page, link, broadcast or in Home Assistant, no recording and no alerts, until the mode changes. Footage recorded before stays. Nothing changes until you choose it for a camera.
+* **Move cameras from Home Assistant.** A camera with pan / tilt / zoom gets buttons to turn, zoom and go home, a list of its presets (which also shows the one it was last sent to), and switches for roaming between presets and following people. An automation can also say how fast and how long to move.
+* **Statistics in Home Assistant.** Each camera's alerts, people, vehicles, animals and packages today, its alerts over seven days, the known people and number plates seen today and the last of each. And of the computer: processor, graphics card and memory in use, the free space of each drive GAZE uses, and the health and temperature of its disks.
+* **Fixed: a long-term time-lapse video couldn't be made** (“Not made … Impossible to open …”). ffmpeg looked for the pictures in the wrong folder. The pictures were never affected: press **Make video** again.
+* **Speak through a camera from Home Assistant.** Each camera with two-way audio gets two controls there by itself: **Say**, a box for any text, and **Say a sentence**, a list of your ready phrases (Settings → Voice, siren & talking). Type or choose, or let an automation do it. Texts sent one after another wait their turn. An example automation to copy is under Settings → Smart home.
+
 ## 1.0.70 — December 2026
 
 * **Live view is closer to live.** A camera's video used to start a second and a half or more behind (as far back as the camera's last full picture) and took a long while to catch up. It now starts close to live and settles about a quarter of a second behind with a camera that sends evenly; a camera that sends in bursts keeps a little more in hand, so it doesn't stutter.

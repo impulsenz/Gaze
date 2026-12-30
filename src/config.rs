@@ -572,6 +572,13 @@ pub struct LiveConfig {
     pub hd_fps: u32,
 }
 
+/// Without the empty ones: the page sends those for "as always", which takes the old choice away (`CameraConfig::with` merges).
+fn chosen<'de, D: serde::Deserializer<'de>>(d: D) -> Result<std::collections::BTreeMap<String, String>, D::Error> {
+    let mut m = std::collections::BTreeMap::<String, String>::deserialize(d)?;
+    m.retain(|_, v| !v.is_empty());
+    Ok(m)
+}
+
 fn none(n: &u32) -> bool {
     *n == 0
 }
@@ -1389,8 +1396,11 @@ pub struct DetectConfig {
     pub ai: bool,
     /// Objects that count as an alert, e.g. person, car, dog.
     pub objects: Vec<String>,
-    /// Minimum AI confidence 0..1.
+    /// Minimum AI confidence 0..1, for the kinds without one of their own in `confidence`.
     pub min_confidence: f32,
+    /// The minimum for each kind of object ("person": 0.6). Empty in files from before 1.0.71.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub confidence: std::collections::BTreeMap<String, f32>,
     /// What starts an event: "motion" (any motion) or "objects" (only recognized objects).
     pub trigger: String,
     /// Seconds of video kept from before an event (pre-event buffer).
@@ -1443,6 +1453,18 @@ impl DetectConfig {
     }
 }
 
+impl DetectConfig {
+    /// How sure the AI must be of this kind of object.
+    pub fn sure(&self, label: &str) -> f32 {
+        self.confidence.get(label).copied().unwrap_or(self.min_confidence)
+    }
+
+    /// Something this camera watches for, and sure enough.
+    pub fn wants(&self, label: &str, score: f32) -> bool {
+        score >= self.sure(label) && self.objects.iter().any(|o| o == label)
+    }
+}
+
 impl Default for DetectConfig {
     fn default() -> Self {
         Self {
@@ -1455,6 +1477,7 @@ impl Default for DetectConfig {
             ai: false,
             objects: vec!["person".into(), "vehicle".into()],
             min_confidence: 0.7,
+            confidence: Default::default(),
             trigger: "objects".into(),
             pre_seconds: 3,
             post_seconds: 15,
@@ -1709,6 +1732,11 @@ pub struct CameraConfig {
     /// The modes (home, away, night) in which the privacy areas are blacked
     /// out. In the others the picture is shown whole.
     pub privacy_modes: Vec<String>,
+    /// What else the camera does in a mode: mode (home, away, night) → "norecord" (seen live, not recorded) or
+    /// "private" (`CameraRuntime`: GAZE doesn't connect to it at all). A mode that isn't here: as always.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    #[serde(deserialize_with = "chosen")]
+    pub mode_use: std::collections::BTreeMap<String, String>,
     /// Deep storage for this camera: "" (as in the storage settings), "off"
     /// (stays on the local disk) or "custom" (the two numbers below).
     pub archive_mode: String,
@@ -1765,6 +1793,7 @@ impl Default for CameraConfig {
             stream_saved: Vec::new(),
             privacy: Vec::new(),
             privacy_modes: MODES.iter().map(|m| m.to_string()).collect(),
+            mode_use: Default::default(),
             archive_mode: String::new(),
             archive_after_hours: 24,
             archive_retention_days: 0,
@@ -1824,6 +1853,7 @@ impl CameraConfig {
                     d.ai = s.ai;
                     d.objects = s.objects.clone();
                     d.min_confidence = s.min_confidence;
+                    d.confidence = s.confidence.clone();
                     d.trigger = s.trigger.clone();
                     d.ai_interval = s.ai_interval;
                     d.ignore_parked = s.ignore_parked;
@@ -1916,7 +1946,7 @@ impl CameraConfig {
         if !d.mask.trim().is_empty() && decode_mask(&d.mask).is_none() {
             bail!("invalid motion mask");
         }
-        if !(0.05..=1.0).contains(&d.min_confidence) {
+        if d.confidence.values().chain([&d.min_confidence]).any(|c| !(0.05..=1.0).contains(c)) {
             bail!("minimum confidence must be between 5% and 100%");
         }
         if !["motion", "objects"].contains(&d.trigger.as_str()) {
@@ -1945,6 +1975,9 @@ impl CameraConfig {
         }
         if o.text.len() > 200 {
             bail!("on-screen text is too long");
+        }
+        if let Some((m, u)) = self.mode_use.iter().find(|(m, u)| !MODES.contains(&m.as_str()) || !["", "norecord", "private"].contains(&u.as_str())) {
+            bail!("camera \"{}\": unknown choice {u:?} for the mode {m:?}", self.name);
         }
         if self.view.grid_fps > 30 || self.view.hd_fps > 30 {
             bail!("live view quality must be auto or main, frame rates 0–30");
@@ -1978,6 +2011,8 @@ impl CameraConfig {
             // Only a label in the camera window.
             brand: String::new(),
             set_clock: false,
+            // `privacy_watch` starts it again if it makes a difference now.
+            mode_use: Default::default(),
             archive_after_hours: 0,
             archive_retention_days: 0,
             // Keys kept for services not in use.
@@ -1985,6 +2020,11 @@ impl CameraConfig {
             ..c.clone()
         };
         strip(self) != strip(old)
+    }
+
+    /// What the camera does in this mode ("" = as always), see `mode_use`.
+    pub fn use_in(&self, mode: &str) -> &str {
+        self.mode_use.get(mode).map_or("", |s| s.as_str())
     }
 
     /// Are the privacy areas blacked out in this mode?

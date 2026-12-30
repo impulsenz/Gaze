@@ -117,6 +117,17 @@ impl Monitor {
         Self { fine: Mutex::new(VecDeque::new()), minutes: Mutex::new(minutes), current: Mutex::new(Current::default()), file }
     }
 
+    /// Processor, GAZE's share of it, memory and graphics card over the last `seconds`, in %. (One reading of a second or
+    /// two jumps about too much to act on.)
+    pub fn average(&self, seconds: i64) -> Option<(f32, f32, f32, Option<f32>)> {
+        let fine = self.fine.locked();
+        let from = fine.back()?.t - seconds;
+        let v: Vec<&Sample> = fine.iter().rev().take_while(|s| s.t > from).collect();
+        let mean = |f: &dyn Fn(&Sample) -> f32| v.iter().map(|s| f(s)).sum::<f32>() / v.len() as f32;
+        let gpu: Vec<f32> = v.iter().filter_map(|s| s.gpu).collect();
+        Some((mean(&|s| s.cpu), mean(&|s| s.nvr_cpu), mean(&|s| s.ram), (!gpu.is_empty()).then(|| gpu.iter().sum::<f32>() / gpu.len() as f32)))
+    }
+
     pub fn current(&self) -> Current {
         self.current.locked().clone()
     }

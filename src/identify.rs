@@ -110,7 +110,7 @@ async fn moments_between(
                 .unwrap_or_default()
                 .into_iter()
                 .filter(|d| {
-                    d.score >= rt.cfg.detect.min_confidence.min(0.45)
+                    d.score >= rt.cfg.detect.sure(&d.label).min(0.45)
                         && rt.cfg.detect.objects.contains(&d.label)
                         // Not in the areas drawn to ignore.
                         && mask.as_ref().is_none_or(|m| crate::detect::masked_share(m, d) <= 0.5)
