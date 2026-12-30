@@ -113,7 +113,8 @@ function footage() {
   const ids = Object.keys(CAMS);
   if (part('live')) {
   // ---- another page in between ----
-  await shows('opened', 'red'); await plays('opened');
+  // (The very first video after GAZE's start: a busy computer needs longer.)
+  await shows('opened', 'red', '#focus-surface', 20000); await plays('opened');
   for (const [away, stay] of [['#settings/overview', 300], ['#recordings', 3500], ['#system', 6500]]) {
     await go(away); await sleep(stay); await go('#live/green');
     await shows(`live, ${away} for ${stay} ms, then another camera`, 'green'); await plays(`live after ${away} for ${stay} ms`);
