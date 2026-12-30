@@ -1200,7 +1200,7 @@ impl Manager {
                 l.cameras.extend(list.iter().map(|c| c.name.clone()));
                 l.used_bytes += used;
                 l.bytes_per_day += per_day;
-                l.days_until_full = (l.bytes_per_day > 0.0).then(|| room as f64 / l.bytes_per_day);
+                l.days_until_full = (l.bytes_per_day > 0.0).then_some(room as f64 / l.bytes_per_day);
                 continue;
             }
             disks.push(disk);
@@ -1211,7 +1211,7 @@ impl Manager {
                 total_bytes: total,
                 used_bytes: used,
                 bytes_per_day: per_day,
-                days_until_full: (per_day > 0.0).then(|| room as f64 / per_day),
+                days_until_full: (per_day > 0.0).then_some(room as f64 / per_day),
             });
         }
         let per_hour: f64 = cams.iter().map(|c| c.usage.bytes_per_hour).sum();
@@ -1230,8 +1230,8 @@ impl Manager {
             bytes_per_day: per_day,
             used_bytes: used,
             capacity_bytes: Some(capacity),
-            days_capacity: (per_day > 0.0).then(|| capacity as f64 / per_day),
-            days_until_full: (per_day > 0.0).then(|| capacity.saturating_sub(used) as f64 / per_day),
+            days_capacity: (per_day > 0.0).then_some(capacity as f64 / per_day),
+            days_until_full: (per_day > 0.0).then_some(capacity.saturating_sub(used) as f64 / per_day),
             limited_by: limited_by.into(),
             retention_days: cfg.storage.retention_days,
             cameras: cams,

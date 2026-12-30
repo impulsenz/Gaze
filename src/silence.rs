@@ -261,7 +261,11 @@ mod tests {
             ]
             .concat(),
         );
-        video.chunks_exact(TS).map(<[u8]>::to_vec).collect()
+        packets(&video).map(|p| p.to_vec()).collect()
+    }
+
+    fn packets(video: &[u8]) -> impl Iterator<Item = &[u8; TS]> {
+        video.as_chunks::<TS>().0.iter()
     }
 
     fn of(p: &[u8]) -> u16 {
@@ -297,7 +301,7 @@ mod tests {
     fn filled(video: &[Vec<u8>], n: usize) -> (Silence, Vec<Vec<u8>>) {
         let mut silence = Silence::default();
         let out: Vec<_> = video.chunks(n).map(|part| silence.fill(Some(VIDEO), Some(SOUND), part.concat()[..].into())).collect();
-        (silence, out.concat().chunks_exact(TS).map(<[u8]>::to_vec).collect())
+        (silence, packets(&out.concat()).map(|p| p.to_vec()).collect())
     }
 
     /// The sound has to be there without a gap and in order, and ffmpeg content with it. Returns in which seconds of the
@@ -312,7 +316,7 @@ mod tests {
         std::fs::write(&file, out.concat()).unwrap();
         let pcm = ffmpeg(&["-i", file.to_str().unwrap(), "-map", "0:v", "-f", "null", "-", "-map", "0:a", "-ac", "1", "-ar", "1000", "-f", "s16le", "pipe:1"]);
         let _ = std::fs::remove_file(&file);
-        let loudest = pcm.chunks_exact(2000).map(|s| s.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]).unsigned_abs()).max().unwrap());
+        let loudest = pcm.as_chunks::<2000>().0.iter().map(|s| s.as_chunks().0.iter().map(|b| i16::from_le_bytes(*b).unsigned_abs()).max().unwrap());
         loudest
             .map(|l| {
                 if l > 5000 {
@@ -415,7 +419,7 @@ mod tests {
         let mut end = SECOND + PACKET;
         for s in (2..3 * 86400).step_by(2) {
             let out = silence.fill(Some(VIDEO), Some(SOUND), picture(s)[..].into());
-            for p in out.chunks_exact(TS).filter(|p| of(p) == SOUND) {
+            for p in packets(&out).filter(|p| of(*p) == SOUND) {
                 assert_eq!(begins(p).unwrap().0, end % CLOCK);
                 end += PACKET;
             }
@@ -424,7 +428,7 @@ mod tests {
         }
         // The video's clock is set anew: silence goes on there, with nothing for the hours between.
         let out = silence.fill(Some(VIDEO), Some(SOUND), [picture(7), picture(8)].concat()[..].into());
-        let times: Vec<_> = out.chunks_exact(TS).filter(|p| of(p) == SOUND).map(|p| begins(p).unwrap().0).collect();
+        let times: Vec<_> = packets(&out).filter(|p| of(*p) == SOUND).map(|p| begins(p).unwrap().0).collect();
         assert!(times.len() < 20 && times.iter().all(|t| (7 * SECOND..9 * SECOND).contains(t)), "{times:?}");
     }
 }

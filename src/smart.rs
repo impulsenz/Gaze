@@ -1,4 +1,4 @@
-//! Drive health (Settings → System → Drive health): asks `smartctl`
+//! Drive health (Settings → Network & system → Drive health): asks `smartctl`
 //! (smartmontools, installed separately) how every drive on this computer
 //! is doing, and tells you when one starts to fail, before the footage on
 //! it is lost. Checked every few hours; read-only; recording never depends

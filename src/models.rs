@@ -1,4 +1,4 @@
-//! The AI models to choose from, for Settings → Object recognition (what
+//! The AI models to choose from, for Settings → AI & models (what
 //! finds people, vehicles and animals) and for the picture model that
 //! description search and learned states use.
 //!

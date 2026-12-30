@@ -4,9 +4,9 @@
 //!
 //! The icon may be a separate program (the companion of the Windows
 //! service, in the signed-in user's session), so the two talk through a
-//! small file: `run` adds each alert of a chosen kind (Settings →
-//! Notifications → What to be told about), once the AI has confirmed it, to
-//! `nvr-data/desktop/alerts.json` with a small square picture; the icon
+//! small file: `run` adds each alert with something ticked for Windows
+//! (Settings → Notifications → What to be told about), as soon as it is seen,
+//! to `nvr-data/desktop/alerts.json` with a small square picture; the icon
 //! reads what is new every few seconds (`newer`). Nothing here touches
 //! recording or alerts, and nothing is written when the setting is off.
 
@@ -128,8 +128,7 @@ fn square(rt: &crate::manager::CameraRuntime, e: &crate::events::Event) -> Optio
 /// A Windows notification for this alert? The kinds ticked for Windows on
 /// this camera (Settings → Notifications, `NotifyConfig::kinds_for`), or a
 /// chosen known person or vehicle when "known" is ticked, or an unknown
-/// person when "unknown" is (once faces were looked for, `looked`). A kind
-/// the full-quality check turned down doesn't count.
+/// person when "unknown" is (once faces were looked for, `looked`).
 fn wanted(n: &crate::config::NotifyConfig, camera: &str, e: &crate::events::Event, names: &[String], chosen: &[String], looked: bool) -> bool {
     use crate::config::Channel::Windows;
     crate::notify::kind_wanted(n, camera, Windows, e)

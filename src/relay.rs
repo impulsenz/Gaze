@@ -880,7 +880,7 @@ impl Relay {
     fn forward(&self, parser: &mut TsParser, data: Bytes) -> bool {
         let mut s = self.shared.locked();
         let mut video = false;
-        for pkt in data.chunks_exact(TS) {
+        for pkt in data.as_chunks::<TS>().0 {
             let kind = parser.packet(pkt);
             video |= kind.is_video();
             match kind {
@@ -1036,7 +1036,7 @@ impl TsParser {
     /// Leaves out what comes before the first of the video (but for the tables right before it). → whether there is any
     fn skip_to_video(&mut self, buf: &mut BytesMut) -> bool {
         let mut from = 0;
-        for (i, p) in buf.chunks_exact(TS).enumerate() {
+        for (i, p) in buf.as_chunks::<TS>().0.iter().enumerate() {
             match self.packet(p) {
                 Kind::Keyframe | Kind::Video => {
                     let _ = buf.split_to(from * TS);

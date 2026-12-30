@@ -84,7 +84,7 @@ pub(super) async fn export_start(State(m): App, user: Viewer, Json(q): Json<Expo
         return err(StatusCode::NOT_FOUND, what);
     }
     // Mixed streams: re-encoded to the HD picture's size, on the graphics
-    // card when one is set up (Settings → Hardware) and works.
+    // card when one is set up (Settings → Performance & tasks) and works.
     let size = match (&plan.hd_file, plan.mixed) {
         (Some(f), true) => Some(ffmpeg::video_size(&ffmpeg, f).await.unwrap_or((1920, 1080))),
         _ => None,

@@ -184,7 +184,7 @@ pub(super) struct FacesQuery {
     days: Option<i64>,
 }
 
-/// Every face found in alerts (Settings → Check faces), newest first: who
+/// Every face found in alerts (Settings → People & vehicles), newest first: who
 /// GAZE took it for, and whether someone has confirmed it.
 pub(super) async fn all_faces(State(m): App, user: Viewer, Query(q): Query<FacesQuery>) -> Response {
     let vis = visible(&user);

@@ -321,7 +321,7 @@ pub fn load(path: &Path, what: &str, builtin: impl FnOnce() -> Result<Plan>) -> 
     net(Engine::BuiltIn(builtin()?))
 }
 
-/// Each model's place (for Settings → Tasks → What runs where).
+/// Each model's place (for Settings → Performance & tasks → What runs where).
 #[derive(Clone, serde::Serialize)]
 pub struct Placed {
     pub what: String,

@@ -35,7 +35,7 @@ pub struct JobInfo {
     /// "running", "waiting" (for spare CPU), "later" (it didn't work, `error`; `detail` says when it is tried again),
     /// "paused", "cancelling" (asked to stop, tidying up), "done", "failed", "cancelled".
     pub state: &'static str,
-    /// Can be paused (Settings → Tasks).
+    /// Can be paused (Settings → Performance & tasks → Background tasks).
     pub pausable: bool,
     /// Can be cancelled (Tasks → Cancel).
     pub cancellable: bool,

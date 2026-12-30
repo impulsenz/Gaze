@@ -56,8 +56,8 @@ impl Frame {
 pub fn low_light_boost(f: &Frame) -> Option<Frame> {
     let mut hist = [0u32; 256];
     let mut n = 0u32;
-    for p in f.rgb.chunks_exact(3).step_by(5) {
-        let y = (0.3 * p[0] as f32 + 0.59 * p[1] as f32 + 0.11 * p[2] as f32) as usize;
+    for &[r, g, b] in f.rgb.as_chunks::<3>().0.iter().step_by(5) {
+        let y = (0.3 * r as f32 + 0.59 * g as f32 + 0.11 * b as f32) as usize;
         hist[y.min(255)] += 1;
         n += 1;
     }

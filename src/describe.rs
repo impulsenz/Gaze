@@ -85,8 +85,8 @@ fn colour_area(label: &str, b: &crate::events::SeenBox) -> (f32, f32, f32, f32) 
 fn time_of_day(frame: &Frame, hour: u32) -> &'static str {
     let n = (frame.rgb.len() / 3).max(1);
     let (mut luma, mut sat) = (0f64, 0f64);
-    for p in frame.rgb.chunks_exact(3).step_by(7) {
-        let (mx, mn) = (p[0].max(p[1]).max(p[2]) as f64, p[0].min(p[1]).min(p[2]) as f64);
+    for &[r, g, b] in frame.rgb.as_chunks::<3>().0.iter().step_by(7) {
+        let (mx, mn) = (r.max(g).max(b) as f64, r.min(g).min(b) as f64);
         luma += mx;
         sat += if mx > 0.0 { (mx - mn) / mx } else { 0.0 };
     }

@@ -56,7 +56,7 @@ pub struct Live {
     /// Per-camera live-view options; changing them restarts only the live stream.
     view: Mutex<crate::config::ViewConfig>,
     view_changed: tokio::sync::Notify,
-    /// Settings → Live view (rate, width, picture quality): changed while it
+    /// Settings → Live view & display (rate, width, picture quality): changed while it
     /// runs (`set_live`), restarting only this live stream, never recording.
     settings: Mutex<crate::config::LiveConfig>,
     /// Faster rates asked for by open camera links (Smart home → each
@@ -204,7 +204,7 @@ impl Live {
         }
     }
 
-    /// New Settings → Live view values: this stream starts again with them
+    /// New values of Settings → Live view & display: this stream starts again with them
     /// (if any changed), the camera's recording is left alone.
     pub fn set_live(&self, l: crate::config::LiveConfig) {
         let changed = {

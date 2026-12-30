@@ -132,8 +132,8 @@ pub fn encoder_works(ffmpeg: &str, encoder: &str) -> bool {
     ok
 }
 
-/// The graphics card's H.264 encoder set up in Settings → Hardware, if there
-/// is one and it works here (for re-encoding: exports).
+/// The graphics card's H.264 encoder set up in Settings → Performance & tasks,
+/// if there is one and it works here (for re-encoding: exports).
 pub async fn gpu_encoder(ffmpeg: &str, hw: &HardwareConfig) -> Option<String> {
     let enc = hw.resolved_encoder().to_string();
     if enc == "libx264" {
@@ -854,7 +854,7 @@ pub struct SpriteInfo {
 /// by ffmpeg, so the count is exact (no black filler pictures) and a
 /// picture that decoded black is replaced by the previous one.
 pub async fn sprite(ffmpeg: &str, file: &std::path::Path, prefix: &std::path::Path, interval: f64, hw: &[String]) -> Result<SpriteInfo> {
-    // On the graphics card when one is set up (Settings → GPU acceleration);
+    // On the graphics card when one is set up (Settings → Performance & tasks);
     // the processor if that fails for this file.
     if !hw.is_empty() {
         match sprite_with(ffmpeg, file, prefix, interval, hw).await {
@@ -1002,7 +1002,7 @@ pub fn flat_picture(rgb: &[u8]) -> bool {
     let mut sum = [0f64; 3];
     let mut sq = [0f64; 3];
     let mut n = 0f64;
-    for px in rgb.chunks_exact(3).step_by(29) {
+    for px in rgb.as_chunks::<3>().0.iter().step_by(29) {
         for c in 0..3 {
             let v = px[c] as f64;
             sum[c] += v;

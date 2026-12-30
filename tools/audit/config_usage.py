@@ -9,13 +9,18 @@ mentioned by the web page (static/app.js, static/index.html). Prints:
     migrations and serde compatibility first — never drop a setting a saved
     settings file may still contain without a migration);
   * fields only the web page mentions (stored for the page: fine, but check
-    the page really reads them, not just passes them back).
+    the page really reads them, not just passes them back);
+  * "Settings → …" in a text, a message or a document that names no page of
+    the settings menu (it was renamed since), and fails.
 
 Run from the repository root:  python3 tools/audit/config_usage.py
 """
+import glob
+import html
 import os
 import re
 import sys
+from collections import Counter
 
 cfg = open("src/config.rs", encoding="utf8").read()
 structs = {}
@@ -32,17 +37,18 @@ for root, _, files in os.walk("src"):
             rust += open(p, encoding="utf8").read() + "\n"
 web = open("static/app.js", encoding="utf8").read() + open("static/index.html", encoding="utf8").read()
 
+in_rust = Counter(re.findall(r"[.\s{(](\w+)", rust)) + Counter(re.findall(r"\.(\w+)", own))
+in_web = Counter(re.findall(r"\w+", web))
+
 total = 0
 web_only = []
 unused = []
 for st, fields in structs.items():
     for f in fields:
         total += 1
-        r = len(re.findall(r"[.\s{(]" + re.escape(f) + r"\b", rust)) + len(re.findall(r"\." + re.escape(f) + r"\b", own))
-        w = len(re.findall(r"\b" + re.escape(f) + r"\b", web))
-        if r == 0 and w == 0:
+        if not in_rust[f] and not in_web[f]:
             unused.append(f"{st}.{f}")
-        elif r == 0:
+        elif not in_rust[f]:
             web_only.append(f"{st}.{f}")
 
 print(f"{len(structs)} structs, {total} settings")
@@ -52,4 +58,22 @@ for u in unused:
 print(f"\nMentioned only by the web page ({len(web_only)}):")
 for u in web_only:
     print("  ", u)
-sys.exit(1 if unused else 0)
+
+# The names in the menu, and what they are called for short: "Backup" for "Backup (cloud / NAS)", but not "Voice & talking".
+index = open("static/index.html", encoding="utf8").read()
+menu = [html.unescape(n) for n in re.findall(r'<a href="#settings/\w+" data-s="\w+">(.*?)</a>', index)]
+known = "|".join([re.escape(n) for n in menu] + [re.escape(re.split(r" & | \(|, ", n)[0]) + r"(?! &|, \w+ &)" for n in menu])
+# Settings of others: Windows, GitHub, Home Assistant, a camera's own page.
+others = "Actions|Secrets and variables|Apps|System → Power|Time & language|Automations & scenes|Devices|ONVIF|LAN live view"
+wrong = []
+for f in ["README.md", "UPDATES.md", "static/app.js", "static/index.html", "static/camera-brands.json"] + glob.glob("docs/*.md") + glob.glob("src/**/*.rs", recursive=True):
+    if "AUDIT" in f or "PERFORMANCE" in f:
+        continue  # (what was found once, as it was then)
+    text = html.unescape(open(f, encoding="utf8").read()).replace("\\u2192", "→")
+    text = re.sub(r"\n\s*(?://[/!]?)?\s*|\*\*|</?[a-z]+>", " ", text)
+    for m in re.finditer(r"Settings +→ +(?!(?:" + known + "|" + others + r")\b|\{NAME\})(.{0,40})", text):
+        wrong.append(f"{f}: Settings → {m.group(1)}")
+print(f"\nNo such settings page ({len(wrong)}):")
+for w in wrong:
+    print("  ", w)
+sys.exit(1 if unused or wrong else 0)

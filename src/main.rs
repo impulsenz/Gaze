@@ -425,8 +425,8 @@ async fn find_ffmpeg(cfg: &mut config::Config, path: &std::path::Path, data_dir:
         // before the cameras start.
         let ff = cfg.server.ffmpeg_path.clone();
         let _ = tokio::task::spawn_blocking(move || storage::utc_names(&ff)).await;
-        // Video on the graphics card where possible (Settings → GPU
-        // acceleration → Choose automatically).
+        // Video on the graphics card where possible (Settings → Performance & tasks
+        // → GPU acceleration → Choose automatically).
         // The choice is measured once and remembered (it took up to a
         // minute, before the page could open): measured again only when
         // ffmpeg changes, and then after GAZE has started.
@@ -516,7 +516,7 @@ fn start_jobs(mgr: &std::sync::Arc<manager::Manager>) {
     job(mgr, "automatic tracking", ptz_auto::run);
     job(mgr, "live streaming", rtmp::run);
     job(mgr, "updates", update::run);
-    // go2rtc, when chosen as the streaming engine (Settings → System).
+    // go2rtc, when chosen as the streaming engine (Settings → Network & system).
     job(mgr, "go2rtc", go2rtc::run);
     job(mgr, "AI engine", infer::run);
     job(mgr, "recording folders", storage::watch_roots);
@@ -699,13 +699,10 @@ fn job<F: Future<Output = ()> + Send + 'static>(mgr: &std::sync::Arc<manager::Ma
 /// needs ANSI support switched on first, otherwise it prints codes like `←[2m`.
 fn use_color() -> bool {
     use std::io::IsTerminal;
-    if std::env::var_os("NO_COLOR").is_some() || !std::io::stdout().is_terminal() {
-        return false;
-    }
+    let on = std::env::var_os("NO_COLOR").is_none() && std::io::stdout().is_terminal();
     #[cfg(windows)]
-    return nu_ansi_term::enable_ansi_support().is_ok();
-    #[cfg(not(windows))]
-    true
+    let on = on && nu_ansi_term::enable_ansi_support().is_ok();
+    on
 }
 
 async fn shutdown_signal() {

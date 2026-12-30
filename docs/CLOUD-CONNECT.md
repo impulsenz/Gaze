@@ -62,5 +62,6 @@ The app's name is the folder's name: backups go to *OneDrive › Apps › GAZE*.
 
 The account's sign-in (a refresh token) in the settings file, sealed like
 every password (`secrets.rs`, field `token`), never sent to the page.
-**Disconnect** forgets it. Backups only add files; GAZE never deletes
-anything in the account.
+**Disconnect** forgets it. In the account GAZE only ever deletes copies it
+made itself: those older than *keep for*, the oldest when it is to make room
+(both off until switched on), and a shared video after 24 hours.

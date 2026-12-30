@@ -9,7 +9,6 @@ fn state_interval() -> u32 {
 }
 
 /// The state, if the account may see its camera.
-#[allow(clippy::result_large_err)] // the error is the answer to send
 fn state_for(m: &Manager, user: &Viewer, id: &str) -> Result<crate::states::State, Response> {
     let Some(s) = m.states.get(id) else {
         return Err(err(StatusCode::NOT_FOUND, "no such state"));
@@ -106,7 +105,10 @@ pub(super) async fn states_add_example(State(m): App, user: Viewer, Path(id): Pa
                 tracing::warn!("learned states: {e:#}");
             }
         });
-        return err(StatusCode::SERVICE_UNAVAILABLE, "Downloading the picture model the first time. Try again in a few minutes (Settings → Tasks shows the progress).");
+        return err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Downloading the picture model the first time. Try again in a few minutes (Settings → Performance & tasks shows the progress).",
+        );
     }
     let clip = match crate::clip::model(&models, &model_id).await {
         Ok(c) => c,

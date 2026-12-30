@@ -1,5 +1,5 @@
 //! A deterrent siren through a camera's speaker: a loud alarm (its tone is
-//! chosen in Settings → Voice & talking, [`TONES`]) with spoken warnings in between ("The homeowner has been notified"), for a
+//! chosen in Settings → Voice, siren & talking, [`TONES`]) with spoken warnings in between ("The homeowner has been notified"), for a
 //! set time or until stopped; and the camera saying something ("Say…").
 //! Both start from the Live view, or by themselves when a person is seen in a
 //! Home / Away / Night mode that asks for it ([`respond`]).
@@ -35,7 +35,7 @@ pub fn running() -> Vec<String> {
     RUNNING.locked().as_ref().map(|s| s.iter().cloned().collect()).unwrap_or_default()
 }
 
-/// The siren sounds to choose from (Settings → Voice & talking): (setting value, name shown).
+/// The siren sounds to choose from (Settings → Voice, siren & talking): (setting value, name shown).
 pub const TONES: &[(&str, &str)] = &[
     ("wail", "Wail: slow rise and fall"),
     ("yelp", "Yelp: fast rise and fall"),
@@ -186,7 +186,7 @@ async fn full_volume(cam: &CameraConfig) {
 }
 
 /// Sound the siren on a camera with two-way audio, in the background, for the
-/// set time or until stopped (Settings → Voice & talking). Returns how long.
+/// set time or until stopped (Settings → Voice, siren & talking). Returns how long.
 /// `who`: for the log (a user's name, or what started it).
 pub async fn sound(m: Arc<Manager>, cam: CameraConfig, who: String) -> Result<u32> {
     let cfg = m.config();
@@ -278,7 +278,7 @@ pub async fn sound(m: Arc<Manager>, cam: CameraConfig, who: String) -> Result<u3
     Ok(seconds)
 }
 
-/// The camera says `text` (the chosen voice, Settings → Voice & talking).
+/// The camera says `text` (the chosen voice, Settings → Voice, siren & talking).
 /// One after another: messages sent quickly wait their turn, and so do
 /// messages while someone talks or the siren sounds (up to 2 minutes).
 /// Returns how many seconds it spoke.

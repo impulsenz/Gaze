@@ -479,9 +479,8 @@ pub(crate) fn headline(names: &[String], e: &Event) -> String {
     if names.is_empty() { what(e) } else { names.join(", ") }
 }
 
-/// A kind `channel` is told about for this camera is in the alert (and
-/// wasn't turned down by the full-quality check). (A parcel is told by
-/// `parcel_round`, once the parcel watch has decided, so not here.)
+/// A kind `channel` is told about for this camera is in the alert. (A parcel
+/// is told by `parcel_round`, once the parcel watch has decided, so not here.)
 pub(crate) fn kind_wanted(n: &NotifyConfig, camera: &str, channel: Channel, e: &Event) -> bool {
     let kinds = n.kinds_for(camera, channel);
     e.labels.iter().any(|l| l.label != "package" && kinds.iter().any(|k| k == crate::ai::canon(&l.label)))
@@ -493,9 +492,8 @@ pub(crate) fn tells_unknown(n: &NotifyConfig, camera: &str, channel: Channel) ->
     n.kinds_for(camera, channel).iter().any(|k| k == "unknown")
 }
 
-/// A person (not turned down by the full-quality check) and, once faces have
-/// been looked for (`looked`), none of the faces is a named person. With
-/// faces off every person counts as unknown.
+/// A person and, once faces have been looked for (`looked`), none of the faces
+/// is a named person. With faces off every person counts as unknown.
 pub(crate) fn unknown_person(e: &Event, looked: bool) -> bool {
     looked && e.labels.iter().any(|l| l.label == "person") && !e.faces.iter().any(|f| !f.ignored && f.name.is_some())
 }
@@ -786,8 +784,7 @@ impl Notifier {
                 if e.notified == DONE {
                     continue;
                 }
-                // A chosen kind (that the full-quality check didn't turn
-                // down), or one of the chosen known people or vehicles.
+                // A chosen kind, or one of the chosen known people or vehicles.
                 let (kind_phone, kind_mail) = (kind_wanted(n, cam, Channel::Phone, &e), kind_wanted(n, cam, Channel::Email, &e));
                 let by_kind = kind_phone || kind_mail;
                 let names = names(&mgr.known, &e);

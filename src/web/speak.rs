@@ -40,7 +40,7 @@ pub(super) async fn talk_ws(State(m): App, Path(id): Path<String>, user: Viewer,
                         let Some(Ok(msg)) = msg else { break };
                         match msg {
                             Message::Binary(b) => {
-                                let s: Vec<i16> = b.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
+                                let s: Vec<i16> = b.as_chunks().0.iter().map(|c| i16::from_le_bytes(*c)).collect();
                                 kept_from.get_or_insert_with(Local::now);
                                 if kept.len() < 8000 * 60 * 30 {
                                     kept.extend_from_slice(&s);
@@ -185,7 +185,7 @@ pub(super) async fn siren_stop(Path(id): Path<String>) -> Response {
     StatusCode::NO_CONTENT.into_response()
 }
 
-/// Settings → Voice & talking: hear a few seconds of the siren here.
+/// Settings → Voice, siren & talking: hear a few seconds of the siren here.
 pub(super) async fn siren_preview(State(m): App, Json(t): Json<crate::config::TtsConfig>) -> Response {
     let ffmpeg = m.config().server.ffmpeg_path.clone();
     let mut s = crate::siren::tone(&t.siren_tone, 3.6);
@@ -200,7 +200,7 @@ pub(super) async fn siren_preview(State(m): App, Json(t): Json<crate::config::Tt
     ([(header::CONTENT_TYPE, "audio/wav")], crate::tts::wav(&s)).into_response()
 }
 
-/// Settings → voice: voices that can be downloaded (Piper).
+/// Settings → Voice, siren & talking: voices that can be downloaded (Piper).
 pub(super) async fn tts_downloads() -> Response {
     Json(crate::piper::catalog()).into_response()
 }
@@ -224,7 +224,7 @@ pub(super) async fn tts_download_delete(Path(id): Path<String>) -> Response {
     }
 }
 
-/// Settings → voice: the voices this computer has.
+/// Settings → Voice, siren & talking: the voices this computer has.
 pub(super) async fn tts_voices() -> Response {
     Json(crate::tts::voices().await).into_response()
 }
@@ -236,7 +236,7 @@ pub(super) struct PreviewReq {
     tts: crate::config::TtsConfig,
 }
 
-/// Settings → voice: hear it here (a WAV file, as the camera would get it).
+/// Settings → Voice, siren & talking: hear it here (a WAV file, as the camera would get it).
 pub(super) async fn tts_preview(State(m): App, Json(r): Json<PreviewReq>) -> Response {
     let ffmpeg = m.config().server.ffmpeg_path.clone();
     match crate::tts::speak(&ffmpeg, &r.text, &r.tts).await {

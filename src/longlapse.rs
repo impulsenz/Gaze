@@ -3,7 +3,7 @@
 //! request, so a garden, a building site or a view through the seasons can be
 //! watched over months or years.
 //!
-//! Each entry (Settings → Time-lapse, `Config.longlapse`) is a camera and a
+//! Each entry (Settings → Long-term time-lapse, `Config.longlapse`) is a camera and a
 //! time of day. The picture is the camera's full-quality (main stream) picture
 //! of that moment, saved as `nvr-data/longlapse/<entry id>/<YYYY-MM-DD>.jpg`
 //! (about 0.3 to 2 MB a day). Nothing deletes them but you. If the camera

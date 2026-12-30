@@ -2552,13 +2552,13 @@ async function refreshStatus(pushed) {
   const da = $('f-seen-all');
   if (da) { da.textContent = n ? `✓ Dismiss all new (${n > 999 ? '999+' : n})` : '✓ No new alerts'; da.disabled = !n; da.classList.toggle('primary', !!n); }
   // Downloads (AI models, updates): a small chip in the header; the
-  // details are in Settings → Tasks.
+  // details are in Settings → Performance & tasks → Background tasks.
   const dls = status.downloads || [], chip = $('dl-chip');
   chip.hidden = !dls.length;
   if (dls.length) {
     const d = dls[0], pct = d.total ? Math.round(100 * d.done / d.total) : null;
     chip.textContent = `⬇ ${pct != null ? pct + '%' : '…'}${dls.length > 1 ? ` (+${dls.length - 1})` : ''}`;
-    chip.title = dls.map(x => x.title).join('\n') + '\nClick for details (Settings → Tasks)';
+    chip.title = dls.map(x => x.title).join('\n') + '\nClick for details (Settings → Performance & tasks)';
   }
   showUpdateBar(status.update);
   paintUpdBtn(status.update);
@@ -6468,7 +6468,7 @@ function tlDeepPoll() {
   if (tlDeepTries < 120) setTimeout(() => { if (page === 'recordings') refreshTimelineData(); }, 5000);
 }
 // One list for new / viewed, and for who reported the alert: the camera
-// itself (ONVIF, Settings → camera → AI → Camera's own detection) or GAZE.
+// itself (ONVIF, camera window → AI → Camera's own detection) or GAZE.
 $('f-seen').onchange = () => { const v = val('f-seen'); rec.src = v.startsWith('src:') ? v.slice(4) : ''; rec.seen = rec.src ? '' : v; loadRecordings(); };
 // People and vehicles taught in People & vehicles: only their alerts.
 async function fillWhoFilter() {
@@ -6790,7 +6790,7 @@ const Calendar = {
 };
 
 // ---------- search by description ----------
-// Shown when it's switched on (Settings → Object recognition).
+// Shown when it's switched on (Settings → AI & models).
 async function wireDescribeSearch() {
   const st = await api('api/search/status').catch(() => null);
   const on = !!(st && st.on);
@@ -9476,7 +9476,7 @@ function exportVideo(camId, a, b) {
     dlg.querySelector('.body').innerHTML = `<p style="margin-top:0"><b id="ex-what">${r.encoding ? `${r.mixed ? 'Re-encoding HD and sub-stream into one video' : 'Drawing the name and time into the video'}${r.gpu ? ' on the graphics card' : ''}` : 'Joining the recordings into one video'}</b></p>
       <div class="bar ex-bar"><div style="width:0%"></div></div>
       <p class="muted small" id="ex-pct">Starting…</p>
-      <p class="hint">${r.encoding ? `${r.mixed ? 'Mixing the two streams' : 'Drawing into the picture'} means re-encoding the video: this takes a while${r.gpu ? '' : ' (on the processor: set up the graphics card in Settings → Hardware to make it faster)'}. It runs gently, so recording and live view carry on. ` : ''}You can close this window: it carries on (System → Tasks), downloads when it's ready, and stays in <b>System → Downloads</b> to download again.</p>
+      <p class="hint">${r.encoding ? `${r.mixed ? 'Mixing the two streams' : 'Drawing into the picture'} means re-encoding the video: this takes a while${r.gpu ? '' : ' (on the processor: set up the graphics card in Settings → Performance &amp; tasks to make it faster)'}. It runs gently, so recording and live view carry on. ` : ''}You can close this window: it carries on (System → Tasks), downloads when it's ready, and stays in <b>System → Downloads</b> to download again.</p>
       <div class="actions"><button type="button" id="ex-stop" title="Stop making this video">✕ Cancel the video</button><button type="button" data-x>Close</button></div>`;
     in_('ex-stop').onclick = async () => {
       in_('ex-stop').disabled = true;
@@ -11491,7 +11491,7 @@ $('wipe-btn').onclick = async () => {
   } catch (e) { toast(e.message, true); }
 };
 
-// ---------- Settings → Tasks ----------
+// ---------- Settings → Performance & tasks → Background tasks ----------
 const TASK_ACTIONS = [
   ['previews', '🖼️ Rebuild previews', 'Throws away the scrub and time-lapse previews and makes the last 24 hours again. Use it if previews look wrong or black.', null,
     'Throw away all scrub and time-lapse previews and make them again? Older days are remade when you look at them.'],
@@ -12719,7 +12719,7 @@ async function openCameraDialog(id, clone) {
       </div>
       <div data-tab="ai" class="form" hidden>
         <span></span><div><label class="check"><input type="checkbox" id="d-ai" ${c.detect.ai ? 'checked' : ''}> Object recognition (AI)</label>
-          <div class="hint">${aiOn ? `Uses the AI on this computer, only while motion is seen (so motion detection stays on).` : '<span class="warnc">No AI is set up yet.</span> Choose one in Settings → Object recognition.'}</div></div>
+          <div class="hint">${aiOn ? `Uses the AI on this computer. It looks when something moves, so motion detection stays on.` : '<span class="warnc">No AI is set up yet.</span> Choose one in Settings → AI &amp; models.'}</div></div>
         <label>Alert on</label>
         <div><div class="chips" id="d-objs">${objs.map(o => `<label><input type="checkbox" value="${o}" ${c.detect.objects.includes(o) ? 'checked' : ''}>${o}</label>`).join('')}</div>
           ${more.length ? `<details class="more-objs"><summary>More things to watch for…</summary><div class="chips" id="d-more">${more.map(o => `<label><input type="checkbox" value="${o}">${o}</label>`).join('')}</div>
@@ -12742,7 +12742,7 @@ async function openCameraDialog(id, clone) {
               <details class="more-objs"><summary>More things to watch for…</summary><div class="chips" id="d-parked-more">${rest.map(chip).join('')}</div></details>`; })()}
 </div>
         <label>Camera's own detection</label>
-        <div><label class="check"><input type="checkbox" id="c-onvif-ev" ${c.onvif_events ? 'checked' : ''}> Use what the camera itself detects${tip('Many cameras detect people, vehicles, line crossings or a doorbell press themselves (Tapo, Hikvision, Dahua, Reolink, Amcrest\u2026). With this on, those become alerts in GAZE too \u2014 a doorbell press always notifies. Uses ONVIF events, with the Control address, port and login under Camera control › Pan / tilt / zoom (the same as the video, unless you changed them).')}</label>
+        <div><label class="check"><input type="checkbox" id="c-onvif-ev" ${c.onvif_events ? 'checked' : ''}> Use what the camera itself detects${tip('Many cameras detect people, vehicles, line crossings or a doorbell press themselves (Tapo, Hikvision, Dahua, Reolink, Amcrest\u2026). With this on, those become alerts in GAZE too. Uses ONVIF events, with the Control address, port and login under Camera control › Pan / tilt / zoom (the same as the video, unless you changed them).')}</label>
           <label class="check" style="margin-top:6px;display:flex"><input type="checkbox" id="c-onvif-mo" ${c.onvif_motion ? 'checked' : ''}> Also the camera's plain motion detection${tip('Usually not needed: GAZE does its own motion detection. Turn on for a camera whose own motion detection works better (e.g. a battery or PIR camera).')}</label>
           <div class="hint">${(() => { const st = id && cam(id) && cam(id).camera_events; return !st ? 'Person, vehicle, line crossing, doorbell press and tampering become alerts.' : st.connected ? `<span class="okc">● Listening</span>${st.last ? ` — last: ${esc(st.last.split('/').pop())}, ${fmtAgo(st.last_at)}` : ''}` : `<span class="errc">● ${esc(st.error || 'Not connected')}</span>`; })()}</div></div>
       </div>
@@ -15994,7 +15994,7 @@ function renderReview(box, d, refresh) {
   const people = list.filter(k => k.kind === 'person');
   const nNew = inbox.faces.length + inbox.plates.length, toCheck = all.filter(f => f.name && !f.confirmed).length;
   const tabs = [['new', 'New', nNew], ['check', 'To check', toCheck], ['done', 'Confirmed'], ['all', 'All faces']];
-  const head = `<div class="row" style="margin-bottom:8px;flex-wrap:wrap;gap:8px"><h2 style="margin:0;flex:1">Review faces &amp; plates${tip('New: faces GAZE couldn’t name and plates of no known vehicle — say who it is and GAZE names all those alerts and learns the face, or hide passers-by. To check: faces GAZE named itself — ✓ Right adds the face to that person so GAZE knows them better; ✎ Wrong? says who it really is (or nobody you know) and GAZE won’t make that mistake again.')}</h2></div>
+  const head = `<div class="row" style="margin-bottom:8px;flex-wrap:wrap;gap:8px"><h2 style="margin:0;flex:1">Review faces &amp; plates${tip('New: faces GAZE couldn’t name and plates of no known vehicle — say who it is and GAZE names all those alerts and learns the face, or dismiss passers-by. To check: faces GAZE named itself — ✓ Right adds the face to that person so GAZE knows them better; ✎ Wrong? says who it really is (or nobody you know) and GAZE won’t make that mistake again; Discard ignores a face you can’t tell or a bad picture.')}</h2></div>
     <div class="rv-tabbar" id="rv-tabs" role="tablist">${tabs.map(([k, t, n]) => `<button type="button" role="tab" aria-selected="${v.show === k}" class="${v.show === k ? 'on' : ''}" data-v="${k}">${t}${n ? ` <span class="rv-n">${n}</span>` : ''}</button>`).join('')}</div>`;
   if (v.show === 'new') {
     box.innerHTML = head + `<p class="muted" style="margin-top:0">Faces GAZE couldn't name and number plates of no known vehicle, from the last 30 days. The same person seen in several alerts is shown once.</p>
@@ -17384,7 +17384,7 @@ function renderSummarySettings(body) {
         <label for="sm-secs">Video length${tip('About how long each video is at most. A busy day is shown faster, or with objects overlapping a little, to fit.')}</label><div class="row"><input type="number" id="sm-secs" min="10" max="600" value="${sm.seconds}" style="width:90px"><span class="muted">seconds</span></div>
         <label for="sm-keep">Keep for${tip('Each camera keeps only its latest summary (a new one replaces it). If no new one is made, it is deleted after this many days. The footage itself is not touched.')}</label><div class="row"><input type="number" id="sm-keep" min="1" max="365" value="${sm.keep_days}" style="width:90px"><span class="muted">days</span></div>
       </div>
-      <p class="muted small">Needs object recognition (Settings → Object recognition) switched on. Summaries are made one after another when the computer is not busy; recording is never slowed.</p></div>
+      <p class="muted small">Needs object recognition (Settings → AI &amp; models) switched on. Summaries are made one after another when the computer is not busy; recording is never slowed.</p></div>
     <div class="card"><div class="actions" style="margin:0"><button type="button" class="primary" id="sm-save">Save</button><a class="btn" href="#summaries">Open Summaries to make them now</a></div></div>`;
   $('sm-save').onclick = async () => {
     const objs = [...body.querySelectorAll('.sm-obj:checked')].map(c => c.value);
@@ -17452,7 +17452,7 @@ function randomTopic() {
   const a = new Uint8Array(16); crypto.getRandomValues(a);
   return 'gaze-' + Array.from(a, b => 'abcdefghijkmnpqrstuvwxyz23456789'[b % 32]).join('');
 }
-// Settings → Voice & talking: the voice "Say…" speaks with.
+// Settings → Voice, siren & talking: the voice "Say…" speaks with.
 function renderVoice(body) {
   const t = settings.tts || {voice: '', rate: 0, volume: 100, phrases: [], chime: false};
   const talkers = status.cameras.filter(c => c.talk);
@@ -17655,7 +17655,7 @@ function renderSmartHome(body) {
     <div><label class="check" style="margin-top:0"><input type="checkbox" id="ov-active"> Only cameras with something going on</label>
     <label style="margin-top:10px;display:block">Private link (works without signing in — keep it to yourself)</label>
     <div class="row"><input type="text" id="ov-link" readonly style="flex:1"><button type="button" id="ov-copy">📋 Copy</button><button type="button" id="ov-new" title="Make a new link: the old one stops working">New link</button></div>
-    <div class="hint">Open it on a tablet, or in Home Assistant: Settings → Devices → Add integration → MJPEG IP Camera, and paste it as the MJPEG URL.</div></div></div>
+    <div class="hint">Open it on a tablet, or in Home Assistant: Settings → Devices &amp; services → Add integration → MJPEG IP Camera, and paste it as the MJPEG URL.</div></div></div>
     <h3 style="margin:18px 0 4px">Each camera on its own</h3>
     <div class="hint" style="margin-top:0">A private link to one camera, with its own key: it opens that camera's picture and nothing else. “New link” above also replaces these.</div>
     <div id="ov-cams" class="ov-cams"></div></div>`);
@@ -17792,7 +17792,7 @@ function renderModes(body) {
     <table class="modes"><thead><tr><th></th>${modeKeys.map(k => `<th>${MODE_INFO[k][0]} ${MODE_INFO[k][1]}</th>`).join('')}</tr></thead><tbody>
       <tr class="mode-on"><td><b>Notifications</b></td>${modeKeys.map(k => `<td><label class="check"><input type="checkbox" class="md-on" data-m="${k}" ${md[k] && md[k].notify ? 'checked' : ''}> On</label></td>`).join('')}</tr>
       ${status.cameras.map(c => `<tr><td>${esc(c.name)}</td>${modeKeys.map(k => `<td><input type="checkbox" class="md-cam" data-m="${k}" value="${esc(c.id)}" ${camOn(k, c.id) ? 'checked' : ''}></td>`).join('')}</tr>`).join('')}
-      <tr class="mode-on"><td><b>When a person is seen</b>${tip('Cameras ticked in that mode that have a speaker (two-way audio on, camera window \u2192 Recording) answer by themselves: a spoken warning (the first of the siren\u2019s warnings, Settings \u2192 Voice & talking, in the voice chosen there) or the siren itself, for its set time. Once every 3 minutes at most per camera; not on a snoozed camera. Example: Home = nothing, Away = the siren, Night = a spoken warning.')}${talkers ? '' : '<div class="hint">No camera has two-way audio on, so this does nothing yet.</div>'}</td>${modeKeys.map(k => `<td><select class="md-resp" data-m="${k}">${[['', 'Nothing'], ['say', 'Spoken warning'], ['siren', 'Siren']].map(([v, l]) => `<option value="${v}"${((md[k] && md[k].respond) || '') === v ? ' selected' : ''}>${l}</option>`).join('')}</select></td>`).join('')}</tr>
+      <tr class="mode-on"><td><b>When a person is seen</b>${tip('Cameras ticked in that mode that have a speaker (two-way audio on, camera window \u2192 Recording) answer by themselves: a spoken warning (the first of the siren\u2019s warnings, Settings \u2192 Voice, siren & talking, in the voice chosen there) or the siren itself, for its set time. Once every 3 minutes at most per camera; not on a snoozed camera. Example: Home = nothing, Away = the siren, Night = a spoken warning.')}${talkers ? '' : '<div class="hint">No camera has two-way audio on, so this does nothing yet.</div>'}</td>${modeKeys.map(k => `<td><select class="md-resp" data-m="${k}">${[['', 'Nothing'], ['say', 'Spoken warning'], ['siren', 'Siren']].map(([v, l]) => `<option value="${v}"${((md[k] && md[k].respond) || '') === v ? ' selected' : ''}>${l}</option>`).join('')}</select></td>`).join('')}</tr>
     </tbody></table>
     ${(() => { const u = modeKeys.map(k => { const of = (w) => status.cameras.filter(c => (c.mode_uses || {})[k] === w).map(c => esc(c.name)).join(', '), p = of('private'), n = of('norecord');
       return p || n ? `<li>${MODE_INFO[k][0]} <b>${MODE_INFO[k][1]}</b>: ${[p && '🔒 private: ' + p, n && 'not recorded: ' + n].filter(Boolean).join('; ')}</li>` : ''; }).join('');
@@ -17804,7 +17804,7 @@ function renderModes(body) {
     <label>Away after nobody is seen for <input type="number" id="pr-min" min="1" max="240" value="${(md.presence || {}).away_minutes || 15}" style="width:70px"> minutes</label>
     <div id="pr-st" class="muted small"></div>
     <details style="margin-top:8px"><summary>Home Assistant or another system</summary>
-      <p class="small">With <b>Home Assistant (MQTT)</b> connected (Settings \u2192 Integrations), publish <code>home</code> or <code>not_home</code> to <code>${mqPre}/presence/set</code>. Example automation:</p>
+      <p class="small">With <b>Home Assistant (MQTT)</b> connected (Settings \u2192 Smart home), publish <code>home</code> or <code>not_home</code> to <code>${mqPre}/presence/set</code>. Example automation:</p>
       <pre class="small">trigger:
   - platform: state
     entity_id: zone.home
@@ -17908,7 +17908,7 @@ async function renderNotify(body) {
         <div class="hint">Pictures pass through this server. For full privacy run your own ntfy server and enter its address (and an access token below).</div></div>
       <label for="n-token">Access token${tip('Leave this empty with the public ntfy.sh server: anyone who knows the topic can send to it, so no token is needed. A token is only for a topic you have reserved and protected with an ntfy account, or your own ntfy server with logins switched on. It must come from that server (ntfy.sh → Account → Access tokens) and belong to a user allowed to write to the topic, otherwise ntfy answers “unauthorized”.')}</label><div class="row"><input type="password" id="n-token" autocomplete="new-password" style="flex:1" placeholder="${n.has_token ? 'Saved – leave empty to keep' : 'Leave empty for the public ntfy.sh server'}">${n.has_token ? '<button type="button" class="small" id="n-token-rm" title="Remove the saved token (send without one)">Remove</button>' : ''}</div>
     </div></div>
-    <div class="card"><h2>Windows${tip('A Windows notification on the computer GAZE runs on, from the GAZE icon next to the clock: the camera, \u201cPerson detected\u201d (or who it was) and the picture. It comes once the AI has confirmed the alert, for the cameras and kinds ticked 🖥 in the table above. Clicking it opens that alert in the browser. Windows\u2019 own Focus / Do not disturb settings apply.')}</h2>
+    <div class="card"><h2>Windows${tip('A Windows notification on the computer GAZE runs on, from the GAZE icon next to the clock: the camera, \u201cPerson detected\u201d (or who it was) and the picture. It comes as soon as the AI has seen something ticked 🖥 for that camera in the table above; for known and unknown people, once GAZE has looked at the face, shortly after the alert. Clicking it opens that alert in the browser. Windows\u2019 own Focus / Do not disturb settings apply.')}</h2>
       <div class="form"><span></span><div><label class="check"><input type="checkbox" id="n-desk" ${n.desktop !== false ? 'checked' : ''}> Show Windows notifications on this computer</label>
         <div class="hint">Needs the GAZE icon next to the clock (it is there whenever GAZE runs, also as a Windows service while someone is signed in). Nothing is sent anywhere.</div></div>
         <span></span><div class="hint">Which alerts: the ${NT_IC.windows} ticks in the table at the top.</div>
@@ -17923,7 +17923,7 @@ async function renderNotify(body) {
         <label for="m-pass">Password${tip('For Gmail and Outlook use an app password, not your normal one. It is kept in GAZE\u2019s settings file and never shown again.')}</label><div><input type="password" id="m-pass" autocomplete="new-password" placeholder="${em.has_password ? 'Saved – leave empty to keep' : ''}"></div>
         <label for="m-from">From</label><div><input type="text" id="m-from" value="${esc(em.from)}" placeholder="Empty: the user name"></div>
         <label for="m-to">Send to${tip('One or more addresses, separated by commas.')}</label><div><input type="text" id="m-to" value="${esc(em.to)}" placeholder="me@example.com, partner@example.com"></div>
-        <span></span><div><label class="check"><input type="checkbox" id="m-clip" ${em.hd_clip !== false ? 'checked' : ''}> Email the alert's video when it is over${tip('Once the alert is over and its full-quality checks are done, a second email brings the video of the alert (HD if it was recorded, up to a minute long). Videos too large to email (over about 17 MB) are left out: open the alert in GAZE instead.')}</label></div>
+        <span></span><div><label class="check"><input type="checkbox" id="m-clip" ${em.hd_clip !== false ? 'checked' : ''}> Email the alert's video when it is over${tip('Once the alert is over, a second email brings the video of the alert (HD if it was recorded, up to a minute long). Videos too large to email (over about 17 MB) are left out: open the alert in GAZE instead.')}</label></div>
         <label for="m-every">How often to email${tip('So your mail server isn\u2019t flooded: notifications wait, and once the first has waited this long they all go in one email, so at most one email a period and none waits longer. A follow-up about the same alert (who it was, its video) takes the place of the first message. The pictures are attached, numbered as in the list, and the videos while the email stays under about 17 MB.')}</label><div><select id="m-every">${everyOpts.map(([m, t]) => `<option value="${m}" ${m === every ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
           <div class="hint">Warnings (suspicious activity, a camera offline), tests and the daily report still go at once. The phone and Windows never wait.</div></div>
       </div></div>

@@ -354,8 +354,7 @@ fn detect_plates(plan: &Plan, f: &Frame) -> Result<Vec<PlateBox>> {
     let out = plan.run(crate::infer::Input::f32(&[1, 3, S, S], data))?;
     let v = out.into_iter().next().ok_or_else(|| anyhow!("no model output"))?;
     let mut plates = Vec::new();
-    for row in v.chunks_exact(7) {
-        let (x1, y1, x2, y2, score) = (row[1], row[2], row[3], row[4], row[6]);
+    for &[_, x1, y1, x2, y2, _, score] in v.as_chunks::<7>().0 {
         if score < 0.4 || x2 <= x1 || y2 <= y1 {
             continue;
         }

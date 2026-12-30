@@ -3,7 +3,7 @@
 //! through when the service takes it (H.264), so it costs almost nothing;
 //! sound is added (silent if the camera has none: YouTube needs a soundtrack).
 //! When it must be converted (H.265, privacy areas), the graphics card set up
-//! in Settings → Hardware decodes and encodes it if it can (`stream_encoder`),
+//! in Settings → Performance & tasks decodes and encodes it if it can (`stream_encoder`),
 //! so a stream doesn't fill the processor; failing that, the processor does.
 
 use crate::config::CameraConfig;

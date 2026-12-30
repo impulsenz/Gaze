@@ -412,7 +412,7 @@ pub fn link(tracks: &[Track], plan: &Plan) -> Vec<Journey> {
             cameras,
             confidence: conf,
             metres,
-            speed_mps: (known && seconds > 0.5).then(|| metres / seconds),
+            speed_mps: (known && seconds > 0.5).then_some(metres / seconds),
             label: placed[first].t.label.clone(),
             segments: segs,
         });

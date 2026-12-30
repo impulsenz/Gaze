@@ -2,6 +2,8 @@
 //! answers they share, and the page's own files. What the addresses do is in `web/`, one file for each feature; they see
 //! each other's functions through this one (`use super::*`).
 
+#![allow(clippy::result_large_err)] // an `Err` is often the answer to send: made once, not passed around
+
 use crate::address::mask_url;
 use crate::clock::{DateTime, Local, NaiveTime};
 use crate::config::{CameraConfig, Config, DashboardConfig};

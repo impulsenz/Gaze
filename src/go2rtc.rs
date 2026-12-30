@@ -1,5 +1,5 @@
-//! go2rtc as the camera connection layer (Settings → System → Streaming
-//! engine), an option next to the built-in FFmpeg pipeline.
+//! go2rtc as the camera connection layer (Settings → Network & system →
+//! Streaming engine), an option next to the built-in FFmpeg pipeline.
 //!
 //! With "go2rtc" chosen, GAZE runs go2rtc (github.com/AlexxIT/go2rtc, MIT)
 //! as a supervised child process. go2rtc holds the one connection to each

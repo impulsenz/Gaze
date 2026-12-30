@@ -156,7 +156,7 @@ pub async fn serve(mgr: Arc<crate::manager::Manager>, bind: String, port: u16) {
         };
         if tries == 5 {
             warn!(
-                "https: port {port} can't be used ({e}): another program has it, or Windows keeps it. It is tried again every half minute; until then GAZE is opened on its plain address. (Another port: Settings → System)"
+                "https: port {port} can't be used ({e}): another program has it, or Windows keeps it. It is tried again every half minute; until then GAZE is opened on its plain address. (Another port: Settings → Network & system)"
             );
         }
         set(Status { port, error: Some(format!("port {port} can't be used: {e}")), ..Default::default() });

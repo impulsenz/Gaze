@@ -147,7 +147,7 @@ fn low_cmd(ffmpeg: &str) -> std::process::Command {
     c
 }
 
-/// Settings → Hardware, as they were when the summary being made started: the
+/// Settings → Performance & tasks, as they were when the summary being made started: the
 /// graphics card decodes the footage and encodes the video when one is set up
 /// (the processor otherwise, or if the card can't do it).
 static HW: Mutex<Option<crate::config::HardwareConfig>> = Mutex::new(None);
@@ -1510,7 +1510,7 @@ fn start_worker() {
 fn run_one(req: &Request, mgr: &Arc<Manager>, handle: &tokio::runtime::Handle, pr: &Progress) -> Result<()> {
     let ai = mgr.ai.get();
     if !ai.enabled() {
-        bail!("object recognition (AI) is switched off, and the summary only shows what the AI recognises: switch it on in Settings → Object recognition");
+        bail!("object recognition (AI) is switched off, and the summary only shows what the AI recognises: switch it on in Settings → AI & models");
     }
     let rt = mgr.camera(&req.camera).context("camera not found")?;
     let dir = dir_for(mgr, &req.camera).context("camera folder")?;

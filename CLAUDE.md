@@ -39,12 +39,13 @@ stop that. Background: `docs/AUDIT-2026-11.md`, `docs/ARCHITECTURE.md`,
 ## Build, test, check
 
 ```bash
-cargo test                      # GAZE (about 470 tests), the watchdog (17), the notifier (2)
+cargo test                      # GAZE (about 530 tests), the watchdog (17), the notifier (2)
 cargo fmt                       # formatting (rustfmt.toml); CI runs `cargo fmt --check`
 cargo clippy --all-targets      # currently no warnings: keep it that way
 cargo audit                     # dependency advisories (0 vulnerabilities)
 node --check static/app.js      # the page has no build step
-python3 tools/audit/config_usage.py     # dead-setting scan
+python3 tools/audit/css_duplicates.py   # fails for rules and colours written twice, missing or left over
+python3 tools/audit/config_usage.py     # fails for a setting that nothing uses, and for "Settings → …" naming no page of the menu
 node tools/e2e/settings-index.js        # after changing a settings page: rebuilds the Settings search list (CI: --check)
 ```
 
@@ -62,7 +63,7 @@ CARGO_TARGET_DIR=/tmp/wintarget cargo check --target x86_64-pc-windows-gnu --all
 ```
 
 Look at pages in a browser when you change them (Playwright is available;
-stub `/api/*` and serve `static/`). Test the **day and night** themes.
+`tools/e2e/common.js` starts GAZE and signs in). Test the **day and night** themes.
 
 ## Releasing
 

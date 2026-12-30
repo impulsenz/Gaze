@@ -83,13 +83,13 @@ pub(super) async fn restart_server(user: Viewer) -> Response {
 
 // ---------- tasks ----------
 
-/// Settings → Tasks → "What runs where": every part that can use the
-/// graphics card, and where it runs now (and why, when it's the processor).
+/// Settings → Performance & tasks → "What runs where": every part that can use
+/// the graphics card, and where it runs now (and why, when it's the processor).
 pub(super) async fn where_work_runs(State(m): App) -> Response {
     let cfg = m.config();
     let hw = &cfg.hardware;
     let gpu_dec = hw.hwaccel != "none";
-    let no_dec = if hw.auto { "no GPU video decoder worked on this computer (checked at start-up)" } else { "GPU video decoding is off in Settings → GPU acceleration" };
+    let no_dec = if hw.auto { "no GPU video decoder worked on this computer (checked at start-up)" } else { "GPU video decoding is off in Settings → Performance & tasks" };
     let cams: Vec<_> = m
         .cameras()
         .iter()

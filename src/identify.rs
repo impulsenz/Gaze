@@ -392,12 +392,12 @@ async fn strip(ffmpeg: &str, file: &std::path::Path, from: f64, secs: f64) -> Ve
         .args(["-t", &format!("{secs:.2}"), "-an", "-vf", &format!("fps=4,scale={ALIGN_W}:{ALIGN_H},format=gray"), "-f", "rawvideo", "pipe:1"])
         .stdin(std::process::Stdio::null());
     let out = crate::ran::output(&mut cmd, ONE_PICTURE).await;
-    out.map(|o| o.stdout.chunks_exact(ALIGN_W * ALIGN_H).map(<[u8]>::to_vec).collect()).unwrap_or_default()
+    out.map(|o| o.stdout.as_chunks::<{ ALIGN_W * ALIGN_H }>().0.iter().map(|p| p.to_vec()).collect()).unwrap_or_default()
 }
 
 fn grey_small(f: &Frame) -> Vec<u8> {
     let s = f.resize(ALIGN_W as u32, ALIGN_H as u32);
-    s.rgb.chunks_exact(3).map(|p| ((p[0] as u32 * 299 + p[1] as u32 * 587 + p[2] as u32 * 114) / 1000) as u8).collect()
+    s.rgb.as_chunks::<3>().0.iter().map(|&[r, g, b]| ((r as u32 * 299 + g as u32 * 587 + b as u32 * 114) / 1000) as u8).collect()
 }
 
 /// How different two small grey pictures are (0 = the same), with the

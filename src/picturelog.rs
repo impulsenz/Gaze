@@ -93,8 +93,8 @@ impl Glitch {
     /// (green over the average of red and blue, share of clearly green pixels) of an RGB picture.
     fn cast(rgb: &[u8]) -> (f32, f32) {
         let (mut r, mut g, mut b, mut n, mut green) = (0u64, 0u64, 0u64, 0u64, 0u64);
-        for p in rgb.chunks_exact(3).step_by(5) {
-            let (pr, pg, pb) = (p[0] as i32, p[1] as i32, p[2] as i32);
+        for p in rgb.as_chunks::<3>().0.iter().step_by(5) {
+            let [pr, pg, pb] = p.map(i32::from);
             r += pr as u64;
             g += pg as u64;
             b += pb as u64;

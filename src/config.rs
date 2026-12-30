@@ -686,7 +686,7 @@ pub struct AiConfig {
     pub added_models: Vec<AddedModel>,
 }
 
-/// A model added by hand (Settings → Object recognition, Learned states).
+/// A model added by hand (Settings → AI & models).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(default)]
 pub struct AddedModel {
@@ -737,7 +737,7 @@ pub struct UpdateConfig {
     pub repo: String,
 }
 
-/// Streaming engine (Settings → System): "ffmpeg" (built in, default) or
+/// Streaming engine (Settings → Network & system): "ffmpeg" (built in, default) or
 /// "go2rtc" (go2rtc holds the camera connections; see go2rtc.rs).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -795,7 +795,7 @@ pub struct NotifyConfig {
     /// One summary of the day, sent each morning.
     pub digest: DigestConfig,
     /// Windows notifications on this computer (from the GAZE icon by the
-    /// clock) for alerts of the chosen kinds, once the AI has confirmed them.
+    /// clock) for alerts of the chosen kinds.
     /// Off in a new install (1.0.53); absent in an older file = on, as it was then.
     #[serde(default = "desktop_in_old_files")]
     pub desktop: bool,
@@ -1018,8 +1018,7 @@ pub struct EmailConfig {
     pub from: String,
     /// Recipients, separated by commas.
     pub to: String,
-    /// Once the alert is over and checked in full quality: a second email
-    /// with the alert's HD video attached (if it is small enough to send).
+    /// Once the alert is over: a second email with the alert's HD video attached (if it is small enough to send).
     pub hd_clip: bool,
     /// Collect notifications for this many minutes and send them together in
     /// one email (0 = each at once). Warnings, tests and the daily report are
@@ -1701,7 +1700,7 @@ pub struct CameraConfig {
     /// as before 0.6.91). Follows the camera's name when it's renamed.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub folder: String,
-    /// A camera of another GAZE (Settings → System → Other GAZE servers),
+    /// A camera of another GAZE (Settings → Other GAZE servers),
     /// brought in here: its footage stays on that server and is read from
     /// there (timeline, alerts, time-lapse) as if it were on this one.
     #[serde(skip_serializing_if = "Option::is_none")]

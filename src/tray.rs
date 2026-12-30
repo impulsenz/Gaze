@@ -235,7 +235,7 @@ mod win {
         let Ok(f) = crate::imgutil::decode_jpeg(jpg) else { return null_mut() };
         let (wd, ht) = (f.width as i32, f.height as i32);
         // Blue, green, red, opaque: what a 32-bit bitmap holds.
-        let bgra: Vec<u8> = f.rgb.chunks_exact(3).flat_map(|p| [p[2], p[1], p[0], 255]).collect();
+        let bgra: Vec<u8> = f.rgb.as_chunks::<3>().0.iter().flat_map(|&[r, g, b]| [b, g, r, 255]).collect();
         let mask = vec![0u8; ((wd + 15) / 16 * 2 * ht) as usize];
         unsafe {
             let color = CreateBitmap(wd, ht, 1, 32, bgra.as_ptr().cast());

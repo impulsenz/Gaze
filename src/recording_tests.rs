@@ -88,7 +88,7 @@ async fn camera(how: Camera, video: Arc<Vec<u8>>, later: Option<Arc<Vec<u8>>>) -
                 while open && began.elapsed().as_secs_f64() < sends {
                     tokio::time::sleep(Duration::from_millis(50)).await;
                     let (to, on, connected) = (now(), start.elapsed().as_secs_f64(), began.elapsed().as_secs_f64());
-                    let part: Vec<&[u8]> = video[sent..to].chunks_exact(188).filter(|p| !how.leaves_out(p, on, connected, n == 0)).collect();
+                    let part: Vec<_> = video[sent..to].as_chunks::<188>().0.iter().copied().filter(|p| !how.leaves_out(p, on, connected, n == 0)).collect();
                     open = s.write_all(&part.concat()).await.is_ok();
                     sent = to;
                 }

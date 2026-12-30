@@ -3,7 +3,6 @@
 use super::*;
 
 /// The entry an id names, when the account may see its camera.
-#[allow(clippy::result_large_err)]
 fn longlapse_entry(m: &Manager, user: &Viewer, id: &str) -> Result<crate::config::LongLapse, Response> {
     let e = m.config().longlapse.into_iter().find(|e| e.id == id).ok_or_else(|| err(StatusCode::NOT_FOUND, "no such time-lapse"))?;
     match camera_denied(user, &e.camera) {

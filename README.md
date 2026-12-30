@@ -20,7 +20,7 @@ can have its own folder (another drive, a NAS), keep-for time and size limit; ol
 deep storage, and copies can go to cloud or FTP backup.
 
 **Alerts** — motion (with painted ignore areas), then object recognition (people, vehicles, bicycles,
-dogs, cats; on the graphics card or processor), checked again on the HD picture before it counts. Also:
+dogs, cats; on the graphics card or processor). Also:
 - zones, line crossing and loitering; parked vehicles stay quiet until they move;
 - faces and number plates, so an alert says who it was or whose car; new faces to name;
 - sounds: glass breaking, smoke alarms, screams, barking and more;
@@ -84,7 +84,7 @@ recordings.
 
 Open <https://localhost:8443> (or `https://<computer-ip>:8443`) and create the admin account. GAZE
 is always opened on this secure address; the browser warns once about GAZE's own certificate
-(*Advanced → Continue*), or use a Tailscale certificate (Settings → System) for no warning. Then
+(*Advanced → Continue*), or use a Tailscale certificate (Settings → Network & system) for no warning. Then
 **Settings → Cameras → Add camera** (or *Scan network*): enter the address
 and login and press **Detect camera**. GAZE finds out what camera it is, fills in its stream addresses and
 what pan / tilt / zoom and two-way audio need, and shows its picture. You can also pick the brand yourself

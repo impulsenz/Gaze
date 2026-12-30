@@ -224,9 +224,9 @@ async fn listen(mgr: Arc<Manager>, cam: CameraConfig) -> Result<()> {
             }
         };
         raw.extend_from_slice(&buf[..n]);
-        let whole = raw.len() / 4 * 4;
-        wave.extend(raw[..whole].chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])));
-        raw.drain(..whole);
+        let whole = raw.as_chunks().0;
+        wave.extend(whole.iter().map(|b| f32::from_le_bytes(*b)));
+        raw.drain(..whole.len() * 4);
         while wave.len() >= WINDOW {
             let w = wave[..WINDOW].to_vec();
             wave.drain(..HOP);

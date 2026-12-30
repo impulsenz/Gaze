@@ -79,7 +79,7 @@ pub(super) async fn put_modes(State(m): App, Json(c): Json<crate::config::ModesC
     }
 }
 
-/// Who is home (Settings → Modes): each phone and when it last answered.
+/// Who is home (Settings → Home / Away / Night): each phone and when it last answered.
 pub(super) async fn presence_get(State(m): App) -> Response {
     Json(crate::presence::status(&m)).into_response()
 }

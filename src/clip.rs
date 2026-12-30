@@ -423,7 +423,7 @@ pub(crate) async fn download(url: &str, path: &Path, sum: Option<&str>) -> Resul
 
 // ---------- alerts: index and search ----------
 
-/// Description search, for Settings → Object recognition and the Alerts page.
+/// Description search, for Settings → AI & models and the Alerts page.
 #[derive(Clone, Default, serde::Serialize)]
 pub struct Status {
     pub ready: bool,

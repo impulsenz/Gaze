@@ -498,7 +498,7 @@ mod win {
             return null_mut();
         }
         let (wd, ht) = (info.width as i32, info.height as i32);
-        let bgra: Vec<u8> = px.chunks_exact(3).flat_map(|p| [p[2], p[1], p[0], 255]).collect();
+        let bgra: Vec<u8> = px.as_chunks::<3>().0.iter().flat_map(|&[r, g, b]| [b, g, r, 255]).collect();
         let mask = vec![0u8; ((wd + 15) / 16 * 2 * ht) as usize];
         unsafe {
             let color = CreateBitmap(wd, ht, 1, 32, bgra.as_ptr().cast());

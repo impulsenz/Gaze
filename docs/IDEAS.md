@@ -33,21 +33,6 @@ needs a cloud service.
 | **Camera health history** | Uptime per camera over weeks (offline minutes, reconnects), to find the flaky cable. Cheap. |
 | **Optional local language model for alert text** | Only for 8 GB+ of graphics memory; off by default. Not for an N100. |
 
-## What the plan picture can be
-
-GAZE does not download maps. You bring the picture:
-
-* a floor plan or sketch (a photo of a drawing works);
-* an aerial or satellite view of your property. **Check the terms of wherever it
-  comes from**: some map services do not allow screenshots to be saved,
-  published or shared, and GAZE will not fetch imagery for you. County or
-  council aerial maps, OpenStreetMap exports (credit "© OpenStreetMap
-  contributors") and your own drone or phone pictures are usually simpler;
-* a top-down scan from a phone's depth sensor.
-
-The page converts any image to a JPEG before uploading, which also removes
-hidden data in the file such as a location.
-
 ## What this costs a home computer
 
 The tracker only runs on pictures the AI already looks at (when there is

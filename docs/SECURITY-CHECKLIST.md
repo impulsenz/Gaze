@@ -1,7 +1,8 @@
 # Security checklist
 
 Run through this when a change touches routes, accounts, files, processes or
-the page. Findings and history: `AUDIT-2026-11.md` (section E).
+the page. Findings and history: `AUDIT-2026-11.md` (section E). Still open: S8, SIG-1 and
+X-1 in `TECH-DEBT.md`.
 
 ## Every new or changed route
 
@@ -81,6 +82,9 @@ the page. Findings and history: `AUDIT-2026-11.md` (section E).
       `goes_on`, a new WebSocket takes `Access` and has `ended()` in its loop (the
       test `everything_that_stays_open_watches_its_access` finds them); a new way
       to end or narrow an access calls `Users::look_again`.
+- [ ] The client address used for the sign-in lock-out comes from `client_ip`: the
+      connection's own address, or, from a proxy on this computer, the **last**
+      `X-Forwarded-For` address. IPv6 is counted per /64 (`users::ip_bucket`).
 - [ ] State-changing requests must pass the origin check (including WebSocket
       upgrades). Don't add routes before the `auth` layer.
 - [ ] Open (no sign-in) paths are listed in `check_access`: keep that list
@@ -98,27 +102,17 @@ the page. Findings and history: `AUDIT-2026-11.md` (section E).
       changes).
 - [ ] New dependency? First check that nothing existing does the job
       (`CLAUDE.md`), then its maintenance status.
-- [ ] Downloaded programs/models: pin a SHA-256 (as `clip.rs` does).
+- [ ] A program or library GAZE downloads and then runs or loads (go2rtc, Piper,
+      the DirectML runtime) is checked against a SHA-256 pinned in the code
+      **before** it is unpacked (`jobs::verify_sha256`; a failing file is
+      deleted). Pins are for a fixed version; a floating "latest" URL can't be
+      pinned (ffmpeg: checked against the list BtbN publishes next to it, see
+      TECH-DEBT X-1). Models: pinned where that is possible (as `clip.rs` does).
 - [ ] Updates (GAZE, the watchdog, GAZE Windows Notifier) are checked against
       the release's `.sha256`, and in builds made with a release key also
       against its signature (`signing.rs`, UPDATES.md "Signed releases"): a new
       downloaded program goes through `update::checksum` too.
 - [ ] No secrets in the repository, logs or error messages.
-
-## Open items
-
-See the S-entries in `TECH-DEBT.md`.
-
-## Added in 1.2.2
-
-- [ ] A program or library GAZE downloads and then runs or loads (go2rtc, Piper,
-      the DirectML runtime) is checked against a SHA-256 pinned
-      in the code **before** it is unpacked (`jobs::verify_sha256`; a failing file
-      is deleted). Pins are for a fixed version; a floating "latest" URL can't be
-      pinned (ffmpeg: checked against the list BtbN publishes next to it, see TECH-DEBT X-1).
-- [ ] The client address used for the sign-in lock-out comes from `client_ip`: the
-      connection's own address, or, from a proxy on this computer, the **last**
-      `X-Forwarded-For` address. IPv6 is counted per /64 (`users::ip_bucket`).
 
 ## The log and the report
 
@@ -163,7 +157,6 @@ See the S-entries in `TECH-DEBT.md`.
 ## Floor plan and following people
 
 - [ ] GAZE's server fetches no map imagery: the *browser* loads tiles from the chosen provider (the address you type in the search box goes to Nominatim; custom tile URLs must be http(s) and are used only by the page).
-
 - [ ] It is **off by default** and says what it keeps: positions and times of
       walks (never pictures) for `keep_days`; *Delete all walks* removes them.
 - [ ] Restricted accounts: `/api/plan` returns only their cameras and the links
@@ -174,5 +167,4 @@ See the S-entries in `TECH-DEBT.md`.
       checked by decoding its header, and is stored under a fixed name (never a
       name from the request). The page re-encodes pictures, which drops hidden
       data such as location.
-- [ ] No map imagery is fetched by GAZE (no outbound request to a map service).
 - [ ] `GET /api/states/{id}/picture?at=` (the learned-state pop-up's picture of the recording) goes through `state_for`, so a restricted account only gets pictures of its own cameras; it only reads (`states::picture_jpeg_at`; `quick` only changes which copy of the footage is read).

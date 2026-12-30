@@ -2,8 +2,8 @@
 """Benchmark the running GAZE test server with N simulated cameras.
 Usage: bench.py N [viewers] [label]
 Sets up N cameras (main 2560x1440 + sub 640x360), waits, then samples for
-30 s: CPU of GAZE and all its child processes, their memory (RSS), and the
-number of ffmpeg processes. `viewers` headless browsers keep the Live page
+30 s: CPU of GAZE and all its child processes, their memory (PSS: what they
+share is split between them), and the number of ffmpeg processes. `viewers` headless browsers keep the Live page
 open meanwhile."""
 import json, os, subprocess, sys, time, http.cookiejar, urllib.request
 S = os.path.dirname(os.path.abspath(__file__))

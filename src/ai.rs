@@ -760,10 +760,10 @@ pub fn decode_custom(data: &[f32], size: usize, labels: &[String], r: f32, fw: f
     } else if data.len().is_multiple_of(6) && data.len() / 6 <= 1000 {
         // End-to-end (YOLOv10, no merging needed): one row per box,
         // x1, y1, x2, y2 in input pixels, score, class.
-        for row in data.chunks_exact(6) {
-            if row[4] >= min_score && row[5] >= 0.0 {
-                let (w, h) = (row[2] - row[0], row[3] - row[1]);
-                push(row[0] + w / 2.0, row[1] + h / 2.0, w, h, row[4], row[5] as usize);
+        for &[x1, y1, x2, y2, score, class] in data.as_chunks::<6>().0 {
+            if score >= min_score && class >= 0.0 {
+                let (w, h) = (x2 - x1, y2 - y1);
+                push(x1 + w / 2.0, y1 + h / 2.0, w, h, score, class as usize);
             }
         }
     } else {
@@ -998,9 +998,11 @@ mod night_tests {
             let mut seed = 7u32;
             let rgb: Vec<u8> = img
                 .rgb
-                .chunks_exact(3)
-                .flat_map(|p| {
-                    let y = 0.3 * p[0] as f32 + 0.59 * p[1] as f32 + 0.11 * p[2] as f32;
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .flat_map(|&[r, g, b]| {
+                    let y = 0.3 * r as f32 + 0.59 * g as f32 + 0.11 * b as f32;
                     seed = seed.wrapping_mul(1103515245).wrapping_add(12345);
                     let noise = ((seed >> 16) % 7) as f32 - 3.0;
                     let v = (y * k + noise).clamp(0.0, 255.0) as u8;

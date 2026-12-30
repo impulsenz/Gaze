@@ -9,43 +9,33 @@ camera addresses or recordings to an outside service without the owner's say.
 
 | Tool | Version | Source | Purpose | Permissions / network |
 |---|---|---|---|---|
-| `cargo clippy` | 0.1.97 | Rust toolchain | Lints (29 style warnings, no correctness lints) | local |
+| `cargo clippy` | 0.1.97 | Rust toolchain | Lints (no warnings; CI fails for those about correctness and suspicious code). CI has the newest Rust, whose clippy may say more: `rustup toolchain install 1.101.0 --profile minimal --component clippy`, then `cargo +1.101.0 clippy` with a `CARGO_TARGET_DIR` of its own | local |
 | `cargo audit` | 0.23.0 | RustSec (`cargo install cargo-audit --locked`) | Known vulnerabilities / unmaintained crates in `Cargo.lock` | downloads the advisory database from github.com/RustSec; sends nothing |
 | `rustup target add x86_64-pc-windows-gnu` + `gcc-mingw-w64-x86-64` | — | rustup / the system's packages | **Compile-check the Windows-only code on the development machine** (`CARGO_TARGET_DIR=/tmp/wintarget cargo check --target x86_64-pc-windows-gnu`) — catches service/tray/FFI errors before a release | local |
 | Playwright (Chromium) | preinstalled | — | Screenshots of both themes, page checks with stubbed APIs | local |
 | `curl`, `ps` | — | system | Running-server baseline (page weight, memory) | local |
-| `tools/audit/config_usage.py` | — | this repository | Dead-setting scan | local |
-| `tools/audit/css_duplicates.py` | — | this repository | CSS drift scan | local |
+| `tools/audit/config_usage.py` | — | this repository | Fails for a setting that nothing uses, and for a text that sends people to a settings page by a name the menu doesn't have (in CI) | local |
+| `tools/audit/css_duplicates.py` | — | this repository | Fails for a rule that is written twice, a variable that is set nowhere or never used, an animation nobody uses (in CI) | local |
 | `tools/icons/make_icons.py` | — | this repository | Makes the GAZE icons from the eye picture `assets/gaze-eye.png` (rendered from `assets/gaze-eye.svg`) (or, with `--drawn`, the eye drawn from code) and writes `assets/gaze.ico`, the Watchdog's tray lights (`assets/watchdog-tray-*.png`) and the `static/` icons (Pillow, numpy) | local |
 | `tools/bench/` | — | this repository (1.0 audit) | Simulated cameras, CPU/memory/process counts (needs MediaMTX, Node, Playwright) | local |
 
-## Page smoke test (`tools/e2e/smoke.js`)
+## Page tests (`tools/e2e/`)
 
-Starts the built program in a scratch folder, signs in, opens every page and
-every Settings section in the day and night theme and fails on a script
-error, a console error, an unexpected failed request or an empty page
-(50 page views, about 40 s). Needs Node + Playwright and `cargo build`:
-
-```bash
-node tools/e2e/smoke.js            # SHOTS=/some/folder keeps a screenshot of each view
-```
-
-It runs with two unreachable cameras (so pages show their players) and also opens the Recordings date picker in both themes, failing if anything is drawn over it. It reads `SECTIONS` from `static/app.js`, so a new settings page is covered
-automatically. It does **not** check how pages look or what buttons do, and
-the cameras can't be reached (see the expected-failure list in the script). In
-CI (Quality).
-
-## Access test (`tools/e2e/access-ends.js`)
-
-Opens every kind of live connection with a sign-in, an API token and a private
-link, takes the access away in every way there is, and checks that exactly those
-connections end at once while everybody else's go on. Then, in a browser: the
-sign-in screen comes up in every window, nothing asks or connects while it is up,
-and everything carries on after signing in. No camera is needed.
+Each starts the built program in a scratch folder, signs in with a browser,
+tries one thing and fails for a script error too. At its top it says what it
+tries, how long that takes and whether it needs ffmpeg; no camera is needed.
+What they share is in `common.js` (that one is no test). CI runs all of them.
 
 ```bash
-node tools/e2e/access-ends.js      # under a minute; needs cargo build
+cargo build && node tools/e2e/smoke.js   # every page and settings section, both themes: begin with this one
 ```
+
+`SHOTS=/some/folder` keeps the pictures a test takes, `GAZE_BIN` is the program
+to try, `GAZE_PORT` the port it gets (several at once: 10 apart).
+
+They find what doesn't work, not what looks wrong. The smoke test reads the
+settings sections from `static/app.js`, so it has a new one by itself; a new
+window belongs in the list of `shared-parts.js`.
 
 ## Program test (`tools/e2e/program.js`)
 
@@ -88,7 +78,7 @@ release. (Not on Windows: the new program is put in place by hand.)
 |---|---|
 | `release.yml` | Builds `GAZE.exe`, `GAZE-Watchdog.exe` (+ `GAZE-Watchdog.version`) and `GAZE-Windows-Notifier.exe` on Windows and publishes the release (pushes to `main` and `v*` tags) once `quality.yml`, run at the same time, has passed |
 | `security.yml` | `cargo audit` when `main`'s dependencies change, and weekly |
-| `quality.yml` | Pushes to `main`, pull requests, by hand, and before a release is published, **on Windows**: formatting, recordings named in UTC with the ffmpeg GAZE downloads (all that follows uses that ffmpeg: the newest build, which can behave differently from one day to the next), tests, local times in four of Windows' time zones, stand-in cameras recorded (steady, dropping out, falling silent, set to another format, an old one with MPEG-4, with sound that comes late or stops: `src/recording_tests.rs`), the AI engines' answers compared, clippy correctness lints, the page tests in `tools/e2e/` (smoke, timeline scroll, evidence export, floor plan, camera brands, camera window, update wipe, access), the Settings search list and, in a job of its own, the program test |
+| `quality.yml` | Pushes to `main`, pull requests, by hand, and before a release is published, **on Windows**: formatting, recordings named in UTC with the ffmpeg GAZE downloads (all that follows uses that ffmpeg: the newest build, which can behave differently from one day to the next), tests, local times in four of Windows' time zones, stand-in cameras recorded (steady, dropping out, falling silent, set to another format, an old one with MPEG-4, with sound that comes late or stops: `src/recording_tests.rs`), the AI engines' answers compared, clippy correctness lints, the page's scripts, styles and settings (`tools/audit`), every page test in `tools/e2e/`, the Settings search list and, in a job of its own, the program test |
 
 ## Considered, not installed
 
@@ -96,9 +86,9 @@ release. (Not on Windows: the new program is put in place by hand.)
 |---|---|
 | Claude Code skills / MCP servers from the directory | None relevant to Rust/ffmpeg/NVR exist in the directory searched; the one security connector found is a hosted service that would receive source code |
 | `cargo-deny` | Useful for licence/duplicate-crate policy; add when a policy is decided |
-| `cargo-machete` / `cargo-udeps` | Checked unused dependencies by script instead (all 35 used); `udeps` needs nightly |
+| `cargo-machete` / `cargo-udeps` | Checked unused dependencies by script instead (all used, December 2026); `udeps` needs nightly |
 | `cargo-bloat`, `cargo flamegraph`, `heaptrack` | Add when a specific CPU/memory question needs profiling on real cameras |
-| Bundle analysers | There is no bundler; the page is one served file (221 KB gzipped) |
+| Bundle analysers | There is no bundler; the page is a few served files (`app.js` 454 KB gzipped, the others about 100 KB together) |
 
 ## Rule
 

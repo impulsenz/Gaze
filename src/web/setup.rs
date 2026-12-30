@@ -147,12 +147,10 @@ pub(super) async fn export_config(State(m): App, user: Viewer, ConnectInfo(addr)
             parts.push("states");
         }
         if q.learned {
-            // (Whitelisted small files of the data folder.)
-            for f in ["alerts-seen.json"] {
-                if let Ok(b) = std::fs::read(m2.data_dir.join(f)) {
-                    z.start_file(format!("data/{f}"), opt)?;
-                    z.write_all(&b)?;
-                }
+            // Which alerts were looked at.
+            if let Ok(b) = std::fs::read(m2.data_dir.join("alerts-seen.json")) {
+                z.start_file("data/alerts-seen.json", opt)?;
+                z.write_all(&b)?;
             }
             parts.push("learned");
         }

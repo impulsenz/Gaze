@@ -1,5 +1,16 @@
 # What's new in GAZE
 
+## Unreleased
+
+* **Fixed: windows whose buttons did nothing.** Some windows (Daily summary, Time-lapse video, API tokens, Two-step sign-in, Windows Notifier, Uninstall, Add to a case …) stayed behind, hidden, when you closed them with Esc. Opened again, their buttons did nothing until the page was reloaded.
+* **Fixed: saving Settings → Notifications could lose the people and learned states chosen there.** That happened when the page couldn't fetch them for a moment: it showed none, and saved none. A settings page that can't be shown now says so, with **Try again**. Elsewhere, too, GAZE now says what it couldn't fetch or do, where it used to show nothing at all.
+* **Fixed: the hours along the timelines, in many time zones.** They stood at odd hours, without midnight and the date. They now follow this computer's clock, also on the days it is changed, and so does *Yesterday*.
+* **Fixed: long waits after a bad connection.** Once a camera had failed a few times, GAZE waited up to 5 minutes before it listened again for that camera's own alerts (2 minutes for live streaming), even after hours without trouble. It now begins with 5 seconds again.
+* **Easier to read in the day colours:** alerts, states, and the timeline of an opened camera, whose hours were white on white. Alerts of the kind *Other* have a colour of their own.
+* **Settings no longer change under your hands.** Smart home doesn't draw itself again while you type, and a slow page can't appear over the one you opened after it. The search no longer offers two settings that were removed.
+* **Help texts checked.** Every one under Settings was read again: some described things that are gone, or sent you to a page of Settings by its old name.
+* **Tidied up inside.** What was written several times in the program and the page is there once now, and what nothing used is gone. Nothing else should look or work differently.
+
 ## 1.0.71 — December 2026
 
 * **How sure the AI must be, for each kind of object.** A camera now has a slider for **Person**, one for **Vehicle** and one for anything else you tick under Alert on (camera window → AI), instead of one for everything. They start at the number the camera had.

@@ -162,7 +162,7 @@ pub fn delete(id: &str) -> Result<()> {
 /// Say `text` with a downloaded voice into a WAV file. `rate`: -10..10.
 pub async fn speak(id: &str, text: &str, rate: i32, wav: &Path) -> Result<()> {
     if !installed(id) {
-        bail!("the voice {id} isn't downloaded (Settings → Voice & talking)");
+        bail!("the voice {id} isn't downloaded (Settings → Voice, siren & talking)");
     }
     // Longer = slower.
     let length = 1.0 / 1.08f64.powi(rate.clamp(-10, 10));
