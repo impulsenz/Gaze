@@ -1,45 +1,27 @@
-// Builds the Settings search list (static/settings-index.json) from the pages
-// themselves: starts GAZE in a scratch folder, opens every Settings section
-// and every part of the camera window, and writes down each setting's name
-// (labels, ticks, headings) with the words that help find it — its ⓘ help,
-// its hint and its choices — so "YouTube" finds "Stream live".
+// Builds the list the Settings search uses (static/settings-index.json) from the pages themselves: opens every Settings
+// section and every part of the camera window, and writes down each setting's name (labels, ticks, headings) with the
+// words that help find it — its ⓘ help, its hint and its choices — so "YouTube" finds "Stream live".
 //
 //   cargo build
 //   node tools/e2e/settings-index.js           # writes static/settings-index.json
-//   node tools/e2e/settings-index.js --check   # fails if a setting on the pages is missing from it (CI)
+//   node tools/e2e/settings-index.js --check   # fails when the pages and the list differ (CI)
 //
-// Settings the test install can't show (only once something is set up, such
-// as the watchdog) are listed in EXTRA below; keep them up to date by hand.
-// Options (environment): GAZE_BIN, GAZE_PORT (default 18183).
-const { chromium } = require('playwright');
-const { spawn, execFileSync } = require('child_process');
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
-
-const ROOT = path.join(__dirname, '..', '..');
-const OUT = path.join(ROOT, 'static', 'settings-index.json');
-const BIN = process.env.GAZE_BIN || path.join(ROOT, 'target', 'debug', process.platform === 'win32' ? 'nvr.exe' : 'nvr');
-const PORT = process.env.GAZE_PORT || '18183';
-const BASE = `http://127.0.0.1:${PORT}`;
-const CHECK = process.argv.includes('--check');
-const sections = () => {
-  const js = fs.readFileSync(path.join(ROOT, 'static', 'app.js'), 'utf8');
-  return js.match(/const SECTIONS = \[([^\]]*)\]/)[1].split(',').map((s) => s.trim().replace(/['"]/g, '')).filter(Boolean);
-};
+// Settings the test install can't show (only once something is set up, such as the watchdog) are listed in EXTRA below;
+// keep them up to date by hand.
+const { ROOT, cam, fail, must, sections, sleep, test } = require('./common');
+const fs = require('fs'), path = require('path');
+const OUT = path.join(ROOT, 'static', 'settings-index.json'), CHECK = process.argv.includes('--check');
 
 // [section, name, camera window part, words that also find it]. Section
 // "menu" is the 👤 menu at the top right (choices kept on each device).
 const EXTRA = [
   ['modes', 'When a person is seen (spoken warning or siren)', '', 'siren spoken warning voice speaker deter scare automatic answer intruder'],
-  ['menu', 'Data saver on this device', '', 'phone mobile data smaller pictures bandwidth'],
-  ['menu', 'Live view on this device', '', 'smooth video pictures mjpeg mse browser'],
   ['menu', 'Colours on this device', '', 'theme dark light day night colors'],
   ['menu', 'Change password', '', 'password account'],
   ['menu', 'Two-step sign-in', '', '2fa two factor authenticator code totp'],
   ['menu', 'API tokens', '', 'token api home assistant other gaze servers'],
   // Only once the watchdog is installed.
-  ['watchdog', 'Restart GAZE if it crashes or stalls', '', 'watchdog crash hang restart'],
+  ['watchdog', 'Restart after', '', 'watchdog crash hang stall restart answer'],
   ['watchdog', 'Start with Windows', '', 'watchdog startup boot service'],
   ['watchdog', 'Checks every', '', 'watchdog interval'],
   ['watchdog', 'Wait before opening GAZE', '', 'watchdog delay'],
@@ -64,29 +46,10 @@ const EXTRA = [
 const SKIP = /^(front door|garage|admin|i|×|✕|…|\d+)$/i;
 const STOP = new Set('the and for with this that from you your are can its not but when what which into than then them they there their these those have has was were will would each also only more most other some such very just one two all any how out off own about after before over under between while where who why yes use used uses using it’s it\'s don’t doesn’t isn’t gaze'.split(' '));
 
-(async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gaze-index-'));
-  // Not offered the watchdog (as if its "Don't ask me again" was ticked): its box would cover the page.
-  fs.mkdirSync(path.join(dir, 'nvr-data'), { recursive: true });
-  fs.writeFileSync(path.join(dir, 'nvr-data', 'watchdog-dont-ask'), '');
-  const cam = (id, name) => `\n[[cameras]]\nid = "${id}"\nname = "${name}"\nurl = "rtsp://127.0.0.1:1/${id}"\n`;
-  fs.writeFileSync(path.join(dir, 'nvr.toml'), `[server]\nlisten = "127.0.0.1:${PORT}"\nhttps_port = 0\n` + cam('front', 'Front Door') + cam('garage', 'Garage'));
-  const server = spawn(BIN, ['--dir', dir], { stdio: 'ignore' });
-  // (On Windows the ffmpeg programs GAZE started are ended with it: left running, they keep its folder in use.
-  // Only while it runs: a finished program's number can be given to another.)
-  const stop = () => { try { if (server.exitCode === null && server.signalCode === null) { if (process.platform === 'win32') execFileSync('taskkill', ['/pid', String(server.pid), '/t', '/f'], { stdio: 'ignore' }); else server.kill(); } } catch {} try { fs.rmSync(dir, { recursive: true, force: true }); } catch {} };
-  process.on('exit', stop);
-  for (let i = 0; i < 60; i++) {
-    try { if ((await fetch(`${BASE}/api/auth/state`)).ok) break; } catch {}
-    await new Promise((r) => setTimeout(r, 500));
-    if (i === 59) { console.error('GAZE did not start'); process.exit(2); }
-  }
-  const browser = await chromium.launch();
-  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-  await ctx.request.post(`${BASE}/api/auth/setup`, { data: { username: 'admin', password: 'index-test-password-1' } });
-  const page = await ctx.newPage();
-  await page.goto(`${BASE}/#live`);
-  await page.waitForTimeout(2500);
+const toml = cam('front', '', { name: 'Front Door' }) + cam('garage', '', { name: 'Garage' });
+test('settings index', { toml }, async ({ base, page }) => {
+  await page.goto(`${base}/#live`);
+  await sleep(2500);
 
   // In the page: every setting under `root` → [name, words].
   const harvest = (root) => page.evaluate(({ sel, skip, stop }) => {
@@ -109,7 +72,7 @@ const STOP = new Set('the and for with this that from you your are can its not b
       return n >= 2 && text(el).split(/\s+/).length <= 3;
     };
     for (const el of document.querySelector(sel).querySelectorAll('label, h2, h3, .check')) {
-      if (seen.has(el) || el.closest('.cl-list, #z-list, .ov-list, #y-remotes, .so-list, dialog.ask-dlg') || choice(el)) continue;
+      if (seen.has(el) || el.closest('.cl-list, #z-list, #y-remotes, .so-list, dialog.ask-dlg') || choice(el)) continue;
       seen.add(el);
       let name = text(el).replace(/[:：]$/, '').replace(/(\s*:\s*[\d.,]+|[\d.,]+\s*[°%])$/, '');
       const bits = [...el.querySelectorAll('.info')].map((i) => i.dataset.tip || '');
@@ -139,45 +102,52 @@ const STOP = new Set('the and for with this that from you your are can its not b
   }, { sel: root, skip: SKIP.toString(), stop: [...STOP] });
 
   const entries = [];
-  const add = (sec, tab, list) => { for (const [n, w] of list) entries.push([sec, n, tab, w]); };
+  // The list as it is: what of it is not on the pages any more is looked for a little longer (some come late).
+  const key = (e) => `${e[0]}|${e[2]}|${e[1].toLowerCase()}`;
+  const old = JSON.parse(fs.readFileSync(OUT, 'utf8')), extra = new Set(EXTRA.map(key));
+  async function add(sec, tab, root) {
+    const known = old.map(key).filter((k) => k.startsWith(`${sec}|${tab}|`) && !extra.has(k));
+    let got = [];
+    for (let i = 0; i < 12; i++) {
+      await sleep(500);
+      // (Folded parts too.)
+      await page.evaluate(() => document.querySelectorAll('#settings-body details').forEach((d) => { d.open = true; }));
+      const before = got.length;
+      got = (await harvest(root)).map(([n, w]) => [sec, n, tab, w]);
+      const there = new Set(got.map(key));
+      if (i && got.length === before && known.every((k) => there.has(k))) break;
+    }
+    entries.push(...got);
+  }
   for (const s of sections()) {
-    await page.goto(`${BASE}/#settings/${s}`);
-    await page.waitForTimeout(2000);
-    // Folded parts too.
-    await page.evaluate(() => document.querySelectorAll('#settings-body details').forEach((d) => { d.open = true; }));
-    add(s, '', await harvest('#settings-body'));
+    await page.goto(`${base}/#settings/${s}`);
+    await add(s, '', '#settings-body');
   }
   // The camera window, part by part.
-  await page.goto(`${BASE}/#settings/cameras`);
-  await page.waitForTimeout(1500);
+  await page.goto(`${base}/#settings/cameras`);
+  await page.waitForSelector('#scan-cams');
   await page.evaluate(() => openCameraDialog('front'));
-  await page.waitForTimeout(1500);
+  await page.waitForSelector('#q-brand option:nth-child(20)', { state: 'attached' });
   const parts = await page.$$eval('#f-cam div[data-tab]', (a) => a.map((x) => x.dataset.tab).filter((t) => t !== 'log'));
   for (const t of parts) {
     await page.evaluate((t) => { const b = document.querySelector(`#c-tabs button[data-t="${camTabOf(t)}"]`); if (b) b.click(); }, t);
-    await page.waitForTimeout(t === 'device' ? 2500 : 400);
-    add('camera', t, await harvest(`#f-cam div[data-tab="${t}"]`));
+    await add('camera', t, `#f-cam div[data-tab="${t}"]`);
   }
-  await browser.close();
+  // (The 👤 menu is always there: its entries can be looked up.)
+  const menu = await page.$$eval('#um-pop label, #um-pop button', (l) => l.map((x) => x.textContent.replace(/^[^\p{L}]+/u, '').trim().toLowerCase()));
+  for (const e of EXTRA) if (e[0] === 'menu') must(menu.some((x) => x.startsWith(e[1].toLowerCase())), `"${e[1]}" is not in the 👤 menu: take it out of EXTRA`);
 
   // One entry per name and place; EXTRA added where the pages didn't show it.
-  const key = (e) => `${e[0]}|${e[2]}|${e[1].toLowerCase()}`;
   const out = new Map();
   for (const e of [...entries, ...EXTRA]) if (!out.has(key(e))) out.set(key(e), e);
   const list = [...out.values()];
-  const json = '[\n' + list.map((e) => JSON.stringify(e)).join(',\n') + '\n]\n';
   if (CHECK) {
-    const have = new Set(JSON.parse(fs.readFileSync(OUT, 'utf8')).map(key));
-    const missing = list.filter((e) => !have.has(key(e)));
-    if (missing.length) {
-      console.error(`${missing.length} setting(s) on the pages are not in static/settings-index.json — run node tools/e2e/settings-index.js:`);
-      for (const e of missing.slice(0, 40)) console.error(`  ${e[0]}${e[2] ? ' › ' + e[2] : ''}: ${e[1]}`);
-      process.exit(1);
-    }
-    console.log(`settings-index.json is up to date (${list.length} settings)`);
+    const have = new Set(old.map(key));
+    const say = (list, what) => { for (const e of list) fail(`${e[0]}${e[2] ? ' › ' + e[2] : ''}: "${e[1]}" ${what}: run node tools/e2e/settings-index.js`); };
+    say(list.filter((e) => !have.has(key(e))), 'is on the pages but not in static/settings-index.json');
+    say(old.filter((e) => !out.has(key(e))), 'is in static/settings-index.json but not on the pages');
   } else {
-    fs.writeFileSync(OUT, json);
-    console.log(`wrote ${list.length} settings to static/settings-index.json`);
+    fs.writeFileSync(OUT, '[\n' + list.map((e) => JSON.stringify(e)).join(',\n') + '\n]\n');
   }
-  process.exit(0);
-})();
+  console.log(`${list.length} settings ${CHECK ? 'looked up' : 'written to static/settings-index.json'}`);
+});

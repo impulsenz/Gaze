@@ -28,7 +28,7 @@ async function attempt(byHand) {
   go.disabled = true; lbl.textContent = 'Connecting…';
   const started = Date.now();
   let ok = false;
-  try { const r = await fetch('api/auth/state?t=' + Date.now(), {cache: 'no-store'}); ok = r.ok; } catch (e) {}
+  try { const r = await fetch('api/auth/state?t=' + Date.now(), {cache: 'no-store'}); ok = r.ok; } catch {}
   // (Long enough to see it trying.)
   await new Promise(r => setTimeout(r, Math.max(0, 900 - (Date.now() - started))));
   if (ok) { lbl.textContent = 'Connected — opening…'; location.reload(); return; }

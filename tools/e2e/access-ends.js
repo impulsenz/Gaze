@@ -6,22 +6,10 @@
 //   connected while it is up, and after signing in again every window carries on. A new password chosen in the page
 //   doesn't bring it up.
 //
-//   cargo build && node tools/e2e/access-ends.js          # GAZE_BIN, GAZE_PORT (18197); about a minute, no camera needed
-const { chromium } = require('playwright');
-const { spawn, execFileSync } = require('child_process');
-const fs = require('fs');
+//   cargo build && node tools/e2e/access-ends.js          # about a minute
+const { LOGIN, PORT, cam, fail, must, sleep, test, until } = require('./common');
 const http = require('http');
-const os = require('os');
-const path = require('path');
-const BIN = process.env.GAZE_BIN || path.join(__dirname, '..', '..', 'target', 'debug', process.platform === 'win32' ? 'nvr.exe' : 'nvr');
-const PORT = +(process.env.GAZE_PORT || 18197);
-const BASE = `http://127.0.0.1:${PORT}`;
-const PW = 'access-test-password-1';
-const problems = [];
-const must = (ok, what) => { if (!ok) problems.push(what); };
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-/** Waits until `f` gives something true (or the time is up: false). */
-async function until(ms, f) { for (const t = Date.now(); Date.now() - t < ms; await sleep(100)) if (await f()) return true; return false; }
+const BASE = `http://127.0.0.1:${PORT}`, PW = LOGIN.password;
 
 /** A request; `as`: {cookie} or {token}. Gives {status, json, cookie}. */
 async function ask(method, url, as = {}, body) {
@@ -50,21 +38,9 @@ function open(url, as = {}) {
   return it.ready;
 }
 
-(async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gaze-access-'));
-  fs.mkdirSync(path.join(dir, 'nvr-data'), { recursive: true });
-  fs.writeFileSync(path.join(dir, 'nvr-data', 'watchdog-dont-ask'), ''); // (its offer would cover the page)
-  // Two cameras that can't be reached: what is open to them stays open, waiting for a picture.
-  const cam = (id) => `\n[[cameras]]\nid = "${id}"\nname = "${id}"\nurl = "rtsp://127.0.0.1:9/${id}"\nrecord_mode = "off"\n`;
-  // (With the video encoder chosen: finding the best one restarts the cameras once, after a first start, and what is open to them.)
-  fs.writeFileSync(path.join(dir, 'nvr.toml'), `[server]\nlisten = "127.0.0.1:${PORT}"\nhttps_port = 0\n[hardware]\nauto = false\nencoder = "libx264"\nhwaccel = "none"\n${cam('front')}${cam('back')}`);
-  const server = spawn(BIN, ['--dir', dir], { stdio: 'ignore' });
-  // (On Windows the programs GAZE started are ended with it: left running, they keep its folder in use.
-  // Only while it runs: a finished program's number can be given to another.)
-  const stop = () => { try { if (server.exitCode === null && server.signalCode === null) { if (process.platform === 'win32') execFileSync('taskkill', ['/pid', String(server.pid), '/t', '/f'], { stdio: 'ignore' }); else server.kill(); } } catch {} };
-  process.on('exit', stop);
-  if (!await until(60000, () => fetch(`${BASE}/api/auth/state`).then((r) => r.ok, () => false))) { console.error('GAZE did not start'); stop(); process.exit(2); }
-  const admin = { cookie: (await good('POST', 'api/auth/setup', {}, { username: 'admin', password: PW })).cookie };
+// Two cameras that can't be reached: what is open to them stays open, waiting for a picture.
+test('access ends', { toml: cam('front') + cam('back'), view: { width: 1280, height: 900 } }, async ({ ctx }) => {
+  const admin = await signIn('admin');
 
   // ---- from outside ----
   const live = (as) => [open('api/live/ws?device=desktop', as), open('overview.mjpeg', as), ...['front', 'back'].flatMap((c) => [open(`live/${c}/video?q=main`, as), open(`live/${c}/stream.mjpeg?q=main`, as)])];
@@ -87,7 +63,7 @@ function open(url, as = {}) {
     const at = Date.now();
     await how({ name, one, two, token, id });
     const to = all.filter((x) => ends(x.way, x.url));
-    await until(within, () => to.every((x) => !x.open));
+    await until('', within, () => to.every((x) => !x.open));
     const slow = Math.max(0, ...to.map((x) => (x.ended || 0) - at));
     await sleep(500);
     const still = to.filter((x) => x.open), wrong = all.filter((x) => !x.open && !to.includes(x));
@@ -129,7 +105,7 @@ function open(url, as = {}) {
   const k = await keys(), linked = await Promise.all([open(`overview.mjpeg?k=${k.key}`), open(`live/front/stream.mjpeg?k=${k.cameras.front}`)]);
   must(linked.every((x) => x.open), 'a private link did not open');
   await good('POST', 'api/overview/key', admin);
-  must(await until(3000, () => linked.every((x) => !x.open)), 'a private link goes on after a new one was made');
+  must(await until('', 3000, () => linked.every((x) => !x.open)), 'a private link goes on after a new one was made');
   must((await open(`overview.mjpeg?k=${k.key}`)).status === 401, 'the old private link still opens');
   const k2 = await keys(), again = await open(`live/front/stream.mjpeg?k=${k2.cameras.front}`);
   must(again.open, 'the new private link does not open');
@@ -140,13 +116,10 @@ function open(url, as = {}) {
   for (const x of others) if (x.close) x.close();
 
   // ---- in a browser ----
-  const browser = await chromium.launch();
-  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
-  await ctx.request.post(`${BASE}/api/auth/login`, { data: { username: 'admin', password: PW, remember: true } });
   const asked = [];
   const window_ = async (hash) => {
     const p = await ctx.newPage();
-    p.on('pageerror', (e) => problems.push(`script error: ${e.message}`));
+    p.on('pageerror', (e) => fail(`script error: ${e.message}`));
     p.on('request', (r) => { const u = new URL(r.url()); if (u.pathname !== '/api/auth/state') asked.push(u.pathname); });
     p.on('websocket', (w) => asked.push(new URL(w.url()).pathname));
     await p.goto(`${BASE}/${hash}`);
@@ -166,7 +139,7 @@ function open(url, as = {}) {
   await answer('adding'); await row.waitFor();
   await row.locator('.u-role').selectOption('operator'); await row.locator('.u-save').click();
   await answer('changing');
-  must(await until(5000, async () => (await names()).includes('nora operator')), 'the change was not saved');
+  must(await until('', 5000, async () => (await names()).includes('nora operator')), 'the change was not saved');
   await sleep(500); await row.locator('.u-del').click();
   await third.locator('dialog [data-k=yes]').click(); await answer('deleting');
   await row.waitFor({ state: 'detached' });
@@ -175,36 +148,29 @@ function open(url, as = {}) {
   // The password is changed in the page: this browser's windows stay signed in and connect again by themselves.
   await main.evaluate(([a, b]) => api('api/auth/password', { method: 'POST', json: { current: a, new: b } }), [PW, PW + '4']);
   let flashed = false;
-  await until(5000, async () => { flashed ||= await signedOut(main) || await signedOut(second); return false; });
+  await until('', 5000, async () => { flashed ||= await signedOut(main) || await signedOut(second); return false; });
   must(!flashed, 'a new password chosen in the page brought up the sign-in screen');
-  must(await until(4000, async () => await carriesOn(main) && await carriesOn(second)), 'after a new password a window did not connect again');
+  must(await until('', 4000, async () => await carriesOn(main) && await carriesOn(second)), 'after a new password a window did not connect again');
 
   // The same, on so slow a line that the windows are at the sign-in screen when the new sign-in arrives.
   for (const p of [main, second]) await p.evaluate(() => showAuth('login'));
   must(await signedOut(main) && await signedOut(second), 'the sign-in screen did not come up');
   await main.evaluate(([a, b]) => api('api/auth/password', { method: 'POST', json: { current: a, new: b } }), [PW + '4', PW + '5']);
-  must(await until(8000, async () => await carriesOn(main) && await carriesOn(second)), 'after a new password a window stayed at the sign-in screen');
+  must(await until('', 8000, async () => await carriesOn(main) && await carriesOn(second)), 'after a new password a window stayed at the sign-in screen');
 
   // Signed out from elsewhere, with a window open in front and a picture in full screen.
   await main.evaluate(() => { const d = document.createElement('dialog'); d.id = 'in-front'; d.textContent = 'Something open'; document.body.append(d); d.showModal(); });
   await second.evaluate(() => document.querySelector('main').requestFullscreen().catch(() => {}));
   await good('PUT', 'api/users/admin', { cookie: (await signIn('admin', PW + '5')).cookie }, { your_password: PW + '5', password: PW });
-  must(await until(8000, async () => await signedOut(main) && await signedOut(second)), 'the sign-in screen did not come up in every window');
+  must(await until('', 8000, async () => await signedOut(main) && await signedOut(second)), 'the sign-in screen did not come up in every window');
   must(await main.evaluate(() => !document.getElementById('in-front').open && document.elementFromPoint(innerWidth / 2, innerHeight / 2).closest('#auth') !== null), 'a window stayed in front of the sign-in screen');
-  must(await until(2000, () => second.evaluate(() => !document.fullscreenElement)), 'a full-screen picture stayed in front of the sign-in screen');
+  must(await until('', 2000, () => second.evaluate(() => !document.fullscreenElement)), 'a full-screen picture stayed in front of the sign-in screen');
   await sleep(1000);
   asked.length = 0;
   await sleep(6000);
   must(!asked.length, `while the sign-in screen is up the page still asks: ${[...new Set(asked)].join(', ')} (${asked.length} times in 6 s)`);
   // Signed in again in one window: every window carries on.
   await main.fill('#auth-user', 'admin'); await main.fill('#auth-pass', PW); await main.click('#auth-go');
-  must(await until(8000, async () => await carriesOn(main) && await carriesOn(second)), 'after signing in again a window did not carry on');
+  must(await until('', 8000, async () => await carriesOn(main) && await carriesOn(second)), 'after signing in again a window did not carry on');
   console.log('  browser: sign-in screen, quiet while it is up, every window back after signing in');
-  await browser.close();
-  stop();
-  await sleep(500);
-  try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }); } catch {}
-  for (const p of problems) console.log('PROBLEM: ' + p);
-  console.log(problems.length ? `${problems.length} problem(s)` : 'What is open ends with its access: all right');
-  process.exit(problems.length ? 1 : 0);
-})().catch((e) => { console.error(e); process.exit(2); });
+});

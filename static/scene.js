@@ -177,7 +177,7 @@
     line(g, col, 9.5, [kx, ky, fx, fy]);
     rrect(g, shoe, fx - 5, fy - 3.5, 15, 6.5, [3, 5, 2, 2]);
   }
-  function drawHead(g, x, y, L, p) {
+  function drawHead(g, x, y, L) {
     const r = 12;
     if (L.hair === 'long') rrect(g, shade(L.hairC, -0.1), x - 14, y - 8, 14, 29, 7);
     if (L.hair === 'pony') ell(g, L.hairC, x - 15, y + 3, 4.5, 11, 0.35);
@@ -290,7 +290,7 @@
     rrect(g, shade(L.pants, -0.35), -11.5, -1, 23, 4, 1);
     if (it === 'satchel') { line(g, shade(L.bag, -0.25), 2.4, [-7, -35, 10, -3]); rrect(g, L.bag, 3, -10, 17, 14, 3); rect(g, shade(L.bag, -0.15), 3, -10, 17, 4); }
     rect(g, shade(L.skin, -0.1), -3, -44, 7, 9);
-    drawHead(g, 2, -55, L, p);
+    drawHead(g, 2, -55, L);
     g.restore();
     if (push) drawPushed(g, p);
     if (it === 'box') { rrect(g, P.board2, 6, -78, 32, 26, 2); rect(g, shade(P.board2, -0.18), 20, -78, 4, 26); rect(g, P.white, 9, -70, 9, 6); }
@@ -1391,12 +1391,12 @@
     const dt = Math.min(0.05, (now - last) / 1000 || 0);
     last = now;
     // A mistake in one frame must not stop the picture: start the next place instead.
-    try { step(dt); draw(); } catch (e) { console.warn('sign-in scene:', e); try { nextScene(); } catch (_) { stop(); } }
+    try { step(dt); draw(); } catch (e) { console.warn('sign-in scene:', e); try { nextScene(); } catch { stop(); } }
   }
   function visible() { return !auth.hidden && !document.hidden; }
   function start() {
     if (running || !visible()) return;
-    if (!cur) { readPalette(); makeClouds(); const th = document.documentElement.dataset.theme; liveNight = th === 'light' || (th !== 'dark' && matchMedia('(prefers-color-scheme: light)').matches); resize(); nextScene(true); }
+    if (!cur) { readPalette(); makeClouds(); liveNight = document.documentElement.dataset.theme === 'light'; resize(); nextScene(true); }
     if (reduce.matches) { for (let i = 0; i < 60; i++) step(0.1); flash = 0; draw(); return; }
     running = true; last = performance.now(); raf = requestAnimationFrame(frame);
   }
@@ -1407,7 +1407,6 @@
   addEventListener('resize', () => { if (cur) resize(); });
   const retheme = () => { if (!cur) return; readPalette(); rebuild(); if (!running) draw(); };
   new MutationObserver(retheme).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-  matchMedia('(prefers-color-scheme: light)').addEventListener('change', retheme);
   reduce.addEventListener('change', () => { stop(); check(); });
   // For checking the picture by hand (and the page tests): gazeScene.show(index, night).
   window.gazeScene = { get actors() { return actors; }, show(i, n, m) { mode = m || 'live'; night = !!n; startScene(i); flash = 0; if (!running) draw(); }, step(s) { for (let k = 0; k < s * 10; k++) step(0.1); flash = 0; draw(); } };

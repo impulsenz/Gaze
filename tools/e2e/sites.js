@@ -7,81 +7,37 @@
 // - A camera taken off stays off. A server that is off holds nothing up and says so. Two servers that have each other's
 //   cameras don't pass them to and fro. Removing a server takes its cameras away here and changes nothing there.
 //
-//   cargo build && node tools/e2e/sites.js          # GAZE_BIN, GAZE_PORT (18230, and the next two); about 60 s, needs ffmpeg
-const { chromium } = require('playwright');
-const { spawn, spawnSync, execFileSync } = require('child_process');
-const fs = require('fs'), http = require('http'), os = require('os'), path = require('path');
-const BIN = process.env.GAZE_BIN || path.join(__dirname, '..', '..', 'target', 'debug', process.platform === 'win32' ? 'nvr.exe' : 'nvr');
-const HOME = +(process.env.GAZE_PORT || 18230), CABIN = HOME + 1, CAMERA = HOME + 2, at = (port) => `http://127.0.0.1:${port}`;
-const problems = [], must = (ok, what) => { if (!ok) problems.push(what); }, sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+//   cargo build && node tools/e2e/sites.js          # about 70 s, needs ffmpeg
+const { LOGIN, PORT, SHOTS, X264, cam, cameras, fail, ffmpeg, folder, must, recording, signIn, sleep, start, test, until } = require('./common');
+const fs = require('fs'), path = require('path');
+const HOME = PORT, CABIN = PORT + 1, CAMERA = PORT + 2, at = (port) => `http://127.0.0.1:${port}`;
 const sorted = (o) => Object.fromEntries(Object.entries(o).sort());
 const same = (a, b, what) => must(JSON.stringify(a) === JSON.stringify(b), `${what}: ${JSON.stringify(a)}, not ${JSON.stringify(b)}`);
-const until = async (what, ms, f) => { for (const t = Date.now(); Date.now() - t < ms; await sleep(150)) if (await f()) return true; problems.push(`${what}: not within ${ms / 1000} s`); return false; };
-const top = fs.mkdtempSync(path.join(os.tmpdir(), 'gaze-sites-'));
-const ffmpeg = (args) => { const r = spawnSync('ffmpeg', ['-v', 'error', '-y', ...args]); if (r.status !== 0) throw new Error(`ffmpeg ${args.join(' ')}: ${r.stderr || r.error}`); };
-const x264 = '-c:v libx264 -preset ultrafast -pix_fmt yuv420p'.split(' ');
-
-/** Stand-in cameras: /<name>/<main or sub>. */
-function cameras() {
-  const file = (n, q) => path.join(top, `${n}-${q}.ts`);
-  for (const [n, colour] of [['front', 'steelblue'], ['yard', 'olive'], ['gate', 'sienna'], ['shed', 'purple']]) for (const [q, size] of [['main', '1280x720'], ['sub', '320x180']])
-    ffmpeg(['-f', 'lavfi', '-i', `color=${colour}:size=${size}:rate=10:duration=10`, ...x264, '-g', '10', file(n, q)]);
-  const running = new Set(); process.on('exit', () => running.forEach((f) => f.kill()));
-  http.createServer((q, r) => {
-    const [, n, s] = q.url.split('/'), f = spawn('ffmpeg', ['-v', 'error', '-re', '-stream_loop', '-1', '-i', file(n, s), '-c', 'copy', '-f', 'mpegts', 'pipe:1'], { stdio: ['ignore', 'pipe', 'ignore'] });
-    r.writeHead(200, { 'Content-Type': 'video/mp2t' });
-    f.stdout.pipe(r); running.add(f); f.on('exit', () => running.delete(f)); r.on('close', () => f.kill()).on('error', () => f.kill());
-  }).listen(CAMERA, '127.0.0.1');
-}
-const p2 = (n) => String(n).padStart(2, '0');
-const utc = (d) => `${d.getUTCFullYear()}-${p2(d.getUTCMonth() + 1)}-${p2(d.getUTCDate())}_${p2(d.getUTCHours())}-${p2(d.getUTCMinutes())}-${p2(d.getUTCSeconds())}Z`;
 /** At the cabin: the gate's last 20 minutes, and an alert. */
-function footage(rec) {
-  const dir = path.join(rec, 'gate'), ev = path.join(dir, 'events'), one = path.join(top, 'ten-minutes.mp4');
+function footage(dir) {
+  const at = path.join(dir, 'recordings', 'gate'), ev = path.join(at, 'events'), film = path.join(dir, 'ten-minutes.mp4');
   fs.mkdirSync(ev, { recursive: true });
-  ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=2:duration=600', ...x264, '-g', '2', '-movflags', '+faststart', one]);
-  for (const ago of [21, 11]) {
-    const from = new Date(Date.now() - ago * 60000), f = path.join(dir, `gate_${utc(from)}.mp4`), end = new Date(from.getTime() + 600000);
-    fs.copyFileSync(one, f); fs.utimesSync(f, end, end);
-  }
-  const start = new Date(Date.now() - 8 * 60000);
-  ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=10:duration=8', ...x264, '-g', '10', '-movflags', '+faststart', path.join(ev, 'a.mp4')]);
-  ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=size=320x180', '-frames:v', '1', path.join(ev, 'a.jpg')]);
-  fs.writeFileSync(path.join(ev, 'events.jsonl'), `${JSON.stringify({ id: 'a', camera: 'gate', start, end: new Date(start.getTime() + 5000), motion: true, labels: [{ label: 'person', score: 0.9 }], thumb: 'a.jpg', clip: 'a.mp4', clip_start: start })}\n`);
+  ffmpeg('-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=2:duration=600', ...X264, '-g', '2', '-movflags', '+faststart', film);
+  for (const ago of [21, 11]) recording(at, 'gate', film, Date.now() - ago * 60000, Date.now() - (ago - 10) * 60000);
+  const start = Date.now() - 8 * 60000;
+  ffmpeg('-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=10:duration=8', ...X264, '-g', '10', '-movflags', '+faststart', path.join(ev, 'a.mp4'));
+  ffmpeg('-f', 'lavfi', '-i', 'testsrc2=size=320x180', '-frames:v', '1', path.join(ev, 'a.jpg'));
+  fs.writeFileSync(path.join(ev, 'events.jsonl'), `${JSON.stringify({ id: 'a', camera: 'gate', start: new Date(start), end: new Date(start + 5000), motion: true, labels: [{ label: 'person', score: 0.9 }], thumb: 'a.jpg', clip: 'a.mp4', clip_start: new Date(start) })}\n`);
 }
-/** A GAZE of its own. */
-function gaze(name, port, cams) {
-  const dir = path.join(top, name), rec = path.join(dir, 'footage');
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(path.join(dir, 'nvr-data'), { recursive: true });
-    fs.writeFileSync(path.join(dir, 'nvr-data', 'watchdog-dont-ask'), '');
-    if (name === 'cabin') footage(rec);
-    const cam = (n) => `\n[[cameras]]\nid = "${n}"\nname = "${n[0].toUpperCase() + n.slice(1)}"\nurl = "${at(CAMERA)}/${n}/main"\nlive_url = "${at(CAMERA)}/${n}/sub"\nrecord_mode = "off"\n`;
-    fs.writeFileSync(path.join(dir, 'nvr.toml'), `[server]\nname = "${name}"\nlisten = "127.0.0.1:${port}"\nhttps_port = 0\n[hardware]\nauto = false\nencoder = "libx264"\nhwaccel = "none"\n[storage]\ndir = ${JSON.stringify(rec)}\nmin_free_gb = 0.0\n${cams.map(cam).join('')}`);
-  }
-  const p = spawn(BIN, ['--dir', dir], { stdio: 'ignore' });
-  // (On Windows the programs GAZE started are ended with it, and only while it runs: a finished program's number can be another's.)
-  const stop = () => { try { if (p.exitCode === null && p.signalCode === null) { if (process.platform === 'win32') execFileSync('taskkill', ['/pid', String(p.pid), '/t', '/f'], { stdio: 'ignore' }); else p.kill(); } } catch {} };
-  process.on('exit', stop);
-  return { dir, rec, stop, gone: () => p.exitCode !== null || p.signalCode !== null };
-}
-const answers = (port) => fetch(`${at(port)}/api/auth/state`).then((r) => r.ok, () => false);
+const one = (n) => cam(n, `live_url = "${at(CAMERA)}/${n}/sub"\nrecord_mode = "off"\n`, { name: n[0].toUpperCase() + n.slice(1), url: `${at(CAMERA)}/${n}/main` });
+const files = (dir) => cameras(dir, CAMERA, { front: 'steelblue', yard: 'olive', gate: 'sienna', shed: 'purple' });
 
-(async () => {
-  cameras();
-  let cabin = gaze('cabin', CABIN, ['gate', 'shed']);
-  const home = gaze('home', HOME, ['front', 'yard']);
-  if (!await until('both start', 60000, async () => await answers(HOME) && await answers(CABIN))) { console.error('GAZE did not start'); process.exit(2); }
-  const browser = await chromium.launch(), ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } }), far = await browser.newContext();
-  const PW = 'sites-test-password-1', say = async (r, what) => { if (!r.ok()) problems.push(`${what}: ${r.status()} ${(await r.text()).slice(0, 200)}`); return r.json().catch(() => ({})); };
-  for (const [c, port] of [[ctx, HOME], [far, CABIN]]) await say(await c.request.post(`${at(port)}/api/auth/setup`, { data: { username: 'admin', password: PW } }), 'the first account');
+test('sites', { toml: one('front') + one('yard'), files }, async ({ dir, browser, ctx, page }) => {
+  const cabinDir = folder('cabin', { port: CABIN, toml: one('gate') + one('shed') });
+  footage(cabinDir);
+  let cabin = await start(cabinDir, {}, CABIN);
+  const far = await browser.newContext(); await signIn(far, at(CABIN));
+  const PW = LOGIN.password, say = async (r, what) => { must(r.ok(), `${what}: ${r.status()} ${(await r.text()).slice(0, 200)}`); return r.json().catch(() => ({})); };
   const token = async (c, port) => (await say(await c.request.post(`${at(port)}/api/auth/tokens`, { data: { name: 'other', password: PW } }), 'a token')).token;
   const there = await token(far, CABIN), here = await token(ctx, HOME);
   const get = async (p) => say(await ctx.request.get(`${at(HOME)}/${p}`), p);
-  const page = await ctx.newPage();
   page.setDefaultTimeout(10000);
-  page.on('pageerror', (e) => problems.push('script error: ' + e.message));
-  const shot = async (n) => { if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, `sites-${n}.png`) }); };
+  const shot = async (n) => { if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `sites-${n}.png`) }); };
 
   // ---- adding it ----
   await page.goto(`${at(HOME)}/#settings/servers`);
@@ -127,7 +83,7 @@ const answers = (port) => fetch(`${at(port)}/api/auth/state`).then((r) => r.ok, 
   await page.waitForSelector('.rc', { timeout: 15000 });
   await until('the picture of its alert', 10000, () => page.evaluate(() => [...document.querySelectorAll('.rc img')].some((i) => i.naturalWidth > 0)));
   await shot('alerts');
-  must(!fs.existsSync(path.join(home.rec, 'Cabin – Gate')) || !fs.readdirSync(path.join(home.rec, 'Cabin – Gate')).some((f) => /\.mp4$/.test(f)), 'it was recorded here');
+  must(!fs.existsSync(path.join(dir, 'recordings', 'Cabin – Gate')) || !fs.readdirSync(path.join(dir, 'recordings', 'Cabin – Gate')).some((f) => /\.mp4$/.test(f)), 'it was recorded here');
 
   // ---- an account that may only see the yard ----
   await say(await ctx.request.post(`${at(HOME)}/api/users`, { data: { your_password: PW, username: 'vera', password: PW, role: 'viewer', cameras: ['yard'] } }), 'a second account');
@@ -192,33 +148,29 @@ const answers = (port) => fetch(`${at(port)}/api/auth/state`).then((r) => r.ok, 
   same((await get(`api/timeline?${q}`))[0].segments.length, 3, 'its timeline after that');
   await change('shed', 'show');
   same(await cams(), ['Front', 'Yard', 'Lake – Gate', 'Lake – Shed'], 'one shown again');
-  cabin.stop(); await until('the cabin is off', 10000, async () => cabin.gone());
+  await cabin.stop();
   await until('home notices', 75000, async () => (await get('api/status')).sites[0].ok === false);
   const t = Date.now(); await get(`api/recordings?from=${from}&to=${to}`); await get(`api/timeline?from=${from}&to=${to}`);
   must(Date.now() - t < 1500, `alerts and the timeline took ${Date.now() - t} ms with the cabin off`);
   await page.waitForFunction(() => /can’t be reached/.test((document.querySelector('.site-h[data-site=s1]') || {}).textContent || ''));
   await shot('off');
-  cabin = gaze('cabin', CABIN); await until('the cabin is back', 30000, () => answers(CABIN));
+  cabin = await start(cabinDir, {}, CABIN);
 
   // ---- a phone, and by day ----
   const phone = await browser.newContext({ viewport: { width: 390, height: 800 }, hasTouch: true, isMobile: true, colorScheme: 'light', storageState: await ctx.storageState() }), ph = await phone.newPage();
-  ph.on('pageerror', (e) => problems.push('script error on a phone: ' + e.message));
+  ph.on('pageerror', (e) => fail('script error on a phone: ' + e.message));
   await ph.goto(`${at(HOME)}/#live`); await ph.waitForSelector('.site-h'); await sleep(1000);
   const order = await ph.evaluate(() => [...document.querySelectorAll('.site-h, #dash .tile')].map((e) => [e.dataset.site || e.dataset.id, Math.round(e.getBoundingClientRect().top)]).sort((a, b) => a[1] - b[1]).map((x) => x[0]));
   must(order.indexOf('own') === 0 && order.indexOf('s1') === 3, `on a phone the headings are at ${order}`);
-  if (process.env.SHOTS) await ph.screenshot({ path: path.join(process.env.SHOTS, 'sites-phone.png') });
+  if (SHOTS) await ph.screenshot({ path: path.join(SHOTS, 'sites-phone.png') });
 
   // ---- removing it ----
   await page.goto(`${at(HOME)}/#settings/cameras`); await page.waitForSelector('.cam-site'); await sleep(500); await shot('cameras');
   await page.goto(`${at(HOME)}/#settings/servers`); await page.click('#y-remotes [data-del]');
   await page.click('dialog.ask-dlg .primary, dialog.ask-dlg .danger');
   await until('its cameras go', 10000, async () => (await cams()).length === 2);
-  must(fs.existsSync(path.join(cabin.rec, 'Gate', 'events', 'a.mp4')) && fs.readdirSync(path.join(cabin.rec, 'Gate')).filter((f) => /\.mp4$/.test(f)).length === 2, 'footage there is gone');
+  const kept = path.join(cabinDir, 'recordings', 'Gate');
+  must(fs.existsSync(path.join(kept, 'events', 'a.mp4')) && fs.readdirSync(kept).filter((f) => /\.mp4$/.test(f)).length === 2, 'footage there is gone');
   await page.goto(`${at(HOME)}/#live`); await page.waitForSelector('#dash .tile'); await sleep(500);
   same(await heads(), [], 'headings with only its own cameras');
-  await browser.close();
-  cabin.stop(); home.stop(); await sleep(500);
-  try { fs.rmSync(top, { recursive: true, force: true }); } catch {} // (Windows may still hold a file)
-  console.log(problems.length ? problems.map((p) => 'FAIL: ' + p).join('\n') : 'ok');
-  process.exit(problems.length ? 1 : 0);
-})().catch((e) => { console.error(problems.join('\n')); console.error(e.message.split('\n')[0], (e.stack.match(/sites\.js:\d+/) || [])[0]); process.exit(1); });
+});

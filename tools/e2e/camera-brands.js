@@ -2,18 +2,10 @@
 // (with the address, login and channel typed), control port, connection type and speaker address; no password shows;
 // what was typed by hand stays; and a camera that is set up opens unchanged. No camera is needed.
 //
-//   cargo build && node tools/e2e/camera-brands.js        # GAZE_BIN, GAZE_PORT (18196)
-const { chromium } = require('playwright');
-const { spawn, execFileSync } = require('child_process');
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
-const ROOT = path.join(__dirname, '..', '..');
-const BIN = process.env.GAZE_BIN || path.join(ROOT, 'target', 'debug', process.platform === 'win32' ? 'nvr.exe' : 'nvr');
-const PORT = process.env.GAZE_PORT || '18196';
-const BASE = `http://127.0.0.1:${PORT}`;
-const problems = [];
-const same = (got, want, what) => { if (JSON.stringify(got) !== JSON.stringify(want)) problems.push(`${what}\n     got ${JSON.stringify(got)}\n    want ${JSON.stringify(want)}`); };
+//   cargo build && node tools/e2e/camera-brands.js          # a few seconds
+const { ROOT, cam, fail, must, sleep, test } = require('./common');
+const fs = require('fs'), path = require('path');
+const same = (got, want, what) => must(JSON.stringify(got) === JSON.stringify(want), `${what}\n     got ${JSON.stringify(got)}\n    want ${JSON.stringify(want)}`);
 
 // What the table says, worked out here on its own.
 const IP = '10.0.0.5', USER = 'admin', PASS = 'p@ss/w:rd', LOGIN = 'admin:p%40ss%2Fw%3Ard@';
@@ -26,31 +18,12 @@ const address = (b, t, ch) => {
   return x[0] === '/' ? `rtsp://${LOGIN}${IP}:${b.port || 554}${x}` : x[0] === ':' ? `rtsp://${LOGIN}${IP}${x}` : x;
 };
 
-(async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gaze-brands-'));
-  // Not offered the watchdog (as if its "Don't ask me again" was ticked): its box would cover the page.
-  fs.mkdirSync(path.join(dir, 'nvr-data'), { recursive: true });
-  fs.writeFileSync(path.join(dir, 'nvr-data', 'watchdog-dont-ask'), '');
-  const cam = (id, brand, url, more) => `\n[[cameras]]\nid = "${id}"\nname = "${id}"\nenabled = false\nbrand = "${brand}"\nurl = "${url}"\n${more}`;
-  fs.writeFileSync(path.join(dir, 'nvr.toml'), `[server]\nlisten = "127.0.0.1:${PORT}"\nhttps_port = 0\n`
-    + cam('tapo', 'tapo', 'rtsp://cam:pw@10.0.0.4:554/stream1', 'rtsp_transport = "tcp"\ntalk_url = "tapo://admin:secret@10.0.0.4"\n[cameras.ptz]\nport = 2020\n')
-    + cam('own', 'a-brand-of-before', 'rtsp://admin:old@10.0.0.9:8554/my/path?x=1', '[cameras.ptz]\nport = 81\n'));
-  const server = spawn(BIN, ['--dir', dir], { stdio: 'ignore' });
-  // (On Windows the ffmpeg programs GAZE started are ended with it: left running, they keep its folder in use.
-  // Only while it runs: a finished program's number can be given to another.)
-  const stop = () => { try { if (server.exitCode === null && server.signalCode === null) { if (process.platform === 'win32') execFileSync('taskkill', ['/pid', String(server.pid), '/t', '/f'], { stdio: 'ignore' }); else server.kill(); } } catch {} };
-  process.on('exit', stop);
-  for (let i = 0; ; i++) {
-    try { if ((await fetch(`${BASE}/api/auth/state`)).ok) break; } catch {}
-    if (i > 60) { console.error('GAZE did not start'); stop(); process.exit(2); }
-    await new Promise((r) => setTimeout(r, 500));
-  }
-  const browser = await chromium.launch();
-  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
-  await ctx.request.post(`${BASE}/api/auth/setup`, { data: { username: 'admin', password: 'brands-test-password-1' } });
-  const page = await ctx.newPage();
-  page.on('pageerror', (e) => problems.push('script error: ' + e.message));
-  await page.goto(`${BASE}/#settings/cameras`);
+const own = (id, brand, url, more) => cam(id, `enabled = false\nbrand = "${brand}"\n${more}`, { url });
+const toml = own('tapo', 'tapo', 'rtsp://cam:pw@10.0.0.4:554/stream1', 'rtsp_transport = "tcp"\ntalk_url = "tapo://admin:secret@10.0.0.4"\n[cameras.ptz]\nport = 2020\n')
+  + own('own', 'a-brand-of-before', 'rtsp://admin:old@10.0.0.9:8554/my/path?x=1', '[cameras.ptz]\nport = 81\n');
+
+test('camera brands', { toml, view: { width: 1280, height: 900 } }, async ({ base, page }) => {
+  await page.goto(`${base}/#settings/cameras`);
   await page.waitForSelector('#scan-cams', { timeout: 20000 });
   const open = async (id) => {
     await page.evaluate((i) => { camDirty = false; closeCameraDialog(); openCameraDialog(i); }, id);
@@ -83,17 +56,17 @@ const address = (b, t, ch) => {
   brands.forEach((b, i) => {
     const g = got[i], streams = b.streams || [];
     same([g.port, g.via, g.talk], [b.onvif || 80, b.udp ? 'udp' : 'tcp', b.talk && b.talk !== 'tapo' ? address(b, b.talk, 1) : ''], `${b.name}: control port, connection type, speaker address`);
-    if (b.id !== 'generic' && streams.length && b.onvif !== 0 && !g.said.includes(`control port ${b.onvif || 80} (pan / tilt / zoom)`)) problems.push(`${b.name}: doesn't say which control port it set: ${g.said}`);
+    if (b.id !== 'generic' && streams.length && b.onvif !== 0 && !g.said.includes(`control port ${b.onvif || 80} (pan / tilt / zoom)`)) fail(`${b.name}: doesn't say which control port it set: ${g.said}`);
     // (The list for "Other" can start with a line that is no address.)
     g.types.slice(0, streams.length).forEach((x, n) => {
       const [main, sub] = streams[n];
       types++;
       same([x.main, x.sub], [address(b, main, 1), address(b, sub, 1)], `${b.name}, type ${n + 1}`);
       if (/\{ch/.test(main)) same([x.main12, x.sub12], [address(b, main, 12), address(b, sub, 12)], `${b.name}, type ${n + 1}, channel 12`);
-      if (x.shown.some((s) => s.includes(encodeURIComponent(PASS)))) problems.push(`${b.name}, type ${n + 1}: the password shows: ${x.shown}`);
+      if (x.shown.some((s) => s.includes(encodeURIComponent(PASS)))) fail(`${b.name}, type ${n + 1}: the password shows: ${x.shown}`);
     });
   });
-  if (types < 500) problems.push(`only ${types} types were tried`);
+  if (types < 500) fail(`only ${types} types were tried`);
 
   // Typed by hand: stays, and the hint says so.
   await open();
@@ -103,7 +76,7 @@ const address = (b, t, ch) => {
   await page.selectOption('#q-brand', 'reolink');
   same((await now()).port, 8123, 'a control port typed by hand');
   const said = await page.innerText('#q-set');
-  if (!said.includes('control port 8123 instead of the usual 8000')) problems.push(`doesn't say that the typed port stays: ${said}`);
+  if (!said.includes('control port 8123 instead of the usual 8000')) fail(`doesn't say that the typed port stays: ${said}`);
 
   // Cameras that are set up: opened as they were saved.
   await open('tapo');
@@ -133,7 +106,7 @@ const address = (b, t, ch) => {
   shows = ['video server: Dahua Rtsp Server'];
   await typed(IP);
   same([await page.inputValue('#q-brand'), asked, (await now()).main], ['dahua', [{ look: true, host: IP, login: false }], `rtsp://admin:old@${IP}:554/cam/realmonitor?channel=1&subtype=0`], 'an address typed: its brand, without a login (the boxes begin with that of the other cameras)');
-  if (!/looks like a Dahua camera/.test(await page.innerText('#q-who'))) problems.push('does not say what camera it looks like: ' + await page.innerText('#q-who'));
+  if (!/looks like a Dahua camera/.test(await page.innerText('#q-who'))) fail('does not say what camera it looks like: ' + await page.innerText('#q-who'));
   // Nothing can be told without the login: with it, and refused, the brand and the reason show.
   shows = [];
   await typed('10.0.0.6');
@@ -143,21 +116,13 @@ const address = (b, t, ch) => {
   await page.click('#c-find');
   await page.waitForSelector('#c-probe .err');
   same([await page.inputValue('#q-brand'), (await now()).port], ['reolink', 8000], 'Detect camera: its brand and control port');
-  if (!/refused the user name/.test(await page.innerText('#c-probe'))) problems.push('does not say that the login was refused: ' + await page.innerText('#c-probe'));
+  if (!/refused the user name/.test(await page.innerText('#c-probe'))) fail('does not say that the login was refused: ' + await page.innerText('#c-probe'));
   // A brand that was chosen stays, and nobody is asked.
   asked = [];
   await open();
   await page.selectOption('#q-brand', 'axis');
-  await type('#q-ip', IP); await page.keyboard.press('Tab'); await page.waitForTimeout(300);
+  await type('#q-ip', IP); await page.keyboard.press('Tab'); await sleep(300);
   same([await page.inputValue('#q-brand'), asked], ['axis', []], 'a brand chosen by hand');
 
   console.log(`${brands.length} brands, ${types} types tried`);
-  for (const p of problems.slice(0, 20)) console.error('FAIL: ' + p);
-  if (problems.length > 20) console.error(`… and ${problems.length - 20} more`);
-  await browser.close();
-  // (The server is still writing its data folder until it has exited.)
-  await new Promise((r) => { server.once('exit', r); stop(); setTimeout(r, 5000); });
-  try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { /* still in use as GAZE stops: leave the temp folder */ }
-  if (problems.length) process.exit(1);
-  console.log('camera brands e2e ok');
-})().catch((e) => { console.error('FAIL: ' + e.message); process.exit(1); });
+});

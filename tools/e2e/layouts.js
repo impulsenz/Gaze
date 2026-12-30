@@ -5,31 +5,16 @@
 // - The arrows beside the group's name stay where they are, however long the name is.
 // - A camera chosen for the big spot is the big one, and no camera covers another.
 //
-//   cargo build && node tools/e2e/layouts.js          # GAZE_BIN, GAZE_PORT (18240); about 15 s
-const { chromium } = require('playwright');
-const { spawn, execFileSync } = require('child_process');
-const fs = require('fs'), os = require('os'), path = require('path');
-const BIN = process.env.GAZE_BIN || path.join(__dirname, '..', '..', 'target', 'debug', process.platform === 'win32' ? 'nvr.exe' : 'nvr');
-const PORT = +(process.env.GAZE_PORT || 18240), BASE = `http://127.0.0.1:${PORT}`;
-const problems = [], must = (ok, what) => { if (!ok) problems.push(what); }, sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gaze-layouts-'));
-const SHOTS = process.env.SHOTS;
+//   cargo build && node tools/e2e/layouts.js          # about 10 s
+const { LOGIN, SHOTS, cam, fail, must, sleep, test } = require('./common');
+const path = require('path');
 
-(async () => {
-  fs.mkdirSync(path.join(dir, 'nvr-data'), { recursive: true });
-  fs.writeFileSync(path.join(dir, 'nvr-data', 'watchdog-dont-ask'), '');
-  // (Ten cameras that aren't there: only their places matter.)
-  const cams = Array.from({ length: 10 }, (_, i) => `\n[[cameras]]\nid = "c${i}"\nname = "Camera ${i}"\nurl = "rtsp://127.0.0.1:1/${i}"\nrecord_mode = "off"\n`).join('');
-  const groups = [['a', 'Up', 1], ['b', 'Everything on the north side of the building and the car park', 10], ['c', 'Back garden', 4]]
-    .map(([id, name, n]) => `\n[[dashboard.groups]]\nid = "${id}"\nname = "${name}"\ncameras = [${Array.from({ length: n }, (_, i) => `"c${i}"`)}]\n`).join('');
-  fs.writeFileSync(path.join(dir, 'nvr.toml'), `[server]\nlisten = "127.0.0.1:${PORT}"\nhttps_port = 0\n[storage]\ndir = ${JSON.stringify(path.join(dir, 'footage'))}\nmin_free_gb = 0.0\n${cams}${groups}`);
-  const server = spawn(BIN, ['--dir', dir], { stdio: 'ignore' });
-  const stop = () => { try { if (server.exitCode === null && server.signalCode === null) { if (process.platform === 'win32') execFileSync('taskkill', ['/pid', String(server.pid), '/t', '/f'], { stdio: 'ignore' }); else server.kill(); } } catch {} };
-  process.on('exit', stop);
-  let up = false;
-  for (const t = Date.now(); !up && Date.now() - t < 60000; await sleep(200)) up = await fetch(`${BASE}/api/auth/state`).then((r) => r.ok, () => false);
-  if (!up) { console.error('GAZE did not start'); process.exit(2); }
-  const browser = await chromium.launch();
+// (Ten cameras that aren't there: only their places matter.)
+const cams = Array.from({ length: 10 }, (_, i) => cam(`c${i}`, undefined, { name: `Camera ${i}` })).join('');
+const groups = [['a', 'Up', 1], ['b', 'Everything on the north side of the building and the car park', 10], ['c', 'Back garden', 4]]
+  .map(([id, name, n]) => `\n[[dashboard.groups]]\nid = "${id}"\nname = "${name}"\ncameras = [${Array.from({ length: n }, (_, i) => `"c${i}"`)}]\n`).join('');
+
+test('layouts', { toml: cams + groups }, async ({ base, browser }) => {
   /** How much of the room the pictures cover, whether any lie over another, and the camera with the biggest. */
   const seen = (page) => page.evaluate(() => {
     const t = [...document.querySelectorAll('#dash .tile')].map(e => ({ id: e.dataset.id, r: e.getBoundingClientRect() }));
@@ -39,12 +24,10 @@ const SHOTS = process.env.SHOTS;
   });
   for (const [name, w, h] of [['wide', 1920, 1080], ['upright', 1080, 1920]]) {
     const ctx = await browser.newContext({ viewport: { width: w, height: h - 90 }, screen: { width: w, height: h }, colorScheme: name === 'wide' ? 'light' : 'dark' });
-    // (The first makes the account, the second signs in.)
-    const who = { data: { username: 'admin', password: 'layout-test-password-1' } };
-    must((await ctx.request.post(`${BASE}/api/auth/${name === 'wide' ? 'setup' : 'login'}`, who)).ok(), `${name}: no sign-in`);
-    const page = await ctx.newPage(), errors = [];
-    page.on('pageerror', (e) => errors.push(String(e)));
-    await page.goto(`${BASE}/#live`); await page.waitForSelector('#dash .tile');
+    must((await ctx.request.post(`${base}/api/auth/login`, { data: LOGIN })).ok(), `${name}: no sign-in`);
+    const page = await ctx.newPage();
+    page.on('pageerror', (e) => fail(`${name}: script error: ${e.message}`));
+    await page.goto(`${base}/#live`); await page.waitForSelector('#dash .tile');
     const before = (await seen(page)).share;
     await page.click('#dash-layouts');
     const full = page.locator('[data-room]', { hasText: 'Full screen' });
@@ -82,11 +65,7 @@ const SHOTS = process.env.SHOTS;
       if (SHOTS && names[i].startsWith('Every')) await page.screenshot({ path: path.join(SHOTS, `layouts-${name}-bar.png`), clip: { x: 0, y: 0, width: w, height: 120 } });
     }
     must(new Set(names).size === 4 && new Set(places).size === 1, `${name}: the arrows move with the group's name: ${names.map((n, i) => `${n.split('\n')[0]} at ${places[i]}`).join('; ')}`);
-    must(!errors.length, `${name}: ${errors}`);
     console.log(`${name}: ${cards.length} layouts, ${cards.filter(c => parseInt(c) >= 98).length} of them fill 98% or more; the page was ${Math.round(before * 100)}% covered, full screen is now ${Math.round(wall.share * 100)}%`);
     await ctx.close();
   }
-  await browser.close();
-  console.log(problems.length ? problems.join('\n') : 'all right');
-  process.exit(problems.length ? 1 : 0);
-})().catch((e) => { console.error(problems.join('\n'), e); process.exit(1); });
+});

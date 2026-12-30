@@ -4,17 +4,9 @@
 // same settings as "Copy to other cameras" copies on the server, and changes nothing before the camera is saved.
 // No camera is needed.
 //
-//   cargo build && node tools/e2e/camera-window.js        # GAZE_BIN, GAZE_PORT (18198)
-const { chromium } = require('playwright');
-const { spawn, execFileSync } = require('child_process');
-const fs = require('fs');
-const os = require('os');
+//   cargo build && node tools/e2e/camera-window.js          # about 10 s
+const { SHOTS, cam, fail, test } = require('./common');
 const path = require('path');
-const ROOT = path.join(__dirname, '..', '..');
-const BIN = process.env.GAZE_BIN || path.join(ROOT, 'target', 'debug', process.platform === 'win32' ? 'nvr.exe' : 'nvr');
-const PORT = process.env.GAZE_PORT || '18198';
-const BASE = `http://127.0.0.1:${PORT}`;
-const problems = [];
 // Where two camera settings differ: ["detect.fps: 3 → 5", …]
 const differ = (a, b, at = '') => {
   if (a && b && typeof a === 'object' && typeof b === 'object' && !Array.isArray(a) && !Array.isArray(b))
@@ -41,32 +33,15 @@ const UNUSUAL = {
     follow_objects: ['vehicle'] },
 };
 
-(async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gaze-window-'));
-  // Not offered the watchdog (as if its "Don't ask me again" was ticked): its box would cover the page.
-  fs.mkdirSync(path.join(dir, 'nvr-data'), { recursive: true });
-  fs.writeFileSync(path.join(dir, 'nvr-data', 'watchdog-dont-ask'), '');
-  const cam = (id) => `\n[[cameras]]\nid = "${id}"\nname = "${id}"\nenabled = false\nurl = "rtsp://127.0.0.1:1/${id}"\n`;
-  fs.writeFileSync(path.join(dir, 'nvr.toml'), `[server]\nlisten = "127.0.0.1:${PORT}"\nhttps_port = 0\n[hardware]\nauto = false\nencoder = "libx264"\nhwaccel = "none"\n` + ['plain', 'special', 'by-server', 'by-page', 'twin', 'twin-2'].map(cam).join('').replace('name = "twin-2"', 'name = "twin"'));
-  const server = spawn(BIN, ['--dir', dir], { stdio: 'ignore' });
-  // (On Windows the ffmpeg programs GAZE started are ended with it: left running, they keep its folder in use.
-  // Only while it runs: a finished program's number can be given to another.)
-  const stop = () => { try { if (server.exitCode === null && server.signalCode === null) { if (process.platform === 'win32') execFileSync('taskkill', ['/pid', String(server.pid), '/t', '/f'], { stdio: 'ignore' }); else server.kill(); } } catch { /* already gone */ } };
-  process.on('exit', stop);
-  for (let i = 0; ; i++) {
-    try { if ((await fetch(`${BASE}/api/auth/state`)).ok) break; } catch {}
-    if (i > 60) { console.error('GAZE did not start'); stop(); process.exit(2); }
-    await new Promise((r) => setTimeout(r, 500));
-  }
-  const browser = await chromium.launch();
-  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+const names = ['plain', 'special', 'by-server', 'by-page', 'twin', 'twin-2'];
+const toml = names.map((id) => cam(id, 'enabled = false\n', { name: id === 'twin-2' ? 'twin' : id })).join('');
+test('camera window', { toml, view: { width: 1280, height: 900 } }, async ({ dir, base, ctx, page }) => {
   const req = ctx.request;
-  await req.post(`${BASE}/api/auth/setup`, { data: { username: 'admin', password: 'window-test-password-1' } });
-  const camera = async (id) => (await (await req.get(`${BASE}/api/cameras`)).json()).find((c) => c.id === id);
-  const put = async (id, c) => { const r = await req.put(`${BASE}/api/cameras/${id}`, { data: c }); if (!r.ok()) throw new Error(`${id} not saved: ${await r.text()}`); };
+  const camera = async (id) => (await (await req.get(`${base}/api/cameras`)).json()).find((c) => c.id === id);
+  const put = async (id, c) => { const r = await req.put(`${base}/api/cameras/${id}`, { data: c }); if (!r.ok()) throw new Error(`${id} not saved: ${await r.text()}`); };
   // (Two settings are written out by the window: roaming that was never chosen, and what is followed when nothing is.)
   const means = (c) => ({ ...c, ptz: { ...c.ptz, roam: c.ptz.roam ?? c.ptz.patrol.length > 0, follow_objects: c.ptz.follow_objects.length ? c.ptz.follow_objects : ['person'] } });
-  const check = (what, before, after) => { const d = differ(means(before), means(after)); if (d.length) problems.push(`${what}:\n     ${d.join('\n     ')}`); };
+  const check = (what, before, after) => { const d = differ(means(before), means(after)); if (d.length) fail(`${what}:\n     ${d.join('\n     ')}`); };
 
   const plain = await camera('plain');
   await put('special', { ...UNUSUAL, storage_dir: path.join(dir, 'another place') });
@@ -75,12 +50,9 @@ const UNUSUAL = {
   // off, the AI needs the detection of movement, and the resolution isn't shown any more: PB-1 in docs/TECH-DEBT.md.)
   const usual = (a, b, at = '') => Object.keys(a).flatMap((k) => a[k] && typeof a[k] === 'object' && !Array.isArray(a[k]) ? usual(a[k], b[k] || {}, `${at}${k}.`) : JSON.stringify(a[k]) === JSON.stringify(b[k]) ? [`${at}${k}`] : []);
   const missed = usual(plain, special).filter((k) => !['enabled', 'detect.motion'].includes(k));
-  if (missed.length) problems.push(`this test has to change these too (UNUSUAL): ${missed.join(', ')}`);
+  if (missed.length) fail(`this test has to change these too (UNUSUAL): ${missed.join(', ')}`);
 
-  const page = await ctx.newPage();
-  page.setDefaultTimeout(10000);
-  page.on('pageerror', (e) => problems.push('script error: ' + e.message));
-  await page.goto(`${BASE}/#settings/cameras`);
+  await page.goto(`${base}/#settings/cameras`);
   await page.waitForSelector('#scan-cams');
   const open = async (id, clone) => {
     // (With the settings as they are now: this test also changes them outside the page.)
@@ -136,7 +108,7 @@ const UNUSUAL = {
   await open('special', true);
   await save();
   const clone = await camera('special-copy');
-  if (!clone) problems.push('the clone was not saved: ' + JSON.stringify((await (await req.get(`${BASE}/api/cameras`)).json()).map((c) => c.id)));
+  if (!clone) fail('the clone was not saved: ' + JSON.stringify((await (await req.get(`${base}/api/cameras`)).json()).map((c) => c.id)));
   else check('a clone', { ...now, id: clone.id, name: clone.name, folder: clone.folder, ptz: { ...special.ptz, patrol: [] } }, clone);
 
   // Copying from another camera, group by group: here filled in and saved, there copied by the server.
@@ -150,7 +122,7 @@ const UNUSUAL = {
     await page.waitForSelector('.copy-dlg', { state: 'detached' });
   };
   const groups = await page.evaluate(() => COPY_PARTS.map(([k]) => k));
-  const by_server = async (parts) => { const r = await req.post(`${BASE}/api/cameras/special/copy`, { data: { to: ['by-server'], parts } }); if (!r.ok()) throw new Error(await r.text()); return camera('by-server'); };
+  const by_server = async (parts) => { const r = await req.post(`${base}/api/cameras/special/copy`, { data: { to: ['by-server'], parts } }); if (!r.ok()) throw new Error(await r.text()); return camera('by-server'); };
   const reset = async () => { for (const id of ['by-server', 'by-page']) await put(id, { ...plain, id, name: id, url: `rtsp://127.0.0.1:1/${id}` }); };
   for (const what of [...groups, 'osd not in use']) {
     // (The display settings of a camera that follows the common ones are kept, for when it no longer does.)
@@ -162,7 +134,7 @@ const UNUSUAL = {
     check(`${what}: filled in from another camera, not saved yet`, before, await camera('by-page'));
     await save();
     const there = await by_server(parts);
-    if (!differ(own(before), own(there)).length) problems.push(`${what}: the server copied nothing`);
+    if (!differ(own(before), own(there)).length) fail(`${what}: the server copied nothing`);
     check(`${what}: filled in from another camera (page) is not what is copied to one (server)`, own(there), own(await camera('by-page')));
   }
   // A new camera begins with everything ticked.
@@ -170,39 +142,32 @@ const UNUSUAL = {
   await page.fill('#c-name', 'brand new');
   await page.fill('#c-url', 'rtsp://127.0.0.1:1/new');
   await page.click('#c-copy-from');
-  if (await page.locator('.copy-dlg .cp-parts input:not(:checked)').count()) problems.push('a new camera: not everything is ticked at first');
-  await page.click('.copy-dlg [data-k=cancel]');
+  if (await page.locator('.copy-dlg .cp-parts input:not(:checked)').count()) fail('a new camera: not everything is ticked at first');
+  await page.click('.copy-dlg button:has-text("Cancel")');
   await fill(groups);
   await save();
   await reset();
   const { brand, enabled, ...copied } = own(await by_server(groups)), fresh = await camera('brand-new');
-  if (!fresh) problems.push('the new camera was not saved');
+  if (!fresh) fail('the new camera was not saved');
   else { const { brand: b, enabled: e, ...rest } = own(fresh); check('a new camera with all of another one\'s settings', copied, rest); }
 
   // Two cameras can't have one name: said while it's typed, not saved, and refused by the server too. Two that had one
   // before that (an older version) go on, and can be saved.
   await open('plain');
   await page.fill('#c-name', ' Special ');
-  if (!/already called “special”/.test(await page.locator('#c-name-err').innerText())) problems.push('a name that is taken: not said while it is typed');
+  if (!/already called “special”/.test(await page.locator('#c-name-err').innerText())) fail('a name that is taken: not said while it is typed');
   await page.click('#c-save-stay');
-  if (!/already called/.test(await page.locator('#c-err').innerText()) || (await camera('plain')).name !== 'plain') problems.push('a name that is taken was saved, or it isn\'t said that it wasn\'t');
-  if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
+  if (!/already called/.test(await page.locator('#c-err').innerText()) || (await camera('plain')).name !== 'plain') fail('a name that is taken was saved, or it isn\'t said that it wasn\'t');
+  if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'camera-window.png') });
   await page.fill('#c-name', 'Plain');
   await save();
-  if ((await camera('plain')).name !== 'Plain') problems.push('its own name in capitals was not saved');
-  const again = await req.post(`${BASE}/api/cameras`, { data: { name: 'SPECIAL', url: 'rtsp://127.0.0.1:1/z' } });
-  if (again.status() !== 400) problems.push(`the server took a second camera called special (${again.status()})`);
+  if ((await camera('plain')).name !== 'Plain') fail('its own name in capitals was not saved');
+  const again = await req.post(`${base}/api/cameras`, { data: { name: 'SPECIAL', url: 'rtsp://127.0.0.1:1/z' } });
+  if (again.status() !== 400) fail(`the server took a second camera called special (${again.status()})`);
   await open('twin-2');
   await page.fill('#c-url', 'rtsp://127.0.0.1:1/changed');
   await save();
-  if ((await camera('twin-2')).url !== 'rtsp://127.0.0.1:1/changed') problems.push('one of two that had the same name before can\'t be saved');
+  if ((await camera('twin-2')).url !== 'rtsp://127.0.0.1:1/changed') fail('one of two that had the same name before can\'t be saved');
   await open('special', true);
-  if (await page.inputValue('#c-name') !== 'special (copy) 2') problems.push(`a second clone is called "${await page.inputValue('#c-name')}"`);
-
-  for (const p of problems) console.error('FAIL: ' + p);
-  await browser.close();
-  await new Promise((r) => { server.once('exit', r); stop(); setTimeout(r, 5000); });
-  try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { /* still in use as GAZE stops: leave the temp folder */ }
-  if (problems.length) process.exit(1);
-  console.log('camera window e2e ok');
-})().catch((e) => { console.error('FAIL: ' + e.message); process.exit(1); });
+  if (await page.inputValue('#c-name') !== 'special (copy) 2') fail(`a second clone is called "${await page.inputValue('#c-name')}"`);
+});

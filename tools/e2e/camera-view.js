@@ -15,84 +15,50 @@
 // - On a phone the cameras and the day are chosen in the bar at the bottom, and nothing is left at the top of Live and Recordings.
 // - The camera's name and the time are drawn into saved videos where that is ticked, and only there.
 //
-//   cargo build && node tools/e2e/camera-view.js          # GAZE_BIN, GAZE_PORT (18220, and the next one); about 40 s, needs ffmpeg
-const { chromium } = require('playwright');
-const { spawn, spawnSync, execFileSync } = require('child_process');
-const fs = require('fs'), http = require('http'), os = require('os'), path = require('path');
-const BIN = process.env.GAZE_BIN || path.join(__dirname, '..', '..', 'target', 'debug', process.platform === 'win32' ? 'nvr.exe' : 'nvr');
-const PORT = +(process.env.GAZE_PORT || 18220), CAMERA = PORT + 1, BASE = `http://127.0.0.1:${PORT}`;
-const PASSWORD = 'view-test-password-1';
-const problems = [], must = (ok, what) => { if (!ok) problems.push(what); }, sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const until = async (what, ms, f) => { for (const t = Date.now(); Date.now() - t < ms; await sleep(100)) if (await f()) return true; problems.push(`${what}: not within ${ms / 1000} s`); return false; };
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gaze-view-')), rec = path.join(dir, 'footage');
-const ffmpeg = (args) => { const r = spawnSync('ffmpeg', ['-v', 'error', '-y', ...args]); if (r.status !== 0) throw new Error(`ffmpeg ${args.join(' ')}: ${r.stderr || r.error}`); };
-const x264 = '-c:v libx264 -preset ultrafast -pix_fmt yuv420p'.split(' ');
+//   cargo build && node tools/e2e/camera-view.js          # about 2 minutes, needs ffmpeg
+const { LOGIN, PORT, SHOTS, X264, cam, cameras, fail, ffmpeg, must, recording, sleep, test, until } = require('./common');
+const { spawnSync } = require('child_process');
+const fs = require('fs'), path = require('path');
+const CAMERA = PORT + 1;
 
 let restarts = 0;
-/** Stand-in cameras: /<name>/<main or sub>, each name in its own colour. */
-function cameras() {
-  const file = (n, q) => path.join(dir, `${n}-${q}.ts`);
-  for (const [n, colour] of [['front', 'steelblue'], ['back', 'olive'], ['gate', 'sienna']]) for (const [q, size] of [['main', '1280x720'], ['sub', '320x180']])
-    ffmpeg(['-f', 'lavfi', '-i', `color=${colour}:size=${size}:rate=10:duration=10`, ...x264, '-g', '10', file(n, q)]);
-  http.createServer((q, r) => {
-    // Their ONVIF side: one device, which knows only the user "installer".
-    if (q.url.startsWith('/onvif/')) {
-      let body = '';
-      q.on('data', (d) => { body += d; }).on('end', () => {
-        const say = (x, code = 200) => { r.writeHead(code, { 'Content-Type': 'application/soap+xml' }); r.end(`<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body>${x}</s:Body></s:Envelope>`); };
-        if (/GetSystemDateAndTime/.test(body)) return say('<GetSystemDateAndTimeResponse/>');
-        if (!/>installer</.test(body)) return say('<s:Fault><s:Code><s:Value>s:Sender</s:Value><s:Subcode><s:Value>ter:NotAuthorized</s:Value></s:Subcode></s:Code></s:Fault>', 400);
-        if (/SystemReboot/.test(body)) { restarts++; return say('<SystemRebootResponse><Message>Rebooting</Message></SystemRebootResponse>'); }
-        say('<GetDeviceInformationResponse><Manufacturer>Test</Manufacturer><Model>One</Model></GetDeviceInformationResponse>');
-      });
-      return;
-    }
-    const [, n, s] = q.url.split('/'), f = spawn('ffmpeg', ['-v', 'error', '-re', '-stream_loop', '-1', '-i', file(n, s), '-c', 'copy', '-f', 'mpegts', 'pipe:1'], { stdio: ['ignore', 'pipe', 'ignore'] });
-    r.writeHead(200, { 'Content-Type': 'video/mp2t' });
-    f.stdout.pipe(r); r.on('close', () => f.kill()).on('error', () => f.kill()); process.on('exit', () => f.kill());
-  }).listen(CAMERA, '127.0.0.1');
+/** The cameras' ONVIF side: one device, which knows only the user "installer". */
+function onvifDevice(q, r) {
+  if (!q.url.startsWith('/onvif/')) return false;
+  let body = '';
+  q.on('data', (d) => { body += d; }).on('end', () => {
+    const say = (x, code = 200) => { r.writeHead(code, { 'Content-Type': 'application/soap+xml' }); r.end(`<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body>${x}</s:Body></s:Envelope>`); };
+    if (/GetSystemDateAndTime/.test(body)) return say('<GetSystemDateAndTimeResponse/>');
+    if (!/>installer</.test(body)) return say('<s:Fault><s:Code><s:Value>s:Sender</s:Value><s:Subcode><s:Value>ter:NotAuthorized</s:Value></s:Subcode></s:Code></s:Fault>', 400);
+    if (/SystemReboot/.test(body)) { restarts++; return say('<SystemRebootResponse><Message>Rebooting</Message></SystemRebootResponse>'); }
+    say('<GetDeviceInformationResponse><Manufacturer>Test</Manufacturer><Model>One</Model></GetDeviceInformationResponse>');
+  });
+  return true;
 }
-const p2 = (n) => String(n).padStart(2, '0');
-const utc = (d) => `${d.getUTCFullYear()}-${p2(d.getUTCMonth() + 1)}-${p2(d.getUTCDate())}_${p2(d.getUTCHours())}-${p2(d.getUTCMinutes())}-${p2(d.getUTCSeconds())}Z`;
-const ALERT = new Date(Math.floor(Date.now() / 1000) * 1000 - 20 * 60000); // (when the alert began)
+const ALERT = Math.floor(Date.now() / 1000) * 1000 - 20 * 60000; // (when the alert began)
 /** Standard quality of the last hour or so, and one alert with a clip of 12 seconds in full quality, from 4 s before it. */
-function footage() {
-  const at = path.join(rec, 'front'), ev = path.join(at, 'events');
+function footage(dir) {
+  const at = path.join(dir, 'recordings', 'front'), ev = path.join(at, 'events'), film = path.join(dir, 'ten-minutes.mp4');
   fs.mkdirSync(ev, { recursive: true });
-  const one = path.join(dir, 'ten-minutes.mp4');
-  ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=2:duration=600', ...x264, '-g', '2', '-movflags', '+faststart', one]);
-  for (let i = 0; i < 6; i++) {
-    const from = new Date(ALERT.getTime() - 45 * 60000 + i * 600000), f = path.join(at, `front_${utc(from)}.mp4`), end = new Date(from.getTime() + 600000);
-    fs.copyFileSync(one, f); fs.utimesSync(f, end, end);
-  }
-  ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=10:duration=12', ...x264, '-g', '10', '-movflags', '+faststart', path.join(ev, 'a.mp4')]);
-  ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=size=320x180', '-frames:v', '1', path.join(ev, 'a.jpg')]);
-  fs.writeFileSync(path.join(ev, 'events.jsonl'), `${JSON.stringify({ id: 'a', camera: 'front', start: ALERT, end: new Date(ALERT.getTime() + 5000), motion: true, labels: [{ label: 'person', score: 0.9 }], thumb: 'a.jpg', clip: 'a.mp4', clip_start: new Date(ALERT.getTime() - 4000) })}\n`);
+  ffmpeg('-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=2:duration=600', ...X264, '-g', '2', '-movflags', '+faststart', film);
+  for (let i = 0; i < 6; i++) { const from = ALERT - 45 * 60000 + i * 600000; recording(at, 'front', film, from, from + 600000); }
+  ffmpeg('-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=10:duration=12', ...X264, '-g', '10', '-movflags', '+faststart', path.join(ev, 'a.mp4'));
+  ffmpeg('-f', 'lavfi', '-i', 'testsrc2=size=320x180', '-frames:v', '1', path.join(ev, 'a.jpg'));
+  fs.writeFileSync(path.join(ev, 'events.jsonl'), `${JSON.stringify({ id: 'a', camera: 'front', start: new Date(ALERT), end: new Date(ALERT + 5000), motion: true, labels: [{ label: 'person', score: 0.9 }], thumb: 'a.jpg', clip: 'a.mp4', clip_start: new Date(ALERT - 4000) })}\n`);
 }
 
-(async () => {
-  cameras(); footage();
-  fs.mkdirSync(path.join(dir, 'nvr-data'), { recursive: true });
-  fs.writeFileSync(path.join(dir, 'nvr-data', 'watchdog-dont-ask'), '');
-  const url = (n, q) => `http://127.0.0.1:${CAMERA}/${n}/${q}`;
-  const cam = (n, more = '') => `\n[[cameras]]\nid = "${n}"\nname = "${n}"\nurl = "${url(n, 'main')}"\nlive_url = "${url(n, 'sub')}"\nrecord_mode = "off"\n${more}`;
-  const ptz = '[cameras.ptz]\nenabled = true\nhost = "127.0.0.1"\nport = 1\n';
-  const onvif = (user) => `[cameras.ptz]\nenabled = false\nhost = "127.0.0.1"\nport = ${CAMERA}\nusername = "${user}"\npassword = "pw"\n`;
-  fs.writeFileSync(path.join(dir, 'nvr.toml'), `[server]\nlisten = "127.0.0.1:${PORT}"\nhttps_port = 0\n[hardware]\nauto = false\nencoder = "libx264"\nhwaccel = "none"\n[storage]\ndir = ${JSON.stringify(rec)}\nmin_free_gb = 0.0\ntimelapse_seconds = 10\n`
-    + cam('front', `talk = true\n${ptz}`) + cam('back', `talk = true\n${onvif('stranger')}`) + cam('gate', onvif('installer')));
-  const server = spawn(BIN, ['--dir', dir], { stdio: 'ignore' });
-  // (On Windows the programs GAZE started are ended with it, and only while it runs: a finished program's number can be another's.)
-  const stop = () => { try { if (server.exitCode === null && server.signalCode === null) { if (process.platform === 'win32') execFileSync('taskkill', ['/pid', String(server.pid), '/t', '/f'], { stdio: 'ignore' }); else server.kill(); } } catch {} };
-  process.on('exit', stop);
-  if (!await until('GAZE starts', 60000, () => fetch(`${BASE}/api/auth/state`).then((r) => r.ok, () => false))) { console.error('GAZE did not start'); process.exit(2); }
-  // (The browser's own H.264 is needed for the clip; where it has none the pictures come another way and the rest is still tested.)
-  const browser = await chromium.launch(), ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-  await ctx.request.post(`${BASE}/api/auth/setup`, { data: { username: 'admin', password: PASSWORD } });
-  const page = await ctx.newPage(), asked = [];
+const url = (n, q) => `http://127.0.0.1:${CAMERA}/${n}/${q}`;
+const one = (n, more) => cam(n, `live_url = "${url(n, 'sub')}"\nrecord_mode = "off"\n${more}`, { url: url(n, 'main') });
+const onvif = (user) => `[cameras.ptz]\nenabled = false\nhost = "127.0.0.1"\nport = ${CAMERA}\nusername = "${user}"\npassword = "pw"\n`;
+const toml = one('front', 'talk = true\n[cameras.ptz]\nenabled = true\nhost = "127.0.0.1"\nport = 1\n') + one('back', `talk = true\n${onvif('stranger')}`) + one('gate', onvif('installer'));
+const files = (dir) => { cameras(dir, CAMERA, { front: 'steelblue', back: 'olive', gate: 'sienna' }, onvifDevice); footage(dir); };
+
+// (The browser's own H.264 is needed for the clip; where it has none the pictures come another way and the rest is still tested.)
+test('camera view', { toml, storage: 'timelapse_seconds = 10\n', files }, async ({ dir, base, browser, ctx, page }) => {
+  const rec = path.join(dir, 'recordings'), asked = [];
   page.setDefaultTimeout(10000);
-  page.on('pageerror', (e) => problems.push('script error: ' + e.message));
-  page.on('request', (r) => asked.push(`${r.method()} ${r.url().slice(BASE.length)}`));
-  const shot = async (n) => { if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, `view-${n}.png`) }); };
+  page.on('request', (r) => asked.push(`${r.method()} ${r.url().slice(base.length)}`));
+  const shot = async (n) => { if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `view-${n}.png`) }); };
   const count = (re) => asked.filter((x) => re.test(x)).length;
 
   // ---- the controls ----
@@ -104,7 +70,7 @@ function footage() {
     return { buttons: [...p.querySelectorAll('button, select')].filter(seen).map((x) => x.title.split(':')[0]).join(' | '), left: Math.round(b.left - a.left), middle: Math.round((b.top + b.bottom - a.top - a.bottom) / 2), shape: (b.width / b.height).toFixed(1) };
   }, sel);
   const same = async (id) => {
-    await page.goto(`${BASE}/#live`);
+    await page.goto(`${base}/#live`);
     const tile = `.tile[data-id=${id}]`;
     await page.hover(tile, { position: { x: 30, y: 60 } }); await sleep(300);
     const grid = await panel(tile);
@@ -119,10 +85,10 @@ function footage() {
     const full = await panel('#focus-surface');
     await shot(`full-${id}`);
     for (const [what, x] of [['on the grid', grid], ['opened', open], ['in full screen', full]]) {
-      if (!x) { problems.push(`${id}: no controls ${what}`); continue; }
-      if (x.buttons !== open.buttons) problems.push(`${id}: other buttons ${what}: ${x.buttons}`);
-      if (Math.abs(x.left - 12) > 3 || Math.abs(x.middle) > 3) problems.push(`${id}: at another place ${what}: ${JSON.stringify(x)}`);
-      if (!/talk/i.test(x.buttons)) problems.push(`${id}: no talk button ${what}`);
+      if (!x) { fail(`${id}: no controls ${what}`); continue; }
+      if (x.buttons !== open.buttons) fail(`${id}: other buttons ${what}: ${x.buttons}`);
+      if (Math.abs(x.left - 12) > 3 || Math.abs(x.middle) > 3) fail(`${id}: at another place ${what}: ${JSON.stringify(x)}`);
+      if (!/talk/i.test(x.buttons)) fail(`${id}: no talk button ${what}`);
     }
     await page.evaluate(() => document.exitFullscreen()); await sleep(300);
   };
@@ -154,28 +120,28 @@ function footage() {
   must(clip && clip.kind === 'clip', `an alert with a full-quality clip plays ${JSON.stringify(clip)}`);
   await shot('alert');
   await until('the recording goes on after the clip', 25000, async () => { const p = await playing(); return p && p.kind !== 'clip' && p.moving; });
-  const sd = await playing(), ends = ALERT.getTime() + 8000;
+  const sd = await playing(), ends = ALERT + 8000;
   must(sd && sd.at >= ends - 1500 && sd.at < ends + 6000, `after the clip it went on ${sd && (sd.at - ends) / 1000} s from its end`);
 
   // ---- the on-screen display in saved videos ----
   const saved = async (what, url, call) => {
-    const r = call ? await call() : await ctx.request.get(`${BASE}/${url}`), f = path.join(dir, `${what}.mp4`);
-    if (!r.ok()) { problems.push(`${what}: ${r.status()} ${(await r.text()).slice(0, 200)}`); return; }
+    const r = call ? await call() : await ctx.request.get(`${base}/${url}`), f = path.join(dir, `${what}.mp4`);
+    if (!r.ok()) { fail(`${what}: ${r.status()} ${(await r.text()).slice(0, 200)}`); return; }
     fs.writeFileSync(f, await r.body());
-    const p = spawnSync('ffmpeg', ['-v', 'error', '-ss', '1', '-i', f, '-frames:v', '1', '-y', path.join(process.env.SHOTS || dir, `saved-${what}.png`)]);
-    if (p.status !== 0) problems.push(`${what}: not a video: ${p.stderr}`);
+    const p = spawnSync('ffmpeg', ['-v', 'error', '-ss', '1', '-i', f, '-frames:v', '1', '-y', path.join(SHOTS || dir, `saved-${what}.png`)]);
+    if (p.status !== 0) fail(`${what}: not a video: ${p.stderr}`);
     return fs.readFileSync(f);
   };
   const clipUrl = 'media/front/events/a.mp4?download=1', original = fs.readFileSync(path.join(rec, 'front', 'events', 'a.mp4'));
   must((await saved('as-recorded', clipUrl)).equals(original), 'a downloaded alert video is not the original');
-  const cut = { camera: 'front', from: new Date(ALERT.getTime() - 60000).toISOString(), to: new Date(ALERT.getTime() - 50000).toISOString(), quality: 'sub', osd: true };
-  const made = await (await ctx.request.post(`${BASE}/api/export`, { data: cut })).json();
+  const cut = { camera: 'front', from: new Date(ALERT - 60000).toISOString(), to: new Date(ALERT - 50000).toISOString(), quality: 'sub', osd: true };
+  const made = await (await ctx.request.post(`${base}/api/export`, { data: cut })).json();
   must(made.encoding && !made.mixed, `the download window's tick: ${JSON.stringify(made)}`);
-  await until('the ticked video is made', 20000, async () => (await (await ctx.request.get(`${BASE}/api/export/${made.id}`)).json()).state === 'done');
+  await until('the ticked video is made', 20000, async () => (await (await ctx.request.get(`${base}/api/export/${made.id}`)).json()).state === 'done');
   await saved('ticked', `api/export/${made.id}?download=1`);
   await page.evaluate(() => api('api/settings', {method: 'PUT', json: {display: {...status.display, osd_videos: true}}}));
   // Clicked on the page: a notice shows how far it is, with the setting and the video as it was recorded at once.
-  await page.evaluate(() => loadStatus && loadStatus()).catch(() => {});
+  await page.evaluate(() => refreshStatus());
   await until('the page knows the setting', 8000, () => page.evaluate(() => status.display.osd_videos));
   const click = () => page.evaluate((u) => { const a = document.createElement('a'); a.href = u; a.download = ''; document.body.append(a); a.click(); a.remove(); }, clipUrl);
   const got = async (d, what) => { const f = path.join(dir, what + '.mp4'); await d.saveAs(f); return { name: d.suggestedFilename(), data: fs.readFileSync(f) }; };
@@ -194,10 +160,10 @@ function footage() {
   await click(); await page.click('.dl-note a.primary');
   must((await got(await ready, 'plain')).data.equals(original), '"Download now without it" is not the original');
   await held; await page.unroute('**/api/export');
-  await until('its task ends', 8000, async () => !(await (await ctx.request.get(`${BASE}/api/jobs`)).json()).jobs.some((j) => j.kind === 'export' && !j.finished));
+  await until('its task ends', 8000, async () => !(await (await ctx.request.get(`${base}/api/jobs`)).json()).jobs.some((j) => j.kind === 'export' && !j.finished));
   must(!(await page.$('.dl-note')), 'the notice stayed');
   must(!(await saved('alert', clipUrl)).equals(original), 'with the setting on, a downloaded alert video has no name and time in it');
-  await saved('shared', await page.evaluate((t) => fsClipHref('front', t - 5000, t + 8000), ALERT.getTime()));
+  await saved('shared', await page.evaluate((t) => fsClipHref('front', t - 5000, t + 8000), ALERT));
   must(fs.readFileSync(path.join(rec, 'front', 'events', 'a.mp4')).equals(original), 'the recording itself was changed');
 
   // ---- the other cameras ----
@@ -270,7 +236,7 @@ function footage() {
   await shot('tray-wide');
   await page.click('.ct-wide');
   await page.setViewportSize({ width: 1440, height: 900 }); await sleep(300);
-  await page.goto(`${BASE}/#system`); await sleep(500);
+  await page.goto(`${base}/#system`); await sleep(500);
   must(!(await tray()).on && await page.evaluate(() => liveExtra.size === 0 && !document.body.classList.contains('tray-on')), 'the other cameras stayed on another page');
 
   // ---- full screen stays until it is left, and then the page works again ----
@@ -281,7 +247,7 @@ function footage() {
     const twice = async (sel) => { const b = await slow.locator(sel).first().boundingBox(); await slow.mouse.dblclick(b.x + b.width / 2, b.y + b.height / 3); await sleep(900); };
     const is = () => slow.evaluate(() => { const f = document.fullscreenElement; return `${f ? f.id || f.tagName : 'none'} ${location.hash} ${document.getElementById('live-grid').offsetWidth > 0 ? 'grid' : 'one'}`; });
     for (const [what, whole, wall, exit] of [['Live in full screen', false, true, '#wall-btn'], ['the page, then Live in full screen', true, true, '#wall-btn'], ['a camera', false, false, '#wall-btn'], ['the page in full screen, then a camera', true, false, '.p-exit']]) {
-      await slow.goto('about:blank'); await slow.goto(`${BASE}/#live`); await slow.waitForSelector('.tile[data-id=front]'); await sleep(500);
+      await slow.goto('about:blank'); await slow.goto(`${base}/#live`); await slow.waitForSelector('.tile[data-id=front]'); await sleep(500);
       if (whole) { await slow.click('#app-fs'); await sleep(700); }
       if (wall) { await slow.click('#wall-btn'); await sleep(700); }
       await twice('.tile[data-id=front]');
@@ -301,7 +267,7 @@ function footage() {
   }
 
   // ---- Live in full screen: the same cameras at the side ----
-  await page.goto(`${BASE}/#live`); await sleep(500);
+  await page.goto(`${base}/#live`); await sleep(500);
   await page.evaluate(() => store.set('cam-tray', false)); await page.reload(); await sleep(1000);
   await page.click('#wall-btn');
   await until('Live fills the screen', 5000, () => page.evaluate(() => wall && document.fullscreenElement === $('live-grid')));
@@ -322,14 +288,14 @@ function footage() {
   must(!(await tray()).on && await page.evaluate(() => !wall && $('cam-tray').parentElement === document.body), 'out of full screen, they stayed');
 
   // ---- saved pop-out windows: a picture for each, also when a group was chosen in one ----
-  await ctx.request.put(`${BASE}/api/dashboard?device=desktop`, { data: { groups: [{ id: 'g1', name: 'Outside', cameras: ['front', 'gate'] }] } });
+  await ctx.request.put(`${base}/api/dashboard?device=desktop`, { data: { groups: [{ id: 'g1', name: 'Outside', cameras: ['front', 'gate'] }] } });
   await page.reload(); await until('the group', 8000, () => page.evaluate(() => groups().some((g) => g.id === 'g1')));
   await page.click('#pop-btn');
   const [win1] = await Promise.all([page.context().waitForEvent('page'), page.click('#pop-menu [data-new]')]);
-  win1.on('pageerror', (e) => problems.push(`new window: ${e.message}`));
+  win1.on('pageerror', (e) => fail(`new window: ${e.message}`));
   await until('the new window', 10000, () => win1.evaluate(() => document.querySelectorAll('#dash .tile').length === 3));
   const windows = async () => { await page.evaluate(() => paintPopMenu()); return page.evaluate(() => [...document.querySelectorAll('#pop-menu [data-open]')].map((b) => `${b.querySelector('.pm-name').textContent}: ${[...b.querySelectorAll('[data-cam]')].map((x) => x.dataset.cam).sort().join(' ')}`)); };
-  const lists = (what, want) => { let l; return until(what, 5000, async () => { l = await windows(); return l.join(' | ') === want; }).then((ok) => ok || problems.push(l.join(' | '))); };
+  const lists = (what, want) => { let l; return until(what, 5000, async () => { l = await windows(); return l.join(' | ') === want; }).then((ok) => ok || fail(l.join(' | '))); };
   await win1.evaluate(() => setGroup('g1'));
   await lists('a group chosen in a new window: that is under the groups', '');
   await win1.evaluate(() => { pickIds = ['back']; store.set('pick-cams', pickIds); setGroup(PICK); });
@@ -356,11 +322,11 @@ function footage() {
   must(await page.locator('#f-grp [data-i="1"] [data-cam]').count() === 2, 'the small screen does not follow the cameras chosen');
   await shot('groups');
   await page.click('#f-grp .foot .primary');
-  await until('the set is saved', 5000, async () => (await (await ctx.request.get(`${BASE}/api/status`)).json()).dashboard.groups.some((g) => g.name === 'Yard' && g.cameras.join() === 'front,gate'));
+  await until('the set is saved', 5000, async () => (await (await ctx.request.get(`${base}/api/status`)).json()).dashboard.groups.some((g) => g.name === 'Yard' && g.cameras.join() === 'front,gate'));
   await page.click('#pop-btn'); await page.hover('#pop-menu .pm-win:has-text("Yard")'); await page.click('#pop-menu .pm-win:has-text("Yard") [data-gedit]');
   await page.click('#f-grp .u-tiles [data-id=gate]'); await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; }); await shot('groups-day'); await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
   await page.click('#f-grp .foot .primary');
-  await until('the change is saved', 5000, async () => (await (await ctx.request.get(`${BASE}/api/status`)).json()).dashboard.groups.some((g) => g.name === 'Yard' && g.cameras.join() === 'front'));
+  await until('the change is saved', 5000, async () => (await (await ctx.request.get(`${base}/api/status`)).json()).dashboard.groups.some((g) => g.name === 'Yard' && g.cameras.join() === 'front'));
   await page.click('#grp-sel'); await shot('camera-menu'); await page.click('#cam-pick-menu [data-g=g1]');
   await until('a group chosen by its picture', 3000, async () => await tiles() === 'front gate');
   // What is written on the pictures, switched off here only.
@@ -374,8 +340,8 @@ function footage() {
   await page.click('.osd-btn'); await page.evaluate(() => setGroup(''));
 
   // ---- a user's cameras are chosen by their pictures ----
-  await ctx.request.post(`${BASE}/api/users`, { data: { username: 'neighbour', password: 'neighbour-password-1', role: 'viewer', faces: true, cameras: ['gate'], expires: '', your_password: PASSWORD } });
-  await page.goto(`${BASE}/#settings/users`);
+  await ctx.request.post(`${base}/api/users`, { data: { username: 'neighbour', password: 'neighbour-password-1', role: 'viewer', faces: true, cameras: ['gate'], expires: '', your_password: LOGIN.password } });
+  await page.goto(`${base}/#settings/users`);
   const of = page.locator('tr[data-u=neighbour] .u-cams'), fresh = page.locator('#un-cams .u-cams');
   await until('their pictures', 15000, async () => (await page.evaluate(() => [...document.querySelectorAll('.u-tiles img')].every((i) => i.naturalWidth > 0))));
   must(/Only 1 of 3/.test(await of.innerText()) && /All cameras/.test(await fresh.innerText()), 'which cameras a user sees is not said');
@@ -383,18 +349,18 @@ function footage() {
   must(/Only 2 of 3/.test(await of.innerText()) && /Only 1 of 3/.test(await fresh.innerText()), 'a click on a picture does not choose the camera');
   await shot('users');
   await page.locator('tr[data-u=neighbour] .u-save').click();
-  await page.locator('dialog[open] input[type=password]').fill(PASSWORD); await page.locator('dialog[open] button.primary').click();
-  await until('the cameras are saved', 5000, async () => (await (await ctx.request.get(`${BASE}/api/users`)).json()).find((u) => u.username === 'neighbour').cameras.sort().join(' ') === 'front gate');
+  await page.locator('dialog[open] input[type=password]').fill(LOGIN.password); await page.locator('dialog[open] button.primary').click();
+  await until('the cameras are saved', 5000, async () => (await (await ctx.request.get(`${base}/api/users`)).json()).find((u) => u.username === 'neighbour').cameras.sort().join(' ') === 'front gate');
   await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; }); await shot('users-day'); await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
 
   // ---- a pop-out window ----
   await page.evaluate(() => { localStorage.setItem('nvr-pop-w1-group', '"~pick"'); localStorage.setItem('nvr-pop-w1-pick-cams', '["front","gate"]'); });
   const win = await page.context().newPage(); await win.setViewportSize({ width: 1280, height: 720 });
-  win.on('pageerror', (e) => problems.push(`pop-out window: ${e.message}`));
-  await win.goto(`${BASE}/?win=w1#live`);
+  win.on('pageerror', (e) => fail(`pop-out window: ${e.message}`));
+  await win.goto(`${base}/?win=w1#live`);
   const here = () => win.evaluate(() => ({ cams: [...document.querySelectorAll('#dash .tile')].map((x) => x.dataset.id).sort().join(' '), q: [...new Set([...document.querySelectorAll('#dash .tile')].map((x) => x.dataset.q))].join(), hd: [...document.querySelectorAll('#dash .tile')].every((x) => Live.urls.has(Live.key(x.dataset.id, 'main')) || Live.mse.has(Live.key(x.dataset.id, 'main'))), full: !!document.fullscreenElement, wall, ticked: [...document.querySelectorAll('.ct-cam.now')].map((b) => b.dataset.tray).join(' ') }));
-  const is = async (what, want) => { let h; await until(what, 8000, async () => { h = await here(); return Object.entries(want).every(([k, v]) => h[k] === v); }) || problems.push(JSON.stringify(h)); };
-  const winShot = async (n) => { if (process.env.SHOTS) { await sleep(700); await win.screenshot({ path: path.join(process.env.SHOTS, `view-${n}.png`) }); } };
+  const is = async (what, want) => { let h; await until(what, 8000, async () => { h = await here(); return Object.entries(want).every(([k, v]) => h[k] === v); }) || fail(JSON.stringify(h)); };
+  const winShot = async (n) => { if (SHOTS) { await sleep(700); await win.screenshot({ path: path.join(SHOTS, `view-${n}.png`) }); } };
   await is('the window shows its cameras', { cams: 'front gate', q: 'sub', full: false });
   await win.mouse.move(1000, 600); await win.mouse.move(1279, 400);
   await is('the cameras at its side', { ticked: 'front gate' });
@@ -441,7 +407,7 @@ function footage() {
 
   // ---- restarting the camera itself ----
   const restart = page.locator('#focus-restart');
-  await page.goto(`${BASE}/#live/gate`);
+  await page.goto(`${base}/#live/gate`);
   await until('a camera whose login works can be restarted', 10000, () => restart.isVisible());
   await shot('restart');
   await restart.click();
@@ -459,8 +425,8 @@ function footage() {
   const phone = await browser.newContext({ viewport: { width: 412, height: 730 }, isMobile: true, hasTouch: true, storageState: await ctx.storageState() });
   const ph = await phone.newPage(), sent = [];
   ph.setDefaultTimeout(10000);
-  ph.on('pageerror', (e) => problems.push('script error on a phone: ' + e.message));
-  ph.on('request', (r) => sent.push(`${r.method()} ${r.url().slice(BASE.length)}`));
+  ph.on('pageerror', (e) => fail(`script error on a phone: ${e.message}`));
+  ph.on('request', (r) => sent.push(`${r.method()} ${r.url().slice(base.length)}`));
   /** What can be tapped under the picture, whether anything of it lies on the picture, and how far the page scrolls. */
   const under = () => ph.evaluate(() => {
     const seen = (x) => x.getClientRects().length > 0, pic = $('focus-surface').getBoundingClientRect(), bar = document.querySelector('header').getBoundingClientRect().top;
@@ -469,7 +435,7 @@ function footage() {
       over: b.filter(({ r }) => r.bottom > pic.top + 1 && r.top < pic.bottom - 1).length, out: b.filter(({ r }) => r.bottom > bar || r.right > innerWidth || r.left < 0).length,
       small: b.filter(({ r }) => r.height < 34 || r.width < 34).length, scroll: document.documentElement.scrollHeight - innerHeight, turn: document.querySelectorAll('#focus-dock .ptz-ring').length };
   });
-  await ph.goto(`${BASE}/#live`);
+  await ph.goto(`${base}/#live`);
   for (const [id, turn, talks] of [['front', 1, true], ['back', 0, true], ['gate', 0, false]]) {
     await ph.evaluate((i) => { location.hash = '#live/' + i; }, id);
     await until(`${id} opens on a phone`, 5000, () => ph.evaluate((i) => focusId === i, id)); await sleep(700);
@@ -478,7 +444,7 @@ function footage() {
     must(!u.out && u.scroll <= 0, `${id} on a phone does not fit on the screen: ${JSON.stringify(u)}`);
     must(!u.small, `${id} on a phone: buttons too small to tap: ${JSON.stringify(u)}`);
     must(u.turn === turn && /Push to talk.*Say….*Start Siren/.test(u.says) === talks, `${id} on a phone: other controls than the camera has: ${JSON.stringify(u)}`);
-    if (process.env.SHOTS) { await until('its picture', 15000, () => ph.evaluate(() => mainReady(focusId))); await ph.screenshot({ path: path.join(process.env.SHOTS, `view-phone-${id}.png`) }); }
+    if (SHOTS) { await until('its picture', 15000, () => ph.evaluate(() => mainReady(focusId))); await ph.screenshot({ path: path.join(SHOTS, `view-phone-${id}.png`) }); }
   }
   await ph.evaluate(() => { location.hash = '#live/front'; }); await sleep(700);
   // Two fingers zoom into the picture, one moves it, two taps bring the whole of it back.
@@ -489,7 +455,7 @@ function footage() {
   await touch('touchStart', [200, 180]); await touch('touchMove', [230, 180]); await touch('touchMove', [260, 180]); await touch('touchEnd'); await sleep(100);
   const z2 = await zoom(); must(z2 && z1 && z2.x - z1.x === 60, `one finger does not move it: ${JSON.stringify([z1, z2])}`);
   must(!sent.some((x) => /front\/ptz\/move/.test(x)), 'fingers on a zoomed picture turned the camera');
-  if (process.env.SHOTS) await ph.screenshot({ path: path.join(process.env.SHOTS, 'view-phone-zoomed.png') });
+  if (SHOTS) await ph.screenshot({ path: path.join(SHOTS, 'view-phone-zoomed.png') });
   await touch('touchStart', [200, 180]); await touch('touchEnd'); await sleep(80); await touch('touchStart', [200, 180]); await touch('touchEnd');
   await until('two taps show the whole picture again', 2000, async () => !await zoom());
   must(await ph.evaluate(() => !document.fullscreenElement && focusId === 'front'), 'the two taps did something else as well');
@@ -497,18 +463,18 @@ function footage() {
   { const l = await ph.locator('#ctl-lane').boundingBox();
     await touch('touchStart', [l.x + l.width * .97, l.y + 45]); await touch('touchMove', [l.x + l.width * .95, l.y + 45]); await touch('touchMove', [l.x + l.width * .9, l.y + 45]);
     await until('the time-lapse while dragging', 8000, () => ph.evaluate(() => !$('focus-sprite').hidden));
-    if (process.env.SHOTS) await ph.screenshot({ path: path.join(process.env.SHOTS, 'view-phone-drag.png') });
+    if (SHOTS) await ph.screenshot({ path: path.join(SHOTS, 'view-phone-drag.png') });
     await touch('touchEnd');
     await until('let go, it plays', 15000, () => ph.evaluate(() => !!focusPlayback && focusPlayer.video.readyState > 2)); await sleep(500);
     const u = await under(); must(!u.over && !u.out && u.scroll <= 0, `playing on a phone, controls on the picture or off the screen: ${JSON.stringify(u)}`);
-    if (process.env.SHOTS) await ph.screenshot({ path: path.join(process.env.SHOTS, 'view-phone-play.png') });
+    if (SHOTS) await ph.screenshot({ path: path.join(SHOTS, 'view-phone-play.png') });
     await ph.tap('#focus-live'); await sleep(300); }
   await ph.tap('#focus-dock [data-ptz="1,0,0"]'); await sleep(200);
   must(sent.some((x) => /^POST \/api\/cameras\/front\/ptz\/move/.test(x)) && sent.some((x) => /^POST \/api\/cameras\/front\/ptz\/stop/.test(x)), 'the arrows under the picture do not turn the camera');
   // The siren sounds at one press, without a question, and stops at the next.
   const siren = []; await ph.route(/\/siren(\/stop)?$/, (r) => { siren.push(r.request().url().split('/').slice(5).join('/')); r.fulfill({ json: { seconds: 30 } }); });
   await ph.evaluate(() => { location.hash = '#live/front'; }); await ph.locator('#focus-dock .p-siren').click();
-  await ph.waitForFunction(() => /Stop Siren/.test(document.querySelector('#focus-dock .p-siren').textContent), null, { timeout: 4000 }).catch(() => problems.push('the siren does not sound at one press'));
+  await ph.waitForFunction(() => /Stop Siren/.test(document.querySelector('#focus-dock .p-siren').textContent), null, { timeout: 4000 }).catch(() => fail('the siren does not sound at one press'));
   await ph.locator('#focus-dock .p-siren').click(); await ph.waitForTimeout(300);
   must(siren.join() === 'front/siren,front/siren/stop', `the siren button asked GAZE for: ${siren}`); await ph.unroute(/\/siren(\/stop)?$/);
   // An alert plays: turning goes away, talking and the way back stay. Turned sideways and in full screen they are on the picture.
@@ -530,14 +496,14 @@ function footage() {
   await until('after full screen the controls are under the picture', 5000, async () => await where() === 'focus-dock' && (await under()).scroll <= 0);
 
   // The cameras and the day are chosen in the bar at the bottom.
-  const seen2 = (s) => ph.locator(s).isVisible(), phShot = async (n) => { if (process.env.SHOTS) { await sleep(700); await ph.screenshot({ path: path.join(process.env.SHOTS, `view-phone-${n}.png`) }); } };
+  const seen2 = (s) => ph.locator(s).isVisible(), phShot = async (n) => { if (SHOTS) { await sleep(700); await ph.screenshot({ path: path.join(SHOTS, `view-phone-${n}.png`) }); } };
   /** A sheet lies wholly between the top of the screen and the bar, and is what a finger there touches. */
   const sheet = (s) => ph.evaluate((q) => { const r = document.querySelector(q).getBoundingClientRect(), bar = document.querySelector('header').getBoundingClientRect().top;
     return r.height > 80 && r.top >= 0 && r.bottom <= bar && r.left >= 0 && r.right <= innerWidth && !!document.elementFromPoint(r.left + r.width / 2, r.bottom - 6).closest(q); }, s);
   const phTiles = () => ph.evaluate(() => [...document.querySelectorAll('#dash .tile')].map((x) => x.dataset.id).sort().join(' '));
   const top = (s) => ph.evaluate((q) => Math.round(document.querySelector(q).getBoundingClientRect().top), s);
   // (A phone's groups are its own.)
-  await ctx.request.put(`${BASE}/api/dashboard?device=mobile`, { data: { groups: [{ id: 'g1', name: 'Outside', cameras: ['front', 'gate'] }] } });
+  await ctx.request.put(`${base}/api/dashboard?device=mobile`, { data: { groups: [{ id: 'g1', name: 'Outside', cameras: ['front', 'gate'] }] } });
   await ph.reload(); await until('the group on a phone', 8000, () => ph.evaluate(() => !!status && groups().some((g) => g.id === 'g1') && !!focusId));
   await ph.tap('#cam-tab'); // (from an opened camera: Live, with the menu)
   await until('Cameras opens from an opened camera', 5000, () => seen2('#cam-pick-menu')); await sleep(300);
@@ -560,7 +526,7 @@ function footage() {
   await ph.tap('#tl-allcams'); await until('every camera again', 5000, async () => /Cameras/.test(await ph.innerText('#cam-tab')));
   must(await ph.evaluate(() => [...document.querySelectorAll('header nav > *, #um-btn')].filter((x) => x.offsetWidth).every((x) => x.offsetWidth >= 48 && x.scrollWidth <= x.offsetWidth + 1)), 'the tabs do not fit the bar');
   // How far the recording is loaded is on the timeline, and after Pause it goes on loading. (The stand-in footage is of "front".)
-  await ph.evaluate((t) => { rec.cameras = new Set(['front']); camsLabel(); reloadRec(); return new Promise((r) => setTimeout(() => { jumpTo(t); r(); }, 1500)); }, ALERT.getTime() - 25 * 60000);
+  await ph.evaluate((t) => { rec.cameras = new Set(['front']); camsLabel(); reloadRec(); return new Promise((r) => setTimeout(() => { jumpTo(t); r(); }, 1500)); }, ALERT - 25 * 60000);
   await ph.evaluate(() => { if (!tl.playing) $('tl-play').click(); });
   const ahead = () => ph.evaluate(() => { const l = loadedTo(); return { secs: l ? (l.to - tl.T) / 1000 : 0, end: !!(l && l.end), says: $('vready-says').innerText, bar: $('vready').getBoundingClientRect().height, idle: [...document.querySelectorAll('#tl-videos .surface')].every((x) => !x._h || x._h.idle), hls: [...document.querySelectorAll('#tl-videos .surface')].map((x) => x._mode).join() }; });
   await until('it says how far the recording is loaded', 20000, async () => { const a = await ahead(); return a.secs > 5 && /loaded/.test(a.says); });
@@ -571,10 +537,4 @@ function footage() {
   await ph.tap('nav a[data-page=alerts]'); await sleep(500); must(!await seen2('#day-tab'), 'Alerts has two day buttons');
   await ph.tap('#cam-tab'); must(await sheet('#f-cams-pop'), 'the cameras of Alerts are not a sheet above the bar'); await phShot('alerts-cameras');
   await phone.close();
-
-  for (const p of problems) console.error('FAIL: ' + p);
-  await browser.close(); stop(); await sleep(500);
-  try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
-  console.log(problems.length ? `${problems.length} problem(s)` : 'camera view e2e ok');
-  process.exit(problems.length ? 1 : 0);
-})().catch((e) => { console.error(problems.join('\n')); console.error(e); process.exit(1); });
+});
