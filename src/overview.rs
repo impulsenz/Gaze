@@ -13,7 +13,7 @@ pub fn picture(mgr: &Manager, allowed: Option<&[String]>, active_only: bool, w: 
     let cams: Vec<(Arc<CameraRuntime>, crate::imgutil::Frame, bool)> = mgr
         .cameras()
         .into_iter()
-        .filter(|c| c.cfg.enabled && allowed.is_none_or(|a| a.contains(&c.cfg.id)))
+        .filter(|c| c.cfg.enabled && crate::users::sees(&allowed, &c.cfg.id))
         .filter_map(|c| {
             let d = c.detector()?;
             let f = d.latest_frame()?;

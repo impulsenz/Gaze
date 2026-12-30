@@ -11,6 +11,7 @@
 use crate::config::{CameraConfig, PtzConfig};
 use crate::rtsp::{Auth, Refused};
 use crate::sync::MutexExt;
+use crate::xml::{self, attr, elements, tag_text};
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
 use serde::Serialize;
@@ -69,15 +70,6 @@ impl Target {
     }
 }
 
-pub(crate) fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;")
-}
-
-/// "a&amp;b" → "a&b".
-pub(crate) fn xml_unescape(s: &str) -> String {
-    s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&#38;", "&").replace("&amp;", "&")
-}
-
 /// Base64(SHA1(nonce + created + password)).
 pub(crate) fn password_digest(nonce: &[u8], created: &str, pass: &str) -> String {
     let mut h = Sha1::new();
@@ -91,73 +83,16 @@ pub(crate) fn password_digest(nonce: &[u8], created: &str, pass: &str) -> String
 fn security(user: &str, pass: &str, nonce: &[u8], created: &str) -> String {
     format!(
         r#"<Security s:mustUnderstand="1" xmlns="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd"><UsernameToken><Username>{}</Username><Password Type="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-username-token-profile-1.0#PasswordDigest">{}</Password><Nonce EncodingType="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-soap-message-security-1.0#Base64Binary">{}</Nonce><Created xmlns="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd">{}</Created></UsernameToken></Security>"#,
-        xml_escape(user),
+        xml::escape(user),
         password_digest(nonce, created, pass),
         base64::engine::general_purpose::STANDARD.encode(nonce),
         created
     )
 }
 
-/// Text of the first element whose local name is `name` (any namespace prefix).
-pub fn tag_text(xml: &str, name: &str) -> Option<String> {
-    let mut pos = 0;
-    while let Some(i) = xml[pos..].find('<') {
-        let start = pos + i + 1;
-        let end = xml[start..].find('>')? + start;
-        let tag = &xml[start..end];
-        let tname = tag.split_whitespace().next().unwrap_or("");
-        let local = tname.rsplit(':').next().unwrap_or(tname);
-        if local == name && !tag.starts_with('/') && !tag.ends_with('/') {
-            let close = xml[end + 1..].find("</")? + end + 1;
-            return Some(xml[end + 1..close].trim().to_string());
-        }
-        pos = end + 1;
-    }
-    None
-}
-
-/// Value of attribute `attr` on every element with local name `name`.
-pub fn attr_values(xml: &str, name: &str, attr: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut pos = 0;
-    while let Some(i) = xml[pos..].find('<') {
-        let start = pos + i + 1;
-        let Some(e) = xml[start..].find('>') else {
-            break;
-        };
-        let end = e + start;
-        let tag = &xml[start..end];
-        let tname = tag.split_whitespace().next().unwrap_or("");
-        let local = tname.rsplit(':').next().unwrap_or(tname);
-        if local == name {
-            let key = format!("{attr}=\"");
-            if let Some(a) = tag.find(&key) {
-                let v = &tag[a + key.len()..];
-                if let Some(q) = v.find('"') {
-                    out.push(v[..q].to_string());
-                }
-            }
-        }
-        pos = end + 1;
-    }
-    out
-}
-
 /// The `XAddr` inside the capability block `section` (e.g. "PTZ", "Media").
 pub fn capability_xaddr(xml: &str, section: &str) -> Option<String> {
-    let mut pos = 0;
-    while let Some(i) = xml[pos..].find('<') {
-        let start = pos + i + 1;
-        let end = xml[start..].find('>')? + start;
-        let tag = &xml[start..end];
-        let tname = tag.split_whitespace().next().unwrap_or("");
-        let local = tname.rsplit(':').next().unwrap_or(tname);
-        if local == section && !tag.starts_with('/') && !tag.ends_with('/') {
-            return tag_text(&xml[end + 1..], "XAddr");
-        }
-        pos = end + 1;
-    }
-    None
+    elements(xml, section).into_iter().find_map(|(_, inner)| tag_text(inner, "XAddr"))
 }
 
 /// How a camera takes the login: most take one in the message, with this computer's time.
@@ -263,7 +198,7 @@ pub(crate) fn camera_clock(xml: &str) -> Option<crate::clock::DateTime<crate::cl
 
 /// The time in one part of such an answer: "UTCDateTime", or "LocalDateTime" (the time it shows, taken as UTC).
 pub(crate) fn clock_in(xml: &str, part: &str) -> Option<crate::clock::DateTime<crate::clock::Utc>> {
-    let (_, utc) = crate::onvif_device::elements(xml, part).into_iter().next()?;
+    let (_, utc) = elements(xml, part).into_iter().next()?;
     let n = |k: &str| tag_text(utc, k).and_then(|v| v.parse::<u32>().ok());
     Some(crate::clock::NaiveDate::from_ymd_opt(n("Year")? as i32, n("Month")?, n("Day")?)?.and_hms_opt(n("Hour")?, n("Minute")?, n("Second")?)?.and_utc())
 }
@@ -422,7 +357,7 @@ impl Onvif {
         let d = self.discover(t).await?;
         let body = format!(
             r#"<ContinuousMove xmlns="http://www.onvif.org/ver20/ptz/wsdl"><ProfileToken>{}</ProfileToken><Velocity><tt:PanTilt x="{:.2}" y="{:.2}"/><tt:Zoom x="{:.2}"/></Velocity></ContinuousMove>"#,
-            xml_escape(&d.profile),
+            xml::escape(&d.profile),
             pan.clamp(-1.0, 1.0),
             tilt.clamp(-1.0, 1.0),
             zoom.clamp(-1.0, 1.0)
@@ -434,14 +369,14 @@ impl Onvif {
     pub async fn stop(&self, t: &Target) -> Result<()> {
         let d = self.discover(t).await?;
         let body =
-            format!(r#"<Stop xmlns="http://www.onvif.org/ver20/ptz/wsdl"><ProfileToken>{}</ProfileToken><PanTilt>true</PanTilt><Zoom>true</Zoom></Stop>"#, xml_escape(&d.profile));
+            format!(r#"<Stop xmlns="http://www.onvif.org/ver20/ptz/wsdl"><ProfileToken>{}</ProfileToken><PanTilt>true</PanTilt><Zoom>true</Zoom></Stop>"#, xml::escape(&d.profile));
         self.call(t, &d.ptz, "http://www.onvif.org/ver20/ptz/wsdl/Stop", &body).await?;
         Ok(())
     }
 
     pub async fn presets(&self, t: &Target) -> Result<Vec<Preset>> {
         let d = self.discover(t).await?;
-        let body = format!(r#"<GetPresets xmlns="http://www.onvif.org/ver20/ptz/wsdl"><ProfileToken>{}</ProfileToken></GetPresets>"#, xml_escape(&d.profile));
+        let body = format!(r#"<GetPresets xmlns="http://www.onvif.org/ver20/ptz/wsdl"><ProfileToken>{}</ProfileToken></GetPresets>"#, xml::escape(&d.profile));
         let xml = self.call(t, &d.ptz, "http://www.onvif.org/ver20/ptz/wsdl/GetPresets", &body).await?;
         Ok(parse_presets(&xml))
     }
@@ -450,8 +385,8 @@ impl Onvif {
         let d = self.discover(t).await?;
         let body = format!(
             r#"<GotoPreset xmlns="http://www.onvif.org/ver20/ptz/wsdl"><ProfileToken>{}</ProfileToken><PresetToken>{}</PresetToken></GotoPreset>"#,
-            xml_escape(&d.profile),
-            xml_escape(token)
+            xml::escape(&d.profile),
+            xml::escape(token)
         );
         self.call(t, &d.ptz, "http://www.onvif.org/ver20/ptz/wsdl/GotoPreset", &body).await?;
         Ok(())
@@ -461,13 +396,10 @@ impl Onvif {
     /// doesn't it say (None)?
     pub async fn moving(&self, t: &Target) -> Option<bool> {
         let d = self.discover(t).await.ok()?;
-        let body = format!(r#"<GetStatus xmlns="http://www.onvif.org/ver20/ptz/wsdl"><ProfileToken>{}</ProfileToken></GetStatus>"#, xml_escape(&d.profile));
+        let body = format!(r#"<GetStatus xmlns="http://www.onvif.org/ver20/ptz/wsdl"><ProfileToken>{}</ProfileToken></GetStatus>"#, xml::escape(&d.profile));
         let xml = self.call(t, &d.ptz, "http://www.onvif.org/ver20/ptz/wsdl/GetStatus", &body).await.ok()?;
-        let i = xml.find("MoveStatus")?;
-        let rest = &xml[i..];
-        let pt = rest.find("PanTilt>").map(|j| &rest[j + 8..])?;
-        let v = pt[..pt.find('<').unwrap_or(pt.len())].trim().to_ascii_uppercase();
-        match v.as_str() {
+        let (_, status) = *elements(&xml, "MoveStatus").first()?;
+        match tag_text(status, "PanTilt")?.to_ascii_uppercase().as_str() {
             "MOVING" => Some(true),
             "IDLE" => Some(false),
             _ => None,
@@ -477,7 +409,7 @@ impl Onvif {
     /// Back to the camera's home position.
     pub async fn home(&self, t: &Target) -> Result<()> {
         let d = self.discover(t).await?;
-        let body = format!(r#"<GotoHomePosition xmlns="http://www.onvif.org/ver20/ptz/wsdl"><ProfileToken>{}</ProfileToken></GotoHomePosition>"#, xml_escape(&d.profile));
+        let body = format!(r#"<GotoHomePosition xmlns="http://www.onvif.org/ver20/ptz/wsdl"><ProfileToken>{}</ProfileToken></GotoHomePosition>"#, xml::escape(&d.profile));
         self.call(t, &d.ptz, "http://www.onvif.org/ver20/ptz/wsdl/GotoHomePosition", &body).await?;
         Ok(())
     }
@@ -487,8 +419,8 @@ impl Onvif {
         let d = self.discover(t).await?;
         let body = format!(
             r#"<RemovePreset xmlns="http://www.onvif.org/ver20/ptz/wsdl"><ProfileToken>{}</ProfileToken><PresetToken>{}</PresetToken></RemovePreset>"#,
-            xml_escape(&d.profile),
-            xml_escape(token)
+            xml::escape(&d.profile),
+            xml::escape(token)
         );
         self.call(t, &d.ptz, "http://www.onvif.org/ver20/ptz/wsdl/RemovePreset", &body).await?;
         Ok(())
@@ -499,8 +431,8 @@ impl Onvif {
         let d = self.discover(t).await?;
         let body = format!(
             r#"<SetPreset xmlns="http://www.onvif.org/ver20/ptz/wsdl"><ProfileToken>{}</ProfileToken><PresetName>{}</PresetName></SetPreset>"#,
-            xml_escape(&d.profile),
-            xml_escape(name)
+            xml::escape(&d.profile),
+            xml::escape(name)
         );
         self.call(t, &d.ptz, "http://www.onvif.org/ver20/ptz/wsdl/SetPreset", &body).await?;
         Ok(())
@@ -509,35 +441,19 @@ impl Onvif {
 
 /// The profile to move a camera with: the first one with pan / tilt / zoom, or else the first.
 pub(crate) fn ptz_profile(xml: &str) -> Option<String> {
-    let all = crate::onvif_device::elements(xml, "Profiles");
-    let with = all.iter().find(|(_, p)| !crate::onvif_device::elements(p, "PTZConfiguration").is_empty());
-    crate::onvif_device::attr(with.or(all.first())?.0, "token")
+    let all = elements(xml, "Profiles");
+    let with = all.iter().find(|(_, p)| !elements(p, "PTZConfiguration").is_empty());
+    attr(with.or(all.first())?.0, "token")
 }
 
 /// Presets from a GetPresetsResponse.
 pub fn parse_presets(xml: &str) -> Vec<Preset> {
-    let mut out = Vec::new();
-    let mut rest = xml;
-    while let Some(i) = rest.find("Preset ").or_else(|| rest.find("Preset\t")) {
-        // Find the start of this element (the '<' before "...:Preset").
-        let lt = rest[..i].rfind('<').unwrap_or(0);
-        let tag_end = match rest[i..].find('>') {
-            Some(e) => i + e,
-            None => break,
-        };
-        let tag = &rest[lt..tag_end];
-        let token = attr_values(&format!("{tag}>"), tag[1..].split_whitespace().next().unwrap_or("").rsplit(':').next().unwrap_or(""), "token").into_iter().next();
-        let after = &rest[tag_end..];
-        let close = after.find("Preset>").unwrap_or(after.len());
-        let name = tag_text(&after[..close], "Name").unwrap_or_default();
-        if let Some(token) = token {
-            let (token, name) = (xml_unescape(&token), xml_unescape(&name));
-            let name = if name.is_empty() { format!("Preset {token}") } else { name };
-            out.push(Preset { token, name });
-        }
-        rest = &rest[tag_end..];
-    }
-    out
+    let one = |(tag, inner): (&str, &str)| {
+        let token = attr(tag, "token")?;
+        let name = tag_text(inner, "Name").filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Preset {token}"));
+        Some(Preset { token, name })
+    };
+    elements(xml, "Preset").into_iter().filter_map(one).collect()
 }
 
 #[cfg(test)]
@@ -567,7 +483,7 @@ mod tests {
         assert_eq!(capability_xaddr(caps, "PTZ").as_deref(), Some("http://10.0.0.5/onvif/PTZ"));
         assert_eq!(capability_xaddr(caps, "Media").as_deref(), Some("http://10.0.0.5/onvif/Media"));
         let profiles = r#"<trt:GetProfilesResponse><trt:Profiles fixed="true" token="Profile_1"><tt:Name>main</tt:Name></trt:Profiles><trt:Profiles token="Profile_2"/></trt:GetProfilesResponse>"#;
-        assert_eq!(attr_values(profiles, "Profiles", "token"), ["Profile_1", "Profile_2"]);
+        assert_eq!(xml::attr_values(profiles, "Profiles", "token"), ["Profile_1", "Profile_2"]);
         assert_eq!(ptz_profile(profiles).as_deref(), Some("Profile_1"));
         let profiles = r#"<trt:Profiles token="a"><tt:Name>x</tt:Name></trt:Profiles><trt:Profiles token="b"><tt:PTZConfiguration token="p"><tt:Name>y</tt:Name></tt:PTZConfiguration></trt:Profiles>"#;
         assert_eq!(ptz_profile(profiles).as_deref(), Some("b"), "the one that can move");

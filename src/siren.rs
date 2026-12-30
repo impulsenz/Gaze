@@ -224,7 +224,7 @@ pub async fn sound(m: Arc<Manager>, cam: CameraConfig, who: String) -> Result<u3
     });
     let id2 = cam.id.clone();
     let name = cam.name.clone();
-    let tone = t.siren_tone.clone();
+    let tone = t.siren_tone;
     tokio::spawn(async move {
         let end = std::time::Instant::now() + Duration::from_secs(seconds as u64);
         let from = Local::now();

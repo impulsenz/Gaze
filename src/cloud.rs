@@ -54,7 +54,7 @@ async fn rclone_copy(cfg: &CloudConfig, src: &Path, dest: &str) -> Result<()> {
     cmd.args(["copyto", "--use-json-log", "--stats", "1s", "--stats-log-level", "NOTICE"]).arg(src).arg(dest);
     cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
     let (mut child, said) = crate::ran::start(&mut cmd, "backup").map_err(|e| e.downcast_ref::<std::io::Error>().map(no_rclone).unwrap_or(e))?;
-    let size = std::fs::metadata(src).map(|m| m.len()).unwrap_or(0);
+    let size = std::fs::metadata(src).map_or(0, |m| m.len());
     let mut sent = Meter::of(0, size, true);
     let mut wrong = String::new();
     let mut lines = BufReader::new(child.stderr.take().context("rclone says nothing")?).lines();
@@ -151,13 +151,13 @@ pub fn slow() -> bool {
 }
 
 /// With a limit: when the next `n` bytes may go (None: now).
-fn turn(n: usize) -> Option<std::time::Instant> {
-    static NEXT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+fn turn(n: usize) -> Option<Instant> {
+    static NEXT: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
     let limit = LIMIT.load(Ordering::Relaxed);
     if limit == 0 {
         return None;
     }
-    let now = std::time::Instant::now();
+    let now = Instant::now();
     let mut next = NEXT.locked();
     let at = next.map_or(now, |t| t.max(now));
     *next = Some(at + Duration::from_secs_f64(n as f64 / limit as f64));
@@ -189,7 +189,7 @@ impl Meter {
     }
     /// So many bytes go now, or at the time returned (`limit_mbps`; what is shared by hand isn't held back).
     #[must_use]
-    pub fn more(&mut self, n: usize) -> Option<std::time::Instant> {
+    pub fn more(&mut self, n: usize) -> Option<Instant> {
         self.count(n);
         if self.network && self.progress.is_some() { turn(n) } else { None }
     }
@@ -198,7 +198,7 @@ impl Meter {
         let at = self.more(n);
         loop {
             anyhow::ensure!(!self.stop.load(Ordering::Relaxed), "no longer wanted");
-            let Some(left) = at.and_then(|t| t.checked_duration_since(std::time::Instant::now())).filter(|d| !d.is_zero()) else { return Ok(()) };
+            let Some(left) = at.and_then(|t| t.checked_duration_since(Instant::now())).filter(|d| !d.is_zero()) else { return Ok(()) };
             std::thread::sleep(left.min(Duration::from_millis(200)));
         }
     }
@@ -452,7 +452,7 @@ pub fn check_folder(cfg: &Config, dir: &Path) -> Result<()> {
     let real = |p: &Path| {
         // (A folder that isn't there yet: by the nearest one above it that is. Windows writes the path of one that is there
         // as `\\?\C:\…`, which no plain path begins with.)
-        let p = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+        let p = crate::fsbrowse::full_path(p);
         let p = p.ancestors().find_map(|a| Some(std::fs::canonicalize(a).ok()?.join(p.strip_prefix(a).ok()?))).unwrap_or(p);
         PathBuf::from(if cfg!(windows) { p.to_string_lossy().to_lowercase() } else { p.to_string_lossy().into_owned() })
     };
@@ -874,7 +874,7 @@ mod tests {
         let mut cfg = Config::default();
         cfg.storage.dir = root.join("rec");
         cfg.storage.archive.dir = root.join("deep");
-        cfg.cameras.push(crate::config::CameraConfig { id: "front".into(), storage_dir: root.join("own").display().to_string(), ..Default::default() });
+        cfg.cameras.push(CameraConfig { id: "front".into(), storage_dir: root.join("own").display().to_string(), ..Default::default() });
         let try_it = |change: &dyn Fn(&mut CloudConfig)| {
             let mut c = CloudConfig { enabled: true, remote: root.join("copies").display().to_string(), ..Default::default() };
             change(&mut c);
@@ -947,9 +947,9 @@ mod tests {
         assert_eq!(limit(&cfg), 1_000_000);
         assert!(turn(5_000_000).is_none(), "no limit");
         LIMIT.store(limit(&cfg), Ordering::Relaxed);
-        let from = std::time::Instant::now();
+        let from = Instant::now();
         assert!(turn(500_000).is_none(), "the first goes at once");
-        let ahead = |t: Option<std::time::Instant>| t.unwrap().duration_since(from).as_secs_f64();
+        let ahead = |t: Option<Instant>| t.unwrap().duration_since(from).as_secs_f64();
         assert!((0.5..0.6).contains(&ahead(turn(250_000))));
         assert!((0.75..0.85).contains(&ahead(turn(1))), "one after the other, whoever sends them");
         LIMIT.store(0, Ordering::Relaxed);

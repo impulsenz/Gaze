@@ -7,7 +7,7 @@
 //! several times without finding it (so a car parked all night stays
 //! parked through quiet hours, when the AI doesn't run).
 
-use crate::ai::Detection;
+use crate::ai::{Detection, iou};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -54,16 +54,6 @@ pub struct Stationary {
     file: Option<PathBuf>,
 }
 
-fn iou(a: &[f32; 4], b: &[f32; 4]) -> f32 {
-    let ix = (a[0] + a[2]).min(b[0] + b[2]) - a[0].max(b[0]);
-    let iy = (a[1] + a[3]).min(b[1] + b[3]) - a[1].max(b[1]);
-    if ix <= 0.0 || iy <= 0.0 {
-        return 0.0;
-    }
-    let i = ix * iy;
-    i / (a[2] * a[3] + b[2] * b[3] - i).max(1e-6)
-}
-
 /// Car, truck and bus are often mistaken for one another: all one vehicle
 /// (also what was remembered from before they were one kind).
 fn group(label: &str) -> &str {
@@ -106,7 +96,7 @@ impl Stationary {
                 keep.push(d);
                 continue;
             }
-            let b = [d.x, d.y, d.w, d.h];
+            let b = d.rect();
             // The best matching tracked object of the same kind.
             let best = self
                 .items

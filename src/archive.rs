@@ -95,8 +95,7 @@ pub fn copy_previews(from_dir: &Path, to_dir: &Path, name: &str) -> usize {
     n
 }
 
-/// Move one recording: copied and checked, then taken off the local disk.
-/// Move one recording to deep storage. `Ok(false)`: it was no longer on the local disk (taken off since the folder
+/// Move one recording to deep storage: copied and checked, then taken off the local disk. `Ok(false)`: it was no longer on the local disk (taken off since the folder
 /// was listed: a recording that held no video is removed when its recorder stops, the clean-up, a delete), so there
 /// was nothing to move. That stopped the mover for every camera with a bare "file not found", and it waited longer
 /// each time (up to half an hour) before trying again.
@@ -113,7 +112,7 @@ pub fn move_one(dir: &Path, plan: &ArchivePlan, r: &Recording) -> anyhow::Result
     }
     // A copy that was finished before (the local file couldn't be removed
     // then) is only checked for its size.
-    let have = std::fs::metadata(&dest).map(|m| m.len() == r.size).unwrap_or(false);
+    let have = std::fs::metadata(&dest).is_ok_and(|m| m.len() == r.size);
     // Indexed here, where reading is quick, before it goes: the saved index is found again at its new place.
     let _ = crate::hls::index_cached(&src);
     if !have && let Err(e) = crate::cloud::copy_local(&src, &dest) {
@@ -231,7 +230,7 @@ pub async fn run(mgr: Arc<Manager>) {
     // Deep storage's folders are read once in the background, so the first timeline isn't left waiting for the network drive.
     {
         let cfg = mgr.config();
-        let dirs: Vec<std::path::PathBuf> = cfg.cameras.iter().filter_map(|c| cfg.archive_for(c).map(|p| p.dest)).collect();
+        let dirs: Vec<PathBuf> = cfg.cameras.iter().filter_map(|c| cfg.archive_for(c).map(|p| p.dest)).collect();
         if !dirs.is_empty() {
             // The last known lists are used at once; the folders are read again meanwhile.
             let known = storage::load_deep_index(&dirs);

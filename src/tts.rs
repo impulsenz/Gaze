@@ -88,7 +88,7 @@ async fn make(ffmpeg: &str, text: &str, t: &TtsConfig) -> Result<Vec<i16>> {
 }
 
 fn rand_id() -> u32 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0)
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos())
 }
 
 /// Two soft rising tones and a short pause (8 kHz).

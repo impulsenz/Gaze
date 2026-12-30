@@ -119,7 +119,7 @@ fn mins(d: Duration) -> String {
 }
 
 fn message(title: String, body: String, tags: &'static str, priority: u8) -> Message<'static> {
-    Message { title, body, tags, priority, click: None, picture: None, actions: None, clip: None }
+    Message { priority, ..Message::new(title, body, tags) }
 }
 
 /// Much of the last hour is missing. `too_slow`: when its recording last couldn't keep up, and what there was to see of

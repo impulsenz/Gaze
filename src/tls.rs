@@ -121,7 +121,7 @@ pub async fn serve(mgr: Arc<crate::manager::Manager>, bind: String, port: u16) {
         let (r, dir) = (rustls.clone(), mgr.data_dir.clone());
         tokio::spawn(async move {
             loop {
-                tokio::time::sleep(std::time::Duration::from_secs(7 * 86_400)).await;
+                tokio::time::sleep(Duration::from_secs(7 * 86_400)).await;
                 match from_tailscale(&dir).await {
                     Ok((c, k, _)) => {
                         if let Err(e) = r.reload_from_pem_file(&c, &k).await {
@@ -161,7 +161,7 @@ pub async fn serve(mgr: Arc<crate::manager::Manager>, bind: String, port: u16) {
         }
         set(Status { port, error: Some(format!("port {port} can't be used: {e}")), ..Default::default() });
         crate::launch::set_address(&mgr.data_dir, |a| a.https_port = 0);
-        tokio::time::sleep(std::time::Duration::from_secs(if tries < 5 { 2 } else { 30 })).await;
+        tokio::time::sleep(Duration::from_secs(if tries < 5 { 2 } else { 30 })).await;
         tries += 1;
     }
 }

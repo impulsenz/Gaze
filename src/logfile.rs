@@ -55,7 +55,7 @@ impl LogFile {
         let file = append(&path)?;
         let (queue, jobs) = sync_channel(QUEUE);
         let lost = Arc::new(AtomicU64::new(0));
-        let size = file.metadata().map(|m| m.len()).unwrap_or(0);
+        let size = file.metadata().map_or(0, |m| m.len());
         let mut w = Writer::new(path.clone(), max, size, Some(file));
         let l = lost.clone();
         std::thread::Builder::new().name("log file".into()).spawn(move || w.run(&jobs, &l, &idle))?;
@@ -205,7 +205,7 @@ impl Writer {
     fn open_again(&mut self) {
         self.retry = Instant::now() + TRY_AGAIN;
         let Ok(mut f) = append(&self.path) else { return };
-        self.size = f.metadata().map(|m| m.len()).unwrap_or(0);
+        self.size = f.metadata().map_or(0, |m| m.len());
         let mut text = note(&format!("this file couldn't be written since {}: {}. The lines from then on:", self.trouble.0, self.trouble.1));
         text += &self.held;
         if self.missed > 0 {

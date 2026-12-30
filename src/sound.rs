@@ -72,7 +72,7 @@ impl Yamnet {
     pub fn load(path: &Path) -> Result<Self> {
         let net = crate::infer::load(path, "sound detection", || {
             use tract_onnx::prelude::*;
-            tract_onnx::onnx()
+            onnx()
                 .model_for_path(path)
                 .map_err(|e| anyhow::anyhow!("{e}"))?
                 .with_input_fact(0, f32::fact([WINDOW]).into())
@@ -172,8 +172,8 @@ fn set(id: &str, f: impl FnOnce(&mut Status)) {
 }
 
 /// Listen to one camera until its settings change or it's removed.
-async fn listen(mgr: &Arc<Manager>, cam: &CameraConfig) -> Result<()> {
-    let y = model(&models_dir(mgr)).await?;
+async fn listen(mgr: Arc<Manager>, cam: CameraConfig) -> Result<()> {
+    let y = model(&models_dir(&mgr)).await?;
     let rt = mgr.camera(&cam.id).context("camera not running")?;
     // The stream with sound: the main stream, unless only the sub-stream has it.
     let has = |a: Option<String>| a.is_some_and(|a| !a.is_empty());
@@ -233,7 +233,7 @@ async fn listen(mgr: &Arc<Manager>, cam: &CameraConfig) -> Result<()> {
             // Stop when the settings change (checked now and then).
             if checked.elapsed() > Duration::from_secs(5) {
                 checked = Instant::now();
-                if mgr.config().cameras.iter().find(|c| c.id == cam.id) != Some(cam) {
+                if mgr.config().cameras.iter().find(|c| c.id == cam.id) != Some(&cam) {
                     return Ok(());
                 }
                 // The GPU became ready (or the processor was chosen): start
@@ -276,53 +276,26 @@ fn models_dir(mgr: &Manager) -> PathBuf {
     mgr.data_dir.join("models")
 }
 
-/// Keep a listener running for each camera with sound detection on.
+/// A listener for each camera with sound detection on.
 pub async fn run(mgr: Arc<Manager>) {
-    let mut tasks: HashMap<String, (CameraConfig, tokio::task::JoinHandle<()>)> = HashMap::new();
-    loop {
-        let cfg = mgr.config();
-        let want: Vec<CameraConfig> = cfg.cameras.iter().filter(|c| c.enabled && c.sound.enabled && !c.sound.kinds.is_empty()).cloned().collect();
-        tasks.retain(|id, (c, h)| {
-            let keep = want.iter().any(|w| w == c) && !h.is_finished();
-            if !keep {
-                h.abort();
-                if !want.iter().any(|w| &w.id == id) {
-                    STATUS.locked().remove(id);
-                }
-            }
-            keep
-        });
-        for c in want {
-            if tasks.contains_key(&c.id) {
-                continue;
-            }
-            let (m, cam) = (mgr.clone(), c.clone());
-            let h = tokio::spawn(async move {
-                let mut wait = 5u64;
-                loop {
-                    let started = Instant::now();
-                    match listen(&m, &cam).await {
-                        Ok(()) => return,
-                        Err(e) => {
-                            warn!("[{}] sound detection: {e:#} — trying again in {wait} s", cam.name);
-                            set(&cam.id, |s| {
-                                s.listening = false;
-                                s.error = Some(format!("{e:#}"));
-                            });
-                        }
-                    }
-                    // (It had worked: not a camera without sound, which is asked less and less often.)
-                    if started.elapsed() > Duration::from_secs(300) {
-                        wait = 5;
-                    }
-                    tokio::time::sleep(Duration::from_secs(wait)).await;
-                    wait = (wait * 2).min(300);
-                }
+    crate::manager::each_camera(
+        mgr,
+        // (One without sound is asked less and less often.)
+        300,
+        |c| c.sound.enabled && !c.sound.kinds.is_empty(),
+        listen,
+        |cam, e, wait| {
+            warn!("[{}] sound detection: {e:#} — trying again in {wait} s", cam.name);
+            set(&cam.id, |s| {
+                s.listening = false;
+                s.error = Some(format!("{e:#}"));
             });
-            tasks.insert(c.id.clone(), (c, h));
-        }
-        tokio::time::sleep(Duration::from_secs(5)).await;
-    }
+        },
+        |id| {
+            STATUS.locked().remove(id);
+        },
+    )
+    .await;
 }
 
 #[cfg(test)]

@@ -124,10 +124,9 @@ impl Bpe {
 fn byte_chars() -> [char; 256] {
     let mut out = ['\0'; 256];
     let mut n = 0u32;
-    for b in 0..256u32 {
-        let printable = (33..=126).contains(&b) || (161..=172).contains(&b) || (174..=255).contains(&b);
-        out[b as usize] = if printable {
-            char::from_u32(b).unwrap()
+    for b in 0..=255u8 {
+        out[b as usize] = if matches!(b, 33..=126 | 161..=172 | 174..=255) {
+            char::from(b)
         } else {
             n += 1;
             char::from_u32(255 + n).unwrap()
@@ -199,7 +198,7 @@ const EMPTY_WORDS: [&str; 7] = ["an empty floor", "shadows on the ground", "an e
 fn load_net(path: &Path, what: &str, int: bool, size: usize) -> Result<crate::infer::Net> {
     crate::infer::load(path, what, || {
         use tract_onnx::prelude::*;
-        let m = tract_onnx::onnx().model_for_path(path).map_err(|e| anyhow!("{e}"))?;
+        let m = onnx().model_for_path(path).map_err(|e| anyhow!("{e}"))?;
         let m = if int { m.with_input_fact(0, i64::fact([1, TOKENS]).into()) } else { m.with_input_fact(0, f32::fact([1, 3, size, size]).into()) }.map_err(|e| anyhow!("{e}"))?;
         m.into_optimized().map_err(|e| anyhow!("{e}"))?.into_runnable().map_err(|e| anyhow!("{e}"))
     })
@@ -227,49 +226,37 @@ impl Clip {
         })
     }
 
-    /// A picture's meaning (512 numbers, length 1).
+    /// A picture's meaning (512 numbers, length 1): of its middle square, the shortest side at the model's size.
     pub fn picture(&self, f: &crate::imgutil::Frame) -> Result<Vec<f32>> {
-        // Shortest side to the model's size, the middle square, CLIP's colour scaling.
-        #[allow(non_snake_case)]
-        let S = self.size;
-        let s = S as f32 / f.width.min(f.height).max(1) as f32;
-        let (w, h) = (((f.width as f32 * s).round() as u32).max(S as u32), ((f.height as f32 * s).round() as u32).max(S as u32));
-        let r = f.resize(w, h);
-        let (x0, y0) = ((w as usize - S) / 2, (h as usize - S) / 2);
-        const MEAN: [f32; 3] = [0.481_454_66, 0.457_827_5, 0.408_210_73];
-        const STD: [f32; 3] = [0.268_629_54, 0.261_302_6, 0.275_777_1];
-        let mut data = vec![0f32; 3 * S * S];
-        for y in 0..S {
-            for x in 0..S {
-                let p = ((y0 + y) * w as usize + x0 + x) * 3;
-                for c in 0..3 {
-                    data[c * S * S + y * S + x] = (r.rgb[p + c] as f32 / 255.0 - MEAN[c]) / STD[c];
-                }
-            }
-        }
-        let out = self.vision.run(crate::infer::Input::f32(&[1, 3, S, S], data))?;
-        Ok(unit(out.into_iter().next().context("no output")?))
+        let size = self.size as u32;
+        let scale = size as f32 / f.width.min(f.height).max(1) as f32;
+        let to = |side: u32| ((side as f32 * scale).round() as u32).max(size);
+        self.look(&f.resize(to(f.width), to(f.height)))
     }
 
     /// A picture's meaning with the whole picture squeezed to a square (no
     /// edges cut off, as `picture` does): for learned states, where the
     /// piece of the scene that matters can be anywhere in the picture.
     pub fn region(&self, f: &crate::imgutil::Frame) -> Result<Vec<f32>> {
+        self.look(&f.resize(self.size as u32, self.size as u32))
+    }
+
+    /// The meaning of a picture's middle square at the model's size, in the colour scaling CLIP was taught with.
+    fn look(&self, f: &crate::imgutil::Frame) -> Result<Vec<f32>> {
         const MEAN: [f32; 3] = [0.481_454_66, 0.457_827_5, 0.408_210_73];
         const STD: [f32; 3] = [0.268_629_54, 0.261_302_6, 0.275_777_1];
-        #[allow(non_snake_case)]
-        let S = self.size;
-        let r = f.resize(S as u32, S as u32);
-        let mut data = vec![0f32; 3 * S * S];
-        for y in 0..S {
-            for x in 0..S {
-                let p = (y * S + x) * 3;
+        let (size, width) = (self.size, f.width as usize);
+        let (left, top) = ((width - size) / 2, (f.height as usize - size) / 2);
+        let mut data = vec![0f32; 3 * size * size];
+        for y in 0..size {
+            for x in 0..size {
+                let p = ((top + y) * width + left + x) * 3;
                 for c in 0..3 {
-                    data[c * S * S + y * S + x] = (r.rgb[p + c] as f32 / 255.0 - MEAN[c]) / STD[c];
+                    data[c * size * size + y * size + x] = (f.rgb[p + c] as f32 / 255.0 - MEAN[c]) / STD[c];
                 }
             }
         }
-        let out = self.vision.run(crate::infer::Input::f32(&[1, 3, S, S], data))?;
+        let out = self.vision.run(crate::infer::Input::f32(&[1, 3, size, size], data))?;
         Ok(unit(out.into_iter().next().context("no output")?))
     }
 
@@ -657,7 +644,7 @@ pub async fn search(mgr: &crate::manager::Manager, allowed: Option<&[String]>, q
     let mut hits: Vec<(Hit, bool, f32)> = Vec::new();
     let mut looked = 0;
     for rt in mgr.cameras() {
-        if allowed.is_some_and(|a| !a.contains(&rt.cfg.id)) {
+        if !crate::users::sees(&allowed, &rt.cfg.id) {
             continue;
         }
         for e in rt.events.between(now - crate::clock::Duration::days(days.clamp(1, 3650)), now) {

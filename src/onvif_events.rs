@@ -7,8 +7,9 @@
 
 use crate::config::CameraConfig;
 use crate::manager::Manager;
-use crate::onvif::{Message, Target, attr_values, capability_xaddr, soap, tag_text, unusual};
+use crate::onvif::{Message, Target, capability_xaddr, soap, unusual};
 use crate::sync::MutexExt;
+use crate::xml::{attr_values, elements, tag_text, text};
 use anyhow::Result;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -60,13 +61,13 @@ pub fn meaning(topic: &str, motion_too: bool) -> Option<(&'static str, &'static 
 /// The notification messages in a PullMessages answer: (topic, active).
 pub fn parse_messages(xml: &str) -> Vec<(String, bool)> {
     let mut out = Vec::new();
-    for part in xml.split("NotificationMessage>").skip(1).step_by(2) {
-        let topic = tag_text(part, "Topic").unwrap_or_default();
+    for (_, part) in elements(xml, "NotificationMessage") {
+        let topic = text(part, "Topic");
         if topic.is_empty() {
             continue;
         }
         // The state is in the Data block (Source names the video source).
-        let data = part.find("Data").map(|i| &part[i..]).unwrap_or(part);
+        let data = elements(part, "Data").first().map_or(part, |(_, inner)| *inner);
         let vals = attr_values(data, "SimpleItem", "Value");
         let on = vals.iter().any(|v| matches!(v.to_lowercase().as_str(), "true" | "1" | "on" | "active"));
         out.push((topic.rsplit('}').next().unwrap_or(&topic).trim().to_string(), on));
@@ -90,8 +91,8 @@ impl Client {
 
 /// One camera: subscribe, then keep pulling events until it fails or the
 /// settings change.
-async fn watch(mgr: &Arc<Manager>, cam: &CameraConfig) -> Result<()> {
-    let t = Target::from(cam, &cam.ptz)?;
+async fn watch(mgr: Arc<Manager>, cam: CameraConfig) -> Result<()> {
+    let t = Target::from(&cam, &cam.ptz)?;
     let c = Client { http: reqwest::Client::builder().timeout(Duration::from_secs(25)).build()?, t };
     let caps = c
         .call(
@@ -128,7 +129,7 @@ async fn watch(mgr: &Arc<Manager>, cam: &CameraConfig) -> Result<()> {
     // Topics the camera sends that GAZE doesn't use: noted now and then, so the log shows what it can report.
     let mut unused: HashMap<String, std::time::Instant> = HashMap::new();
     loop {
-        if mgr.config().cameras.iter().find(|x| x.id == cam.id) != Some(cam) {
+        if mgr.config().cameras.iter().find(|x| x.id == cam.id) != Some(&cam) {
             let _ = c.call(&addr, "http://docs.oasis-open.org/wsn/bw-2/SubscriptionManager/UnsubscribeRequest", "<wsnt:Unsubscribe/>").await;
             return Ok(());
         }
@@ -180,46 +181,25 @@ fn camera_said(label: &str, note: &str) -> String {
 }
 
 pub async fn run(mgr: Arc<Manager>) {
-    let mut tasks: HashMap<String, (CameraConfig, tokio::task::JoinHandle<()>)> = HashMap::new();
-    loop {
-        let cfg = mgr.config();
-        let want: Vec<CameraConfig> = cfg.cameras.iter().filter(|c| c.enabled && c.onvif_events && mgr.camera(&c.id).is_none_or(|rt| rt.mode_use != "private")).cloned().collect();
-        tasks.retain(|id, (c, h)| {
-            let keep = want.iter().any(|w| w == c) && !h.is_finished();
-            if !keep {
-                h.abort();
-                if !want.iter().any(|w| &w.id == id) {
-                    STATUS.locked().as_mut().map(|m| m.remove(id));
-                }
-            }
-            keep
-        });
-        for c in want {
-            if tasks.contains_key(&c.id) {
-                continue;
-            }
-            let (m, cam) = (mgr.clone(), c.clone());
-            let h = tokio::spawn(async move {
-                let mut wait = 5u64;
-                loop {
-                    if let Err(e) = watch(&m, &cam).await {
-                        warn!("[{}] camera's own detection: {e:#} — trying again in {wait} s", cam.name);
-                        crate::camlog::add(&cam.id, "connection", None, &format!("Camera's own detection: {e:#} — trying again in {wait} s"));
-                        set(&cam.id, |s| {
-                            s.connected = false;
-                            s.error = Some(format!("{e:#}"));
-                        });
-                    } else if m.config().cameras.iter().find(|x| x.id == cam.id) != Some(&cam) {
-                        return;
-                    }
-                    tokio::time::sleep(Duration::from_secs(wait)).await;
-                    wait = (wait * 2).min(300);
-                }
+    let m = mgr.clone();
+    crate::manager::each_camera(
+        mgr,
+        300,
+        |c| c.onvif_events && m.camera(&c.id).is_none_or(|rt| rt.mode_use != "private"),
+        watch,
+        |cam, e, wait| {
+            warn!("[{}] camera's own detection: {e:#} — trying again in {wait} s", cam.name);
+            crate::camlog::add(&cam.id, "connection", None, &format!("Camera's own detection: {e:#} — trying again in {wait} s"));
+            set(&cam.id, |s| {
+                s.connected = false;
+                s.error = Some(format!("{e:#}"));
             });
-            tasks.insert(c.id.clone(), (c, h));
-        }
-        tokio::time::sleep(Duration::from_secs(5)).await;
-    }
+        },
+        |id| {
+            STATUS.locked().as_mut().map(|m| m.remove(id));
+        },
+    )
+    .await;
 }
 
 #[cfg(test)]

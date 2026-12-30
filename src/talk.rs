@@ -128,11 +128,14 @@ fn find_speaker(sdp: &str, base: &str) -> Result<Speaker> {
         }
         let pts: Vec<u8> = lines[0].split_whitespace().skip(3).filter_map(|p| p.parse().ok()).collect();
         let name_of = |pt: u8| {
-            lines.iter().find_map(|l| l.strip_prefix(&format!("a=rtpmap:{pt} "))).map(|r| r.split('/').next().unwrap_or("").to_ascii_uppercase()).unwrap_or_else(|| match pt {
-                0 => "PCMU".into(),
-                8 => "PCMA".into(),
-                _ => format!("type {pt}"),
-            })
+            lines.iter().find_map(|l| l.strip_prefix(&format!("a=rtpmap:{pt} "))).map_or_else(
+                || match pt {
+                    0 => "PCMU".into(),
+                    8 => "PCMA".into(),
+                    _ => format!("type {pt}"),
+                },
+                |r| r.split('/').next().unwrap_or("").to_ascii_uppercase(),
+            )
         };
         let control = lines.iter().find_map(|l| l.strip_prefix("a=control:")).unwrap_or("*");
         let control = if control.starts_with("rtsp://") {

@@ -416,7 +416,7 @@ fn parse(bytes: &[u8]) -> (Vec<Event>, usize) {
     while let Some(line) = lines.next() {
         match serde_json::from_slice(line) {
             Ok(e) => events.push(e),
-            Err(_) if lines.peek().is_none() || line.iter().all(|b| b.is_ascii_whitespace()) => {}
+            Err(_) if lines.peek().is_none() || line.iter().all(u8::is_ascii_whitespace) => {}
             Err(_) => damaged += 1,
         }
     }
@@ -518,7 +518,6 @@ impl EventStore {
         }
     }
 
-    /// Add or update an event.
     /// Save from the detector, which keeps its own copy of the alert in
     /// progress: what background jobs added meanwhile (notifications sent,
     /// descriptions, faces) is kept.
@@ -926,7 +925,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("nvr-evb-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("events")).unwrap();
-        let t0 = crate::clock::DateTime::parse_from_rfc3339("2026-01-01T00:00:00+00:00").unwrap().with_timezone(&Local);
+        let t0 = DateTime::parse_from_rfc3339("2026-01-01T00:00:00+00:00").unwrap().with_timezone(&Local);
         let mut text = String::new();
         for i in 0..100_000i64 {
             let st = t0 + crate::clock::Duration::seconds(i * 30);
@@ -936,14 +935,14 @@ mod tests {
             text.push('\n');
         }
         std::fs::write(dir.join("events/events.jsonl"), text).unwrap();
-        let t = std::time::Instant::now();
+        let t = Instant::now();
         let s = EventStore::open(&dir);
         println!("open (100k events): {:?}", t.elapsed());
         let day = t0 + crate::clock::Duration::days(20);
-        let t = std::time::Instant::now();
+        let t = Instant::now();
         let n: usize = (0..20).map(|_| s.between(day, day + crate::clock::Duration::days(1)).len()).sum();
         println!("between (one day, {} hits) x20: {:?} per call", n / 20, t.elapsed() / 20);
-        let t = std::time::Instant::now();
+        let t = Instant::now();
         let _ = s.all();
         println!("all(): {:?}", t.elapsed());
         let _ = std::fs::remove_dir_all(&dir);

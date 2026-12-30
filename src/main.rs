@@ -60,6 +60,7 @@ mod longlapse;
 mod mail;
 mod manager;
 mod models;
+mod mp4;
 mod mp4fix;
 mod mqtt;
 mod notifier;
@@ -121,6 +122,7 @@ mod web;
 mod whynot;
 mod winlog;
 mod winservice;
+mod xml;
 mod zones;
 
 use crate::sync::MutexExt;
@@ -207,6 +209,10 @@ fn main() -> Result<()> {
             let _ = std::env::set_current_dir(b);
         }
     }
+    #[cfg(windows)]
+    let usual_settings = path == std::path::Path::new("nvr.toml");
+    // (The whole path from here on, and so of the data folder beside it too: whoever is told either may work elsewhere.)
+    let path = fsbrowse::full_path(path);
     // Windows' Installed apps → GAZE → Uninstall.
     #[cfg(windows)]
     if args.iter().any(|a| a == "--uninstall") {
@@ -249,7 +255,7 @@ fn main() -> Result<()> {
                 let at = launch::address_of(&path);
                 if launch::running(at.port) {
                     if dir.is_none() {
-                        launch::open_ui(at.url(), &std::path::absolute("nvr-data").unwrap_or_default());
+                        launch::open_ui(at.url(), &launch::data_dir(&path));
                     }
                     return Ok(());
                 }
@@ -259,7 +265,7 @@ fn main() -> Result<()> {
                 return companion(&path, mode == Mode::Companion);
             }
             // A fresh download installs itself in its own program folder.
-            if launch::install_if_downloaded(dir.is_some() || path != std::path::Path::new("nvr.toml")) {
+            if launch::install_if_downloaded(dir.is_some() || !usual_settings) {
                 return Ok(());
             }
             if args.iter().any(|a| a == "--open") {
@@ -313,10 +319,7 @@ fn start_next(path: &std::path::Path) -> Result<()> {
         // (The watchdog ends too, or starts GAZE again.)
         Some(tray::Action::WindowsEnds) => {}
         // Closed on purpose (Quit): the watchdog, if there is one, leaves it closed.
-        _ => {
-            let data = launch::data_dir(path);
-            watchdog_ctl::mark_quit(&std::path::absolute(&data).unwrap_or(data));
-        }
+        _ => watchdog_ctl::mark_quit(&launch::data_dir(path)),
     }
     Ok(())
 }
@@ -336,13 +339,7 @@ fn companion(path: &std::path::Path, just_installed: bool) -> Result<()> {
     let (cfg, _) = config::Config::load_or_create(path)?;
     let data = launch::data_dir(path);
     tray::start(
-        tray::TrayInfo {
-            recordings: std::path::absolute(&cfg.storage.dir).unwrap_or(cfg.storage.dir.clone()),
-            log: std::path::absolute(data.join("nvr.log")).unwrap_or_default(),
-            config: path.to_path_buf(),
-            companion: true,
-            data: std::path::absolute(data).unwrap_or_default(),
-        },
+        tray::TrayInfo { recordings: fsbrowse::full_path(&cfg.storage.dir), log: data.join("nvr.log"), config: path.to_path_buf(), companion: true, data },
         Box::new(|_| QUIT.notify_one()),
     );
     runtime()?.block_on(QUIT.notified());
@@ -350,8 +347,8 @@ fn companion(path: &std::path::Path, just_installed: bool) -> Result<()> {
     Ok(())
 }
 
-async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
-    let path = path.to_path_buf();
+/// The log: the console window, and GAZE's own (`logs.rs`).
+fn start_log() {
     use tracing_subscriber::Layer;
     use tracing_subscriber::filter::{FilterFn, LevelFilter};
     use tracing_subscriber::layer::SubscriberExt;
@@ -367,6 +364,167 @@ async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
         .with(console.with_filter(LevelFilter::INFO))
         .with(logs::LogLayer.with_filter(FilterFn::new(logs::wanted).with_max_level_hint(LevelFilter::DEBUG)))
         .init();
+}
+
+/// The settings, and whether they have to be saved (a new file, or an older one brought up to date).
+/// A settings file that can't be read: start in safe mode (nothing is
+/// saved over it) so it can be fixed from the web page. The cameras keep
+/// recording with the last good copy (refreshed at every good start and
+/// save); only without one does GAZE start without cameras.
+fn read_settings(path: &std::path::Path) -> (config::Config, bool) {
+    let good = path.with_extension("toml.good");
+    match config::Config::load_or_create(path) {
+        Ok(x) => {
+            if path.exists()
+                && let Ok(b) = std::fs::read(path)
+            {
+                let _ = sync::write_atomic(&good, &b);
+            }
+            x
+        }
+        Err(e) => {
+            let problem = format!("{e:#}");
+            config::Config::set_safe_mode(problem.clone());
+            match std::fs::read_to_string(&good).ok().and_then(|t| config::Config::from_toml(&t).ok()) {
+                Some((c, _)) => {
+                    error!("the settings file can't be used: {problem} — recording with the last good copy ({}) in safe mode (fix it on the web page)", good.display());
+                    config::Config::set_safe_mode_on_good_copy();
+                    (c, false)
+                }
+                None => {
+                    error!("the settings file can't be used: {problem} — starting in safe mode without cameras (fix it on the web page)");
+                    (config::Config::rescue(&std::fs::read_to_string(path).unwrap_or_default()), false)
+                }
+            }
+        }
+    }
+}
+
+/// Which ffmpeg there is, and what the graphics card can do with it. Some: still to be measured, once GAZE has started.
+async fn find_ffmpeg(cfg: &mut config::Config, path: &std::path::Path, data_dir: &std::path::Path) -> Result<Option<ffmpeg::Capabilities>> {
+    let mut caps = ffmpeg::capabilities(&cfg.server.ffmpeg_path).await;
+    // Not installed: GAZE's own copy, if it has one (downloaded before).
+    if caps.ffmpeg_version.is_empty()
+        && let Some(own) = getffmpeg::own_ffmpeg(data_dir)
+    {
+        let own = own.to_string_lossy().into_owned();
+        let c2 = ffmpeg::capabilities(&own).await;
+        if !c2.ffmpeg_version.is_empty() {
+            info!("using GAZE's own ffmpeg: {own}");
+            cfg.server.ffmpeg_path = own;
+            cfg.save(path)?;
+            caps = c2;
+        }
+    }
+    if caps.ffmpeg_version.is_empty() {
+        getffmpeg::MISSING.store(true, std::sync::atomic::Ordering::SeqCst);
+        warn!("ffmpeg not found at \"{}\" — install ffmpeg or set the path in Settings", cfg.server.ffmpeg_path);
+    } else {
+        info!("{}", caps.ffmpeg_version);
+        // How recordings are named (UTC where this ffmpeg can): checked once,
+        // before the cameras start.
+        let ff = cfg.server.ffmpeg_path.clone();
+        let _ = tokio::task::spawn_blocking(move || storage::utc_names(&ff)).await;
+        // Video on the graphics card where possible (Settings → GPU
+        // acceleration → Choose automatically).
+        // The choice is measured once and remembered (it took up to a
+        // minute, before the page could open): measured again only when
+        // ffmpeg changes, and then after GAZE has started.
+        if cfg.hardware.auto {
+            match ffmpeg::auto_cached(data_dir, &caps) {
+                Some((a, e, g)) => {
+                    let hw = config::HardwareConfig { hwaccel: a, encoder: e, gpu_substreams: g, ..cfg.hardware.clone() };
+                    if hw != cfg.hardware {
+                        cfg.hardware = hw;
+                        cfg.save(path)?;
+                    }
+                }
+                None => return Ok(Some(caps)),
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// All that goes on beside the cameras for as long as GAZE runs.
+fn start_jobs(mgr: &std::sync::Arc<manager::Manager>) {
+    pulse::start(mgr);
+    job(mgr, "computer facts", computer::run);
+    job(mgr, "clean-up", manager::Manager::housekeeping);
+    job(mgr, "keeping awake", awake::run);
+    job(mgr, "other GAZE servers", remote::keep_in_step);
+    job(mgr, "privacy mode", manager::Manager::privacy_watch);
+    job(mgr, "computer readings", |m| m.monitor.clone().run());
+    job(mgr, "backup", backup::run);
+    job(mgr, "shared links", cloud::sweep_shared);
+    job(mgr, "deep storage", archive::run);
+    job(mgr, "watchdog link", watchdog_ctl::run);
+    #[cfg(windows)]
+    if getffmpeg::MISSING.load(std::sync::atomic::Ordering::SeqCst) {
+        job(mgr, "ffmpeg download", getffmpeg::fetch_and_use);
+    }
+    job(mgr, "scrubbing pictures", scrub::run);
+    job(mgr, "recording index", hls::keep_indexed);
+    job(mgr, "finished recordings", finalize::run);
+    job(mgr, "camera search", discover::daily);
+    job(mgr, "faces and plates", identify::run);
+    job(mgr, "talk", talkmix::run);
+    job(mgr, "notifications", notify::run);
+    // Collected email notifications (Settings → Notifications → Email → How often).
+    job(mgr, "collected email", |m| mail::run_collected(move || m.config().notify.email));
+    // Home / Away / Night: a spoken warning or the siren when a person is seen (if the mode asks).
+    job(mgr, "siren and warnings", siren::respond);
+    job(mgr, "ready phrases", siren::prepare);
+    job(mgr, "presence", presence::run);
+    if cfg!(windows) {
+        // Shown by the tray icon (tray.rs).
+        job(mgr, "Windows notifications", desktop::run);
+        job(mgr, "Windows' own log", winlog::run);
+    }
+    job(mgr, "health warnings", health::run);
+    job(mgr, "time-lapses", longlapse::run);
+    job(mgr, "MQTT", mqtt::run);
+    job(mgr, "number plates now", inplate::run);
+    job(mgr, "learned states", states::run);
+    job(mgr, "drive health", smart::run);
+    job(mgr, "daily summary", digest::run);
+    job(mgr, "video summaries", synopsis::run);
+    job(mgr, "heat maps", heatmap::run);
+    job(mgr, "AI boxes", boxes::run);
+    job(mgr, "tracks", tracks::run);
+    job(mgr, "webhooks", hooks::run);
+    job(mgr, "cameras' own alerts", onvif_events::run);
+    job(mgr, "cameras' clocks", camclock::run);
+    piper::init(&mgr.data_dir);
+    library::init(&mgr.data_dir);
+    hls::init(&mgr.data_dir);
+    storage::init_index(&mgr.data_dir);
+    {
+        // Saved indexes of recordings long deleted: tidied once a day.
+        let keep = mgr.config().storage.retention_days.max(30) + 30;
+        tokio::spawn(async move {
+            loop {
+                let _ = tokio::task::spawn_blocking(move || hls::tidy_store(keep)).await;
+                tokio::time::sleep(std::time::Duration::from_secs(86400)).await;
+            }
+        });
+    }
+    job(mgr, "voices", piper::keep_ready);
+    job(mgr, "AI downloads", prefetch::run);
+    job(mgr, "sounds", sound::run);
+    job(mgr, "picture search", clip::run);
+    job(mgr, "automatic tracking", ptz_auto::run);
+    job(mgr, "live streaming", rtmp::run);
+    job(mgr, "updates", update::run);
+    // go2rtc, when chosen as the streaming engine (Settings → System).
+    job(mgr, "go2rtc", go2rtc::run);
+    job(mgr, "AI engine", infer::run);
+    job(mgr, "recording folders", storage::watch_roots);
+}
+
+async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
+    let path = path.to_path_buf();
+    start_log();
     // HTTPS (cloud AI, model download) uses rustls with the ring crypto backend.
     let _ = rustls::crypto::ring::default_provider().install_default();
 
@@ -383,37 +541,8 @@ async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
     }
     let running = update::Running(data_dir.clone());
 
-    // A settings file that can't be read: start in safe mode (nothing is
-    // saved over it) so it can be fixed from the web page. The cameras keep
-    // recording with the last good copy (refreshed at every good start and
-    // save); only without one does GAZE start without cameras.
     let first_install = !path.exists();
-    let good = path.with_extension("toml.good");
-    let (mut cfg, needs_save) = match config::Config::load_or_create(&path) {
-        Ok(x) => {
-            if path.exists()
-                && let Ok(b) = std::fs::read(&path)
-            {
-                let _ = crate::sync::write_atomic(&good, &b);
-            }
-            x
-        }
-        Err(e) => {
-            let problem = format!("{e:#}");
-            config::Config::set_safe_mode(problem.clone());
-            match std::fs::read_to_string(&good).ok().and_then(|t| config::Config::from_toml(&t).ok()) {
-                Some((c, _)) => {
-                    error!("the settings file can't be used: {problem} — recording with the last good copy ({}) in safe mode (fix it on the web page)", good.display());
-                    config::Config::set_safe_mode_on_good_copy();
-                    (c, false)
-                }
-                None => {
-                    error!("the settings file can't be used: {problem} — starting in safe mode without cameras (fix it on the web page)");
-                    (config::Config::rescue(&std::fs::read_to_string(&path).unwrap_or_default()), false)
-                }
-            }
-        }
-    };
+    let (mut cfg, needs_save) = read_settings(&path);
     std::fs::create_dir_all(&data_dir).with_context(|| format!("creating {}", data_dir.display()))?;
     if first_install {
         prefetch::mark_first_install(&data_dir);
@@ -451,48 +580,7 @@ async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
         warn!("repaired {fixed} recording(s) left incomplete by an unexpected stop");
     }
 
-    let mut bench_later: Option<ffmpeg::Capabilities> = None;
-    let mut caps = ffmpeg::capabilities(&cfg.server.ffmpeg_path).await;
-    // Not installed: GAZE's own copy, if it has one (downloaded before).
-    if caps.ffmpeg_version.is_empty()
-        && let Some(own) = getffmpeg::own_ffmpeg(&data_dir)
-    {
-        let own = std::path::absolute(&own).unwrap_or(own).to_string_lossy().into_owned();
-        let c2 = ffmpeg::capabilities(&own).await;
-        if !c2.ffmpeg_version.is_empty() {
-            info!("using GAZE's own ffmpeg: {own}");
-            cfg.server.ffmpeg_path = own;
-            cfg.save(&path)?;
-            caps = c2;
-        }
-    }
-    if caps.ffmpeg_version.is_empty() {
-        getffmpeg::MISSING.store(true, std::sync::atomic::Ordering::SeqCst);
-        warn!("ffmpeg not found at \"{}\" — install ffmpeg or set the path in Settings", cfg.server.ffmpeg_path);
-    } else {
-        info!("{}", caps.ffmpeg_version);
-        // How recordings are named (UTC where this ffmpeg can): checked once,
-        // before the cameras start.
-        let ff = cfg.server.ffmpeg_path.clone();
-        let _ = tokio::task::spawn_blocking(move || storage::utc_names(&ff)).await;
-        // Video on the graphics card where possible (Settings → GPU
-        // acceleration → Choose automatically).
-        // The choice is measured once and remembered (it took up to a
-        // minute, before the page could open): measured again only when
-        // ffmpeg changes, and then after GAZE has started.
-        if cfg.hardware.auto {
-            match ffmpeg::auto_cached(&data_dir, &caps) {
-                Some((a, e, g)) => {
-                    let hw = config::HardwareConfig { hwaccel: a, encoder: e, gpu_substreams: g, ..cfg.hardware.clone() };
-                    if hw != cfg.hardware {
-                        cfg.hardware = hw;
-                        cfg.save(&path)?;
-                    }
-                }
-                None => bench_later = Some(caps.clone()),
-            }
-        }
-    }
+    let bench_later = find_ffmpeg(&mut cfg, &path, &data_dir).await?;
     info!("{} camera(s); recordings in {}", cfg.cameras.len(), cfg.storage.dir.display());
 
     // Before any camera starts: another GAZE there ends this one, another program doesn't.
@@ -504,85 +592,14 @@ async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
         // The old login is now an account: take its password out of the file.
         mgr.config().save(&path)?;
     }
-    pulse::start(&mgr);
-    job(&mgr, "computer facts", computer::run);
-    job(&mgr, "clean-up", manager::Manager::housekeeping);
-    job(&mgr, "keeping awake", awake::run);
-    job(&mgr, "other GAZE servers", remote::keep_in_step);
-    job(&mgr, "privacy mode", manager::Manager::privacy_watch);
-    job(&mgr, "computer readings", |m| m.monitor.clone().run());
-    job(&mgr, "backup", backup::run);
-    job(&mgr, "shared links", cloud::sweep_shared);
-    job(&mgr, "deep storage", archive::run);
-    job(&mgr, "watchdog link", watchdog_ctl::run);
-    #[cfg(windows)]
-    if getffmpeg::MISSING.load(std::sync::atomic::Ordering::SeqCst) {
-        job(&mgr, "ffmpeg download", getffmpeg::fetch_and_use);
-    }
-    job(&mgr, "scrubbing pictures", scrub::run);
-    job(&mgr, "recording index", hls::keep_indexed);
-    job(&mgr, "finished recordings", finalize::run);
-    job(&mgr, "camera search", discover::daily);
-    job(&mgr, "faces and plates", identify::run);
-    job(&mgr, "talk", talkmix::run);
-    job(&mgr, "notifications", notify::run);
-    // Collected email notifications (Settings → Notifications → Email → How often).
-    job(&mgr, "collected email", |m| mail::run_collected(move || m.config().notify.email));
-    // Home / Away / Night: a spoken warning or the siren when a person is seen (if the mode asks).
-    job(&mgr, "siren and warnings", siren::respond);
-    job(&mgr, "ready phrases", siren::prepare);
-    job(&mgr, "presence", presence::run);
-    if cfg!(windows) {
-        // Shown by the tray icon (tray.rs).
-        job(&mgr, "Windows notifications", desktop::run);
-        job(&mgr, "Windows' own log", winlog::run);
-    }
-    job(&mgr, "health warnings", health::run);
-    job(&mgr, "time-lapses", longlapse::run);
-    job(&mgr, "MQTT", mqtt::run);
-    job(&mgr, "number plates now", inplate::run);
-    job(&mgr, "learned states", states::run);
-    job(&mgr, "drive health", smart::run);
-    job(&mgr, "daily summary", digest::run);
-    job(&mgr, "video summaries", synopsis::run);
-    job(&mgr, "heat maps", heatmap::run);
-    job(&mgr, "AI boxes", boxes::run);
-    job(&mgr, "tracks", tracks::run);
-    job(&mgr, "webhooks", hooks::run);
-    job(&mgr, "cameras' own alerts", onvif_events::run);
-    job(&mgr, "cameras' clocks", camclock::run);
-    piper::init(&mgr.data_dir);
-    library::init(&std::path::absolute(&mgr.data_dir).unwrap_or(mgr.data_dir.clone()));
-    hls::init(&std::path::absolute(&mgr.data_dir).unwrap_or(mgr.data_dir.clone()));
-    storage::init_index(&std::path::absolute(&mgr.data_dir).unwrap_or(mgr.data_dir.clone()));
-    {
-        // Saved indexes of recordings long deleted: tidied once a day.
-        let keep = mgr.config().storage.retention_days.max(30) + 30;
-        tokio::spawn(async move {
-            loop {
-                let _ = tokio::task::spawn_blocking(move || hls::tidy_store(keep)).await;
-                tokio::time::sleep(std::time::Duration::from_secs(86400)).await;
-            }
-        });
-    }
-    job(&mgr, "voices", piper::keep_ready);
-    job(&mgr, "AI downloads", prefetch::run);
-    job(&mgr, "sounds", sound::run);
-    job(&mgr, "picture search", clip::run);
-    job(&mgr, "automatic tracking", ptz_auto::run);
-    job(&mgr, "live streaming", rtmp::run);
-    job(&mgr, "updates", update::run);
-    // go2rtc, when chosen as the streaming engine (Settings → System).
-    job(&mgr, "go2rtc", go2rtc::run);
-    job(&mgr, "AI engine", infer::run);
-    job(&mgr, "recording folders", storage::watch_roots);
+    start_jobs(&mgr);
     if let Some(caps) = bench_later {
         tokio::spawn(ffmpeg::auto_in_background(mgr.clone(), caps));
     }
 
     let https_port = mgr.config().server.https_port;
     if https_port > 0 {
-        let bind = listen.rsplit_once(':').map(|(h, _)| h.to_string()).unwrap_or_else(|| "0.0.0.0".into());
+        let bind = listen.rsplit_once(':').map_or_else(|| "0.0.0.0".into(), |(h, _)| h.to_string());
         tokio::spawn(tls::serve(mgr.clone(), bind, https_port));
     }
     let port = page.local_addr()?.port();
@@ -601,7 +618,7 @@ async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
                 }
             };
             info!("the web interface has its usual port again ({listen})");
-            launch::set_address(&m.data_dir, |a| a.port = page.local_addr().map(|a| a.port()).unwrap_or(a.port));
+            launch::set_address(&m.data_dir, |a| a.port = page.local_addr().map_or(a.port, |a| a.port()));
             watchdog_ctl::keep_url(&m);
             serve_page(page, m).await;
         });
@@ -610,8 +627,8 @@ async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
     if with_tray {
         tray::start(
             tray::TrayInfo {
-                recordings: std::path::absolute(&cfg.storage.dir).unwrap_or(cfg.storage.dir.clone()),
-                log: std::path::absolute(mgr.data_dir.join("nvr.log")).unwrap_or_default(),
+                recordings: fsbrowse::full_path(&cfg.storage.dir),
+                log: mgr.data_dir.join("nvr.log"),
                 config: mgr.cfg_path.clone(),
                 companion: false,
                 data: mgr.data_dir.clone(),
@@ -624,7 +641,7 @@ async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
     }
     #[cfg(windows)]
     if with_tray {
-        launch::make_shortcuts(&std::path::absolute(&mgr.data_dir).unwrap_or(mgr.data_dir.clone()));
+        launch::make_shortcuts(&mgr.data_dir);
         if let Ok(exe) = std::env::current_exe() {
             let settings = mgr.cfg_path.clone();
             std::thread::spawn(move || uninstall::register(&exe, &settings));
@@ -636,7 +653,7 @@ async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(800));
             let url = launch::first_url(&settings, https_port > 0);
-            launch::open_ui(url, &std::path::absolute(&d).unwrap_or(d.clone()));
+            launch::open_ui(url, &d);
         });
     }
 

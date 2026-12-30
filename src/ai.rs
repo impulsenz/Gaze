@@ -119,10 +119,10 @@ pub fn canon_list(list: &mut Vec<String>) -> bool {
     changed
 }
 
-/// Animals the built-in model knows ("ignore motion set off by animals").
 /// Pets (Ignore pets).
 pub const PETS: &[&str] = &["dog", "cat"];
 
+/// Animals the built-in model knows ("ignore motion set off by animals").
 pub const ANIMALS: &[&str] = &["bird", "cat", "dog", "horse", "sheep", "cow", "elephant", "bear", "zebra", "giraffe"];
 
 /// Objects most useful for home security, offered as alert choices.
@@ -174,6 +174,13 @@ pub struct Detection {
     pub y: f32,
     pub w: f32,
     pub h: f32,
+}
+
+impl Detection {
+    /// Its box: x, y, width, height.
+    pub fn rect(&self) -> [f32; 4] {
+        [self.x, self.y, self.w, self.h]
+    }
 }
 
 #[derive(Debug)]
@@ -249,7 +256,7 @@ impl Ai {
             // The built-in AI runs on this computer's processor: at most a
             // quarter of its cores at once, so recording and live view keep
             // their share.
-            busy: tokio::sync::Semaphore::new(std::thread::available_parallelism().map(|n| n.get() / 4).unwrap_or(1).clamp(1, 4)),
+            busy: tokio::sync::Semaphore::new(std::thread::available_parallelism().map_or(1, |n| n.get() / 4).clamp(1, 4)),
             cfg,
             models_dir: data_dir.join("models"),
             model: Mutex::new(None),
@@ -565,7 +572,7 @@ impl Yolox {
         let size = if name.contains("nano") || name.contains("tiny") { 416 } else { 640 };
         let net = crate::infer::load(path, &format!("object detection ({name})"), || {
             use tract_onnx::prelude::*;
-            tract_onnx::onnx()
+            onnx()
                 .model_for_path(path)
                 .map_err(|e| anyhow!("{e}"))?
                 .with_input_fact(0, f32::fact([1, 3, size, size]).into())
@@ -583,7 +590,7 @@ impl Yolox {
     pub fn load_custom(path: &Path, size: usize, labels: Vec<String>) -> Result<Self> {
         let net = crate::infer::load(path, "object detection (your model)", || {
             use tract_onnx::prelude::*;
-            tract_onnx::onnx()
+            onnx()
                 .model_for_path(path)
                 .map_err(|e| anyhow!("{e}"))?
                 .with_input_fact(0, f32::fact([1, 3, size, size]).into())
@@ -704,7 +711,7 @@ pub fn decode_custom(data: &[f32], size: usize, labels: &[String], r: f32, fw: f
         let y0 = ((cy - h / 2.0) / fh).clamp(0.0, 1.0);
         dets.push(Detection {
             // (A COCO model's car and truck: "vehicle", as the built-in models.)
-            label: labels.get(class).map(|l| canon(l).to_string()).unwrap_or_else(|| format!("class {class}")),
+            label: labels.get(class).map_or_else(|| format!("class {class}"), |l| canon(l).to_string()),
             score,
             x: x0,
             y: y0,
@@ -807,8 +814,7 @@ fn hub_shape(dir: &Path, setting: &str, added: &[crate::config::AddedModel]) -> 
     let size = mine.map(|a| a.size as usize).filter(|&s| s > 0).unwrap_or_else(|| {
         read("preprocessor_config.json")
             .and_then(|j| j["size"]["height"].as_u64().or_else(|| j["size"]["shortest_edge"].as_u64()).or_else(|| j["size"].as_u64()))
-            .map(|n| n as usize)
-            .unwrap_or(640)
+            .map_or(640, |n| n as usize)
     });
     let mut labels = mine.map(|a| a.labels.clone()).unwrap_or_default();
     if labels.is_empty()
@@ -823,27 +829,26 @@ fn hub_shape(dir: &Path, setting: &str, added: &[crate::config::AddedModel]) -> 
     (size.clamp(160, 1280) / 32 * 32, labels)
 }
 
-/// How much two boxes overlap: their shared area over their joined area (0..1).
-pub fn iou(a: &Detection, b: &Detection) -> f32 {
-    let x0 = a.x.max(b.x);
-    let y0 = a.y.max(b.y);
-    let x1 = (a.x + a.w).min(b.x + b.w);
-    let y1 = (a.y + a.h).min(b.y + b.h);
-    let inter = (x1 - x0).max(0.0) * (y1 - y0).max(0.0);
-    let union = a.w * a.h + b.w * b.h - inter;
-    if union <= 0.0 { 0.0 } else { inter / union }
+/// The area that two boxes (x, y, width, height) share.
+fn shared(a: &[f32; 4], b: &[f32; 4]) -> f32 {
+    let w = (a[0] + a[2]).min(b[0] + b[2]) - a[0].max(b[0]);
+    let h = (a[1] + a[3]).min(b[1] + b[3]) - a[1].max(b[1]);
+    w.max(0.0) * h.max(0.0)
+}
+
+/// How much two boxes (x, y, width, height) overlap: the area they share over the area they cover together (0..1).
+pub fn iou(a: &[f32; 4], b: &[f32; 4]) -> f32 {
+    let both = shared(a, b);
+    let all = a[2] * a[3] + b[2] * b[3] - both;
+    if all <= 0.0 { 0.0 } else { both / all }
 }
 
 /// Two boxes that are most likely the same thing (a cat also detected as a
 /// person, or the same object a moment later).
 pub fn same_object(a: &Detection, b: &Detection) -> bool {
-    let x0 = a.x.max(b.x);
-    let y0 = a.y.max(b.y);
-    let x1 = (a.x + a.w).min(b.x + b.w);
-    let y1 = (a.y + a.h).min(b.y + b.h);
-    let inter = (x1 - x0).max(0.0) * (y1 - y0).max(0.0);
-    let smaller = (a.w * a.h).min(b.w * b.h);
-    iou(a, b) > 0.45 || (smaller > 0.0 && inter / smaller > 0.75)
+    let (a, b) = (a.rect(), b.rect());
+    let smaller = (a[2] * a[3]).min(b[2] * b[3]);
+    iou(&a, &b) > 0.45 || (smaller > 0.0 && shared(&a, &b) / smaller > 0.75)
 }
 
 /// One answer per object: when the same object is recognized as two
@@ -864,7 +869,7 @@ pub fn nms(mut dets: Vec<Detection>, thr: f32) -> Vec<Detection> {
     dets.sort_by(|a, b| b.score.total_cmp(&a.score));
     let mut keep: Vec<Detection> = Vec::new();
     for d in dets {
-        if !keep.iter().any(|k| k.label == d.label && iou(k, &d) > thr) {
+        if !keep.iter().any(|k| k.label == d.label && iou(&k.rect(), &d.rect()) > thr) {
             keep.push(d);
         }
     }
@@ -985,7 +990,7 @@ mod night_tests {
         let Ok(dir) = std::env::var("NVR_TEST_AI_DIR") else {
             return;
         };
-        let dir = std::path::PathBuf::from(dir);
+        let dir = PathBuf::from(dir);
         let m = Yolox::load(&dir.join("yolox_tiny.onnx")).unwrap();
         let img = crate::imgutil::decode_jpeg(&std::fs::read(dir.join("zidane.jpg")).unwrap()).unwrap();
         for k in [0.25f32, 0.12, 0.06] {

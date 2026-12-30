@@ -499,7 +499,7 @@ impl Relay {
 
     /// For somebody who wanted one picture and got none: why. (`said`: what the program said that was to make it.)
     pub fn no_picture(&self, said: Option<String>) -> anyhow::Error {
-        let why = self.offline().or(self.status().error).or(said).map(|w| format!(": {}", address::redact(&w, &self.url)));
+        let why = self.offline().or(self.status().error).or(said).map(|w| format!(": {}", redact(&w, &self.url)));
         anyhow::anyhow!("no picture from the camera{}", why.unwrap_or_default())
     }
 
@@ -1263,10 +1263,10 @@ pub async fn grab_rgb_live(relay: &Relay, ffmpeg: &str, w: u32, h: u32) -> anyho
     let mut stdout = child.stdout.take().unwrap();
     let len = (w * h * 3) as usize;
     let (mut frame, mut got) = (vec![0u8; len], false);
-    let started = std::time::Instant::now();
+    let started = Instant::now();
     let r: anyhow::Result<()> = async {
         loop {
-            let t = std::time::Instant::now();
+            let t = Instant::now();
             let left = Duration::from_secs(8).saturating_sub(started.elapsed());
             match tokio::time::timeout(left.max(Duration::from_millis(50)), stdout.read_exact(&mut frame)).await {
                 Ok(Ok(_)) => {
@@ -1313,7 +1313,7 @@ fn grab_with(relay: &Relay, args: &[&str], mut cmd: tokio::process::Command) -> 
 
 /// A relay's pictures, a few a second, for as long as this is kept (inplate.rs).
 pub struct Pictures {
-    latest: tokio::sync::watch::Receiver<Option<crate::imgutil::Frame>>,
+    latest: watch::Receiver<Option<crate::imgutil::Frame>>,
     _child: Child,
     _stop: tokio_util::sync::DropGuard,
 }
@@ -1332,7 +1332,7 @@ impl Pictures {
         let stop = CancellationToken::new();
         let _feed = feed(relay.subscribe(), child.stdin.take().unwrap(), stop.clone(), &said);
         let mut out = child.stdout.take().unwrap();
-        let (tx, latest) = tokio::sync::watch::channel(None);
+        let (tx, latest) = watch::channel(None);
         // (Read on while the last one is looked at, so the next is never an old one.)
         tokio::spawn(async move {
             loop {
@@ -1378,8 +1378,8 @@ pub async fn grab_rgb(relay: &Relay, ffmpeg: &str, w: u32, h: u32) -> anyhow::Re
 mod tests {
     #[tokio::test]
     async fn who_is_too_slow_gets_no_more_and_learns_why() {
-        let piece = super::Bytes::from(vec![0u8; 1000]);
-        let ((mut quick, mut all), (mut slow, mut late)) = (super::Consumer::new(8), super::Consumer::new(8));
+        let piece = Bytes::from(vec![0u8; 1000]);
+        let ((mut quick, mut all), (mut slow, mut late)) = (Consumer::new(8), Consumer::new(8));
         for i in 0..20 {
             assert!(quick.give(&piece) && all.recv().await.is_some());
             // (After the first "no" it isn't asked again.)
@@ -1395,7 +1395,7 @@ mod tests {
         }
         assert!(late.recv().await.is_none());
         // One that has gone away is not slow.
-        let (mut c, video) = super::Consumer::new(8);
+        let (mut c, video) = Consumer::new(8);
         drop(video);
         assert!(!c.give(&piece) && c.behind.get().is_none());
     }
@@ -1406,24 +1406,24 @@ mod tests {
         // (More than fits in the pipe, for a program that doesn't look at first.)
         const PIECE: usize = 200_000;
         for live in [true, false] {
-            let (mut consumer, video) = super::Consumer::new(8);
+            let (mut consumer, video) = Consumer::new(8);
             let mut cmd = tokio::process::Command::new("sh");
-            cmd.args(["-c", "sleep 1; wc -c"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped());
+            cmd.args(["-c", "sleep 1; wc -c"]).stdin(Stdio::piped()).stdout(Stdio::piped());
             let (mut child, said) = crate::ran::start(&mut cmd, "test").unwrap();
-            let (stdin, stop) = (child.stdin.take().unwrap(), super::CancellationToken::new());
-            let _feed = if live { super::feed(video, stdin, stop, &said) } else { super::feed_all(super::Bytes::new(), video, stdin, stop, &said) };
-            let piece = super::Bytes::from(vec![0u8; PIECE]);
+            let (stdin, stop) = (child.stdin.take().unwrap(), CancellationToken::new());
+            let _feed = if live { feed(video, stdin, stop, &said) } else { feed_all(Bytes::new(), video, stdin, stop, &said) };
+            let piece = Bytes::from(vec![0u8; PIECE]);
             assert!(consumer.give(&piece));
             // (It has taken that one, and waits.)
             while consumer.to.capacity() < 8 {
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                tokio::time::sleep(Duration::from_millis(5)).await;
             }
             while consumer.give(&piece) {}
             drop(consumer);
             let mut out = String::new();
-            tokio::io::AsyncReadExt::read_to_string(&mut child.stdout.take().unwrap(), &mut out).await.unwrap();
+            AsyncReadExt::read_to_string(&mut child.stdout.take().unwrap(), &mut out).await.unwrap();
             assert_eq!(out.trim().parse::<usize>().unwrap(), if live { 1 } else { 9 } * PIECE);
-            assert_eq!(said.over(&mut child).await.as_deref(), Some(super::TOO_SLOW));
+            assert_eq!(said.over(&mut child).await.as_deref(), Some(TOO_SLOW));
         }
     }
 
@@ -1445,8 +1445,8 @@ mod tests {
             std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
             p.to_string_lossy().into_owned()
         };
-        let cancel = tokio_util::sync::CancellationToken::new();
-        let relay = super::Relay::new("t", ("t", false), "main stream", "rtsp://127.0.0.1:1/x", "tcp", &program("waits", "exec sleep 60"), cancel.clone(), 0);
+        let cancel = CancellationToken::new();
+        let relay = Relay::new("t", ("t", false), "main stream", "rtsp://127.0.0.1:1/x", "tcp", &program("waits", "exec sleep 60"), cancel.clone(), 0);
         let env = crate::manager::RuntimeEnv {
             ffmpeg_path: program("slow", "echo out_time_us=1000000; sleep 1; exec cat >/dev/null"),
             segment_seconds: 10,
@@ -1466,25 +1466,25 @@ mod tests {
             }
             panic!("not within 10 s: {:?}", recorder.status());
         };
-        let video = super::Bytes::from([&[0x47u8][..], &[0; super::TS - 1]].concat().repeat(7));
-        let mut parser = super::TsParser::default();
-        relay.it_sends(super::StreamInfo { codec: "h264".into(), ..Default::default() });
+        let video = Bytes::from([&[0x47u8][..], &[0; TS - 1]].concat().repeat(7));
+        let mut parser = TsParser::default();
+        relay.it_sends(StreamInfo { codec: "h264".into(), ..Default::default() });
         // The first of it starts the recording…
         until(&|| relay.status().consumers == 1).await;
         relay.forward(&mut parser, video.clone());
         until(&|| recorder.status().state == RecState::Recording).await;
         // …then more comes than it takes, and may wait for it.
-        for _ in 0..super::QUEUE_CHUNKS + 200 {
+        for _ in 0..QUEUE_CHUNKS + 200 {
             relay.forward(&mut parser, video.clone());
         }
         assert_eq!(relay.status().consumers, 0);
         until(&|| recorder.status().state == RecState::Retrying).await;
         let s = recorder.status();
         let why = s.too_slow.unwrap().1;
-        assert!(why.starts_with(&format!("{}: ", super::TOO_SLOW)) && why.contains(" behind at ") && why.contains("; its drive takes ") && why.ends_with(" MB/s"), "{why}");
+        assert!(why.starts_with(&format!("{}: ", TOO_SLOW)) && why.contains(" behind at ") && why.contains("; its drive takes ") && why.ends_with(" MB/s"), "{why}");
         let lines = crate::logs::buffer().query(&crate::logs::LogQuery { camera: Some("Slow".into()), ..Default::default() });
         let said: Vec<_> = lines.iter().map(|l| (l.level, l.message.as_str())).filter(|(_, m)| m.starts_with("[Slow] recording: ")).collect();
-        assert!(said.contains(&("warn", &format!("[Slow] recording: {}; retrying in 2s", super::TOO_SLOW))), "{said:#?}");
+        assert!(said.contains(&("warn", &format!("[Slow] recording: {}; retrying in 2s", TOO_SLOW))), "{said:#?}");
         assert!(!said.iter().any(|(_, m)| m.contains("the camera's video ended")), "{said:#?}");
         assert_eq!(s.last_error, Some(why));
         cancel.cancel();
@@ -1497,7 +1497,7 @@ mod tests {
         ffmpeg::keep_error(&mut kept, "Error opening input file rtsp://admin:****@192.168.1.51:554/Streaming/Channels/101.".into());
         ffmpeg::keep_error(&mut kept, "Error opening input files: Server returned 401 Unauthorized (authorization failed)".into());
         assert_eq!(kept.as_deref(), Some("Server returned 401 Unauthorized (authorization failed)"));
-        assert!(super::login_refused(kept.as_deref().unwrap()));
+        assert!(login_refused(kept.as_deref().unwrap()));
         // The camera's own answer counts most, and a real first error stays.
         let mut kept = None;
         ffmpeg::keep_error(&mut kept, "Connection to tcp://192.168.1.51:554?timeout=0 failed: Connection refused".into());
@@ -1510,7 +1510,7 @@ mod tests {
             ffmpeg::keep_error(&mut kept, format!("method SETUP failed: {said}"));
             assert_eq!(kept, Some(format!("the camera answered {is} to SETUP")));
         }
-        assert!(super::login_refused(kept.as_deref().unwrap()));
+        assert!(login_refused(kept.as_deref().unwrap()));
         let mut kept = Some("Connection timed out".to_string());
         ffmpeg::keep_error(&mut kept, "Error opening input files: End of file".into());
         assert_eq!(kept.as_deref(), Some("Connection timed out"));

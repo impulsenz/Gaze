@@ -4,6 +4,7 @@
 use crate::clock::{DateTime, Duration as CDuration, Local, NaiveTime};
 use crate::events::Event;
 use crate::manager::{CameraRuntime, Manager};
+use crate::mp4;
 use crate::storage::{self, Recording};
 use crate::sync::MutexExt;
 use serde::Serialize;
@@ -11,7 +12,6 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-/// Object labels with their own filter tick box; anything else is "other".
 /// Objects with their own button in the Alerts filter; "Other objects"
 /// is everything else.
 pub const FILTER_LABELS: &[&str] = &["sound", "vehicle", "person", "car", "truck", "motorcycle", "bicycle", "dog", "cat", "package"];
@@ -341,7 +341,7 @@ pub fn search(mgr: &Manager, q: &Query) -> Vec<Item> {
                     // The picture can be replaced by a better one while the
                     // alert is in progress: versioned by when it was taken
                     // (no disk read per alert).
-                    let v = e.thumb_at.map(|x| x.timestamp_millis()).unwrap_or(0);
+                    let v = e.thumb_at.map_or(0, |x| x.timestamp_millis());
                     format!("{}?v={v}", event_file_url(id, t))
                 }),
                 download: e.clip.as_ref().map(|c| format!("{}?download=1", event_file_url(id, c))),
@@ -512,8 +512,8 @@ pub fn timeline(mgr: &Manager, cameras: &[String], from: DateTime<Local>, to: Da
             name: rt.cfg.name.clone(),
             segments,
             events,
-            pruning: crate::storage::pruning(&rt.dir),
-            deep_loading: plan.is_some() && crate::storage::deep_loading(&rt.dir),
+            pruning: storage::pruning(&rt.dir),
+            deep_loading: plan.is_some() && storage::deep_loading(&rt.dir),
             since: None,
             now: Local::now().timestamp_millis(),
             settling,
@@ -553,7 +553,7 @@ pub fn calendar(mgr: &Manager, cameras: &[String], from: DateTime<Local>, to: Da
         let deep = storage::archive_of(&rt.dir);
         let local = recordings(&rt).into_iter().map(|r| (r, rt.dir.clone()));
         let moved = deep.iter().flat_map(|d| storage::list_archived(&rt.dir).into_iter().map(move |r| (r, d.clone())));
-        let mut names: std::collections::HashMap<PathBuf, Vec<String>> = std::collections::HashMap::new();
+        let mut names: HashMap<PathBuf, Vec<String>> = HashMap::new();
         // HD counts on a day only where it was recorded full-time (`full_time_hd`), not just around alerts.
         let mut hd: std::collections::BTreeMap<crate::clock::NaiveDate, HdDay> = std::collections::BTreeMap::new();
         for (r, dir) in local.chain(moved).filter(|(r, _)| r.end >= from && r.start <= to) {
@@ -802,7 +802,7 @@ pub fn export_plan(rt: &Arc<CameraRuntime>, from: DateTime<Local>, to: DateTime<
     let recs = files(&rt.dir);
     // The picture sizes that tell the streams apart, read now if not known
     // (as the timeline does, so both agree).
-    let mut by_dir: std::collections::HashMap<PathBuf, Vec<String>> = std::collections::HashMap::new();
+    let mut by_dir: HashMap<PathBuf, Vec<String>> = HashMap::new();
     for (r, d) in &recs {
         by_dir.entry(d.clone()).or_default().push(r.name.clone());
     }
@@ -849,19 +849,23 @@ pub fn export_plan(rt: &Arc<CameraRuntime>, from: DateTime<Local>, to: DateTime<
 
 /// HD where there is any (no mixing of picture sizes: those pieces that
 /// can be joined as they are), for the Evidence Locker and alert videos.
-pub fn export_best(rt: &Arc<CameraRuntime>, from: DateTime<Local>, to: DateTime<Local>) -> ExportPlan {
-    let hd = export_plan(rt, from, to, ExportQuality::Main);
-    if hd.parts.is_empty() { export_plan(rt, from, to, ExportQuality::Sub) } else { hd }
+/// (Off to the side: listing the recordings takes a while on a slow drive.)
+pub async fn export_best(rt: &Arc<CameraRuntime>, from: DateTime<Local>, to: DateTime<Local>) -> ExportPlan {
+    let rt = rt.clone();
+    let best = move || {
+        let hd = export_plan(&rt, from, to, ExportQuality::Main);
+        if hd.parts.is_empty() { export_plan(&rt, from, to, ExportQuality::Sub) } else { hd }
+    };
+    tokio::task::spawn_blocking(best).await.unwrap_or_default()
 }
 
-/// New (not yet viewed) alerts in the last week. Plain motion (nothing
+/// Alerts of the last week not viewed yet, of these cameras (None: all). Plain motion (nothing
 /// recognised) isn't counted: it's there to look up, not to review.
-/// Alerts of the last week not viewed yet, of these cameras (None: all).
 pub fn unseen_count(mgr: &Manager, cameras: Option<&[String]>) -> usize {
     let from = Local::now() - CDuration::days(7);
     mgr.cameras()
         .iter()
-        .filter(|rt| cameras.is_none_or(|c| c.contains(&rt.cfg.id)))
+        .filter(|rt| crate::users::sees(&cameras, &rt.cfg.id))
         .flat_map(|rt| rt.events.between(from, Local::now()))
         .filter(|e| !e.labels.is_empty())
         .filter(|e| !mgr.seen.is_seen(&e.id, e.start))
@@ -912,8 +916,8 @@ pub fn recording_stream_in(rt: &CameraRuntime, dir: &std::path::Path, name: &str
 // read many at a time, and remembered on this computer (nvr-data/heights),
 // so each file is only ever read once.
 
-static HEIGHTS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<PathBuf, u32>>> = std::sync::LazyLock::new(Default::default);
-static HEIGHT_DIRS: std::sync::LazyLock<std::sync::Mutex<HashSet<PathBuf>>> = std::sync::LazyLock::new(Default::default);
+static HEIGHTS: std::sync::LazyLock<Mutex<HashMap<PathBuf, u32>>> = std::sync::LazyLock::new(Default::default);
+static HEIGHT_DIRS: std::sync::LazyLock<Mutex<HashSet<PathBuf>>> = std::sync::LazyLock::new(Default::default);
 static HEIGHT_STORE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 pub fn init(data_dir: &std::path::Path) {
@@ -960,7 +964,7 @@ fn prefetch_heights(dir: &std::path::Path, names: &[String]) {
     if found.is_empty() {
         return;
     }
-    let keep: std::collections::HashMap<String, u32> = {
+    let keep: HashMap<String, u32> = {
         let mut c = HEIGHTS.locked();
         for (p, h) in found {
             c.insert(p, h);
@@ -971,7 +975,7 @@ fn prefetch_heights(dir: &std::path::Path, names: &[String]) {
     if let Some(f) = heights_file(dir) {
         let _ = std::fs::create_dir_all(f.parent().unwrap());
         // Older entries for files out of view are kept too.
-        let mut all: std::collections::HashMap<String, u32> = std::fs::read_to_string(&f).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        let mut all: HashMap<String, u32> = std::fs::read_to_string(&f).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
         all.extend(keep);
         // Files deleted since (old footage): forgotten.
         all.retain(|n, _| storage::parse_start(n).is_some_and(|t| Local::now() - t < CDuration::days(400)));
@@ -995,7 +999,7 @@ fn load_remembered_heights(dir: &std::path::Path) {
     if HEIGHT_DIRS.locked().insert(dir.to_path_buf())
         && let Some(f) = heights_file(dir)
         && let Ok(t) = std::fs::read_to_string(&f)
-        && let Ok(m) = serde_json::from_str::<std::collections::HashMap<String, u32>>(&t)
+        && let Ok(m) = serde_json::from_str::<HashMap<String, u32>>(&t)
     {
         let mut c = HEIGHTS.locked();
         for (n, h) in m {
@@ -1005,7 +1009,7 @@ fn load_remembered_heights(dir: &std::path::Path) {
 }
 
 fn prefetch_heights_soon(dir: &std::path::Path, names: Vec<String>) {
-    static BUSY: std::sync::LazyLock<std::sync::Mutex<HashSet<PathBuf>>> = std::sync::LazyLock::new(Default::default);
+    static BUSY: std::sync::LazyLock<Mutex<HashSet<PathBuf>>> = std::sync::LazyLock::new(Default::default);
     // Remembered ones first (instant), so most are known straight away.
     load_remembered_heights(dir);
     let any = {
@@ -1034,77 +1038,31 @@ fn mp4_height_cached(path: &std::path::Path) -> Option<u32> {
     HEIGHTS.locked().get(path).copied()
 }
 
-/// Picture height of an MP4 file from its `moov` box (wherever it is).
+/// Picture height of an MP4 file.
 pub fn mp4_height(path: &std::path::Path) -> Option<u32> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut f = std::fs::File::open(path).ok()?;
-    let len = f.metadata().ok()?.len();
-    let mut pos = 0u64;
-    while pos + 8 <= len {
-        f.seek(SeekFrom::Start(pos)).ok()?;
-        let mut h = [0u8; 16];
-        f.read_exact(&mut h[..8]).ok()?;
-        let mut size = u32::from_be_bytes(h[0..4].try_into().ok()?) as u64;
-        let mut hdr = 8u64;
-        if size == 1 {
-            f.read_exact(&mut h[8..16]).ok()?;
-            size = u64::from_be_bytes(h[8..16].try_into().ok()?);
-            hdr = 16;
-        } else if size == 0 {
-            size = len - pos;
-        }
-        if size < hdr {
-            return None;
-        }
-        if &h[4..8] == b"moov" {
-            let n = (size - hdr).min(64 << 20) as usize;
-            let mut buf = vec![0; n];
-            f.read_exact(&mut buf).ok()?;
-            return tkhd_height(&buf);
-        }
-        pos += size;
-    }
-    None
+    tkhd_height(&mp4::moov(path)?)
 }
 
 /// The first track with a picture: its height (`tkhd` ends with width and
 /// height as 16.16 numbers).
 fn tkhd_height(b: &[u8]) -> Option<u32> {
-    let mut i = 0;
-    while i + 8 <= b.len() {
-        let size = u32::from_be_bytes(b[i..i + 4].try_into().ok()?) as usize;
-        if size < 8 || i + size > b.len() {
-            return None;
-        }
-        let body = &b[i + 8..i + size];
-        match &b[i + 4..i + 8] {
-            b"trak" => {
-                if let Some(h) = tkhd_height(body) {
-                    return Some(h);
-                }
-            }
-            b"tkhd" if body.len() >= 8 => {
-                let h = u32::from_be_bytes(body[body.len() - 4..].try_into().ok()?) >> 16;
-                if h > 0 {
-                    return Some(h);
-                }
-            }
-            _ => {}
-        }
-        i += size;
-    }
-    None
+    mp4::boxes(b).find_map(|(name, inside)| match name {
+        b"trak" => tkhd_height(inside),
+        b"tkhd" => mp4::be32(inside, inside.len().checked_sub(4)?).map(|h| h >> 16).filter(|h| *h > 0),
+        _ => None,
+    })
 }
 
 #[cfg(test)]
 mod mp4_tests {
+    use crate::mp4::tests::a_box as bx;
+
     #[test]
     fn reads_picture_height_from_the_header() {
         // moov > trak > tkhd, with width 1280 and height 720 at the end.
         let mut tkhd = vec![0u8; 84];
         tkhd[76..80].copy_from_slice(&(1280u32 << 16).to_be_bytes());
         tkhd[80..84].copy_from_slice(&(720u32 << 16).to_be_bytes());
-        let bx = |t: &[u8], body: &[u8]| [&((body.len() + 8) as u32).to_be_bytes()[..], t, body].concat();
         let file = [bx(b"ftyp", &[0; 8]), bx(b"mdat", &[1; 32]), bx(b"moov", &bx(b"trak", &bx(b"tkhd", &tkhd)))].concat();
         let p = std::env::temp_dir().join(format!("gaze-mp4-{}.mp4", std::process::id()));
         std::fs::write(&p, file).unwrap();
@@ -1158,9 +1116,9 @@ pub fn space_use(rt: &CameraRuntime) -> SpaceUse {
                 }
                 let n = dir_size(&p);
                 if e.file_name() == ".thumbs" {
-                    u.timelapse += n
+                    u.timelapse += n;
                 } else {
-                    u.other += n
+                    u.other += n;
                 }
                 continue;
             }

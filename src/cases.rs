@@ -86,6 +86,16 @@ struct Locker {
     cases: Vec<Case>,
 }
 
+impl Locker {
+    fn case(&mut self, id: &str) -> Result<&mut Case> {
+        self.cases.iter_mut().find(|c| c.id == id).context("no such case")
+    }
+
+    fn item(&mut self, case: &str, id: &str) -> Result<&mut Item> {
+        self.case(case)?.items.iter_mut().find(|i| i.id == id).context("no such item in this case")
+    }
+}
+
 static LOCKER: LazyLock<Mutex<Option<Locker>>> = LazyLock::new(|| Mutex::new(None));
 
 /// Load the cases (at start-up). `data_dir` is GAZE's data folder.
@@ -176,7 +186,7 @@ pub fn rename(id: &str, name: &str, notes: &str) -> Result<Case> {
         bail!("give the case a name");
     }
     with(|l| {
-        let c = l.cases.iter_mut().find(|c| c.id == id).context("no such case")?;
+        let c = l.case(id)?;
         c.name = name.to_string();
         c.notes = notes.trim().to_string();
         let out = c.clone();
@@ -196,7 +206,11 @@ pub fn delete(id: &str) -> Result<()> {
         let dir = l.dir.join(id);
         l.cases.remove(i);
         save(l)?;
-        let _ = std::fs::remove_dir_all(dir);
+        if let Err(e) = std::fs::remove_dir_all(&dir)
+            && dir.exists()
+        {
+            tracing::warn!("Evidence Locker: the deleted case's folder {} couldn't be removed ({}): delete it by hand", dir.display(), crate::oswhy::file(&e, &dir));
+        }
         Ok(())
     })
 }
@@ -204,7 +218,7 @@ pub fn delete(id: &str) -> Result<()> {
 /// Add an item whose files are already in the case's folder.
 pub fn add(case: &str, mut item: Item) -> Result<Item> {
     with(|l| {
-        let c = l.cases.iter_mut().find(|c| c.id == case).context("no such case")?;
+        let c = l.case(case)?;
         item.id = new_id("item-");
         item.added = Local::now();
         c.items.push(item.clone());
@@ -216,8 +230,7 @@ pub fn add(case: &str, mut item: Item) -> Result<Item> {
 /// A background copy ended: its files, or why it failed.
 pub fn finish_copy(case: &str, item: &str, files: std::result::Result<(Option<String>, Option<String>), String>) -> Result<()> {
     with(|l| {
-        let c = l.cases.iter_mut().find(|c| c.id == case).context("no such case")?;
-        let it = c.items.iter_mut().find(|i| i.id == item).context("no such item in this case")?;
+        let it = l.item(case, item)?;
         it.copying = false;
         match files {
             Ok((video, picture)) => (it.video, it.picture) = (video, picture),
@@ -230,8 +243,7 @@ pub fn finish_copy(case: &str, item: &str, files: std::result::Result<(Option<St
 /// Protect or unprotect an item; change its title or notes.
 pub fn update_item(case: &str, item: &str, protected: Option<bool>, title: Option<&str>, notes: Option<&str>) -> Result<Item> {
     with(|l| {
-        let c = l.cases.iter_mut().find(|c| c.id == case).context("no such case")?;
-        let it = c.items.iter_mut().find(|i| i.id == item).context("no such item in this case")?;
+        let it = l.item(case, item)?;
         if let Some(p) = protected {
             it.protected = p;
         }
@@ -250,8 +262,7 @@ pub fn update_item(case: &str, item: &str, protected: Option<bool>, title: Optio
 /// Remember the thumbnail made for an item that had none.
 pub fn set_picture(case: &str, item: &str, name: &str) -> Result<()> {
     with(|l| {
-        let c = l.cases.iter_mut().find(|c| c.id == case).context("no such case")?;
-        let it = c.items.iter_mut().find(|i| i.id == item).context("no such item in this case")?;
+        let it = l.item(case, item)?;
         if it.picture.is_none() {
             it.picture = Some(name.to_string());
             save(l)?;
@@ -264,7 +275,7 @@ pub fn set_picture(case: &str, item: &str, name: &str) -> Result<()> {
 pub fn remove_item(case: &str, item: &str) -> Result<()> {
     with(|l| {
         let dir = l.dir.join(case);
-        let c = l.cases.iter_mut().find(|c| c.id == case).context("no such case")?;
+        let c = l.case(case)?;
         let i = c.items.iter().position(|x| x.id == item).context("no such item in this case")?;
         if c.items[i].protected {
             bail!("“{}” is protected: unprotect it first", c.items[i].title);
@@ -601,7 +612,7 @@ mod tests {
     // One locker for the whole program: these steps run as one test.
     #[test]
     fn protection_blocks_deletes_until_unprotected() {
-        let _locker = TEST_LOCKER.write().unwrap_or_else(|e| e.into_inner());
+        let _locker = crate::sync::RwLockExt::writer(&TEST_LOCKER);
         let dir = std::env::temp_dir().join(format!("gaze-cases-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         init(&dir);

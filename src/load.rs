@@ -21,7 +21,7 @@ static PROGRAMS: AtomicU32 = AtomicU32::new(0);
 
 pub fn update(cpu: f32, gpu: Option<f32>) {
     CPU.store(cpu.round() as u32, Ordering::Relaxed);
-    GPU.store(gpu.map(|g| g.round() as u32 + 1).unwrap_or(0), Ordering::Relaxed);
+    GPU.store(gpu.map_or(0, |g| g.round() as u32 + 1), Ordering::Relaxed);
 }
 
 pub fn update_memory(used_percent: f32, own_bytes: u64, programs: u32) {

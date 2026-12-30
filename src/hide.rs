@@ -116,7 +116,7 @@ fn after_names(text: &str, at: &mut Vec<Range<usize>>) {
             }
             let quoted = matches!(b.get(after), Some(b'"' | b'\''));
             let sep = spaces(after + quoted as usize);
-            let (Some(b'=') | Some(b':')) = b.get(sep) else { continue };
+            let Some(b'=' | b':') = b.get(sep) else { continue };
             let from = spaces(sep + 1);
             let to = match b.get(from) {
                 Some(q @ (b'"' | b'\'')) => closing(b, from + 1, *q),

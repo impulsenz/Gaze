@@ -262,7 +262,7 @@ fn run_ort(s: &mut ort::session::Session, input: Input) -> Result<Vec<Vec<f32>>>
     };
     let outputs = s.run([value])?;
     let mut res = Vec::new();
-    for (_, v) in outputs.iter() {
+    for (_, v) in &outputs {
         let data: Vec<f32> = if let Ok((_, d)) = v.try_extract_tensor::<f32>() {
             d.to_vec()
         } else if let Ok((_, d)) = v.try_extract_tensor::<i64>() {
@@ -470,17 +470,17 @@ fn load_directml(_: &Path) -> Result<()> {
 mod tests {
     #[test]
     fn a_reset_graphics_card_is_recognised() {
-        assert!(super::device_lost(
+        assert!(device_lost(
             "ExecutionProvider.cpp(952) Exception(49555) tid(861c) 887A0005 The GPU device instance has been suspended. Use GetDeviceRemovedReason to determine the appropriate action."
         ));
-        assert!(!super::device_lost("unexpected kind of model output"));
+        assert!(!device_lost("unexpected kind of model output"));
     }
 
     use super::*;
 
     fn tract_plan(path: &Path, fact: Option<(&[usize], bool)>) -> Result<Plan> {
         use tract_onnx::prelude::*;
-        let mut m = tract_onnx::onnx().with_ignore_value_info(true).with_ignore_output_shapes(true).model_for_path(path).map_err(|e| anyhow!("{e}"))?;
+        let mut m = onnx().with_ignore_value_info(true).with_ignore_output_shapes(true).model_for_path(path).map_err(|e| anyhow!("{e}"))?;
         if let Some((shape, bytes)) = fact {
             m = if bytes { m.with_input_fact(0, u8::fact(shape).into()) } else { m.with_input_fact(0, f32::fact(shape).into()) }.map_err(|e| anyhow!("{e}"))?;
         }
@@ -521,7 +521,7 @@ mod tests {
                 out = n.run(i).unwrap();
                 ms.push(t.elapsed().as_millis());
             }
-            ms.sort();
+            ms.sort_unstable();
             (out, ms[1])
         };
         let apart = |a: &[Vec<f32>], b: &[Vec<f32>]| {

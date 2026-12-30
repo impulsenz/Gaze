@@ -17,9 +17,9 @@ use std::time::{Duration, Instant};
 /// Started from the shortcut (`--open`): open GAZE once it's listening.
 pub static OPEN_WHEN_READY: AtomicBool = AtomicBool::new(false);
 
-/// Logs, statistics, accounts and AI models: next to the settings file.
+/// Logs, statistics, accounts and AI models: next to the settings file (the whole path).
 pub fn data_dir(config: &Path) -> PathBuf {
-    config.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")).join("nvr-data")
+    crate::fsbrowse::full_path(config).with_file_name("nvr-data")
 }
 
 /// Why this GAZE ends at once.
@@ -122,7 +122,7 @@ pub async fn page_port(listen: &str) -> anyhow::Result<(tokio::net::TcpListener,
     let own = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
     tracing::warn!(
         "port {listen} can't be used ({why}): another program has it, or Windows keeps it. Cameras are recorded as usual, and the page is on its https address; on this computer it also answers on http://localhost:{} until {listen} is free",
-        own.local_addr().map(|a| a.port()).unwrap_or(0)
+        own.local_addr().map_or(0, |a| a.port())
     );
     Ok((own, false))
 }
@@ -203,7 +203,7 @@ fn app_shortcut(data_dir: &Path) -> Option<PathBuf> {
 #[cfg_attr(not(windows), allow(dead_code))]
 fn is_app_shortcut(p: &Path) -> bool {
     let Ok(b) = std::fs::read(p) else { return false };
-    let wide: Vec<u8> = "--app-id".encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    let wide: Vec<u8> = "--app-id".encode_utf16().flat_map(u16::to_le_bytes).collect();
     b.windows(wide.len()).any(|w| w == wide.as_slice()) || b.windows(8).any(|w| w == b"--app-id")
 }
 
@@ -368,7 +368,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("gaze-lnk-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         let a = d.join("a.lnk");
-        let wide: Vec<u8> = "x --profile-directory=Default --app-id=abc".encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+        let wide: Vec<u8> = "x --profile-directory=Default --app-id=abc".encode_utf16().flat_map(u16::to_le_bytes).collect();
         std::fs::write(&a, wide).unwrap();
         assert!(is_app_shortcut(&a));
         let b = d.join("b.lnk");

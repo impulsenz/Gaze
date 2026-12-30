@@ -534,7 +534,7 @@ fn tail(path: &Path, most: u64) -> String {
     for p in [path.to_path_buf(), path.with_extension("log.1")] {
         let left = most.saturating_sub(out.len() as u64);
         let Ok(mut f) = std::fs::File::open(&p) else { continue };
-        let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+        let len = f.metadata().map_or(0, |m| m.len());
         let mut part = Vec::new();
         if left == 0 || f.seek(SeekFrom::Start(len.saturating_sub(left))).is_err() || f.take(left).read_to_end(&mut part).is_err() {
             break;

@@ -441,7 +441,7 @@ mod tests {
             links: vec![Link { a: "a".into(), b: "b".into(), travel_seconds: Some(8.0) }],
             ..Default::default()
         };
-        s.update(ok.clone()).unwrap();
+        s.update(ok).unwrap();
         for (what, bad) in [
             ("same camera twice", Plan { cameras: vec![cam("a"), cam("a")], ..Default::default() }),
             ("off the plan", Plan { cameras: vec![PlanCamera { x: 1.5, ..cam("a") }], ..Default::default() }),
@@ -538,7 +538,7 @@ mod tests {
             ("outside the plan", vec![w(0.1, 0.1, 1.5, 0.1)]),
             ("no length", vec![w(0.3, 0.3, 0.3, 0.3)]),
             ("not a number", vec![w(f64::NAN, 0.1, 0.5, 0.5)]),
-            ("too many", (0..MAX_WALLS + 1).map(|i| w(0.1, 0.1, 0.2, 0.1 + (i % 50) as f64 * 0.01)).collect()),
+            ("too many", (0..=MAX_WALLS).map(|i| w(0.1, 0.1, 0.2, 0.1 + (i % 50) as f64 * 0.01)).collect()),
         ] {
             assert!(s.update(Plan { walls: bad, ..Default::default() }).is_err(), "{what} should be refused");
         }

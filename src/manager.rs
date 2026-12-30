@@ -117,13 +117,8 @@ impl CameraRuntime {
             let mut c = cfg.clone();
             c.transcode = false;
             c.record_fps = 0;
-            let spec = RecSpec {
-                label: "timeline copy (sub-stream)",
-                relay: relay_sub.clone(),
-                dir: crate::storage::timeline_dir(&dir),
-                prefix: cfg.id.clone(),
-                segment_seconds: segment,
-            };
+            let spec =
+                RecSpec { label: "timeline copy (sub-stream)", relay: relay_sub.clone(), dir: storage::timeline_dir(&dir), prefix: cfg.id.clone(), segment_seconds: segment };
             Recorder::new(c, spec, env.clone(), cancel.clone())
         });
         for r in recorder.iter().chain(buffer_recorder.iter()).chain(timeline_recorder.iter()) {
@@ -168,8 +163,8 @@ impl CameraRuntime {
             events,
             relay_main,
             relay_sub,
-            mux_main: mux_main.clone(),
-            mux_sub: mux_sub.clone(),
+            mux_main,
+            mux_sub,
             cancel,
             tasks: Mutex::new(tasks),
             mode_use: mode_use.to_string(),
@@ -319,7 +314,6 @@ pub struct Manager {
     /// The https settings GAZE started with (changes need a restart).
     pub bound_https: (u16, String, String),
     pub ai: Arc<AiHandle>,
-    /// Smart search (CLIP) model and index.
     /// Which alerts have been viewed.
     pub seen: crate::seen::Seen,
     /// User accounts and sign-in sessions.
@@ -353,11 +347,57 @@ fn name_is_free(cfg: &Config, cam: &CameraConfig) -> Result<()> {
     }
 }
 
+/// Work that goes on for every camera that wants it (listening for sounds, its own alerts, a live stream): begun when the
+/// camera wants it, stopped when it doesn't any more (`forget` gets its id), begun again when its settings changed or when
+/// it ended. After a failure (`failed` gets the seconds until the next try) it waits 5 s, then longer each time, up to
+/// `longest`; 5 s again once it had worked for a while.
+pub async fn each_camera<F: Future<Output = Result<()>> + Send + 'static>(
+    mgr: Arc<Manager>,
+    longest: u64,
+    wants: impl Fn(&CameraConfig) -> bool,
+    work: fn(Arc<Manager>, CameraConfig) -> F,
+    failed: fn(&CameraConfig, &anyhow::Error, u64),
+    forget: impl Fn(&str),
+) {
+    let mut tasks: HashMap<String, (CameraConfig, JoinHandle<()>)> = HashMap::new();
+    loop {
+        let want: Vec<CameraConfig> = mgr.config().cameras.into_iter().filter(|c| c.enabled && wants(c)).collect();
+        tasks.retain(|id, (cam, task)| {
+            let keep = want.contains(cam) && !task.is_finished();
+            if !keep {
+                task.abort();
+                if !want.iter().any(|w| &w.id == id) {
+                    forget(id);
+                }
+            }
+            keep
+        });
+        for cam in want.into_iter().filter(|c| !tasks.contains_key(&c.id)).collect::<Vec<_>>() {
+            let (m, c) = (mgr.clone(), cam.clone());
+            let task = tokio::spawn(async move {
+                let mut wait = 5;
+                loop {
+                    let began = Instant::now();
+                    let Err(e) = work(m.clone(), c.clone()).await else { return };
+                    if began.elapsed() > Duration::from_secs(300) {
+                        wait = 5;
+                    }
+                    failed(&c, &e, wait);
+                    tokio::time::sleep(Duration::from_secs(wait)).await;
+                    wait = (wait * 2).min(longest);
+                }
+            });
+            tasks.insert(cam.id.clone(), (cam, task));
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+}
+
 impl Manager {
     /// The object detector loads again if it now belongs elsewhere (on the graphics card, or on the processor).
     pub fn move_models(&self) {
         if self.ai.get().misplaced() {
-            self.ai.replace(self.config().ai.clone(), &self.data_dir);
+            self.ai.replace(self.config().ai, &self.data_dir);
         }
     }
 
@@ -425,7 +465,7 @@ impl Manager {
         // it's only watched live (its footage is read from there).
         let mut cam = cam.clone();
         // Privacy areas only in the modes chosen for them (Home / Away / Night).
-        let mode = cfg.modes.effective(crate::notify::is_night(&cfg.notify, crate::clock::Local::now())).to_string();
+        let mode = cfg.modes.effective(crate::notify::is_night(&cfg.notify, Local::now())).to_string();
         if !cam.privacy_on_in(&mode) {
             cam.privacy.clear();
         }
@@ -466,7 +506,7 @@ impl Manager {
 
     /// Change the backup settings from the server's side (Connect / Disconnect
     /// a cloud account, a renewed sign-in), between page saves.
-    pub async fn edit_cloud(&self, f: impl FnOnce(&mut crate::config::CloudConfig)) -> Result<()> {
+    pub async fn edit_cloud(&self, f: impl FnOnce(&mut CloudConfig)) -> Result<()> {
         let _g = self.edit.lock().await;
         let mut cfg = self.config();
         f(&mut cfg.cloud);
@@ -776,14 +816,14 @@ impl Manager {
     /// Privacy areas and what a camera does in a mode (`mode_use`) follow the mode: when Home, Away or Night changes
     /// (also by itself at night), the cameras it makes a difference to start again. At once when somebody switched it.
     pub async fn privacy_watch(self: Arc<Self>) {
-        let mut tick = tokio::time::interval(std::time::Duration::from_secs(5));
+        let mut tick = tokio::time::interval(Duration::from_secs(5));
         loop {
             tokio::select! {
                 _ = tick.tick() => {}
                 _ = self.mode_changed.notified() => {}
             }
             let cfg = self.config();
-            let mode = cfg.modes.effective(crate::notify::is_night(&cfg.notify, crate::clock::Local::now())).to_string();
+            let mode = cfg.modes.effective(crate::notify::is_night(&cfg.notify, Local::now())).to_string();
             let differs = |c: &CameraConfig| self.camera(&c.id).is_some_and(|rt| c.privacy_on_in(&mode) != !rt.cfg.privacy.is_empty() || c.use_in(&mode) != rt.mode_use);
             if !cfg.cameras.iter().any(&differs) {
                 continue;
@@ -1206,7 +1246,7 @@ impl Manager {
     /// same rule in their own loops; AI boxes and scrubbing pictures follow the
     /// footage there is.
     fn tidy_others(&self, cfg: &Config) {
-        let now = crate::clock::Local::now();
+        let now = Local::now();
         let from = storage::others_kept_from_all(cfg, now);
         let n = self.states.tidy_history(|cam| from.get(cam).copied());
         if n > 0 {
@@ -1262,7 +1302,7 @@ impl Manager {
                     // Exports older than an hour.
                     if let Ok(rd) = std::fs::read_dir(me.data_dir.join("tmp")) {
                         for e in rd.flatten() {
-                            let old = e.metadata().and_then(|m| m.modified()).map(|t| t.elapsed().unwrap_or_default() > Duration::from_secs(3600)).unwrap_or(false);
+                            let old = e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().unwrap_or_default() > Duration::from_secs(3600));
                             if old {
                                 let _ = std::fs::remove_file(e.path());
                             }
@@ -1296,7 +1336,7 @@ impl Manager {
 async fn backfill_colors(mgr: Arc<Manager>) {
     tokio::time::sleep(Duration::from_secs(20)).await;
     let ffmpeg = mgr.config().server.ffmpeg_path.clone();
-    let cutoff = crate::clock::Local::now() - crate::clock::Duration::days(60);
+    let cutoff = Local::now() - crate::clock::Duration::days(60);
     let mut done = 0;
     for store in mgr.event_stores().into_values() {
         for mut e in store.all() {
@@ -1318,7 +1358,7 @@ async fn backfill_colors(mgr: Arc<Manager>) {
             if out.stdout.len() != (w * h * 3) as usize {
                 continue;
             }
-            let f = crate::imgutil::Frame { width: w, height: h, rgb: std::sync::Arc::new(out.stdout) };
+            let f = crate::imgutil::Frame { width: w, height: h, rgb: Arc::new(out.stdout) };
             // Older thumbnails were cropped around the main object.
             let (x, y, bw, bh) = match e.focus {
                 Some([x, y, bw, bh]) => (x, y, bw, bh),

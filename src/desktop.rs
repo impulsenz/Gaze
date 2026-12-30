@@ -72,17 +72,13 @@ pub fn newer(data_dir: &Path, seq: Option<u64>) -> (u64, Vec<Item>) {
 /// notification of no camera only for those who see all).
 pub fn for_viewer(data_dir: &Path, seq: Option<u64>, visible: Option<&[String]>) -> (u64, Vec<Item>) {
     let (top, items) = newer(data_dir, seq);
-    (top, items.into_iter().filter(|i| sees(visible, i)).collect())
-}
-
-fn sees(visible: Option<&[String]>, i: &Item) -> bool {
-    visible.is_none_or(|v| !i.camera.is_empty() && v.contains(&i.camera))
+    (top, items.into_iter().filter(|i| crate::users::sees(&visible, &i.camera)).collect())
 }
 
 /// A notification's picture for GAZE Windows Notifier: only one that is listed and
 /// of a camera the account may see.
 pub fn picture_for_viewer(data_dir: &Path, name: &str, visible: Option<&[String]>) -> Option<PathBuf> {
-    read(data_dir).into_iter().find(|i| i.picture == name && !name.is_empty() && sees(visible, i)).map(|i| dir(data_dir).join(i.picture))
+    read(data_dir).into_iter().find(|i| i.picture == name && !name.is_empty() && crate::users::sees(&visible, &i.camera)).map(|i| dir(data_dir).join(i.picture))
 }
 
 fn add(data_dir: &Path, mut item: Item, picture: Option<Vec<u8>>) -> anyhow::Result<()> {
@@ -262,7 +258,7 @@ mod tests {
         // "unknown": a person with no named face, once faces were looked for.
         n.per_camera.get_mut("front").unwrap().windows = vec!["unknown".into()];
         assert!(w(&n, "front", &person) && !wanted(&n, "front", &person, &[], &[], false));
-        let mut mum = person.clone();
+        let mut mum = person;
         mum.faces = serde_json::from_value(serde_json::json!([{"file": "f.jpg", "print": "", "name": "Mum"}])).unwrap();
         assert!(!w(&n, "front", &mum), "a named face isn't unknown");
         assert!(!w(&n, "front", &truck));

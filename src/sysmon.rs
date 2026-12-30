@@ -162,7 +162,7 @@ impl Monitor {
         } else {
             Vec::new()
         };
-        let until = fine.first().map(|p| p.t).unwrap_or(i64::MAX);
+        let until = fine.first().map_or(i64::MAX, |p| p.t);
         let mut raw: Vec<Point> = self.minutes.locked().iter().filter(|p| p.t >= from && p.t < until).copied().collect();
         raw.extend(fine);
         bucketize(&raw, from, now, points, 60)
@@ -558,7 +558,7 @@ fn aggregate(s: &[Sample]) -> Point {
     let gpus: Vec<f32> = s.iter().filter_map(|x| x.gpu).collect();
     let mems: Vec<f32> = s.iter().filter_map(|x| x.gpu_mem).collect();
     Point {
-        t: s.last().map(|x| x.t).unwrap_or(0),
+        t: s.last().map_or(0, |x| x.t),
         cpu: avg(&|x| x.cpu),
         cpu_max: s.iter().map(|x| x.cpu).fold(0.0, f32::max),
         nvr_cpu: avg(&|x| x.nvr_cpu),
@@ -961,7 +961,7 @@ fn parse_typeperf(text: &str) -> Option<f32> {
         };
         let inst = inst.split(')').next().unwrap_or(inst);
         // Drop the process part ("pid_1234_").
-        let engine = inst.split_once("_luid_").map(|(_, e)| e).unwrap_or(inst).to_string();
+        let engine = inst.split_once("_luid_").map_or(inst, |(_, e)| e).to_string();
         let v: f32 = val.trim().parse().unwrap_or(0.0);
         *per_engine.entry(engine).or_default() += v;
     }
@@ -1069,7 +1069,7 @@ mod tests {
     #[test]
     fn parses_single_counter() {
         let text = "\r\n\"(PDH-CSV 4.0)\",\"\\\\PC\\Processor Information(_Total)\\% Processor Utility\"\r\n\"11/10/2026 09:00:00.000\",\"37.5\"\r\nExiting, please wait...";
-        assert_eq!(super::parse_single_counter(text), Some(37.5));
+        assert_eq!(parse_single_counter(text), Some(37.5));
     }
 
     #[test]

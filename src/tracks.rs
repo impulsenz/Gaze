@@ -15,7 +15,7 @@
 #![allow(clippy::needless_range_loop)] // small fixed arrays (colour bands, signatures): indexed loops read like the maths
 
 use crate::plan::{Plan, Tuning};
-use crate::sync::MutexExt;
+use crate::sync::{MutexExt, RwLockExt};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -48,10 +48,10 @@ pub struct Track {
 
 impl Track {
     pub fn start(&self) -> i64 {
-        self.pts.first().map(Point::t).unwrap_or(0)
+        self.pts.first().map_or(0, Point::t)
     }
     pub fn end(&self) -> i64 {
-        self.pts.last().map(Point::t).unwrap_or(0)
+        self.pts.last().map_or(0, Point::t)
     }
     pub fn seconds(&self) -> f32 {
         (self.end() - self.start()) as f32 / 1000.0
@@ -480,7 +480,7 @@ pub struct Store {
 }
 
 fn day_of(ms: i64) -> String {
-    crate::clock::DateTime::from_timestamp_millis(ms).map(|d| d.with_timezone(&crate::clock::Local).format("%Y-%m-%d").to_string()).unwrap_or_else(|| "unknown".into())
+    crate::clock::DateTime::from_timestamp_millis(ms).map_or_else(|| "unknown".into(), |d| d.with_timezone(&crate::clock::Local).format("%Y-%m-%d").to_string())
 }
 
 impl Store {
@@ -520,7 +520,7 @@ impl Store {
             let Ok(text) = std::fs::read_to_string(e.path()) else { continue };
             out.extend(text.lines().filter_map(|l| serde_json::from_str::<Track>(l).ok()).filter(|t| t.start() >= from_ms && t.start() < to_ms));
         }
-        out.sort_by_key(|t| t.start());
+        out.sort_by_key(Track::start);
         out
     }
 
@@ -557,11 +557,11 @@ static DONE: Mutex<Vec<Track>> = Mutex::new(Vec::new());
 const MAX_WAITING: usize = 5000;
 
 pub fn set_tuning(t: Tuning) {
-    *TUNING.write().unwrap_or_else(|e| e.into_inner()) = Some(t);
+    *TUNING.writer() = Some(t);
 }
 
 fn tuning() -> Option<Tuning> {
-    TUNING.read().unwrap_or_else(|e| e.into_inner()).clone().filter(|t| t.enabled)
+    TUNING.reader().clone().filter(|t| t.enabled)
 }
 
 pub fn enabled() -> bool {
@@ -591,7 +591,7 @@ pub fn observe(cam: &str, now_ms: i64, frame: &crate::imgutil::Frame, found: &[c
 /// Close walks that have gone quiet (also when nothing more is detected) and
 /// take the finished ones.
 pub fn collect(now_ms: i64) -> Vec<Track> {
-    if let Some(t) = TUNING.read().unwrap_or_else(|e| e.into_inner()).clone() {
+    if let Some(t) = TUNING.reader().clone() {
         let mut all = TRACKERS.locked();
         if let Some(map) = all.as_mut() {
             let mut fresh = Vec::new();
@@ -877,7 +877,7 @@ mod tests {
         let c = Track { cam: "c".into(), ..walk("c1", "c", 6_000, 5, 0.1, 0.2, None) };
         assert_eq!(link(&[a.clone(), c.clone()], &p).len(), 2);
         p.tuning.link_all_pairs = true;
-        assert_eq!(link(&[a.clone(), c], &p).len(), 1);
+        assert_eq!(link(&[a, c], &p).len(), 1);
         // With a known walking time, a join near that time beats one far from it.
         let mut p2 = plan();
         p2.links = vec![Link { a: "a".into(), b: "b".into(), travel_seconds: Some(10.0) }];
@@ -908,7 +908,7 @@ mod tests {
         let now = 1_800_000_000_000i64;
         let old = walk("old", "a", now - 20 * day, 5, 0.1, 0.5, Some([0.3; 9]));
         let recent = walk("new", "a", now - 1000, 5, 0.1, 0.5, None);
-        s.append(&[old.clone(), recent.clone()]).unwrap();
+        s.append(&[old.clone(), recent]).unwrap();
         s.append(&[walk("new2", "b", now - 500, 3, 0.2, 0.4, None)]).unwrap();
         let got = s.read(now - 2 * day, now + day);
         assert_eq!(got.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), vec!["new", "new2"]);

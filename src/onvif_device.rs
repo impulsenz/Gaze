@@ -11,7 +11,8 @@
 //! its streams, and whether it can move.
 
 use crate::address;
-use crate::onvif::{Onvif, Target, attr_values, capability_xaddr, ptz_profile, tag_text, xml_escape, xml_unescape};
+use crate::onvif::{Onvif, Target, capability_xaddr, ptz_profile};
+use crate::xml::{self, attr, attr_values, elements, namespaces, num, set_text, tag_text, text};
 use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -21,39 +22,6 @@ const MEDIA1: &str = "http://www.onvif.org/ver10/media/wsdl";
 const MEDIA2: &str = "http://www.onvif.org/ver20/media/wsdl";
 const IMAGING: &str = "http://www.onvif.org/ver20/imaging/wsdl";
 const PTZ: &str = "http://www.onvif.org/ver20/ptz/wsdl";
-
-// ---------------------------------------------------------------- XML helpers
-
-/// Every element with local name `name`: (opening tag text, inner XML).
-pub fn elements<'a>(xml: &'a str, name: &str) -> Vec<(&'a str, &'a str)> {
-    let mut out = Vec::new();
-    let mut pos = 0;
-    while let Some(i) = xml[pos..].find('<') {
-        let start = pos + i + 1;
-        let Some(e) = xml[start..].find('>') else {
-            break;
-        };
-        let end = start + e;
-        let tag = &xml[start..end];
-        let qname = tag.split_whitespace().next().unwrap_or("");
-        let local = qname.rsplit(':').next().unwrap_or(qname);
-        if local == name && !tag.starts_with('/') && !tag.starts_with('?') {
-            if tag.ends_with('/') {
-                out.push((tag, ""));
-            } else if let Some(c) = xml[end + 1..].find(&format!("</{qname}>")) {
-                out.push((tag, &xml[end + 1..end + 1 + c]));
-                pos = end + 1 + c;
-                continue;
-            }
-        }
-        pos = end + 1;
-    }
-    out
-}
-
-fn text(xml: &str, name: &str) -> String {
-    tag_text(xml, name).unwrap_or_default()
-}
 
 /// A moment, as a camera's clock is set to it.
 fn utc_xml(d: crate::clock::DateTime<crate::clock::Utc>) -> String {
@@ -66,60 +34,6 @@ fn utc_xml(d: crate::clock::DateTime<crate::clock::Utc>) -> String {
         d.month(),
         d.day()
     )
-}
-
-fn num(xml: &str, name: &str) -> Option<f64> {
-    tag_text(xml, name).and_then(|v| v.trim().parse().ok())
-}
-
-pub fn attr(tag: &str, a: &str) -> Option<String> {
-    let key = format!("{a}=\"");
-    let i = tag.find(&key)? + key.len();
-    Some(tag[i..].split('"').next()?.to_string())
-}
-
-/// Replace the text of the first element `name` inside `xml`.
-fn set_text(xml: &str, name: &str, value: &str) -> String {
-    let mut pos = 0;
-    while let Some(i) = xml[pos..].find('<') {
-        let start = pos + i + 1;
-        let Some(e) = xml[start..].find('>') else {
-            break;
-        };
-        let end = start + e;
-        let tag = &xml[start..end];
-        let qname = tag.split_whitespace().next().unwrap_or("");
-        let local = qname.rsplit(':').next().unwrap_or(qname);
-        if local == name
-            && !tag.starts_with('/')
-            && !tag.ends_with('/')
-            && let Some(c) = xml[end + 1..].find("</")
-        {
-            return format!("{}{}{}", &xml[..end + 1], xml_escape(value), &xml[end + 1 + c..]);
-        }
-        pos = end + 1;
-    }
-    xml.to_string()
-}
-
-/// Namespace declarations of a reply, so a piece of it can be sent back.
-fn namespaces(xml: &str) -> String {
-    let mut seen = BTreeMap::new();
-    let mut rest = xml;
-    while let Some(i) = rest.find("xmlns:") {
-        let r = &rest[i + 6..];
-        if let Some(eq) = r.find("=\"") {
-            let prefix = &r[..eq];
-            let v = &r[eq + 2..];
-            if let Some(q) = v.find('"')
-                && !prefix.contains(|c: char| c.is_whitespace() || c == '>')
-            {
-                seen.entry(prefix.to_string()).or_insert_with(|| v[..q].to_string());
-            }
-        }
-        rest = r;
-    }
-    seen.iter().map(|(p, u)| format!(r#" xmlns:{p}="{u}""#)).collect()
 }
 
 // ---------------------------------------------------------------- data
@@ -410,9 +324,9 @@ impl Onvif {
         } else {
             "<StreamSetup><tt:Stream>RTP-Unicast</tt:Stream><tt:Transport><tt:Protocol>RTSP</tt:Protocol></tt:Transport></StreamSetup>"
         };
-        let body = format!(r#"<GetStreamUri xmlns="{ns}">{how}<ProfileToken>{}</ProfileToken></GetStreamUri>"#, xml_escape(profile));
+        let body = format!(r#"<GetStreamUri xmlns="{ns}">{how}<ProfileToken>{}</ProfileToken></GetStreamUri>"#, xml::escape(profile));
         let x = self.call(t, url, &format!("{ns}/GetStreamUri"), &body).await?;
-        Ok(xml_unescape(&text(&x, "Uri")))
+        Ok(text(&x, "Uri"))
     }
 
     /// The profile to move the camera with. Where more than one lens (or channel of a recorder) can move, it's that of
@@ -502,7 +416,7 @@ impl Onvif {
     async fn network(&self, t: &Target) -> Result<Network> {
         let x = self.dev(t, "GetNetworkInterfaces", "").await?;
         let (tag, nic) = elements(&x, "NetworkInterfaces").into_iter().next().ok_or_else(|| anyhow!("the camera reported no network interface"))?;
-        let ipv4 = elements(nic, "IPv4").into_iter().next().map(|e| e.1).unwrap_or("");
+        let ipv4 = elements(nic, "IPv4").into_iter().next().map_or("", |e| e.1);
         let dhcp = text(ipv4, "DHCP") == "true";
         let pick = |sec: &str| elements(ipv4, sec).into_iter().next().map(|(_, v)| (text(v, "Address"), num(v, "PrefixLength").unwrap_or(24.0) as u8));
         let (ip, prefix) = if dhcp { pick("FromDHCP").or_else(|| pick("Manual")) } else { pick("Manual").or_else(|| pick("FromDHCP")) }.unwrap_or_default();
@@ -537,7 +451,7 @@ impl Onvif {
         }
         // Host name, DNS and gateway first: changing the address may cut us off.
         if !n.hostname.trim().is_empty() && n.hostname.trim() != cur.hostname {
-            self.dev(t, "SetHostname", &format!("<Name>{}</Name>", xml_escape(n.hostname.trim()))).await.map_err(|e| anyhow!("host name: {e:#}"))?;
+            self.dev(t, "SetHostname", &format!("<Name>{}</Name>", xml::escape(n.hostname.trim()))).await.map_err(|e| anyhow!("host name: {e:#}"))?;
         }
         if !n.dhcp {
             let dns: String = n
@@ -545,13 +459,13 @@ impl Onvif {
                 .iter()
                 .map(|d| d.trim())
                 .filter(|d| !d.is_empty())
-                .map(|d| format!("<DNSManual><tt:Type>IPv4</tt:Type><tt:IPv4Address>{}</tt:IPv4Address></DNSManual>", xml_escape(d)))
+                .map(|d| format!("<DNSManual><tt:Type>IPv4</tt:Type><tt:IPv4Address>{}</tt:IPv4Address></DNSManual>", xml::escape(d)))
                 .collect();
             if !dns.is_empty() {
                 self.dev(t, "SetDNS", &format!("<FromDHCP>false</FromDHCP>{dns}")).await.map_err(|e| anyhow!("DNS: {e:#}"))?;
             }
             if !n.gateway.trim().is_empty() && n.gateway.trim() != cur.gateway {
-                self.dev(t, "SetNetworkDefaultGateway", &format!("<IPv4Address>{}</IPv4Address>", xml_escape(n.gateway.trim()))).await.map_err(|e| anyhow!("gateway: {e:#}"))?;
+                self.dev(t, "SetNetworkDefaultGateway", &format!("<IPv4Address>{}</IPv4Address>", xml::escape(n.gateway.trim()))).await.map_err(|e| anyhow!("gateway: {e:#}"))?;
             }
         }
         if n.dhcp == cur.dhcp && (n.dhcp || (n.ip.trim() == cur.ip && n.prefix == cur.prefix)) {
@@ -562,7 +476,7 @@ impl Onvif {
         } else {
             format!(
                 "<tt:Enabled>true</tt:Enabled><tt:Manual><tt:Address>{}</tt:Address><tt:PrefixLength>{}</tt:PrefixLength></tt:Manual><tt:DHCP>false</tt:DHCP>",
-                xml_escape(n.ip.trim()),
+                xml::escape(n.ip.trim()),
                 n.prefix
             )
         };
@@ -570,7 +484,7 @@ impl Onvif {
             .dev(
                 t,
                 "SetNetworkInterfaces",
-                &format!("<InterfaceToken>{}</InterfaceToken><NetworkInterface><tt:Enabled>true</tt:Enabled><tt:IPv4>{ipv4}</tt:IPv4></NetworkInterface>", xml_escape(&token)),
+                &format!("<InterfaceToken>{}</InterfaceToken><NetworkInterface><tt:Enabled>true</tt:Enabled><tt:IPv4>{ipv4}</tt:IPv4></NetworkInterface>", xml::escape(&token)),
             )
             .await
             .map_err(|e| anyhow!("IP address: {e:#}"))?;
@@ -604,9 +518,9 @@ impl Onvif {
                 .iter()
                 .map(|v| {
                     if v.parse::<std::net::Ipv4Addr>().is_ok() {
-                        format!("<NTPManual><tt:Type>IPv4</tt:Type><tt:IPv4Address>{}</tt:IPv4Address></NTPManual>", xml_escape(v))
+                        format!("<NTPManual><tt:Type>IPv4</tt:Type><tt:IPv4Address>{}</tt:IPv4Address></NTPManual>", xml::escape(v))
                     } else {
-                        format!("<NTPManual><tt:Type>DNS</tt:Type><tt:DNSname>{}</tt:DNSname></NTPManual>", xml_escape(v))
+                        format!("<NTPManual><tt:Type>DNS</tt:Type><tt:DNSname>{}</tt:DNSname></NTPManual>", xml::escape(v))
                     }
                 })
                 .collect();
@@ -616,7 +530,7 @@ impl Onvif {
         }
         let manual = now.is_some();
         let mode = if manual || s.mode == "Manual" { "Manual" } else { "NTP" };
-        let tz = if s.tz.trim().is_empty() { String::new() } else { format!("<TimeZone><tt:TZ>{}</tt:TZ></TimeZone>", xml_escape(s.tz.trim())) };
+        let tz = if s.tz.trim().is_empty() { String::new() } else { format!("<TimeZone><tt:TZ>{}</tt:TZ></TimeZone>", xml::escape(s.tz.trim())) };
         let clock = now.map(utc_xml).unwrap_or_default();
         self.dev(t, "SetSystemDateAndTime", &format!("<DateTimeType>{mode}</DateTimeType><DaylightSavings>false</DaylightSavings>{tz}{clock}"))
             .await
@@ -649,7 +563,7 @@ impl Onvif {
         // (Only whole seconds can be sent: as one begins.)
         let part = crate::clock::Utc::now().timestamp_millis().rem_euclid(1000) as u64;
         tokio::time::sleep(std::time::Duration::from_millis(1000 - part)).await;
-        let tz = if tz.is_empty() { String::new() } else { format!("<TimeZone><tt:TZ>{}</tt:TZ></TimeZone>", xml_escape(tz)) };
+        let tz = if tz.is_empty() { String::new() } else { format!("<TimeZone><tt:TZ>{}</tt:TZ></TimeZone>", xml::escape(tz)) };
         let now = utc_xml(crate::clock::Utc::now());
         self.dev(t, "SetSystemDateAndTime", &format!("<DateTimeType>Manual</DateTimeType><DaylightSavings>{daylight}</DaylightSavings>{tz}{now}")).await?;
         crate::onvif::clock_was_set(t);
@@ -680,14 +594,14 @@ impl Onvif {
         let [(tag, inner)] = all[..] else { bail!("it has {} speakers", all.len()) };
         let token = attr(tag, "token").ok_or_else(|| anyhow!("its speaker has no name"))?;
         let was = num(inner, "OutputLevel").ok_or_else(|| anyhow!("it doesn't say how loud its speaker is"))? as i64;
-        let o = ask("GetAudioOutputConfigurationOptions", &format!("<ConfigurationToken>{}</ConfigurationToken>", xml_escape(&token))).await?;
+        let o = ask("GetAudioOutputConfigurationOptions", &format!("<ConfigurationToken>{}</ConfigurationToken>", xml::escape(&token))).await?;
         let most = elements(&o, "OutputLevelRange").first().and_then(|(_, r)| num(r, "Max")).ok_or_else(|| anyhow!("it doesn't say how loud its speaker goes"))? as i64;
         if was >= most {
             return Ok(None);
         }
         let set = format!(
             r#"<Configuration token="{}"{}>{}</Configuration><ForcePersistence>true</ForcePersistence>"#,
-            xml_escape(&token),
+            xml::escape(&token),
             namespaces(&x),
             set_text(inner, "OutputLevel", &most.to_string())
         );
@@ -730,7 +644,7 @@ impl Onvif {
                     &format!("{MEDIA2}/GetVideoEncoderConfigurationOptions"),
                     &format!(
                         r#"<GetVideoEncoderConfigurationOptions xmlns="{MEDIA2}"><ConfigurationToken>{}</ConfigurationToken></GetVideoEncoderConfigurationOptions>"#,
-                        xml_escape(&token)
+                        xml::escape(&token)
                     ),
                 )
                 .await
@@ -790,12 +704,12 @@ impl Onvif {
                     &format!("{MEDIA1}/GetVideoEncoderConfigurationOptions"),
                     &format!(
                         r#"<GetVideoEncoderConfigurationOptions xmlns="{MEDIA1}"><ConfigurationToken>{}</ConfigurationToken></GetVideoEncoderConfigurationOptions>"#,
-                        xml_escape(&token)
+                        xml::escape(&token)
                     ),
                 )
                 .await
             {
-                let sec = elements(&o, &v.encoding).into_iter().next().map(|e| e.1).unwrap_or(&o);
+                let sec = elements(&o, &v.encoding).into_iter().next().map_or(o.as_str(), |e| e.1);
                 v.resolutions = elements(sec, "ResolutionsAvailable")
                     .into_iter()
                     .map(|(_, r)| (num(r, "Width").unwrap_or(0.0) as u32, num(r, "Height").unwrap_or(0.0) as u32))
@@ -842,20 +756,14 @@ impl Onvif {
         if !ch.encoding.is_empty() && ns == MEDIA2 {
             c = set_text(&c, "Encoding", &ch.encoding);
         }
-        // Attributes of the configuration (token, GovLength, Profile …).
-        let mut attrs: String = tag.split_whitespace().skip(1).filter(|a| !a.starts_with("xmlns")).collect::<Vec<_>>().join(" ").trim_end_matches('/').to_string();
-        if ch.gov > 0 {
-            if ns == MEDIA2 {
-                if attrs.contains("GovLength=\"") {
-                    let i = attrs.find("GovLength=\"").unwrap() + 11;
-                    let j = attrs[i..].find('"').unwrap() + i;
-                    attrs.replace_range(i..j, &ch.gov.to_string());
-                } else {
-                    attrs.push_str(&format!(" GovLength=\"{}\"", ch.gov));
-                }
-            } else {
-                c = set_text(&c, "GovLength", &ch.gov.to_string());
-            }
+        // Attributes of the configuration (token, Profile …); the key-frame distance is one of them in Media 2.
+        let gov_attr = ch.gov > 0 && ns == MEDIA2;
+        let keep = |a: &&str| !a.starts_with("xmlns") && !(gov_attr && a.starts_with("GovLength="));
+        let mut attrs = tag.split_whitespace().skip(1).filter(keep).collect::<Vec<_>>().join(" ").trim_end_matches('/').to_string();
+        if gov_attr {
+            attrs.push_str(&format!(" GovLength=\"{}\"", ch.gov));
+        } else if ch.gov > 0 {
+            c = set_text(&c, "GovLength", &ch.gov.to_string());
         }
         let body = format!(
             r#"<SetVideoEncoderConfiguration xmlns="{ns}"><Configuration {attrs}{nss}>{c}</Configuration>{persist}</SetVideoEncoderConfiguration>"#,
@@ -894,10 +802,10 @@ impl Onvif {
                 t,
                 url,
                 &format!("{IMAGING}/GetImagingSettings"),
-                &format!(r#"<GetImagingSettings xmlns="{IMAGING}"><VideoSourceToken>{}</VideoSourceToken></GetImagingSettings>"#, xml_escape(&source)),
+                &format!(r#"<GetImagingSettings xmlns="{IMAGING}"><VideoSourceToken>{}</VideoSourceToken></GetImagingSettings>"#, xml::escape(&source)),
             )
             .await?;
-        let settings = elements(&x, "ImagingSettings").first().map(|e| e.1).unwrap_or(&x);
+        let settings = elements(&x, "ImagingSettings").first().map_or(x.as_str(), |e| e.1);
         let mut im = Imaging {
             source: source.clone(),
             brightness: num(settings, "Brightness"),
@@ -911,7 +819,7 @@ impl Onvif {
         (im.wdr, im.wdr_level) = mode_level(settings, "WideDynamicRange");
         im.white_balance = mode_level(settings, "WhiteBalance").0;
         if let Ok(o) = self
-            .call(t, url, &format!("{IMAGING}/GetOptions"), &format!(r#"<GetOptions xmlns="{IMAGING}"><VideoSourceToken>{}</VideoSourceToken></GetOptions>"#, xml_escape(&source)))
+            .call(t, url, &format!("{IMAGING}/GetOptions"), &format!(r#"<GetOptions xmlns="{IMAGING}"><VideoSourceToken>{}</VideoSourceToken></GetOptions>"#, xml::escape(&source)))
             .await
         {
             for (k, key) in [("Brightness", "brightness"), ("Contrast", "contrast"), ("ColorSaturation", "saturation"), ("Sharpness", "sharpness")] {
@@ -946,7 +854,7 @@ impl Onvif {
             t,
             &url,
             &format!("{IMAGING}/SetImagingSettings"),
-            &format!(r#"<SetImagingSettings xmlns="{IMAGING}"><VideoSourceToken>{}</VideoSourceToken><ImagingSettings>{s}</ImagingSettings><ForcePersistence>true</ForcePersistence></SetImagingSettings>"#, xml_escape(&source)),
+            &format!(r#"<SetImagingSettings xmlns="{IMAGING}"><VideoSourceToken>{}</VideoSourceToken><ImagingSettings>{s}</ImagingSettings><ForcePersistence>true</ForcePersistence></SetImagingSettings>"#, xml::escape(&source)),
         )
         .await?;
         Ok(())
@@ -960,13 +868,13 @@ fn imaging_xml(ch: &ImagingChange) -> String {
     let mut s = String::new();
     let mut add = |k: &str, v: Option<String>| {
         if let Some(v) = v {
-            s.push_str(&format!("<tt:{k}>{}</tt:{k}>", xml_escape(&v)));
+            s.push_str(&format!("<tt:{k}>{}</tt:{k}>", xml::escape(&v)));
         }
     };
     let part = |mode: &Option<String>, level: Option<f64>| -> Option<String> {
         let mode = mode.as_ref().filter(|m| !m.is_empty())?;
         let level = level.filter(|_| mode != "OFF").map(|l| format!("<tt:Level>{l}</tt:Level>")).unwrap_or_default();
-        Some(format!("<tt:Mode>{}</tt:Mode>{level}", xml_escape(mode)))
+        Some(format!("<tt:Mode>{}</tt:Mode>{level}", xml::escape(mode)))
     };
     let raw = |s: &mut String, k: &str, v: Option<String>| {
         if let Some(v) = v {
@@ -1028,17 +936,5 @@ mod tests {
         let p = profiles(two);
         assert_eq!((p[0].token.as_str(), p[0].moves, p[0].codec.as_str(), p[0].width, p[0].height), ("000", false, "H265", 3840, 2160));
         assert!(profiles("<trt:GetProfilesResponse/>").is_empty());
-    }
-
-    #[test]
-    fn xml_helpers() {
-        let x = r#"<env:Envelope xmlns:env="e" xmlns:tt="http://www.onvif.org/ver10/schema"><tds:NetworkInterfaces token="eth0"><tt:IPv4><tt:Config><tt:Manual><tt:Address>192.168.1.64</tt:Address><tt:PrefixLength>24</tt:PrefixLength></tt:Manual><tt:DHCP>false</tt:DHCP></tt:Config></tt:IPv4></tds:NetworkInterfaces></env:Envelope>"#;
-        let e = elements(x, "NetworkInterfaces");
-        assert_eq!(e.len(), 1);
-        assert_eq!(attr(e[0].0, "token").as_deref(), Some("eth0"));
-        let m = elements(e[0].1, "Manual");
-        assert_eq!(text(m[0].1, "Address"), "192.168.1.64");
-        assert_eq!(set_text("<a><tt:Width>640</tt:Width></a>", "Width", "1280"), "<a><tt:Width>1280</tt:Width></a>");
-        assert!(namespaces(x).contains(r#"xmlns:tt="http://www.onvif.org/ver10/schema""#));
     }
 }

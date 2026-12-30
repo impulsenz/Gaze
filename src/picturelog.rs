@@ -9,6 +9,7 @@
 
 use crate::clock::{DateTime, Local};
 use crate::imgutil::Frame;
+use crate::sync::MutexExt;
 use anyhow::Result;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -63,7 +64,7 @@ pub fn save(camera_dir: &Path, t: DateTime<Local>, f: &Frame) -> Result<()> {
         return Ok(());
     }
     // A damaged picture (green or magenta for a moment): left out too.
-    if GLITCHES.lock().unwrap_or_else(|e| e.into_inner()).entry(camera_dir.to_path_buf()).or_default().bad(&small) {
+    if GLITCHES.locked().entry(camera_dir.to_path_buf()).or_default().bad(&small) {
         return Ok(());
     }
     let d = dir(camera_dir);
@@ -135,12 +136,12 @@ pub fn prune(camera_dir: &Path) {
     }
 }
 
-/// The kept pictures: (time in ms, file), oldest first.
 /// The kept pictures from `from` to `to` (milliseconds), oldest first.
 pub fn between(camera_dir: &Path, from: i64, to: i64) -> Vec<PathBuf> {
     list(camera_dir).into_iter().filter(|(t, _)| *t >= from && *t <= to).map(|(_, p)| p).collect()
 }
 
+/// The kept pictures: (time in ms, file), oldest first.
 fn list(camera_dir: &Path) -> Vec<(i64, PathBuf)> {
     let Ok(rd) = std::fs::read_dir(dir(camera_dir)) else { return Vec::new() };
     let mut v: Vec<(i64, PathBuf)> = rd

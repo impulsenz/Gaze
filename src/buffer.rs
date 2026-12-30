@@ -113,10 +113,8 @@ impl EventBuffer {
     /// `stopping`: the recorder has stopped, so every file is complete.
     async fn tick(&self, stopping: bool) {
         let segs = self.segments();
-        if segs.is_empty() {
-            return;
-        }
-        let writing_start = if stopping { Local::now() + CDuration::days(1) } else { segs.last().unwrap().start };
+        let Some(newest) = segs.last() else { return };
+        let writing_start = if stopping { Local::now() + CDuration::days(1) } else { newest.start };
         let complete = if stopping { segs.len() } else { segs.len() - 1 };
 
         // Build clips whose time range is fully written.
@@ -178,14 +176,18 @@ impl EventBuffer {
             .args(crate::ffmpeg::hevc_tag(&self.ffmpeg, &parts[0].path).await)
             .arg(&part)
             .stdin(std::process::Stdio::null());
-        let out = crate::ran::output(&mut cmd, Duration::from_secs(300)).await?;
+        let made = match crate::ran::output(&mut cmd, Duration::from_secs(300)).await {
+            Ok(out) if !out.status.success() => Err(anyhow::anyhow!("{}", String::from_utf8_lossy(&out.stderr).lines().next().unwrap_or("ffmpeg failed"))),
+            out => out.map(drop),
+        };
+        // (Nothing is left of one that failed, was too slow, or couldn't be started.)
         let _ = std::fs::remove_file(&list);
-        if !out.status.success() {
+        if let Err(e) = made {
             let _ = std::fs::remove_file(&part);
-            anyhow::bail!("{}", String::from_utf8_lossy(&out.stderr).lines().next().unwrap_or("ffmpeg failed"));
+            return Err(e);
         }
         crate::mp4fix::commit(&part, &out_dir.join(&name)).map_err(crate::oswhy::failed("can't save", &out_dir.join(&name)))?;
-        let secs = (parts.last().unwrap().end - parts[0].start).num_seconds();
+        let secs = (parts[parts.len() - 1].end - parts[0].start).num_seconds();
         info!(target: "event", "[{}] saved {}s full-quality clip for event {}", self.name, secs, event_id);
         Ok(name)
     }

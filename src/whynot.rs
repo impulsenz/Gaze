@@ -499,7 +499,7 @@ mod tests {
         let mute_port = mute.local_addr().unwrap().port();
         tokio::spawn(async move {
             while let Ok((s, _)) = mute.accept().await {
-                drop(s)
+                drop(s);
             }
         });
         let w = why(&format!("rtsp://127.0.0.1:{mute_port}/x"), "End of file").await;

@@ -368,7 +368,7 @@ mod tests {
         for (i, day) in [5u32, 2, 4, 1, 3].iter().enumerate() {
             let rgb = vec![(40 * i) as u8; 160 * 90 * 3];
             let jpg = crate::imgutil::encode_jpeg(&rgb, 160, 90, 80).unwrap();
-            std::fs::write(d.join(format!("2026-11-{:02}.jpg", day)), jpg).unwrap();
+            std::fs::write(d.join(format!("2026-11-{day:02}.jpg")), jpg).unwrap();
         }
         std::fs::write(d.join("notes.txt"), "x").unwrap();
         let p = pictures(&data, "ll-test");

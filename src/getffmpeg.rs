@@ -4,6 +4,7 @@
 //! itself, and restarts with it. An ffmpeg already there is used at once.
 //! A download that fails is tried again until it works, and the page says so.
 
+use crate::sync::MutexExt;
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -123,7 +124,7 @@ async fn verify_download(zip: &Path) -> Result<()> {
     let got = tokio::task::spawn_blocking(move || crate::jobs::sha256_file(&z)).await??;
     // Twice if needed: the builder may have published a new build between our two requests.
     for attempt in 0..2 {
-        let listing = match crate::jobs::download_client()?.get(CHECKSUMS).send().await.and_then(|r| r.error_for_status()) {
+        let listing = match crate::jobs::download_client()?.get(CHECKSUMS).send().await.and_then(reqwest::Response::error_for_status) {
             Ok(r) => r.text().await.unwrap_or_default(),
             Err(e) => {
                 tracing::warn!("ffmpeg: couldn't read the published checksums ({e}); using the download unchecked");
@@ -139,7 +140,7 @@ async fn verify_download(zip: &Path) -> Result<()> {
                 tracing::warn!("ffmpeg: the published checksums don't list {file}; using the download unchecked");
                 return Ok(());
             }
-            Listed::Differs if attempt == 0 => tokio::time::sleep(std::time::Duration::from_secs(20)).await,
+            Listed::Differs if attempt == 0 => tokio::time::sleep(Duration::from_secs(20)).await,
             Listed::Differs => {}
         }
     }
@@ -153,7 +154,7 @@ static FAILED: Mutex<Option<String>> = Mutex::new(None);
 /// For the page while ffmpeg is missing: why it couldn't be downloaded (nothing while the first try is on its way),
 /// and the folder an ffmpeg.exe can be put in by hand.
 pub fn trouble(data_dir: &Path) -> Option<serde_json::Value> {
-    let why = FAILED.lock().unwrap().clone()?;
+    let why = FAILED.locked().clone()?;
     Some(serde_json::json!({"why": why, "folder": own_dir(data_dir)}))
 }
 
@@ -175,7 +176,7 @@ where
             Ok(p) => return p,
             Err(e) => {
                 tracing::error!("couldn't download ffmpeg: {e:#} (nothing is recorded without it; trying again)");
-                *FAILED.lock().unwrap() = Some(format!("{e:#}"));
+                *FAILED.locked() = Some(format!("{e:#}"));
             }
         }
         let again = Instant::now() + waits[n.min(waits.len() - 1)];
@@ -202,7 +203,6 @@ pub async fn fetch_and_use(m: Arc<crate::manager::Manager>) {
         matches!(tokio::time::timeout(Duration::from_secs(20), out).await, Ok(Ok(o)) if o.status.success()).then_some(p)
     };
     let p = get(|| fetch(&dir), by_hand, &WAITS, Duration::from_secs(10)).await;
-    let p = std::path::absolute(&p).unwrap_or(p);
     tracing::info!("ffmpeg is in {}: restarting to use it", p.display());
     if let Err(e) = m.set_ffmpeg_path(&p.to_string_lossy()) {
         tracing::warn!("couldn't save the ffmpeg path: {e:#}");

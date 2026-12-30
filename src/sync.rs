@@ -25,7 +25,7 @@ pub trait MutexExt<T> {
 
 impl<T> MutexExt<T> for Mutex<T> {
     fn locked(&self) -> MutexGuard<'_, T> {
-        self.lock().unwrap_or_else(|e| e.into_inner())
+        self.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
@@ -38,10 +38,10 @@ pub trait RwLockExt<T> {
 
 impl<T> RwLockExt<T> for RwLock<T> {
     fn reader(&self) -> RwLockReadGuard<'_, T> {
-        self.read().unwrap_or_else(|e| e.into_inner())
+        self.read().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
     fn writer(&self) -> RwLockWriteGuard<'_, T> {
-        self.write().unwrap_or_else(|e| e.into_inner())
+        self.write().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
@@ -220,7 +220,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_job_goes_on_after_a_crash_and_ends_when_it_is_done() {
-        let runs = std::sync::Arc::new(Mutex::new(0));
+        let runs = Arc::new(Mutex::new(0));
         let r = runs.clone();
         keep_running("test", move || {
             let r = r.clone();

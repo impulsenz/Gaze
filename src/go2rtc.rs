@@ -328,7 +328,7 @@ async fn serve(mgr: &Arc<crate::manager::Manager>) -> Result<()> {
             s = child.wait() => {
                 HEALTHY.store(false, Ordering::Relaxed);
                 said.over(&mut child).await;
-                bail!(how(format!("it {}", s.map(crate::ran::ended).unwrap_or_else(|e| e.to_string()))));
+                bail!(how(format!("it {}", s.map_or_else(|e| e.to_string(), crate::ran::ended))));
             }
             Some(()) = without_port.recv() => {
                 HEALTHY.store(false, Ordering::Relaxed);

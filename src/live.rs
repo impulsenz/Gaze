@@ -254,7 +254,7 @@ impl Live {
         self.ensure_running();
         let fresh = |f: &Frame| f.as_ref().is_some_and(|(at, _)| at.elapsed() < Duration::from_secs(3));
         let frame = tokio::time::timeout(Duration::from_secs(10), rx.wait_for(fresh)).await.context("no picture from camera yet")?.context("camera removed")?;
-        Ok(frame.as_ref().unwrap().1.clone())
+        frame.as_ref().map(|(_, jpg)| jpg.clone()).context("no picture from camera yet")
     }
 
     /// A full-resolution JPEG from the main stream, of this moment: the
@@ -406,12 +406,12 @@ impl Live {
         }
     }
 
-    /// Run ffmpeg until it fails or nobody is watching. Returns whether any frame arrived.
     /// Decoding on the GPU right now?
     pub fn on_gpu(&self) -> bool {
         self.use_gpu.load(Ordering::SeqCst)
     }
 
+    /// Run ffmpeg until it fails or nobody is watching. Returns whether any frame arrived.
     async fn run_once(&self, use_gpu: bool) -> Result<bool> {
         let live = self.settings.locked().clone();
         let fps = self.target_fps();

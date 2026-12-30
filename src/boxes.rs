@@ -137,7 +137,7 @@ impl Tracker {
                 if crate::ai::canon(&d.label) != kind {
                     continue;
                 }
-                let overlap = crate::ai::iou(&was, d);
+                let overlap = crate::ai::iou(&was.rect(), &d.rect());
                 let size = (((was.w * was.h).max(0.0)).sqrt() + ((d.w * d.h).max(0.0)).sqrt()) / 2.0;
                 let dist = (was.x + was.w / 2.0 - d.x - d.w / 2.0).hypot(was.y + was.h / 2.0 - d.y - d.h / 2.0) / size.max(1e-3);
                 let fit = if overlap > 0.05 {
@@ -325,7 +325,7 @@ pub fn tidy(data: &Path, keep_from: &HashMap<String, i64>, now: i64) -> usize {
 pub fn clear_all(data: &Path) -> usize {
     WAITING.locked().clear();
     LAST.locked().clear();
-    let n = std::fs::read_dir(data.join("boxes")).map(|rd| rd.flatten().count()).unwrap_or(0);
+    let n = std::fs::read_dir(data.join("boxes")).map_or(0, |rd| rd.flatten().count());
     let _ = std::fs::remove_dir_all(data.join("boxes"));
     n
 }

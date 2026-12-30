@@ -249,7 +249,7 @@ pub fn left(cfg: &Config) -> Vec<Left> {
             recs.iter().map(|r| r.size).sum::<u64>()
         };
         let bytes = size(&r.dir) + size(&storage::timeline_dir(&r.dir)) + crate::library::dir_size(&r.dir.join("events"));
-        let deep = r.deep_dir(cfg).map(|d| size(&d)).unwrap_or(0);
+        let deep = r.deep_dir(cfg).map_or(0, |d| size(&d));
         if bytes + deep > 0 {
             v.push(Left { keep_days: storage::footage_days(cfg, &r.as_camera()), going: r.delete, name: r.name, dir: r.dir, bytes, deep, oldest });
         }

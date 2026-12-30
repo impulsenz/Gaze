@@ -104,7 +104,7 @@ fn det(at: [f32; 4]) -> Detection {
 
 /// The one overlapping most, by at least `least`.
 fn nearest<'a>(at: &Detection, all: impl Iterator<Item = (usize, &'a Detection)>, least: f32) -> Option<usize> {
-    all.map(|(i, d)| (i, crate::ai::iou(at, d))).filter(|x| x.1 >= least).max_by(|a, b| a.1.total_cmp(&b.1)).map(|x| x.0)
+    all.map(|(i, d)| (i, crate::ai::iou(&at.rect(), &d.rect()))).filter(|x| x.1 >= least).max_by(|a, b| a.1.total_cmp(&b.1)).map(|x| x.0)
 }
 
 impl Plates {
@@ -134,7 +134,10 @@ impl Plates {
         let mut of: Vec<Option<usize>> = found.iter().map(|_| None).collect();
         let mut taken = vec![false; self.plates.len()];
         for by_text in [true, false] {
-            for (i, (v, read)) in found.iter().enumerate().filter(|(i, _)| of[*i].is_none()).collect::<Vec<_>>() {
+            for (i, (v, read)) in found.iter().enumerate() {
+                if of[i].is_some() {
+                    continue;
+                }
                 let free = self.plates.iter().enumerate().filter(|(k, _)| !taken[*k]);
                 let k = if by_text {
                     read.as_ref().and_then(|(t, _)| free.filter(|(_, p)| p.is(t)).map(|(k, _)| k).next())
@@ -151,7 +154,7 @@ impl Plates {
             p.missed = if taken[k] { 0 } else { p.missed + 1 };
         }
         for ((v, read), k) in found.into_iter().zip(of) {
-            let at = [v.x, v.y, v.w, v.h];
+            let at = v.rect();
             match (k, read) {
                 (Some(k), Some((text, on))) => {
                     let p = &mut self.plates[k];

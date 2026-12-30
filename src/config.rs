@@ -989,6 +989,11 @@ impl Default for SummaryConfig {
 }
 
 impl NotifyConfig {
+    /// GAZE's own address for a phone, as set.
+    pub fn address(&self) -> Option<String> {
+        Some(self.link.trim().trim_end_matches('/')).filter(|l| !l.is_empty()).map(str::to_string)
+    }
+
     /// Sends to the phone: switched on, with a topic.
     pub fn phone(&self) -> bool {
         self.enabled && !self.topic.trim().is_empty()
@@ -1521,8 +1526,6 @@ pub struct OsdConfig {
     pub states_corner: String,
     pub show_fps: bool,
     pub fps_corner: String,
-    /// Resolution and video format of the stream shown: no longer offered or shown (removed in 1.0.44 as not
-    /// needed); kept so settings files that have it still load.
     /// Extra text, e.g. "Driveway – north".
     pub text: String,
     pub text_corner: String,
@@ -1710,16 +1713,12 @@ pub struct CameraConfig {
     /// When recording the main stream 24/7: also keep a light sub-stream copy
     /// for fast timeline browsing and previews.
     pub timeline_copy: bool,
-    /// Use the camera's own detection (ONVIF events): its person / vehicle
-    /// detection, line crossing, doorbell, tampering become alerts.
-    /// Privacy areas (x, y, w, h; 0..1 of the picture): blacked out in the
-    /// live view, recordings, snapshots and alerts, and never detected in.
-    /// Stream live to YouTube / Facebook / Twitch (RTMP address with the key).
     /// A fisheye (360°) camera: the live view is turned into a normal,
     /// flat picture (recordings keep the whole circle).
     pub dewarp: DewarpConfig,
     /// Listen for sounds and alert on them.
     pub sound: SoundConfig,
+    /// Stream live to YouTube / Facebook / Twitch (RTMP address with the key).
     pub stream_live: bool,
     pub stream_url: String,
     /// Each service's own address (with its key), kept while another is in
@@ -1728,6 +1727,8 @@ pub struct CameraConfig {
     /// settings file seals it like the active one: secrets.rs.)
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub stream_saved: Vec<SavedStream>,
+    /// Privacy areas (x, y, w, h; 0..1 of the picture): blacked out in the
+    /// live view, recordings, snapshots and alerts, and never detected in.
     pub privacy: Vec<[f32; 4]>,
     /// The modes (home, away, night) in which the privacy areas are blacked
     /// out. In the others the picture is shown whole.
@@ -1744,6 +1745,8 @@ pub struct CameraConfig {
     pub archive_after_hours: u64,
     /// Custom: days kept in deep storage (0 = no age limit).
     pub archive_retention_days: u64,
+    /// Use the camera's own detection (ONVIF events): its person / vehicle
+    /// detection, line crossing, doorbell, tampering become alerts.
     pub onvif_events: bool,
     /// …and also the camera's own (plain) motion detection.
     pub onvif_motion: bool,
@@ -1988,8 +1991,6 @@ impl CameraConfig {
         self.schedule.validate()
     }
 
-    /// Whether going from `old` to `self` needs the camera restarted.
-    /// Display, live-view and PTZ settings apply without a restart.
     /// The stream addresses are streaming addresses (see `stream_url_ok`). The talk address may also be a Tapo
     /// camera's speaker (`talk_url_ok`).
     pub fn check_urls(&self) -> Result<()> {
@@ -2001,6 +2002,8 @@ impl CameraConfig {
         Ok(())
     }
 
+    /// Whether going from `old` to `self` needs the camera restarted.
+    /// Display, live-view and PTZ settings apply without a restart.
     pub fn needs_restart(&self, old: &CameraConfig) -> bool {
         let strip = |c: &CameraConfig| CameraConfig {
             osd: OsdConfig::default(),
@@ -2531,7 +2534,6 @@ impl Config {
         ))
     }
 
-    /// A unique, file-name-safe id derived from the camera name.
     /// The camera that is called this already (other than `id`). "Front door", "front  DOOR" and "Front door " are one name.
     pub fn camera_called(&self, name: &str, id: &str) -> Option<&CameraConfig> {
         let plain = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
@@ -2561,6 +2563,7 @@ impl Config {
         !missing.is_empty()
     }
 
+    /// A unique, file-name-safe id derived from the camera name.
     pub fn new_camera_id(&self, name: &str) -> String {
         let base = slug(name);
         let mut id = base.clone();
@@ -2653,14 +2656,14 @@ pub fn stream_url_ok(url: &str) -> bool {
         && !rest.is_empty()
         // go2rtc source options that run programs.
         && !rest.to_ascii_lowercase().contains("#exec")
-        && !rest.chars().any(|c| c.is_control())
+        && !rest.chars().any(char::is_control)
 }
 
 /// … or that of a camera of another GAZE (`gaze://`, see `ffmpeg::gaze_url`), which GAZE makes itself when the user
 /// brings the camera in, and reads itself (never go2rtc).
 pub fn camera_url_ok(url: &str) -> bool {
     let of_a_gaze = |(http, token): (String, String)| {
-        let there = crate::address::parts(&http).is_some_and(|p| !p.host.is_empty());
+        let there = address::parts(&http).is_some_and(|p| !p.host.is_empty());
         let camera = http.split("/live/").nth(1).and_then(|c| c.split('/').next()).unwrap_or_default();
         there && stream_url_ok(&http) && crate::storage::valid_component(camera) && !token.chars().any(char::is_control)
     };
@@ -3032,7 +3035,7 @@ mod tests {
 
     #[test]
     fn other_ai_providers_become_builtin() {
-        let (c, changed) = super::Config::from_toml("[ai]\nprovider = \"gemini\"\napi_key = \"x\"\n").unwrap();
+        let (c, changed) = Config::from_toml("[ai]\nprovider = \"gemini\"\napi_key = \"x\"\n").unwrap();
         assert!(changed);
         assert_eq!(c.ai.provider, "builtin");
     }

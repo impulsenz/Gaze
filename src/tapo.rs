@@ -117,10 +117,6 @@ async fn read_head(rd: &mut BufReader<OwnedReadHalf>) -> Result<Head> {
     Ok(Head { status, headers })
 }
 
-fn between<'a>(s: &'a str, a: &str, b: &str) -> &'a str {
-    s.find(a).map(|i| &s[i + a.len()..]).map(|r| &r[..r.find(b).unwrap_or(r.len())]).unwrap_or("")
-}
-
 impl Speaker {
     pub async fn open(url: &str) -> Result<Speaker> {
         let a = parse(url)?;
@@ -175,10 +171,9 @@ impl Speaker {
         rd.read_exact(&mut skip).await?;
         let www = h.get("WWW-Authenticate").unwrap_or("").to_string();
         let newer = www.contains("encrypt_type=\"3\"");
-        let realm = between(&www, "realm=\"", "\"");
-        let nonce = between(&www, "nonce=\"", "\"");
-        let qop = between(&www, "qop=\"", "\"");
-        let qop = if qop.is_empty() { "auth" } else { qop.split(',').next().unwrap_or("auth").trim() };
+        let asked = |name: &str| crate::rtsp::param(&www, name).unwrap_or_default();
+        let (realm, nonce, opaque, qop) = (asked("realm"), asked("nonce"), asked("opaque"), asked("qop"));
+        let qop = qop.split(',').next().map(str::trim).filter(|q| !q.is_empty()).unwrap_or("auth");
         let uri = "/stream";
         let ha1 = md5_hex(&format!("{user}:{realm}:{pass}"));
         let ha2 = md5_hex(&format!("POST:{uri}"));
@@ -192,7 +187,6 @@ impl Speaker {
         let mut auth = format!(
             "Authorization: Digest username=\"{user}\", realm=\"{realm}\", nonce=\"{nonce}\", uri=\"{uri}\", qop={qop}, nc={nc}, cnonce=\"{cnonce}\", response=\"{response}\""
         );
-        let opaque = between(&www, "opaque=\"", "\"");
         if !opaque.is_empty() {
             auth.push_str(&format!(", opaque=\"{opaque}\", algorithm=MD5"));
         }

@@ -106,7 +106,7 @@ pub fn motion(cam: &str, now_ms: i64, objects: &[MotionObject]) {
 /// One look of the AI: everything it recognised, whatever it is.
 pub fn objects(cam: &str, now_ms: i64, dets: &[crate::ai::Detection]) {
     for d in dets.iter().filter(|d| d.score >= MIN_SCORE) {
-        record(cam, now_ms, crate::ai::canon(&d.label), [d.x, d.y, d.w, d.h]);
+        record(cam, now_ms, crate::ai::canon(&d.label), d.rect());
     }
 }
 
@@ -122,7 +122,7 @@ fn dir(data: &Path, cam: &str) -> Option<PathBuf> {
 /// Forget all heat-map data: what is waiting to be written, and every file (Delete footage on the toolbar).
 pub fn clear_all(data: &Path) -> usize {
     ACC.locked().clear();
-    let n = std::fs::read_dir(data.join("heat")).map(|rd| rd.flatten().count()).unwrap_or(0);
+    let n = std::fs::read_dir(data.join("heat")).map_or(0, |rd| rd.flatten().count());
     let _ = std::fs::remove_dir_all(data.join("heat"));
     n
 }
@@ -252,7 +252,7 @@ pub fn ignore_cells(mask: &str) -> Option<Vec<bool>> {
 }
 
 fn local_hour(hour: i64) -> usize {
-    Local.timestamp_opt(hour * 3600, 0).single().map(|t| t.hour() as usize).unwrap_or(0)
+    Local.timestamp_opt(hour * 3600, 0).single().map_or(0, |t| t.hour() as usize)
 }
 
 /// Add one label's cells for one hour, leaving out the cells under `ignore`.
@@ -589,7 +589,7 @@ mod tests {
 
     #[test]
     fn what_is_seen_is_written_to_disk_added_up_and_read_back_by_period_and_kind() {
-        let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let _turn = SERIAL.locked();
         let data = scratch("roundtrip");
         let cam = "front";
         let now = Local::now();
@@ -640,7 +640,7 @@ mod tests {
 
     #[test]
     fn alerts_stand_in_for_the_time_before_the_log_began_and_not_after() {
-        let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let _turn = SERIAL.locked();
         let data = scratch("fallback");
         let cam = "side";
         let now = Local::now();
@@ -686,7 +686,7 @@ mod tests {
 
     #[test]
     fn the_areas_ignored_for_motion_are_left_out_by_default_but_always_logged() {
-        let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let _turn = SERIAL.locked();
         let data = scratch("ignore");
         let cam = "yard";
         let now = Local::now();

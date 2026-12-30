@@ -4,20 +4,21 @@ use crate::address::mask_url;
 use crate::clock::{DateTime, Local, NaiveTime};
 use crate::config::{CameraConfig, Config, DashboardConfig};
 use crate::ffmpeg;
-use crate::library::{self, Query as LibQuery};
+use crate::library::{self, Query as LibQuery, segment_path};
 use crate::live::Quality;
 use crate::logs::{self, LogQuery};
 use crate::manager::{Manager, SettingsUpdate};
 use crate::storage;
 use crate::sync::MutexExt;
+use crate::users::sees;
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     body::{Body, Bytes},
     extract::{
-        DefaultBodyLimit, Path, Query, Request, State,
+        ConnectInfo, DefaultBodyLimit, Path, Query, Request, State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
-    http::{HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
     routing::{get, post, put},
@@ -26,6 +27,7 @@ use base64::Engine;
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -37,14 +39,14 @@ type App = State<Arc<Manager>>;
 pub fn router(mgr: Arc<Manager>) -> Router {
     Router::new()
         .route("/", get(index))
-        .route("/app.js", get(|h: axum::http::HeaderMap| async move { static_text(&h, &APP_JS, "text/javascript; charset=utf-8", "no-cache") }))
-        .route("/scene.js", get(|h: axum::http::HeaderMap| async move { static_text(&h, &SCENE_JS, "text/javascript; charset=utf-8", "no-cache") }))
+        .route("/app.js", get(|h: HeaderMap| async move { static_text(&h, &APP_JS, "text/javascript; charset=utf-8", "no-cache") }))
+        .route("/scene.js", get(|h: HeaderMap| async move { static_text(&h, &SCENE_JS, "text/javascript; charset=utf-8", "no-cache") }))
         // hls.js 1.5.20 (Apache-2.0, see static/vendor/hls.js-LICENSE.txt):
         // plays the recordings as one continuous stream.
-        .route("/hls.min.js", get(|h: axum::http::HeaderMap| async move { static_text(&h, &HLS_JS, "text/javascript; charset=utf-8", "public, max-age=86400") }))
-        .route("/settings-index.json", get(|h: axum::http::HeaderMap| async move { static_text(&h, &SETTINGS_INDEX, "application/json", "no-cache") }))
-        .route("/camera-brands.json", get(|h: axum::http::HeaderMap| async move { static_text(&h, &CAMERA_BRANDS, "application/json", "no-cache") }))
-        .route("/app.css", get(|h: axum::http::HeaderMap| async move { static_text(&h, &APP_CSS, "text/css; charset=utf-8", "no-cache") }))
+        .route("/hls.min.js", get(|h: HeaderMap| async move { static_text(&h, &HLS_JS, "text/javascript; charset=utf-8", "public, max-age=86400") }))
+        .route("/settings-index.json", get(|h: HeaderMap| async move { static_text(&h, &SETTINGS_INDEX, "application/json", "no-cache") }))
+        .route("/camera-brands.json", get(|h: HeaderMap| async move { static_text(&h, &CAMERA_BRANDS, "application/json", "no-cache") }))
+        .route("/app.css", get(|h: HeaderMap| async move { static_text(&h, &APP_CSS, "text/css; charset=utf-8", "no-cache") }))
         .route("/icon.png", get(|| async { ([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "max-age=86400")], include_bytes!("../static/icon.png").as_slice()) }))
         .route(
             "/favicon.png",
@@ -104,7 +106,7 @@ pub fn router(mgr: Arc<Manager>) -> Router {
         .route("/api/discover", post(discover_now))
         .route("/api/known", get(known_list).post(known_create))
         .route("/api/known/{id}", put(known_update).delete(known_delete))
-        .route("/api/known/{id}/photo", post(known_photo).layer(axum::extract::DefaultBodyLimit::max(25 * 1024 * 1024)))
+        .route("/api/known/{id}/photo", post(known_photo).layer(DefaultBodyLimit::max(25 * 1024 * 1024)))
         .route("/api/known/{id}/photo/{name}", get(known_photo_get))
         .route("/api/known/{id}/learn", post(known_learn))
         .route("/api/heatmaps", get(heatmaps))
@@ -115,7 +117,7 @@ pub fn router(mgr: Arc<Manager>) -> Router {
         .route("/api/summaries", get(summaries_list))
         .route("/api/summaries/make", post(summaries_make))
         .route("/api/plan", get(plan_get).put(plan_put))
-        .route("/api/plan/image", get(plan_image).post(plan_image_set).delete(plan_image_delete).layer(axum::extract::DefaultBodyLimit::max(crate::plan::MAX_IMAGE_BYTES + 1024)))
+        .route("/api/plan/image", get(plan_image).post(plan_image_set).delete(plan_image_delete).layer(DefaultBodyLimit::max(crate::plan::MAX_IMAGE_BYTES + 1024)))
         .route("/api/plan/journeys", get(plan_journeys))
         .route("/api/plan/live", get(plan_live))
         .route("/api/plan/tracks", axum::routing::delete(plan_tracks_delete))
@@ -308,11 +310,25 @@ fn bad(e: anyhow::Error) -> Response {
     err(StatusCode::BAD_REQUEST, format!("{e:#}"))
 }
 
+/// It should have worked: something is wrong on this computer.
+fn failed(e: impl Into<anyhow::Error>) -> Response {
+    err(StatusCode::INTERNAL_SERVER_ERROR, format!("{:#}", e.into()))
+}
+
+fn no_camera() -> Response {
+    err(StatusCode::NOT_FOUND, "camera not found")
+}
+
+/// It is done, and there is nothing more to say.
+fn done() -> Response {
+    Json(json!({"ok": true})).into_response()
+}
+
 macro_rules! camera {
     ($m:expr, $id:expr) => {
         match $m.camera(&$id) {
             Some(c) => c,
-            None => return err(StatusCode::NOT_FOUND, "camera not found"),
+            None => return no_camera(),
         }
     };
 }
@@ -320,8 +336,7 @@ macro_rules! camera {
 /// Identifies this run of GAZE (its start time): a restart or an update
 /// gives a new one, and every open page then reloads itself.
 pub fn boot_id() -> u64 {
-    static ID: std::sync::LazyLock<u64> =
-        std::sync::LazyLock::new(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(1));
+    static ID: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_millis() as u64));
     *ID
 }
 
@@ -357,7 +372,7 @@ static HLS_JS: std::sync::LazyLock<Packed> = std::sync::LazyLock::new(|| pack(in
 
 /// Send a packed text: 304 when the browser already has this version, gzip
 /// when it accepts it.
-fn static_text(h: &axum::http::HeaderMap, p: &Packed, ctype: &'static str, cache: &'static str) -> Response {
+fn static_text(h: &HeaderMap, p: &Packed, ctype: &'static str, cache: &'static str) -> Response {
     let same = h.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()).is_some_and(|v| v.split(',').any(|t| t.trim().trim_start_matches("W/") == p.etag));
     let mut r = if same {
         StatusCode::NOT_MODIFIED.into_response()
@@ -385,7 +400,7 @@ fn static_text(h: &axum::http::HeaderMap, p: &Packed, ctype: &'static str, cache
 /// asking: after an update the browser always runs the new page (an old
 /// script kept in its cache, talking to the new server, broke things until
 /// the cache was cleared).
-async fn index(h: axum::http::HeaderMap) -> Response {
+async fn index(h: HeaderMap) -> Response {
     static PAGE: std::sync::LazyLock<Packed> = std::sync::LazyLock::new(|| {
         let v = env!("CARGO_PKG_VERSION");
         // The pictures too (cached a day): a new icon shows at once after an update.
@@ -416,7 +431,7 @@ fn device_kind(d: &str) -> &'static str {
     if d == "mobile" { "mobile" } else { "desktop" }
 }
 
-async fn status(State(m): App, user: Option<axum::Extension<CurrentUser>>, Query(dq): Query<DeviceQuery>) -> Response {
+async fn status(State(m): App, user: Viewer, Query(dq): Query<DeviceQuery>) -> Response {
     Json(status_value(&m, &user, &dq.device).await).into_response()
 }
 
@@ -515,20 +530,20 @@ fn cloud_space(m: &Arc<Manager>, c: &crate::config::CloudConfig) -> Option<serde
 
 /// What the page needs to know about the system right now. Sent whole by `GET /api/status`, and
 /// as changes (`json_patch`) over the live WebSocket.
-async fn status_value(m: &Arc<Manager>, user: &Option<axum::Extension<CurrentUser>>, device: &str) -> serde_json::Value {
+async fn status_value(m: &Arc<Manager>, user: &Viewer, device: &str) -> serde_json::Value {
     let cfg = m.config();
     let vis = visible(user);
-    let admin = user.as_ref().is_some_and(|u| u.0.0.role == crate::users::Role::Admin);
+    let admin = user.as_ref().is_some_and(|u| u.role == crate::users::Role::Admin);
     let disk = recordings_disk(&cfg.storage.dir).await;
-    let mut dashboard = user.as_ref().and_then(|u| m.users.layout(&u.0.0.username, device_kind(device))).unwrap_or(cfg.dashboard.clone());
+    let mut dashboard = user.as_ref().and_then(|u| m.users.layout(&u.username, device_kind(device))).unwrap_or(cfg.dashboard.clone());
     // (Not a word of cameras this user may not see.)
-    for c in cfg.cameras.iter().filter(|c| vis.as_ref().is_some_and(|v| !v.contains(&c.id))) {
+    for c in cfg.cameras.iter().filter(|c| !sees(&vis, &c.id)) {
         dashboard.remove_camera(&c.id);
     }
     let cameras: Vec<_> = m
         .cameras()
         .iter()
-        .filter(|c| vis.as_ref().is_none_or(|v| v.contains(&c.cfg.id)))
+        .filter(|c| sees(&vis, &c.cfg.id))
         .map(|c| {
             // Options that change without a restart come from the current config.
             let cur = cfg.cameras.iter().find(|x| x.id == c.cfg.id).unwrap_or(&c.cfg);
@@ -595,7 +610,7 @@ async fn status_value(m: &Arc<Manager>, user: &Option<axum::Extension<CurrentUse
         // The user's own layout for this kind of device (else the shared one).
         "mode": { "current": cfg.modes.current, "effective": cfg.modes.effective(crate::notify::is_night(&cfg.notify, Local::now())), "modes": cfg.modes },
         "dashboard": dashboard,
-        "me": user.as_ref().map(|u| crate::users::Me { expires: u.0.0.expires, username: u.0.0.username.clone(), role: u.0.0.role, two_step: u.0.0.two_step(), cameras: u.0.0.cameras.clone(), faces: u.0.0.may_confirm_faces() }),
+        "me": user.as_ref().map(|u| crate::users::Me { expires: u.expires, username: u.username.clone(), role: u.role, two_step: u.two_step(), cameras: u.cameras.clone(), faces: u.may_confirm_faces() }),
         "cameras": cameras,
         "ai": m.ai.get().status(),
         // Where the AI models run (GPU or processor, and why).
@@ -613,8 +628,8 @@ async fn status_value(m: &Arc<Manager>, user: &Option<axum::Extension<CurrentUse
         "say_phrases": m.config().tts.phrases,
         "ffmpeg_missing": crate::getffmpeg::MISSING.load(std::sync::atomic::Ordering::SeqCst),
         // (Names a folder of this computer: admins only.)
-        "ffmpeg_trouble": user.as_ref().is_none_or(|u| u.0.0.role == crate::users::Role::Admin).then(|| crate::getffmpeg::trouble(&m.data_dir)).flatten(),
-        "storage_unreachable": crate::storage::unreachable(),
+        "ffmpeg_trouble": user.as_ref().is_none_or(|u| u.role == crate::users::Role::Admin).then(|| crate::getffmpeg::trouble(&m.data_dir)).flatten(),
+        "storage_unreachable": storage::unreachable(),
         "service": crate::winservice::installed(),
         "sirens": crate::siren::running(),
         // A backup destination is set up (Settings → Backup): alert cards offer ☁ (yes or no only).
@@ -637,9 +652,9 @@ async fn status_value(m: &Arc<Manager>, user: &Option<axum::Extension<CurrentUse
         "disk": disk.map(|(free, total)| json!({"free": free, "total": total})),
         "other_disks": other_disks(m, &cfg),
         // Deep storage on another computer (a NAS): only then is "loading from deep storage" said.
-        "deep_remote": cfg.storage.archive.enabled && (!cfg.storage.archive.user.trim().is_empty() || crate::storage::is_network_path(&cfg.storage.archive.dir)),
+        "deep_remote": cfg.storage.archive.enabled && (!cfg.storage.archive.user.trim().is_empty() || storage::is_network_path(&cfg.storage.archive.dir)),
         // The watchdog (Windows): in the title bar, red with a button to start it when it is down.
-        "watchdog": crate::watchdog_ctl::summary(&std::path::absolute(&m.data_dir).unwrap_or(m.data_dir.clone())),
+        "watchdog": crate::watchdog_ctl::summary(&m.data_dir),
     })
 }
 
@@ -697,15 +712,13 @@ fn json_patch(old: &serde_json::Value, new: &serde_json::Value) -> Option<serde_
 async fn system(State(m): App) -> Response {
     let cfg = m.config();
     let caps = ffmpeg::capabilities(&cfg.server.ffmpeg_path).await;
-    // (Worked out from the name, without asking the drive: a NAS that is off would hold up the page.)
-    let full = |p: &std::path::Path| std::path::absolute(p).unwrap_or(p.to_path_buf());
     Json(json!({
         "version": env!("CARGO_PKG_VERSION"),
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
-        "config_path": full(&m.cfg_path),
-        "data_dir": full(&m.data_dir),
-        "storage_dir": full(&cfg.storage.dir),
+        "config_path": m.cfg_path,
+        "data_dir": m.data_dir,
+        "storage_dir": crate::fsbrowse::full_path(&cfg.storage.dir),
         "log_file": logs::buffer().file_path(),
         "listen": m.bound_listen,
         "https_port": cfg.server.https_port,
@@ -801,7 +814,7 @@ async fn camera_log(State(m): App, Path(id): Path<String>, Query(q): Query<Camer
             "system" | "connection" => Some("system"),
             _ => None,
         };
-        let sys = crate::logs::buffer().query(&crate::logs::LogQuery {
+        let sys = logs::buffer().query(&LogQuery {
             level: Some("info".into()),
             kind: want.map(String::from),
             camera: Some(c.cfg.name.clone()),
@@ -822,9 +835,9 @@ async fn camera_log(State(m): App, Path(id): Path<String>, Query(q): Query<Camer
     Json(json!({ "camera": c.cfg.name, "own_detection": c.cfg.onvif_events, "entries": out.into_iter().skip(skip).map(|x| x.1).collect::<Vec<_>>() })).into_response()
 }
 
-async fn usage(State(m): App, user: Option<axum::Extension<CurrentUser>>) -> Response {
+async fn usage(State(m): App, user: Viewer) -> Response {
     let mut u = m.usage();
-    let admin = user.as_ref().is_none_or(|x| x.0.0.role == crate::users::Role::Admin);
+    let admin = user.as_ref().is_none_or(|x| x.role == crate::users::Role::Admin);
     if let Some(v) = visible(&user) {
         u.cameras.retain(|c| v.contains(&c.usage.camera));
         for l in &mut u.locations {
@@ -845,14 +858,14 @@ async fn usage(State(m): App, user: Option<axum::Extension<CurrentUser>>) -> Res
 
 /// Alerts per hour for each camera over the last day (System → Recording
 /// per camera).
-async fn activity(State(m): App, user: Option<axum::Extension<CurrentUser>>) -> Response {
+async fn activity(State(m): App, user: Viewer) -> Response {
     let vis = visible(&user);
     let to = Local::now();
     let from = to - crate::clock::Duration::hours(24);
     let list: Vec<_> = m
         .cameras()
         .into_iter()
-        .filter(|c| vis.as_ref().is_none_or(|v| v.contains(&c.cfg.id)))
+        .filter(|c| sees(&vis, &c.cfg.id))
         .map(|c| {
             let a = crate::events::activity_per_hour(&c.events.between(from, to), 24.0);
             json!({"camera": c.cfg.id, "name": c.cfg.name, "alerts": a.alerts, "motion": a.motion, "vehicles": a.vehicles, "people": a.people})
@@ -866,7 +879,7 @@ async fn get_logs(Query(q): Query<LogQuery>) -> Response {
 }
 
 /// Everything that helps to find out what is wrong, as one file (report.rs).
-async fn log_report(State(m): App, user: Option<axum::Extension<CurrentUser>>) -> Response {
+async fn log_report(State(m): App, user: Viewer) -> Response {
     let mut now = status_value(&m, &user, "").await;
     match crate::report::make(&m, now["cameras"].take()).await {
         Ok(path) => send_zip(path, format!("GAZE-report-{}.zip", Local::now().format("%Y-%m-%d-%H%M"))).await,
@@ -934,7 +947,7 @@ struct SeenReq {
 
 /// Mark alerts viewed. Viewed is shared by every account, so a restricted
 /// account marks only alerts of its own cameras (and none on other servers).
-async fn alerts_seen(State(m): App, user: Option<axum::Extension<CurrentUser>>, Json(mut r): Json<SeenReq>) -> Response {
+async fn alerts_seen(State(m): App, user: Viewer, Json(mut r): Json<SeenReq>) -> Response {
     r.ids.truncate(1000);
     if let Some(vis) = visible(&user) {
         let cams: Vec<_> = m.cameras().into_iter().filter(|rt| vis.contains(&rt.cfg.id)).collect();
@@ -961,7 +974,7 @@ async fn alerts_seen(State(m): App, user: Option<axum::Extension<CurrentUser>>, 
     StatusCode::NO_CONTENT.into_response()
 }
 
-async fn alerts_seen_all(State(m): App, user: Option<axum::Extension<CurrentUser>>) -> Response {
+async fn alerts_seen_all(State(m): App, user: Viewer) -> Response {
     // A restricted account: only its own cameras' alerts, one by one.
     if let Some(vis) = visible(&user) {
         let ids: Vec<String> =
@@ -973,12 +986,12 @@ async fn alerts_seen_all(State(m): App, user: Option<axum::Extension<CurrentUser
     StatusCode::NO_CONTENT.into_response()
 }
 
-async fn alerts_unseen(State(m): App, user: Option<axum::Extension<CurrentUser>>, Json(r): Json<SeenReq>) -> Response {
+async fn alerts_unseen(State(m): App, user: Viewer, Json(r): Json<SeenReq>) -> Response {
     if let Some(denied) = camera_denied(&user, &r.camera) {
         return denied;
     }
     let Some(c) = m.camera(&r.camera) else {
-        return err(StatusCode::NOT_FOUND, "camera not found");
+        return no_camera();
     };
     match c.events.get(&r.id) {
         Some(e) => {
@@ -1026,7 +1039,7 @@ async fn known_create(State(m): App, Json(r): Json<KnownReq>) -> Response {
 // ---------- floor plan (plan.rs, tracks.rs) ----------
 
 /// The plan as an account may see it: only its cameras, and the links between them.
-fn plan_for(m: &Manager, user: &Option<axum::Extension<CurrentUser>>) -> crate::plan::Plan {
+fn plan_for(m: &Manager, user: &Viewer) -> crate::plan::Plan {
     restrict_plan(m.plan.get(), visible(user))
 }
 
@@ -1040,7 +1053,7 @@ fn restrict_plan(mut p: crate::plan::Plan, allowed: Option<Vec<String>>) -> crat
     p
 }
 
-async fn plan_get(State(m): App, user: Option<axum::Extension<CurrentUser>>) -> Response {
+async fn plan_get(State(m): App, user: Viewer) -> Response {
     let mut v = serde_json::to_value(plan_for(&m, &user)).unwrap_or_default();
     v["following"] = json!(crate::tracks::enabled());
     Json(v).into_response()
@@ -1055,7 +1068,7 @@ async fn plan_put(State(m): App, Json(p): Json<crate::plan::Plan>) -> Response {
                 // Walks in progress were followed under other settings.
                 crate::tracks::reset();
             }
-            Json(json!({"ok": true})).into_response()
+            done()
         }
         Err(e) => bad(e),
     }
@@ -1089,7 +1102,7 @@ struct JourneyQuery {
 }
 
 /// Journeys of the last hours, joined across cameras, with the numbers.
-async fn plan_journeys(State(m): App, user: Option<axum::Extension<CurrentUser>>, Query(q): Query<JourneyQuery>) -> Response {
+async fn plan_journeys(State(m): App, user: Viewer, Query(q): Query<JourneyQuery>) -> Response {
     let plan = plan_for(&m, &user);
     let hours = q.hours.unwrap_or(24).clamp(1, 720) as i64;
     let now = Local::now().timestamp_millis();
@@ -1112,7 +1125,7 @@ async fn plan_journeys(State(m): App, user: Option<axum::Extension<CurrentUser>>
 }
 
 /// Where people are right now (walks still going), on the plan where the camera is calibrated.
-async fn plan_live(State(m): App, user: Option<axum::Extension<CurrentUser>>) -> Response {
+async fn plan_live(State(m): App, user: Viewer) -> Response {
     let plan = plan_for(&m, &user);
     let now = Local::now().timestamp_millis();
     let people: Vec<_> = crate::tracks::live(now)
@@ -1164,11 +1177,11 @@ fn chosen_cameras(q: Option<&str>) -> Option<Vec<String>> {
 
 /// Insights → Statistics: alerts counted over the cameras this account may see (`stats::count`), or
 /// those of them chosen on the page.
-async fn stats(State(m): App, user: Option<axum::Extension<CurrentUser>>, Query(q): Query<StatsQuery>) -> Response {
+async fn stats(State(m): App, user: Viewer, Query(q): Query<StatsQuery>) -> Response {
     let days = q.days.unwrap_or(7).clamp(1, crate::stats::MAX_DAYS);
     let vis = visible(&user);
     let chosen = chosen_cameras(q.cameras.as_deref());
-    let shown = |id: &str| vis.as_ref().is_none_or(|v| v.iter().any(|x| x == id)) && chosen.as_ref().is_none_or(|c| c.iter().any(|x| x == id));
+    let shown = |id: &str| sees(&vis, id) && chosen.as_ref().is_none_or(|c| c.iter().any(|x| x == id));
     let now = Local::now();
     let from = now - crate::clock::Duration::days(days);
     let cams: Vec<_> = m.cameras().into_iter().filter(|rt| shown(&rt.cfg.id)).collect();
@@ -1188,11 +1201,11 @@ async fn stats(State(m): App, user: Option<axum::Extension<CurrentUser>>, Query(
     .await;
     match out {
         Ok(s) => Json(s).into_response(),
-        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e}")),
+        Err(e) => failed(e),
     }
 }
 
-async fn heatmaps(State(m): App, user: Option<axum::Extension<CurrentUser>>, Query(q): Query<HeatQuery>) -> Response {
+async fn heatmaps(State(m): App, user: Viewer, Query(q): Query<HeatQuery>) -> Response {
     let Some(kind) = crate::heatmap::Kind::parse(&q.kind) else {
         return err(StatusCode::BAD_REQUEST, "kind: motion, objects, people, vehicles, animals, other, unexplained or label:<name>");
     };
@@ -1205,7 +1218,7 @@ async fn heatmaps(State(m): App, user: Option<axum::Extension<CurrentUser>>, Que
     let mut out = Vec::new();
     for rt in m.cameras() {
         let id = &rt.cfg.id;
-        if vis.as_ref().is_some_and(|v| !v.contains(id)) || q.camera.as_ref().is_some_and(|c| c != id) {
+        if !sees(&vis, id) || q.camera.as_ref().is_some_and(|c| c != id) {
             continue;
         }
         let events = rt.events.between(from, now);
@@ -1261,7 +1274,7 @@ async fn synopsis_delete(State(m): App, Path(id): Path<String>, Query(q): Query<
     if !crate::synopsis::cancel(&id, &when) {
         crate::synopsis::remove(&m, &id, &when);
     }
-    Json(json!({ "ok": true })).into_response()
+    done()
 }
 
 async fn synopsis_video(State(m): App, Path(id): Path<String>, Query(q): Query<SynopsisQuery>, req: Request) -> Response {
@@ -1282,7 +1295,7 @@ async fn synopsis_poster(State(m): App, Path(id): Path<String>, Query(q): Query<
 }
 
 /// The finished summaries (cards for the Summaries tab) and what is being made.
-async fn summaries_list(State(m): App, user: Option<axum::Extension<CurrentUser>>) -> Response {
+async fn summaries_list(State(m): App, user: Viewer) -> Response {
     let vis = visible(&user);
     let (cards, active) = crate::synopsis::list(&m, vis.as_deref(), 60);
     let cfg = m.config();
@@ -1301,7 +1314,7 @@ struct MakeSummaries {
 }
 
 /// Ask for summaries for several cameras at once (they are made one after another).
-async fn summaries_make(State(m): App, user: Option<axum::Extension<CurrentUser>>, Json(r): Json<MakeSummaries>) -> Response {
+async fn summaries_make(State(m): App, user: Viewer, Json(r): Json<MakeSummaries>) -> Response {
     let vis = visible(&user);
     let mut cams = allowed_cameras(r.cameras, vis);
     if cams.is_empty() {
@@ -1333,7 +1346,7 @@ async fn smart_get() -> Response {
 async fn smart_install() -> Response {
     match crate::smart::install().await {
         Ok(o) => Json(o).into_response(),
-        Err(e) => err(StatusCode::BAD_REQUEST, format!("{e:#}")),
+        Err(e) => bad(e),
     }
 }
 
@@ -1370,7 +1383,7 @@ fn state_interval() -> u32 {
 
 /// The state, if the account may see its camera.
 #[allow(clippy::result_large_err)] // the error is the answer to send
-fn state_for(m: &Manager, user: &Option<axum::Extension<CurrentUser>>, id: &str) -> Result<crate::states::State, Response> {
+fn state_for(m: &Manager, user: &Viewer, id: &str) -> Result<crate::states::State, Response> {
     let Some(s) = m.states.get(id) else {
         return Err(err(StatusCode::NOT_FOUND, "no such state"));
     };
@@ -1380,15 +1393,15 @@ fn state_for(m: &Manager, user: &Option<axum::Extension<CurrentUser>>, id: &str)
     Ok(s)
 }
 
-async fn states_list(State(m): App, user: Option<axum::Extension<CurrentUser>>) -> Response {
+async fn states_list(State(m): App, user: Viewer) -> Response {
     let vis = visible(&user);
-    let list: Vec<_> = m.states.all().into_iter().filter(|s| vis.as_ref().is_none_or(|v| v.contains(&s.camera))).map(|s| m.states.info(&s)).collect();
+    let list: Vec<_> = m.states.all().into_iter().filter(|s| sees(&vis, &s.camera)).map(|s| m.states.info(&s)).collect();
     Json(list).into_response()
 }
 
 async fn states_create(State(m): App, Json(r): Json<StateReq>) -> Response {
     if m.camera(&r.camera).is_none() {
-        return err(StatusCode::NOT_FOUND, "camera not found");
+        return no_camera();
     }
     match m.states.create(&r.camera, &r.name, r.region, r.interval_secs, r.notify, &r.labels) {
         Ok(id) => Json(json!({ "ok": true, "id": id })).into_response(),
@@ -1423,17 +1436,17 @@ struct ExampleReq {
     /// A moment of the camera's recording to take the picture from (an example from the footage);
     /// none: the camera's picture now.
     #[serde(default)]
-    at: Option<crate::clock::DateTime<crate::clock::Local>>,
+    at: Option<DateTime<Local>>,
 }
 
 /// Take the camera's picture now (or at a moment of its recording) as an example of a state.
-async fn states_add_example(State(m): App, user: Option<axum::Extension<CurrentUser>>, Path(id): Path<String>, Json(r): Json<ExampleReq>) -> Response {
+async fn states_add_example(State(m): App, user: Viewer, Path(id): Path<String>, Json(r): Json<ExampleReq>) -> Response {
     let s = match state_for(&m, &user, &id) {
         Ok(s) => s,
         Err(e) => return e,
     };
     let Some(rt) = m.camera(&s.camera) else {
-        return err(StatusCode::NOT_FOUND, "camera not found");
+        return no_camera();
     };
     let models = m.data_dir.join("models");
     let model_id = crate::clip::id_of(&m.config().ai.states_model);
@@ -1476,7 +1489,7 @@ async fn states_add_example(State(m): App, user: Option<axum::Extension<CurrentU
         Err(e) => return bad(anyhow::anyhow!("{e}")),
     };
     match m.states.add_example(&id, &r.label, &v, &jpg, Some(&whole), &crate::clip::tag(&model_id)) {
-        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Ok(()) => done(),
         Err(e) => bad(e),
     }
 }
@@ -1492,13 +1505,13 @@ struct PictureAt {
 /// The state's camera's picture at a moment of its recording (the "From
 /// recordings" pop-up, to find a moment to add as an example): the same
 /// picture `states_add_example` would take, as a JPEG.
-async fn states_picture(State(m): App, user: Option<axum::Extension<CurrentUser>>, Path(id): Path<String>, Query(q): Query<PictureAt>) -> Response {
+async fn states_picture(State(m): App, user: Viewer, Path(id): Path<String>, Query(q): Query<PictureAt>) -> Response {
     let s = match state_for(&m, &user, &id) {
         Ok(s) => s,
         Err(e) => return e,
     };
     let Some(rt) = m.camera(&s.camera) else {
-        return err(StatusCode::NOT_FOUND, "camera not found");
+        return no_camera();
     };
     match crate::states::picture_jpeg_at(&m, &rt, q.at, q.quick, 1280).await {
         Ok(jpg) => ([(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, "private, max-age=3600")], jpg).into_response(),
@@ -1507,7 +1520,7 @@ async fn states_picture(State(m): App, user: Option<axum::Extension<CurrentUser>
 }
 
 /// Look now (Check now on the page): wait for the answer, up to 30 s.
-async fn states_check(State(m): App, user: Option<axum::Extension<CurrentUser>>, Path(id): Path<String>) -> Response {
+async fn states_check(State(m): App, user: Viewer, Path(id): Path<String>) -> Response {
     let s = match state_for(&m, &user, &id) {
         Ok(s) => s,
         Err(e) => return e,
@@ -1517,8 +1530,8 @@ async fn states_check(State(m): App, user: Option<axum::Extension<CurrentUser>>,
     }
     let before = m.states.current(&id).checked;
     m.states.check_now(&id);
-    let until = std::time::Instant::now() + Duration::from_secs(30);
-    while m.states.current(&id).checked == before && std::time::Instant::now() < until {
+    let until = Instant::now() + Duration::from_secs(30);
+    while m.states.current(&id).checked == before && Instant::now() < until {
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
     Json(m.states.info(&s)).into_response()
@@ -1526,16 +1539,16 @@ async fn states_check(State(m): App, user: Option<axum::Extension<CurrentUser>>,
 
 // ---------- package delivery: pictures of the spot when empty ----------
 /// Where a camera's "empty spot" pictures are (see `detect.rs`, `empty_spot_pictures`).
-fn package_empty_dir(m: &Manager, id: &str) -> Option<std::path::PathBuf> {
+fn package_empty_dir(m: &Manager, id: &str) -> Option<PathBuf> {
     let cfg = m.config();
     cfg.cameras.iter().find(|c| c.id == id).map(|c| cfg.camera_dir(c).join(crate::detect::EMPTY_SPOT_DIR))
 }
 
-async fn package_empty_list(State(m): App, user: Option<axum::Extension<CurrentUser>>, Path(id): Path<String>) -> Response {
+async fn package_empty_list(State(m): App, user: Viewer, Path(id): Path<String>) -> Response {
     if let Some(denied) = camera_denied(&user, &id) {
         return denied;
     }
-    let Some(dir) = package_empty_dir(&m, &id) else { return err(StatusCode::NOT_FOUND, "camera not found") };
+    let Some(dir) = package_empty_dir(&m, &id) else { return no_camera() };
     let mut files: Vec<String> =
         std::fs::read_dir(dir).map(|d| d.flatten().filter_map(|e| e.file_name().to_str().map(String::from)).filter(|n| n.ends_with(".jpg")).collect()).unwrap_or_default();
     files.sort();
@@ -1543,16 +1556,16 @@ async fn package_empty_list(State(m): App, user: Option<axum::Extension<CurrentU
 }
 
 /// Take a picture of the spot as it is now, as one more "this is empty".
-async fn package_empty_add(State(m): App, user: Option<axum::Extension<CurrentUser>>, Path(id): Path<String>) -> Response {
+async fn package_empty_add(State(m): App, user: Viewer, Path(id): Path<String>) -> Response {
     if let Some(denied) = camera_denied(&user, &id) {
         return denied;
     }
-    let (Some(dir), Some(rt)) = (package_empty_dir(&m, &id), m.camera(&id)) else { return err(StatusCode::NOT_FOUND, "camera not found") };
+    let (Some(dir), Some(rt)) = (package_empty_dir(&m, &id), m.camera(&id)) else { return no_camera() };
     let frame = match crate::states::current_frame(&m, &rt).await {
         Ok(f) => f,
         Err(e) => return bad(e),
     };
-    let have = std::fs::read_dir(&dir).map(|d| d.flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".jpg")).count()).unwrap_or(0);
+    let have = std::fs::read_dir(&dir).map_or(0, |d| d.flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".jpg")).count());
     if have >= crate::detect::EMPTY_SPOT_MAX {
         return err(StatusCode::BAD_REQUEST, format!("{} pictures is plenty: remove one to add another", crate::detect::EMPTY_SPOT_MAX));
     }
@@ -1577,13 +1590,13 @@ async fn package_empty_add(State(m): App, user: Option<axum::Extension<CurrentUs
 /// What the parcel watch sees now (Settings → Parcels, like a learned state's status): the spot as it looks, whether
 /// it looks empty or has something on it (against the pictures of it empty), a visit going on or a change being
 /// waited on, and the last decision with its time.
-async fn package_status(State(m): App, user: Option<axum::Extension<CurrentUser>>, Path(id): Path<String>) -> Response {
+async fn package_status(State(m): App, user: Viewer, Path(id): Path<String>) -> Response {
     if let Some(denied) = camera_denied(&user, &id) {
         return denied;
     }
-    let Some(rt) = m.camera(&id) else { return err(StatusCode::NOT_FOUND, "camera not found") };
+    let Some(rt) = m.camera(&id) else { return no_camera() };
     let cfg = m.config();
-    let Some(cam) = cfg.cameras.iter().find(|c| c.id == id).cloned() else { return err(StatusCode::NOT_FOUND, "camera not found") };
+    let Some(cam) = cfg.cameras.iter().find(|c| c.id == id).cloned() else { return no_camera() };
     let watch = rt.detector().map(|d| d.package_watch()).unwrap_or_default();
     let frame = crate::states::current_frame(&m, &rt).await;
     let dir = cfg.camera_dir(&cam);
@@ -1600,7 +1613,7 @@ async fn package_status(State(m): App, user: Option<axum::Extension<CurrentUser>
         "verdict": look.as_ref().map(|l| l.0),
         "distance": look.as_ref().and_then(|l| l.1),
         "alike_below": crate::detect::EMPTY_SPOT_ALIKE,
-        "taught": look.as_ref().map(|l| l.2).unwrap_or(0),
+        "taught": look.as_ref().map_or(0, |l| l.2),
         "visit": watch.visit,
         "waiting_until": watch.waiting_until,
         "present_since": watch.present_since,
@@ -1612,13 +1625,13 @@ async fn package_status(State(m): App, user: Option<axum::Extension<CurrentUser>
 
 /// The parcel log over the last `days` (Settings → Parcels → History): the decisions in the window, and the last
 /// one before it that knew whether a parcel was there (what the spot was at the window's start).
-async fn parcel_history(State(m): App, user: Option<axum::Extension<CurrentUser>>, Path(id): Path<String>, Query(q): Query<HistoryQuery>) -> Response {
+async fn parcel_history(State(m): App, user: Viewer, Path(id): Path<String>, Query(q): Query<HistoryQuery>) -> Response {
     if let Some(denied) = camera_denied(&user, &id) {
         return denied;
     }
     let cfg = m.config();
-    let Some(cam) = cfg.cameras.iter().find(|c| c.id == id) else { return err(StatusCode::NOT_FOUND, "camera not found") };
-    let from = crate::clock::Local::now() - crate::clock::Duration::days(q.days.clamp(1, crate::detect::PARCEL_HISTORY_DAYS));
+    let Some(cam) = cfg.cameras.iter().find(|c| c.id == id) else { return no_camera() };
+    let from = Local::now() - crate::clock::Duration::days(q.days.clamp(1, crate::detect::PARCEL_HISTORY_DAYS));
     let all = crate::detect::parcel_history(&cfg.camera_dir(cam));
     let before = all.iter().rev().find(|c| c.at < from && c.parcel.is_some()).cloned();
     let changes: Vec<_> = all.into_iter().filter(|c| c.at >= from).collect();
@@ -1629,7 +1642,7 @@ fn package_empty_name_ok(f: &str) -> bool {
     f.ends_with(".jpg") && !f.contains(['/', '\\']) && !f.contains("..")
 }
 
-async fn package_empty_file(State(m): App, user: Option<axum::Extension<CurrentUser>>, Path((id, file)): Path<(String, String)>, req: Request) -> Response {
+async fn package_empty_file(State(m): App, user: Viewer, Path((id, file)): Path<(String, String)>, req: Request) -> Response {
     if let Some(denied) = camera_denied(&user, &id) {
         return denied;
     }
@@ -1639,7 +1652,7 @@ async fn package_empty_file(State(m): App, user: Option<axum::Extension<CurrentU
     }
 }
 
-async fn package_empty_delete(State(m): App, user: Option<axum::Extension<CurrentUser>>, Path((id, file)): Path<(String, String)>) -> Response {
+async fn package_empty_delete(State(m): App, user: Viewer, Path((id, file)): Path<(String, String)>) -> Response {
     if let Some(denied) = camera_denied(&user, &id) {
         return denied;
     }
@@ -1659,7 +1672,7 @@ async fn states_remove_example(State(m): App, Path((id, thumb)): Path<(String, S
     }
 }
 
-async fn states_example(State(m): App, user: Option<axum::Extension<CurrentUser>>, Path((id, thumb)): Path<(String, String)>, req: Request) -> Response {
+async fn states_example(State(m): App, user: Viewer, Path((id, thumb)): Path<(String, String)>, req: Request) -> Response {
     if let Err(e) = state_for(&m, &user, &id) {
         return e;
     }
@@ -1682,18 +1695,18 @@ fn history_days() -> i64 {
 
 /// A state's changes in the last `days` days, oldest first, and the one
 /// before them (what it was when the span starts), for the page's timeline.
-async fn states_history(State(m): App, user: Option<axum::Extension<CurrentUser>>, Path(id): Path<String>, Query(q): Query<HistoryQuery>) -> Response {
+async fn states_history(State(m): App, user: Viewer, Path(id): Path<String>, Query(q): Query<HistoryQuery>) -> Response {
     if let Err(e) = state_for(&m, &user, &id) {
         return e;
     }
-    let from = crate::clock::Local::now() - crate::clock::Duration::days(q.days.clamp(1, crate::states::HISTORY_DAYS));
+    let from = Local::now() - crate::clock::Duration::days(q.days.clamp(1, crate::states::HISTORY_DAYS));
     let all = m.states.history(&id);
     let before = all.iter().rev().find(|c| c.at < from).cloned();
     let changes: Vec<_> = all.into_iter().filter(|c| c.at >= from).collect();
     Json(json!({ "from": from, "before": before, "changes": changes })).into_response()
 }
 
-async fn states_history_pic(State(m): App, user: Option<axum::Extension<CurrentUser>>, Path((id, pic)): Path<(String, String)>, req: Request) -> Response {
+async fn states_history_pic(State(m): App, user: Viewer, Path((id, pic)): Path<(String, String)>, req: Request) -> Response {
     if let Err(e) = state_for(&m, &user, &id) {
         return e;
     }
@@ -1705,7 +1718,7 @@ async fn states_history_pic(State(m): App, user: Option<axum::Extension<CurrentU
 
 async fn known_update(State(m): App, Path(id): Path<String>, Json(r): Json<KnownReq>) -> Response {
     match m.known.update(&id, Some(&r.name), r.plates) {
-        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Ok(()) => done(),
         Err(e) => bad(e),
     }
 }
@@ -1794,7 +1807,7 @@ struct LearnReq {
 /// "This is …": name a face seen in an alert (and learn it), or correct a
 /// wrong name: the person it was wrongly taken for stops matching it. The
 /// id "none" means "not anyone I know"; "discard" means "unknown: leave it out".
-async fn known_learn(State(m): App, user: Option<axum::Extension<CurrentUser>>, Path(id): Path<String>, Json(r): Json<LearnReq>) -> Response {
+async fn known_learn(State(m): App, user: Viewer, Path(id): Path<String>, Json(r): Json<LearnReq>) -> Response {
     if let Some(denied) = camera_denied(&user, &r.camera) {
         return denied;
     }
@@ -1856,7 +1869,7 @@ async fn known_learn(State(m): App, user: Option<axum::Extension<CurrentUser>>, 
 }
 
 /// The kinds of alert a camera can raise, for the Alerts page's filter.
-fn alert_kinds(c: &crate::config::CameraConfig, ai: &crate::config::AiConfig) -> Vec<&'static str> {
+fn alert_kinds(c: &CameraConfig, ai: &crate::config::AiConfig) -> Vec<&'static str> {
     let d = &c.detect;
     let mut k = Vec::new();
     if !c.enabled {
@@ -1898,11 +1911,11 @@ struct FacesQuery {
 
 /// Every face found in alerts (Settings → Check faces), newest first: who
 /// GAZE took it for, and whether someone has confirmed it.
-async fn all_faces(State(m): App, user: Option<axum::Extension<CurrentUser>>, Query(q): Query<FacesQuery>) -> Response {
+async fn all_faces(State(m): App, user: Viewer, Query(q): Query<FacesQuery>) -> Response {
     let vis = visible(&user);
-    let names: std::collections::HashMap<String, String> = m.cameras().iter().map(|c| (c.cfg.id.clone(), c.cfg.name.clone())).collect();
+    let names: HashMap<String, String> = m.cameras().iter().map(|c| (c.cfg.id.clone(), c.cfg.name.clone())).collect();
     let mut evs = recent_events(&m, q.days.unwrap_or(30).clamp(1, 365));
-    evs.retain(|e| !e.faces.is_empty() && vis.as_ref().is_none_or(|v| v.contains(&e.camera)));
+    evs.retain(|e| !e.faces.is_empty() && sees(&vis, &e.camera));
     evs.sort_by_key(|x| std::cmp::Reverse(x.start));
     let mut out = Vec::new();
     for e in &evs {
@@ -1936,13 +1949,13 @@ struct InboxRange {
 
 /// New faces and plates (not named yet), from the last 30 days, or from the
 /// days asked for (the Alerts page's "New faces & plates" filter).
-async fn inbox_list(State(m): App, user: Option<axum::Extension<CurrentUser>>, Query(r): Query<InboxRange>) -> Response {
+async fn inbox_list(State(m): App, user: Viewer, Query(r): Query<InboxRange>) -> Response {
     let vis = visible(&user);
     let mut evs = match (r.from, r.to) {
         (Some(from), Some(to)) => m.cameras().iter().flat_map(|c| c.events.between(from, to)).collect(),
         _ => recent_events(&m, 30),
     };
-    evs.retain(|e| vis.as_ref().is_none_or(|v| v.contains(&e.camera)));
+    evs.retain(|e| sees(&vis, &e.camera));
     let d = crate::inbox::dismissed(&m.data_dir);
     let faces = crate::inbox::group_faces(&evs, &d);
     let plates = crate::inbox::group_plates(&evs, &d, |p| m.known.match_plate(p).is_some());
@@ -2030,7 +2043,7 @@ async fn inbox_assign(State(m): App, Json(r): Json<InboxReq>) -> Response {
 async fn inbox_dismiss(State(m): App, Json(r): Json<InboxReq>) -> Response {
     let mut d = crate::inbox::dismissed(&m.data_dir);
     if !r.plate.is_empty() {
-        d.plates.push(r.plate.clone());
+        d.plates.push(r.plate);
     } else if let Some(f) = r.members.first()
         && let Some(e) = m.camera(&f.camera).and_then(|c| c.events.get(&f.event))
         && let Some(p) = crate::inbox::print_of(&e, f.face)
@@ -2040,19 +2053,19 @@ async fn inbox_dismiss(State(m): App, Json(r): Json<InboxReq>) -> Response {
         return err(StatusCode::BAD_REQUEST, "nothing to hide");
     }
     match crate::inbox::save_dismissed(&m.data_dir, &d) {
-        Ok(()) => Json(json!({"ok": true})).into_response(),
+        Ok(()) => done(),
         Err(e) => bad(e),
     }
 }
 
-async fn put_dashboard(State(m): App, user: Option<axum::Extension<CurrentUser>>, Query(dq): Query<DeviceQuery>, Json(d): Json<DashboardConfig>) -> Response {
+async fn put_dashboard(State(m): App, user: Viewer, Query(dq): Query<DeviceQuery>, Json(d): Json<DashboardConfig>) -> Response {
     // Saved as this user's own layout for this kind of device.
     let res = match &user {
-        Some(u) => m.users.set_layout(&u.0.0.username, device_kind(&dq.device), d),
+        Some(u) => m.users.set_layout(&u.username, device_kind(&dq.device), d),
         None => m.update_dashboard(d).await,
     };
     match res {
-        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Ok(()) => done(),
         Err(e) => bad(e),
     }
 }
@@ -2119,7 +2132,7 @@ async fn send_zip(path: PathBuf, name: String) -> Response {
         Ok(f) => f,
         Err(e) => return bad(e.into()),
     };
-    let len = file.metadata().await.map(|x| x.len()).unwrap_or(0);
+    let len = file.metadata().await.map_or(0, |x| x.len());
     let body = Body::from_stream(TempDownload { stream: Some(tokio_util::io::ReaderStream::new(file)), path });
     (
         [
@@ -2141,15 +2154,10 @@ const BACKUP_FORMAT: u32 = 2;
 /// and profiles (settings.toml), users with their layouts (users.json), and
 /// people & vehicles with their photos (known.json, known/). Without
 /// `passwords`, every password, key and token is left out.
-async fn export_config(
-    State(m): App,
-    user: Option<axum::Extension<CurrentUser>>,
-    axum::extract::ConnectInfo(addr): axum::extract::ConnectInfo<std::net::SocketAddr>,
-    Json(q): Json<ExportCfgQuery>,
-) -> Response {
+async fn export_config(State(m): App, user: Viewer, ConnectInfo(addr): ConnectInfo<SocketAddr>, Json(q): Json<ExportCfgQuery>) -> Response {
     // The administrator's own password again (a signed-in browser left
     // open isn't enough to take the whole setup away).
-    let name = user.map(|u| u.0.0.username.clone()).unwrap_or_default();
+    let name = who(&user).0;
     if !name.is_empty() {
         let (m2, pw, from) = (m.clone(), q.password.clone(), addr.ip().to_string());
         let ok = check_password_blocking(move || m2.users.check(&name, &pw, &from)).await;
@@ -2329,7 +2337,7 @@ async fn import_config_inner(m: &Arc<Manager>, q: ImportQuery, body: Body, tmp: 
             let mut head = [0u8; 2];
             let n = std::fs::File::open(&tp)?.read(&mut head)?;
             let is_zip = n == 2 && &head == b"PK";
-            let mut files: std::collections::HashMap<String, Vec<u8>> = std::collections::HashMap::new();
+            let mut files: HashMap<String, Vec<u8>> = HashMap::new();
             let mut plain = Vec::new();
             if is_zip {
                 let mut z = zip::ZipArchive::new(std::fs::File::open(&tp)?)?;
@@ -2490,7 +2498,7 @@ async fn fs_list(Query(q): Query<FsQuery>) -> Response {
     match tokio::task::spawn_blocking(move || crate::fsbrowse::list(&q.path)).await {
         Ok(Ok(l)) => Json(l).into_response(),
         Ok(Err(e)) => bad(e),
-        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => failed(e),
     }
 }
 
@@ -2540,8 +2548,7 @@ async fn device_get(State(m): App, Path(id): Path<String>) -> Response {
     };
     match crate::onvif::Onvif::default().device_info(&t).await {
         Ok(i) => {
-            let same =
-                |c: &&crate::config::CameraConfig| c.id != id && crate::onvif::Target::from(c, &c.ptz).is_ok_and(|o| o.host.eq_ignore_ascii_case(&t.host) && o.port == t.port);
+            let same = |c: &&CameraConfig| c.id != id && crate::onvif::Target::from(c, &c.ptz).is_ok_and(|o| o.host.eq_ignore_ascii_case(&t.host) && o.port == t.port);
             let shared: Vec<String> = m.config().cameras.iter().filter(same).map(|c| c.name.clone()).collect();
             Json(json!({ "ok": true, "info": i, "address": format!("{}:{}", t.host, t.port), "shared": shared })).into_response()
         }
@@ -2609,7 +2616,7 @@ async fn device_time(State(m): App, Path(id): Path<String>, Json(r): Json<TimeRe
     }
     .await;
     match res {
-        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Ok(()) => done(),
         Err(e) => bad(e),
     }
 }
@@ -2621,14 +2628,14 @@ async fn device_video(State(m): App, Path(id): Path<String>, Json(r): Json<crate
         // New resolution or format: start recording into a new file with it.
         let m2 = m.clone();
         tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            tokio::time::sleep(Duration::from_secs(3)).await;
             m2.reconnect_camera(&id).await;
         });
         anyhow::Ok(())
     }
     .await;
     match res {
-        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Ok(()) => done(),
         Err(e) => bad(e),
     }
 }
@@ -2640,7 +2647,7 @@ async fn device_imaging(State(m): App, Path(id): Path<String>, Json(r): Json<cra
     }
     .await;
     match res {
-        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Ok(()) => done(),
         Err(e) => bad(e),
     }
 }
@@ -2720,14 +2727,14 @@ struct PatrolReq {
 async fn ptz_patrol_get(State(m): App, Path(id): Path<String>) -> Response {
     match m.config().cameras.iter().find(|c| c.id == id) {
         Some(c) => Json(PatrolReq { patrol: c.ptz.patrol.clone(), patrol_seconds: c.ptz.patrol_seconds, roam: c.ptz.roaming(), follow: c.ptz.follow }).into_response(),
-        None => err(StatusCode::NOT_FOUND, "no such camera"),
+        None => no_camera(),
     }
 }
 
 /// The preset overlay's "Roam between presets": which, and how long at each.
 async fn ptz_patrol_put(State(m): App, Path(id): Path<String>, Json(r): Json<PatrolReq>) -> Response {
     if !m.config().cameras.iter().any(|c| c.id == id) {
-        return err(StatusCode::NOT_FOUND, "no such camera");
+        return no_camera();
     }
     if r.roam && r.patrol.len() < 2 {
         return err(StatusCode::BAD_REQUEST, "tick at least two presets to roam between");
@@ -2936,7 +2943,7 @@ async fn preview_stream(State(m): App, Path(token): Path<String>) -> Response {
         .kill_on_drop(true);
     let (mut child, said) = match crate::ran::start(&mut cmd, "camera preview") {
         Ok(c) => c,
-        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Err(e) => return failed(e),
     };
     said.listen(child.stderr.take());
     let mut stdout = child.stdout.take().unwrap();
@@ -2986,8 +2993,8 @@ async fn camera_motion(State(m): App, Path(id): Path<String>) -> Response {
         "running": d.as_ref().is_some_and(|d| d.running),
         "moving": d.as_ref().is_some_and(|d| d.motion),
         "objects": d.as_ref().map(|d| d.objects.clone()).unwrap_or_default(),
-        "biggest_px": d.as_ref().map(|d| d.biggest_px).unwrap_or(0),
-        "peak_px": d.as_ref().map(|d| d.peak_px).unwrap_or(0),
+        "biggest_px": d.as_ref().map_or(0, |d| d.biggest_px),
+        "peak_px": d.as_ref().map_or(0, |d| d.peak_px),
         "min_object_px": c.cfg.detect.min_object_px,
         "labels": d.as_ref().map(|d| d.active_labels.clone()).unwrap_or_default(),
     }))
@@ -3003,18 +3010,18 @@ struct LiveBoxesQuery {
 /// What the AI sees right now on each camera asked for (and the account may
 /// see), for drawing boxes on the live pictures: {camera: [box…]}. Asking
 /// also makes the AI follow those cameras closely (`Detector::live_boxes`).
-async fn live_boxes(State(m): App, user: Option<axum::Extension<CurrentUser>>, Query(q): Query<LiveBoxesQuery>) -> Response {
+async fn live_boxes(State(m): App, user: Viewer, Query(q): Query<LiveBoxesQuery>) -> Response {
     let vis = visible(&user);
     let mut out = serde_json::Map::new();
     for id in q.cameras.split(',').map(str::trim).filter(|c| !c.is_empty()).take(64) {
-        if vis.as_ref().is_some_and(|v| !v.iter().any(|c| c == id)) {
+        if !sees(&vis, id) {
             continue;
         }
         if let Some(d) = m.camera(id).and_then(|c| c.detector()) {
-            let mut boxes = d.live_boxes();
+            let boxes = d.live_boxes();
             // (Read as the boxes are asked for: inplate.rs.)
             let plates = d.plates.locked().on_boxes(&boxes);
-            let mut all: Vec<_> = boxes.drain(..).map(|b| json!(b)).collect();
+            let mut all: Vec<_> = boxes.into_iter().map(|b| json!(b)).collect();
             all.extend(plates.into_iter().map(|(b, text)| {
                 let mut v = json!(b);
                 v["name"] = json!(m.known.match_plate(&text));
@@ -3038,7 +3045,7 @@ struct BoxesQuery {
 /// on its recorded video (Recordings → ▢ AI boxes): `{"looks": [[ms,
 /// [[number, kind, score, x, y, w, h], …]], …]}`, in thousandths (boxes.rs).
 /// A camera brought in from another server: its log on that server.
-async fn camera_boxes(State(m): App, Path(id): Path<String>, headers: axum::http::HeaderMap, Query(q): Query<BoxesQuery>) -> Response {
+async fn camera_boxes(State(m): App, Path(id): Path<String>, headers: HeaderMap, Query(q): Query<BoxesQuery>) -> Response {
     if let Some(imp) = imported_asked(&m, std::slice::from_ref(&id)).into_iter().find(|i| i.id == id) {
         let p = format!("api/cameras/{}/boxes?from={}&to={}", library::enc(&imp.remote_id), q.from, q.to);
         // (A server without the log, GAZE 1.0.29 or older: no boxes.)
@@ -3186,7 +3193,7 @@ async fn cloud_disconnect(State(m): App) -> Response {
         })
         .await
     {
-        Ok(()) => Json(json!({"ok": true})).into_response(),
+        Ok(()) => done(),
         Err(e) => bad(e),
     }
 }
@@ -3228,8 +3235,8 @@ fn split_list(s: &str) -> Vec<String> {
 }
 
 fn range(from: Option<DateTime<crate::clock::FixedOffset>>, to: Option<DateTime<crate::clock::FixedOffset>>) -> (DateTime<Local>, DateTime<Local>) {
-    let to = to.map(|t| t.with_timezone(&Local)).unwrap_or_else(Local::now);
-    let from = from.map(|t| t.with_timezone(&Local)).unwrap_or(to - crate::clock::Duration::days(1));
+    let to = to.map_or_else(Local::now, |t| t.with_timezone(&Local));
+    let from = from.map_or(to - crate::clock::Duration::days(1), |t| t.with_timezone(&Local));
     (from, to)
 }
 
@@ -3245,7 +3252,7 @@ fn allowed_cameras(asked: Vec<String>, vis: Option<Vec<String>>) -> Vec<String> 
     }
 }
 
-async fn search(State(m): App, user: Option<axum::Extension<CurrentUser>>, headers: axum::http::HeaderMap, Query(q): Query<SearchQuery>) -> Response {
+async fn search(State(m): App, user: Viewer, headers: HeaderMap, Query(q): Query<SearchQuery>) -> Response {
     let (from, to) = range(q.from, q.to);
     let t = |s: &Option<String>| s.as_deref().and_then(|x| NaiveTime::parse_from_str(x, "%H:%M").ok());
     // ("to 17:59" means up to the end of that minute.)
@@ -3320,14 +3327,14 @@ async fn search(State(m): App, user: Option<axum::Extension<CurrentUser>>, heade
             Err(e) => tracing::debug!("alerts of {} from {}: {e:#}", imp.name, imp.server.name),
         }
     }
-    let at = |v: &serde_json::Value| v["start"].as_str().and_then(|s| DateTime::parse_from_rfc3339(s).ok()).map(|t| t.timestamp_millis()).unwrap_or(0);
+    let at = |v: &serde_json::Value| v["start"].as_str().and_then(|s| DateTime::parse_from_rfc3339(s).ok()).map_or(0, |t| t.timestamp_millis());
     all.sort_by_key(|v| std::cmp::Reverse(at(v)));
     all.truncate(limit);
     alerts_answer(&headers, all, q.mark, vis).await
 }
 
 /// A list of alerts: whole, or what changed since the one the page has.
-async fn alerts_answer<T: serde::Serialize + Send + 'static>(headers: &axum::http::HeaderMap, items: Vec<T>, mark: Option<String>, vis: Option<Vec<String>>) -> Response {
+async fn alerts_answer<T: serde::Serialize + Send + 'static>(headers: &HeaderMap, items: Vec<T>, mark: Option<String>, vis: Option<Vec<String>>) -> Response {
     match mark {
         None => json_maybe_gz(headers, items).await,
         Some(mark) => body_maybe_gz(headers, move || library::changes(&items, &mark, &vis)).await,
@@ -3341,11 +3348,11 @@ fn imported_asked(m: &Manager, asked: &[String]) -> Vec<crate::remote::Imported>
 }
 
 /// JSON, gzipped when it is large and the browser takes gzip (a day of 10-second recordings is megabytes of text).
-async fn json_maybe_gz<T: serde::Serialize + Send + 'static>(headers: &axum::http::HeaderMap, value: T) -> Response {
+async fn json_maybe_gz<T: serde::Serialize + Send + 'static>(headers: &HeaderMap, value: T) -> Response {
     body_maybe_gz(headers, move || serde_json::to_vec(&value).ok()).await
 }
 
-async fn body_maybe_gz(headers: &axum::http::HeaderMap, json: impl FnOnce() -> Option<Vec<u8>> + Send + 'static) -> Response {
+async fn body_maybe_gz(headers: &HeaderMap, json: impl FnOnce() -> Option<Vec<u8>> + Send + 'static) -> Response {
     let gz_ok = headers.get(header::ACCEPT_ENCODING).and_then(|v| v.to_str().ok()).is_some_and(|v| v.split(',').any(|e| e.trim().split(';').next() == Some("gzip")));
     let out = tokio::task::spawn_blocking(move || -> Option<(Vec<u8>, bool)> {
         let body = json()?;
@@ -3375,7 +3382,7 @@ async fn body_maybe_gz(headers: &axum::http::HeaderMap, json: impl FnOnce() -> O
 
 /// The Recordings calendar: for each day of the month shown, whether there is HD and sub-stream footage, and how many
 /// alerts (the cameras chosen, of those the user may see).
-async fn calendar(State(m): App, user: Option<axum::Extension<CurrentUser>>, Query(q): Query<SearchQuery>) -> Response {
+async fn calendar(State(m): App, user: Viewer, Query(q): Query<SearchQuery>) -> Response {
     let (from, to) = range(q.from, q.to);
     if to <= from || (to - from).num_days() > 62 {
         return err(StatusCode::BAD_REQUEST, "choose up to two months");
@@ -3409,7 +3416,7 @@ async fn calendar(State(m): App, user: Option<axum::Extension<CurrentUser>>, Que
     Json(json!({"days": days, "settling": settling})).into_response()
 }
 
-async fn timeline(State(m): App, user: Option<axum::Extension<CurrentUser>>, headers: axum::http::HeaderMap, Query(q): Query<SearchQuery>) -> Response {
+async fn timeline(State(m): App, user: Viewer, headers: HeaderMap, Query(q): Query<SearchQuery>) -> Response {
     let (from, to) = range(q.from, q.to);
     let cams = allowed_cameras(split_list(&q.cameras), visible(&user));
     let far = imported_asked(&m, &cams);
@@ -3419,7 +3426,7 @@ async fn timeline(State(m): App, user: Option<axum::Extension<CurrentUser>>, hea
     // Only what is new (a camera from another server is always sent whole).
     if far.is_empty()
         && let Some(ms) = q.since
-        && let Some(cut) = crate::clock::DateTime::from_timestamp_millis(ms).map(|t| t.with_timezone(&Local))
+        && let Some(cut) = DateTime::from_timestamp_millis(ms).map(|t| t.with_timezone(&Local))
     {
         for c in &mut t {
             c.segments.retain(|s| s.end >= cut);
@@ -3466,10 +3473,10 @@ async fn serve_video(path: PathBuf, req: Request, download: Option<String>) -> R
     let Ok(Ok((len, modified))) = tokio::task::spawn_blocking(move || crate::vstore::meta(&p)).await else {
         return err(StatusCode::NOT_FOUND, "not found");
     };
-    let head = req.method() == axum::http::Method::HEAD;
+    let head = req.method() == Method::HEAD;
     let range = req.headers().get(header::RANGE).and_then(|v| v.to_str().ok()).map(String::from);
-    let etag = format!("\"{len:x}-{:x}\"", modified.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0));
-    let growing = modified.elapsed().map(|e| e < Duration::from_secs(90)).unwrap_or(true);
+    let etag = format!("\"{len:x}-{:x}\"", modified.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()));
+    let growing = modified.elapsed().map_or(true, |e| e < Duration::from_secs(90));
     let (a, b, partial) = match range.as_deref() {
         Some(r) => match crate::vstore::parse_range(r, len) {
             Some((a, b)) => (a, b, true),
@@ -3547,8 +3554,8 @@ async fn serve_video(path: PathBuf, req: Request, download: Option<String>) -> R
 }
 
 /// Restart GAZE (the user menu's "Restart GAZE"; administrators only: see `allowed`).
-async fn restart_server(user: Option<axum::Extension<CurrentUser>>) -> Response {
-    let who = user.as_ref().map(|u| u.0.0.username.clone()).unwrap_or_else(|| "someone".into());
+async fn restart_server(user: Viewer) -> Response {
+    let who = user.as_ref().map_or_else(|| "someone".into(), |u| u.username.clone());
     tracing::warn!("GAZE restarting (asked for by {who})");
     // (A moment for this answer to reach the browser first.)
     tokio::spawn(async {
@@ -3557,7 +3564,7 @@ async fn restart_server(user: Option<axum::Extension<CurrentUser>>) -> Response 
             tracing::warn!("couldn't restart GAZE from here");
         }
     });
-    Json(json!({"ok": true})).into_response()
+    done()
 }
 
 #[derive(Deserialize)]
@@ -3660,9 +3667,9 @@ fn browser_name(agent: &str) -> String {
 
 /// What went wrong for a browser: the page itself, live video, and playing recordings (stalls, holes in the
 /// footage, restarts, per camera), written to the log.
-async fn playback_report(State(m): App, user: Option<axum::Extension<CurrentUser>>, headers: axum::http::HeaderMap, Json(r): Json<PlaybackReport>) -> Response {
+async fn playback_report(State(m): App, user: Viewer, headers: HeaderMap, Json(r): Json<PlaybackReport>) -> Response {
     let agent = headers.get(header::USER_AGENT).and_then(|a| a.to_str().ok()).unwrap_or_default();
-    note_page_faults(&m, user.as_ref().map_or("someone", |u| u.0.0.username.as_str()), agent, &r);
+    note_page_faults(&m, user.as_ref().map_or("someone", |u| u.username.as_str()), agent, &r);
     if !r.timing.is_empty() {
         tracing::info!("{}", r.timing.chars().take(200).collect::<String>());
     }
@@ -3694,10 +3701,10 @@ async fn playback_report(State(m): App, user: Option<axum::Extension<CurrentUser
                 let list = tokio::task::spawn_blocking(move || storage::list(&d)).await.unwrap_or_default();
                 // (Newest first: the one before is the next in the list.)
                 let prev = list.iter().position(|r| r.name == fname).and_then(|i| list.get(i + 1)).map(|r| dir.join(&r.name));
-                let this = crate::ffmpeg::describe(&ffmpeg, &path).await;
+                let this = ffmpeg::describe(&ffmpeg, &path).await;
                 let before = match &prev {
                     Some(p) => {
-                        format!("; the one before ({}): {}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), crate::ffmpeg::describe(&ffmpeg, p).await)
+                        format!("; the one before ({}): {}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), ffmpeg::describe(&ffmpeg, p).await)
                     }
                     None => String::new(),
                 };
@@ -3733,9 +3740,9 @@ async fn slow_requests(req: Request, next: Next) -> Response {
 
 /// It says nothing about the drives when this takes a while: a camera, another GAZE, Windows or the internet is asked,
 /// or it is a piece of work that somebody started (Test connection, an export …).
-fn takes_its_time(method: &axum::http::Method, path: &str) -> bool {
+fn takes_its_time(method: &Method, path: &str) -> bool {
     let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
-    method != axum::http::Method::GET
+    method != Method::GET
         || matches!(
             parts[..],
             ["snapshot", ..]
@@ -3815,7 +3822,7 @@ async fn remote_footage(State(m): App, req: Request, next: Next) -> Response {
     let cfg = m.config();
     let id = if by_query { query.split('&').find_map(|kv| kv.strip_prefix("camera=")).map(percent_decode).unwrap_or_default() } else { percent_decode(seg[at]) };
     let Some(imp) = crate::remote::find(&cfg, &id) else { return next.run(req).await };
-    let user = req.extensions().get::<CurrentUser>().cloned().map(axum::Extension);
+    let user = req.extensions().get::<CurrentUser>().cloned().map(Extension);
     if let Some(denied) = camera_denied(&user, &id) {
         return denied;
     }
@@ -3831,8 +3838,8 @@ async fn remote_footage(State(m): App, req: Request, next: Next) -> Response {
     let method = req.method().clone();
     let range = req.headers().get(header::RANGE).and_then(|v| v.to_str().ok()).map(String::from);
     let method = match method {
-        axum::http::Method::DELETE => reqwest::Method::DELETE,
-        axum::http::Method::GET | axum::http::Method::HEAD => reqwest::Method::GET,
+        Method::DELETE => reqwest::Method::DELETE,
+        Method::GET | Method::HEAD => reqwest::Method::GET,
         _ => return err(StatusCode::METHOD_NOT_ALLOWED, "not for a camera of another server"),
     };
     let mut resp = match crate::remote::fetch(&imp.server, method, &there, range.as_deref(), None).await {
@@ -3850,9 +3857,9 @@ async fn remote_footage(State(m): App, req: Request, next: Next) -> Response {
         header::LAST_MODIFIED,
         header::ETAG,
     ];
-    let headers: Vec<(header::HeaderName, header::HeaderValue)> =
-        keep.iter().filter_map(|k| resp.headers().get(k.as_str()).and_then(|v| header::HeaderValue::from_bytes(v.as_bytes()).ok()).map(|v| (k.clone(), v))).collect();
-    let ct = resp.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    let headers: Vec<(header::HeaderName, HeaderValue)> =
+        keep.iter().filter_map(|k| resp.headers().get(k.as_str()).and_then(|v| HeaderValue::from_bytes(v.as_bytes()).ok()).map(|v| (k.clone(), v))).collect();
+    let ct = resp.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
     // Playlists and lists name the camera: as it's called here.
     if ct.contains("mpegurl") || ct.contains("json") {
         let text = resp.text().await.unwrap_or_default();
@@ -3897,19 +3904,19 @@ fn percent_decode(s: &str) -> String {
 
 /// Space taken by each kind of footage, per camera (counted every few
 /// minutes: walking the folders takes a moment).
-async fn usage_kinds(State(m): App, user: Option<axum::Extension<CurrentUser>>) -> Response {
-    static CACHE: std::sync::Mutex<Option<(std::time::Instant, Vec<library::SpaceUse>)>> = std::sync::Mutex::new(None);
+async fn usage_kinds(State(m): App, user: Viewer) -> Response {
+    static CACHE: std::sync::Mutex<Option<(Instant, Vec<library::SpaceUse>)>> = std::sync::Mutex::new(None);
     let cached = CACHE.locked().as_ref().filter(|(t, _)| t.elapsed() < Duration::from_secs(180)).map(|(_, v)| v.clone());
     let list = match cached {
         Some(v) => v,
         None => {
             let v = tokio::task::spawn_blocking(move || m.cameras().iter().map(|c| library::space_use(c)).collect::<Vec<_>>()).await.unwrap_or_default();
-            *CACHE.locked() = Some((std::time::Instant::now(), v.clone()));
+            *CACHE.locked() = Some((Instant::now(), v.clone()));
             v
         }
     };
     let vis = visible(&user);
-    let list: Vec<_> = list.into_iter().filter(|u| vis.as_ref().is_none_or(|v| v.contains(&u.camera))).collect();
+    let list: Vec<_> = list.into_iter().filter(|u| sees(&vis, &u.camera)).collect();
     Json(list).into_response()
 }
 
@@ -3924,7 +3931,7 @@ struct StorageQuery {
 async fn storage_overview(State(m): App, Query(q): Query<StorageQuery>) -> Response {
     match tokio::task::spawn_blocking(move || crate::space::cached(&m, q.fresh)).await {
         Ok(o) => Json(&*o).into_response(),
-        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => failed(e),
     }
 }
 
@@ -3939,7 +3946,7 @@ async fn storage_delete(State(m): App, Json(mut ask): Json<crate::space::Ask>) -
     match tokio::task::spawn_blocking(move || crate::space::delete(&m, &ask)).await {
         Ok(Ok(o)) => Json(o).into_response(),
         Ok(Err(e)) => bad(e),
-        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => failed(e),
     }
 }
 
@@ -3955,12 +3962,10 @@ struct HlsQuery {
     part: Option<f64>,
 }
 
-use library::segment_path;
-
 /// A camera's recordings of one stream ("sub" or "main", path ends in
 /// `.m3u8`) between two times, as one continuous HLS playlist (see hls.rs).
 /// HD alert clips aren't in it (they're played as files).
-async fn hls_playlist(State(m): App, user: Option<axum::Extension<CurrentUser>>, Path((id, stream)): Path<(String, String)>, Query(q): Query<HlsQuery>) -> Response {
+async fn hls_playlist(State(m): App, user: Viewer, Path((id, stream)): Path<(String, String)>, Query(q): Query<HlsQuery>) -> Response {
     if let Some(denied) = camera_denied(&user, &id) {
         return denied;
     }
@@ -3994,7 +3999,7 @@ async fn hls_playlist(State(m): App, user: Option<axum::Extension<CurrentUser>>,
 
 /// One recording as an HLS playlist of its pieces (see hls.rs): the camera
 /// view's player opens and jumps within a file without reading it through.
-async fn hls_file_playlist(State(m): App, user: Option<axum::Extension<CurrentUser>>, Path((id, kind, name)): Path<(String, String, String)>) -> Response {
+async fn hls_file_playlist(State(m): App, user: Viewer, Path((id, kind, name)): Path<(String, String, String)>) -> Response {
     if let Some(denied) = camera_denied(&user, &id) {
         return denied;
     }
@@ -4048,7 +4053,7 @@ struct ExportStart {
 /// (System → Tasks, and a progress bar in the page): joining pieces takes a
 /// moment, re-encoding a mix of HD and sub-stream takes a while, and the page
 /// shows how far it is instead of a download that seems stuck.
-async fn export_start(State(m): App, user: Option<axum::Extension<CurrentUser>>, Json(q): Json<ExportStart>) -> Response {
+async fn export_start(State(m): App, user: Viewer, Json(q): Json<ExportStart>) -> Response {
     if let Some(denied) = camera_denied(&user, &q.camera) {
         return denied;
     }
@@ -4197,7 +4202,7 @@ struct ExportStatusQuery {
 
 /// How far a video being made is; with `?download=1` (once it's ready) the
 /// file itself (also `GET /api/downloads/{id}`).
-async fn export_status(user: Option<axum::Extension<CurrentUser>>, Path(id): Path<String>, Query(q): Query<ExportStatusQuery>, req: Request) -> Response {
+async fn export_status(user: Viewer, Path(id): Path<String>, Query(q): Query<ExportStatusQuery>, req: Request) -> Response {
     let Some((d, path)) = download_for(&user, &id) else {
         return err(StatusCode::NOT_FOUND, "that video is no longer here: make it again");
     };
@@ -4213,15 +4218,15 @@ async fn export_status(user: Option<axum::Extension<CurrentUser>>, Path(id): Pat
 }
 
 /// Who is asking: their account name ("" with sign-in off) and whether they're an administrator.
-fn who(user: &Option<axum::Extension<CurrentUser>>) -> (String, bool) {
+fn who(user: &Viewer) -> (String, bool) {
     match user {
-        Some(u) => (u.0.0.username.clone(), u.0.0.role == crate::users::Role::Admin),
+        Some(u) => (u.username.clone(), u.role == crate::users::Role::Admin),
         None => (String::new(), true),
     }
 }
 
 /// A kept download this account may see (`downloads::may_see`), with its file's path.
-fn download_for(user: &Option<axum::Extension<CurrentUser>>, id: &str) -> Option<(crate::downloads::Download, PathBuf)> {
+fn download_for(user: &Viewer, id: &str) -> Option<(crate::downloads::Download, PathBuf)> {
     let (name, admin) = who(user);
     let vis = visible(user);
     crate::downloads::get(id).filter(|(d, _)| crate::downloads::may_see(d, &name, admin, vis.as_deref()))
@@ -4236,7 +4241,7 @@ async fn serve_download(d: crate::downloads::Download, path: PathBuf, req: Reque
 }
 
 /// System → Downloads: the files made for download that this account may see, newest first.
-async fn downloads_list(State(m): App, user: Option<axum::Extension<CurrentUser>>) -> Response {
+async fn downloads_list(State(m): App, user: Viewer) -> Response {
     let (name, admin) = who(&user);
     let vis = visible(&user);
     let list: Vec<_> = crate::downloads::list().into_iter().filter(|d| crate::downloads::may_see(d, &name, admin, vis.as_deref())).collect();
@@ -4244,7 +4249,7 @@ async fn downloads_list(State(m): App, user: Option<axum::Extension<CurrentUser>
     Json(json!({"downloads": list, "keep_days": s.downloads_keep_days, "max_gb": s.downloads_max_gb})).into_response()
 }
 
-async fn downloads_file(user: Option<axum::Extension<CurrentUser>>, Path(id): Path<String>, req: Request) -> Response {
+async fn downloads_file(user: Viewer, Path(id): Path<String>, req: Request) -> Response {
     match download_for(&user, &id) {
         Some((d, path)) => serve_download(d, path, req).await,
         None => err(StatusCode::NOT_FOUND, "that download is no longer here"),
@@ -4253,7 +4258,7 @@ async fn downloads_file(user: Option<axum::Extension<CurrentUser>>, Path(id): Pa
 
 /// Delete a kept download; one still being made is cancelled instead (its task stops, and it stays in the
 /// list as cancelled).
-async fn downloads_delete(user: Option<axum::Extension<CurrentUser>>, Path(id): Path<String>) -> Response {
+async fn downloads_delete(user: Viewer, Path(id): Path<String>) -> Response {
     let Some((d, _)) = download_for(&user, &id) else {
         return err(StatusCode::NOT_FOUND, "that download is no longer here");
     };
@@ -4274,7 +4279,7 @@ async fn downloads_delete(user: Option<axum::Extension<CurrentUser>>, Path(id): 
 
 /// Cut a time range out of the recordings and download it as one MP4 (HD
 /// where there is any; alert videos shared from the page).
-async fn export_clip(State(m): App, user: Option<axum::Extension<CurrentUser>>, Query(q): Query<ExportQuery>, req: Request) -> Response {
+async fn export_clip(State(m): App, user: Viewer, Query(q): Query<ExportQuery>, req: Request) -> Response {
     // The camera is in the query here, not the path: check it's one this
     // account may see.
     if let Some(denied) = camera_denied(&user, &q.camera) {
@@ -4288,7 +4293,7 @@ async fn export_clip(State(m): App, user: Option<axum::Extension<CurrentUser>>, 
     if (to - from).num_hours() > 24 {
         return err(StatusCode::BAD_REQUEST, "exports are limited to 24 hours");
     }
-    let plan = library::export_best(&c, from, to);
+    let plan = library::export_best(&c, from, to).await;
     if plan.parts.is_empty() {
         return err(StatusCode::NOT_FOUND, "no recordings in that time range");
     }
@@ -4313,13 +4318,7 @@ const DISPLAY_WAIT_SECS: f64 = 600.0;
 
 /// A video that is downloaded or shared with the on-screen display in it, where that is wanted (Settings → Live view &
 /// display): a file in GAZE's own temporary folder. None: as it was recorded, also when it couldn't be drawn.
-async fn with_display(
-    cfg: &crate::config::Config,
-    c: &crate::manager::CameraRuntime,
-    parts: &[(PathBuf, f64, f64)],
-    starts: Vec<DateTime<Local>>,
-    data: &std::path::Path,
-) -> Option<PathBuf> {
+async fn with_display(cfg: &Config, c: &crate::manager::CameraRuntime, parts: &[(PathBuf, f64, f64)], starts: Vec<DateTime<Local>>, data: &std::path::Path) -> Option<PathBuf> {
     static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     if !cfg.display.osd_videos || parts.iter().map(|p| (p.2 - p.1).max(0.0)).sum::<f64>() > DISPLAY_WAIT_SECS {
         return None;
@@ -4339,12 +4338,8 @@ async fn with_display(
 
 // ---------- the watchdog ----------
 
-fn wd_data(m: &Manager) -> PathBuf {
-    std::path::absolute(&m.data_dir).unwrap_or(m.data_dir.clone())
-}
-
 async fn watchdog_overview(State(m): App) -> Response {
-    let mut v = crate::watchdog_ctl::overview(&wd_data(&m), &m);
+    let mut v = crate::watchdog_ctl::overview(&m.data_dir, &m);
     // How long the computer and GAZE have been up (shown whether or not the
     // watchdog is installed).
     v["computer_up_seconds"] = json!(sysinfo::System::uptime().ok());
@@ -4353,8 +4348,8 @@ async fn watchdog_overview(State(m): App) -> Response {
 }
 
 async fn watchdog_settings(State(m): App, Json(v): Json<serde_json::Value>) -> Response {
-    match crate::watchdog_ctl::save_settings(&wd_data(&m), &m, &v) {
-        Ok(()) => Json(json!({"ok": true})).into_response(),
+    match crate::watchdog_ctl::save_settings(&m.data_dir, &m, &v) {
+        Ok(()) => done(),
         Err(e) => bad(e),
     }
 }
@@ -4378,7 +4373,7 @@ async fn uninstall_plan(State(m): App) -> Response {
     let program = std::env::current_exe().ok().and_then(|e| e.parent().map(std::path::Path::to_path_buf)).unwrap_or_default();
     match tokio::task::spawn_blocking(move || crate::uninstall::plan(&cfg, &data, &program)).await {
         Ok(p) => Json(p).into_response(),
-        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => failed(e),
     }
 }
 
@@ -4392,7 +4387,7 @@ struct UninstallRequest {
 }
 
 /// Uninstall: hand the removal to the clean-up, then close GAZE.
-async fn uninstall_start(State(m): App, user: Option<axum::Extension<CurrentUser>>, Json(r): Json<UninstallRequest>) -> Response {
+async fn uninstall_start(State(m): App, user: Viewer, Json(r): Json<UninstallRequest>) -> Response {
     if r.what.any() && r.confirm.trim() != "DELETE" {
         return err(StatusCode::BAD_REQUEST, "type DELETE to delete that too");
     }
@@ -4402,19 +4397,19 @@ async fn uninstall_start(State(m): App, user: Option<axum::Extension<CurrentUser
     }
     let cfg = m.config();
     let data = m.data_dir.clone();
-    let who = user.as_ref().map(|u| u.0.0.username.clone()).unwrap_or_default();
+    let who = who(&user).0;
     match tokio::task::spawn_blocking(move || crate::uninstall::start(&cfg, &data, r.what, "")).await {
         Ok(Ok(())) => {
             tracing::warn!(target: "event", "{who} uninstalled GAZE");
             let data = m.data_dir.clone();
             tokio::spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                tokio::time::sleep(Duration::from_secs(2)).await;
                 crate::quit_now(&data);
             });
             Json(json!({"message": "GAZE is closing and removing itself"})).into_response()
         }
         Ok(Err(e)) => err(StatusCode::CONFLICT, format!("{e:#}")),
-        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => failed(e),
     }
 }
 
@@ -4438,7 +4433,7 @@ struct ShareEmail {
 /// Share → Email: GAZE sends the alert itself, through the email account of
 /// Settings → Notifications → Email, with the picture and video attached
 /// (a mail program opened from a web page can't be given attachments).
-async fn share_email(State(m): App, user: Option<axum::Extension<CurrentUser>>, Json(r): Json<ShareEmail>) -> Response {
+async fn share_email(State(m): App, user: Viewer, Json(r): Json<ShareEmail>) -> Response {
     if let Some(denied) = camera_denied(&user, &r.camera) {
         return denied;
     }
@@ -4461,7 +4456,7 @@ async fn share_email(State(m): App, user: Option<axum::Extension<CurrentUser>>, 
     let msg = crate::notify::Message { title: r.subject, body: r.text, tags: "", priority: 3, click: None, picture, actions: None, clip };
     match crate::mail::send_to(&cfg.notify.email, &msg, &to).await {
         Ok(()) => {
-            let who = user.as_ref().map(|u| u.0.0.username.clone()).unwrap_or_default();
+            let who = who(&user).0;
             tracing::info!(target: "event", "{who} shared an alert of {} by email to {}", r.camera, to.join(", "));
             Json(json!({"message": format!("Sent to {}", to.join(", "))})).into_response()
         }
@@ -4475,12 +4470,12 @@ struct ShareCloudQuery {
     name: String,
 }
 
-/// Share → a video too big for email: into the backup destination's "GAZE
-/// shared" folder, with a link where rclone can make one.
 /// Largest video shared to the cloud from the page.
 const SHARE_CLOUD_MAX: u64 = 1024 * 1024 * 1024;
 
-async fn share_cloud(State(m): App, user: Option<axum::Extension<CurrentUser>>, Query(q): Query<ShareCloudQuery>, body: Body) -> Response {
+/// Share → a video too big for email: into the backup destination's "GAZE
+/// shared" folder, with a link where rclone can make one.
+async fn share_cloud(State(m): App, user: Viewer, Query(q): Query<ShareCloudQuery>, body: Body) -> Response {
     if let Some(denied) = camera_denied(&user, &q.camera) {
         return denied;
     }
@@ -4494,7 +4489,7 @@ async fn share_cloud(State(m): App, user: Option<axum::Extension<CurrentUser>>, 
         Ok(n) => n,
         Err(e) => {
             let _ = std::fs::remove_file(&tmp);
-            return err(StatusCode::BAD_REQUEST, format!("{e:#}"));
+            return bad(e);
         }
     };
     let cfg = m.config();
@@ -4540,19 +4535,19 @@ async fn save_upload(body: Body, path: &std::path::Path, max: u64) -> anyhow::Re
 
 async fn watchdog_uninstall(State(m): App) -> Response {
     match crate::watchdog_ctl::uninstall(&m).await {
-        Ok(()) => Json(json!({"ok": true})).into_response(),
+        Ok(()) => done(),
         Err(e) => bad(e),
     }
 }
 
 async fn watchdog_dont_ask(State(m): App) -> Response {
-    crate::watchdog_ctl::dont_ask(&wd_data(&m));
-    Json(json!({"ok": true})).into_response()
+    crate::watchdog_ctl::dont_ask(&m.data_dir);
+    done()
 }
 
 async fn watchdog_start(State(m): App) -> Response {
-    match crate::watchdog_ctl::start(&wd_data(&m)) {
-        Ok(()) => Json(json!({"ok": true})).into_response(),
+    match crate::watchdog_ctl::start(&m.data_dir) {
+        Ok(()) => done(),
         Err(e) => bad(e),
     }
 }
@@ -4563,16 +4558,16 @@ struct WatchdogCommand {
 }
 
 async fn watchdog_command(State(m): App, Json(r): Json<WatchdogCommand>) -> Response {
-    match crate::watchdog_ctl::command(&wd_data(&m), &r.cmd) {
-        Ok(()) => Json(json!({"ok": true})).into_response(),
+    match crate::watchdog_ctl::command(&m.data_dir, &r.cmd) {
+        Ok(()) => done(),
         Err(e) => bad(e),
     }
 }
 
 // ---------- deep storage ----------
 
-async fn archive_overview(State(m): App, user: Option<axum::Extension<CurrentUser>>) -> Response {
-    if user.as_ref().is_some_and(|u| u.0.0.role != crate::users::Role::Admin) {
+async fn archive_overview(State(m): App, user: Viewer) -> Response {
+    if user.as_ref().is_some_and(|u| u.role != crate::users::Role::Admin) {
         return err(StatusCode::FORBIDDEN, "only an administrator can see the storage overview");
     }
     let cfg = m.config();
@@ -4585,7 +4580,7 @@ async fn archive_overview(State(m): App, user: Option<axum::Extension<CurrentUse
 /// Move what's due now (instead of waiting for the next minute).
 async fn archive_run() -> Response {
     crate::archive::RUN_NOW.notify_one();
-    Json(json!({"ok": true})).into_response()
+    done()
 }
 
 #[derive(Deserialize)]
@@ -4626,7 +4621,7 @@ async fn archive_test(State(m): App, Json(r): Json<ArchiveTest>) -> Response {
 }
 
 /// The recordings in deep storage for a camera (newest first, up to 500).
-async fn archive_list(State(m): App, user: Option<axum::Extension<CurrentUser>>, Path(id): Path<String>) -> Response {
+async fn archive_list(State(m): App, user: Viewer, Path(id): Path<String>) -> Response {
     if let Some(denied) = camera_denied(&user, &id) {
         return denied;
     }
@@ -4639,7 +4634,7 @@ async fn archive_list(State(m): App, user: Option<axum::Extension<CurrentUser>>,
 }
 
 /// A recording in deep storage: played or downloaded straight from there.
-async fn archive_file(State(m): App, user: Option<axum::Extension<CurrentUser>>, Path((id, name)): Path<(String, String)>, req: Request) -> Response {
+async fn archive_file(State(m): App, user: Viewer, Path((id, name)): Path<(String, String)>, req: Request) -> Response {
     if let Some(denied) = camera_denied(&user, &id) {
         return denied;
     }
@@ -4675,7 +4670,7 @@ async fn first_picture(ffmpeg: &str, video: &std::path::Path, from: &[&str], how
 
 /// The cases this account may see: every case, but only the items of
 /// cameras it can see.
-async fn cases_list(State(m): App, user: Option<axum::Extension<CurrentUser>>) -> Response {
+async fn cases_list(State(m): App, user: Viewer) -> Response {
     let vis = visible(&user);
     let mut list = crate::cases::list();
     // Videos kept before thumbnails were made get theirs now: once, in the
@@ -4716,10 +4711,10 @@ struct CaseReq {
     notes: String,
 }
 
-async fn cases_create(user: Option<axum::Extension<CurrentUser>>, Json(r): Json<CaseReq>) -> Response {
+async fn cases_create(user: Viewer, Json(r): Json<CaseReq>) -> Response {
     match crate::cases::create(&r.name, &r.notes) {
         Ok(c) => {
-            tracing::info!("Evidence Locker: case “{}” created{}", c.name, user.map(|u| format!(" by {}", u.0.0.username)).unwrap_or_default());
+            tracing::info!("Evidence Locker: case “{}” created{}", c.name, user.map(|u| format!(" by {}", u.username)).unwrap_or_default());
             Json(c).into_response()
         }
         Err(e) => bad(e),
@@ -4728,7 +4723,7 @@ async fn cases_create(user: Option<axum::Extension<CurrentUser>>, Json(r): Json<
 
 /// A case holding footage of cameras this account can't see: only accounts
 /// that see every camera may change or delete it as a whole.
-fn case_hidden_from(user: &Option<axum::Extension<CurrentUser>>, id: &str) -> bool {
+fn case_hidden_from(user: &Viewer, id: &str) -> bool {
     match (visible(user), crate::cases::get(id)) {
         (Some(v), Some(c)) => c.items.iter().any(|i| !v.contains(&i.camera)),
         _ => false,
@@ -4736,14 +4731,14 @@ fn case_hidden_from(user: &Option<axum::Extension<CurrentUser>>, id: &str) -> bo
 }
 
 /// An item of footage from a camera this account can't see.
-fn case_item_hidden_from(user: &Option<axum::Extension<CurrentUser>>, id: &str, item: &str) -> bool {
+fn case_item_hidden_from(user: &Viewer, id: &str, item: &str) -> bool {
     match (visible(user), crate::cases::get(id)) {
         (Some(v), Some(c)) => c.items.iter().any(|i| i.id == item && !v.contains(&i.camera)),
         _ => false,
     }
 }
 
-async fn cases_update(user: Option<axum::Extension<CurrentUser>>, Path(id): Path<String>, Json(r): Json<CaseReq>) -> Response {
+async fn cases_update(user: Viewer, Path(id): Path<String>, Json(r): Json<CaseReq>) -> Response {
     if case_hidden_from(&user, &id) {
         return err(StatusCode::FORBIDDEN, "this case holds footage of cameras your account can't see");
     }
@@ -4753,7 +4748,7 @@ async fn cases_update(user: Option<axum::Extension<CurrentUser>>, Path(id): Path
     }
 }
 
-async fn cases_delete(user: Option<axum::Extension<CurrentUser>>, Path(id): Path<String>) -> Response {
+async fn cases_delete(user: Viewer, Path(id): Path<String>) -> Response {
     if case_hidden_from(&user, &id) {
         return err(StatusCode::FORBIDDEN, "this case holds footage of cameras your account can't see");
     }
@@ -4790,7 +4785,7 @@ struct CaseItemReq {
 
 /// Add footage to a case: it's copied into the case (an alert's picture and
 /// video, a stretch of recording, one picture) and protected.
-async fn cases_add_item(State(m): App, user: Option<axum::Extension<CurrentUser>>, Path(id): Path<String>, Json(r): Json<CaseItemReq>) -> Response {
+async fn cases_add_item(State(m): App, user: Viewer, Path(id): Path<String>, Json(r): Json<CaseItemReq>) -> Response {
     use crate::cases::Kind;
     if let Some(denied) = camera_denied(&user, &r.camera) {
         return denied;
@@ -4834,16 +4829,17 @@ async fn cases_add_item(State(m): App, user: Option<axum::Extension<CurrentUser>
     // What the copy is made from, worked out now so "nothing there" is said
     // at once (the copying itself happens in the background).
     let alert_clip = r.kind == Kind::Alert && ev.as_ref().is_some_and(|e| e.clip.is_some());
+    let has_picture = ev.as_ref().is_some_and(|e| e.thumb.is_some());
     let parts = match r.kind {
-        Kind::Alert | Kind::Clip => library::export_best(&c, from, to).parts,
-        Kind::Image if ev.as_ref().is_none_or(|e| e.thumb.is_none()) => library::export_best(&c, from, from + crate::clock::Duration::seconds(2)).parts,
+        Kind::Alert | Kind::Clip => library::export_best(&c, from, to).await.parts,
+        Kind::Image if !has_picture => library::export_best(&c, from, from + crate::clock::Duration::seconds(2)).await.parts,
         Kind::Image => Vec::new(),
     };
     if parts.is_empty() {
         match r.kind {
             Kind::Clip => return err(StatusCode::NOT_FOUND, "no recordings in that time range"),
-            Kind::Image if ev.as_ref().is_none_or(|e| e.thumb.is_none()) => return err(StatusCode::NOT_FOUND, "no recording at that moment"),
-            Kind::Alert if !alert_clip && ev.as_ref().is_none_or(|e| e.thumb.is_none()) => return err(StatusCode::NOT_FOUND, "no footage found to add"),
+            Kind::Image if !has_picture => return err(StatusCode::NOT_FOUND, "no recording at that moment"),
+            Kind::Alert if !alert_clip && !has_picture => return err(StatusCode::NOT_FOUND, "no footage found to add"),
             _ => {}
         }
     }
@@ -4861,7 +4857,7 @@ async fn cases_add_item(State(m): App, user: Option<axum::Extension<CurrentUser>
         picture: None,
         notes: r.notes.trim().to_string(),
         added: Local::now(),
-        added_by: user.map(|u| u.0.0.username.clone()).unwrap_or_default(),
+        added_by: who(&user).0,
         protected: true,
         copying: true,
         error: String::new(),
@@ -4871,7 +4867,7 @@ async fn cases_add_item(State(m): App, user: Option<axum::Extension<CurrentUser>
         Err(e) => return bad(e),
     };
     tracing::info!("Evidence Locker: “{}” added to a case (protected); copying it", it.title);
-    let (case, item_id, kind, data_dir) = (id.clone(), it.id.clone(), r.kind, m.data_dir.clone());
+    let (case, item_id, kind, data_dir) = (id, it.id.clone(), r.kind, m.data_dir.clone());
     tokio::spawn(async move {
         let job = crate::jobs::start("export", format!("Evidence Locker: copying “{title}”"));
         job.step(format!("{} · {}", c.cfg.name, if parts.len() > 1 { format!("{} recordings", parts.len()) } else { "1 file".into() }));
@@ -4991,12 +4987,12 @@ struct CaseItemUpdate {
     notes: Option<String>,
 }
 
-async fn cases_update_item(user: Option<axum::Extension<CurrentUser>>, Path((id, item)): Path<(String, String)>, Json(r): Json<CaseItemUpdate>) -> Response {
+async fn cases_update_item(user: Viewer, Path((id, item)): Path<(String, String)>, Json(r): Json<CaseItemUpdate>) -> Response {
     if case_item_hidden_from(&user, &id, &item) {
         return err(StatusCode::FORBIDDEN, "your account can't see this camera");
     }
     // Unprotecting lets the footage be deleted: administrators only.
-    let admin = user.as_ref().is_none_or(|u| u.0.0.role == crate::users::Role::Admin);
+    let admin = user.as_ref().is_none_or(|u| u.role == crate::users::Role::Admin);
     if r.protected == Some(false) && !admin {
         return err(StatusCode::FORBIDDEN, "only an administrator can unprotect evidence");
     }
@@ -5007,7 +5003,7 @@ async fn cases_update_item(user: Option<axum::Extension<CurrentUser>>, Path((id,
                     "Evidence Locker: “{}” {}{}",
                     it.title,
                     if p { "protected" } else { "unprotected" },
-                    user.map(|u| format!(" by {}", u.0.0.username)).unwrap_or_default()
+                    user.map(|u| format!(" by {}", u.username)).unwrap_or_default()
                 );
             }
             Json(it).into_response()
@@ -5016,7 +5012,7 @@ async fn cases_update_item(user: Option<axum::Extension<CurrentUser>>, Path((id,
     }
 }
 
-async fn cases_remove_item(user: Option<axum::Extension<CurrentUser>>, Path((id, item)): Path<(String, String)>) -> Response {
+async fn cases_remove_item(user: Viewer, Path((id, item)): Path<(String, String)>) -> Response {
     if case_item_hidden_from(&user, &id, &item) {
         return err(StatusCode::FORBIDDEN, "your account can't see this camera");
     }
@@ -5040,7 +5036,7 @@ async fn make_evidence_zip(
     playable: bool,
     job: &crate::jobs::Job,
     dl: Option<&str>,
-) -> std::result::Result<Vec<String>, String> {
+) -> Result<Vec<String>, String> {
     let _ = std::fs::create_dir_all(&tmpdir);
     // Each video's format; with "playable", a copy any web browser can play of those that aren't (H.265 is not
     // played by Chrome or Firefox: the review page's videos stayed empty). The original stays in the ZIP too.
@@ -5049,7 +5045,7 @@ async fn make_evidence_zip(
         let mut todo = Vec::new();
         for c in &cases {
             let Some(dir) = crate::cases::case_dir(&c.id) else { continue };
-            for i in c.items.iter().filter(|i| vis.as_ref().is_none_or(|v| v.contains(&i.camera))) {
+            for i in c.items.iter().filter(|i| sees(&vis, &i.camera)) {
                 let Some(file) = i.video.clone().filter(|f| !f.contains(['/', '\\']) && !f.contains("..")) else { continue };
                 let src = dir.join(&file);
                 let Some(codec) = ffmpeg::video_codec(&ffmpeg_path, &src).await else {
@@ -5137,9 +5133,7 @@ async fn make_evidence_zip(
     }
     job.step("Packing the files into the ZIP");
     prep.stop = Some(Box::new(job.stop_check()));
-    let res =
-        tokio::task::spawn_blocking(move || crate::cases::export_zip(&cases, &out, &|cam| vis.as_ref().is_none_or(|v| v.iter().any(|x| x == cam)), password.as_deref(), &prep))
-            .await;
+    let res = tokio::task::spawn_blocking(move || crate::cases::export_zip(&cases, &out, &|cam| sees(&vis, cam), password.as_deref(), &prep)).await;
     for t in &tmp_copies {
         let _ = std::fs::remove_file(t);
     }
@@ -5168,7 +5162,7 @@ fn evidence_made(name: &str, locked: bool, missing: &[String]) {
 
 /// One case, or all of them, as a ZIP straight to the browser (`GET /api/cases/{id}/export`): the page makes
 /// them in the background instead (`POST`, kept in System → Downloads).
-async fn cases_zip(m: &Manager, user: &Option<axum::Extension<CurrentUser>>, cases: Vec<crate::cases::Case>, name: String, req: Request) -> Response {
+async fn cases_zip(m: &Manager, user: &Viewer, cases: Vec<crate::cases::Case>, name: String, req: Request) -> Response {
     let tmpdir = m.data_dir.join("tmp");
     let out = tmpdir.join(format!("evidence-{}.zip", Local::now().format("%Y%m%d%H%M%S%3f")));
     let job = crate::jobs::start("export", format!("Evidence Locker: “{name}” as a ZIP"));
@@ -5190,13 +5184,13 @@ async fn cases_zip(m: &Manager, user: &Option<axum::Extension<CurrentUser>>, cas
     }
 }
 
-async fn cases_export(State(m): App, user: Option<axum::Extension<CurrentUser>>, Path(id): Path<String>, req: Request) -> Response {
+async fn cases_export(State(m): App, user: Viewer, Path(id): Path<String>, req: Request) -> Response {
     let Some(c) = crate::cases::get(&id) else { return err(StatusCode::NOT_FOUND, "no such case") };
     let name = c.name.clone();
     cases_zip(&m, &user, vec![c], name, req).await
 }
 
-async fn cases_export_all(State(m): App, user: Option<axum::Extension<CurrentUser>>, req: Request) -> Response {
+async fn cases_export_all(State(m): App, user: Viewer, req: Request) -> Response {
     let all = crate::cases::list();
     if all.is_empty() {
         return err(StatusCode::NOT_FOUND, "no cases to export");
@@ -5216,16 +5210,16 @@ struct ExportOptions {
 
 /// Make the ZIP in the background (System → Tasks), kept in System → Downloads to download (again) when it's
 /// ready. Replies at once with its id in the downloads.
-async fn cases_export_start(m: &Manager, user: &Option<axum::Extension<CurrentUser>>, cases: Vec<crate::cases::Case>, name: String, o: ExportOptions) -> Response {
+fn cases_export_start(m: &Manager, user: &Viewer, cases: Vec<crate::cases::Case>, name: String, o: ExportOptions) -> Response {
     let password = Some(o.password).filter(|p| !p.is_empty());
     if password.as_ref().is_some_and(|p| p.chars().count() < 6) {
         return err(StatusCode::BAD_REQUEST, "use a password of at least 6 characters");
     }
     let vis = visible(user);
-    let mut cameras: Vec<String> = cases.iter().flat_map(|c| c.items.iter().map(|i| i.camera.clone())).filter(|c| vis.as_ref().is_none_or(|v| v.contains(c))).collect();
+    let mut cameras: Vec<String> = cases.iter().flat_map(|c| c.items.iter().map(|i| i.camera.clone())).filter(|c| sees(&vis, c)).collect();
     cameras.sort();
     cameras.dedup();
-    let items: usize = cases.iter().map(|c| c.items.iter().filter(|i| vis.as_ref().is_none_or(|v| v.contains(&i.camera))).count()).sum();
+    let items: usize = cases.iter().map(|c| c.items.iter().filter(|i| sees(&vis, &i.camera)).count()).sum();
     let title = format!("Evidence: {name} ({items} item{}){}", if items == 1 { "" } else { "s" }, if password.is_some() { ", password protected" } else { "" });
     // A locked ZIP says so in its file name, so it can't be mistaken for an unlocked one of the same case.
     let file = format!("{}{}.zip", crate::cases::safe_part(&name), if password.is_some() { " (password protected)" } else { "" });
@@ -5250,7 +5244,7 @@ async fn cases_export_start(m: &Manager, user: &Option<axum::Extension<CurrentUs
                 break;
             }
             job.step(format!("Waiting for {busy} item{} still being copied into the case", if busy == 1 { "" } else { "s" }));
-            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
             cases = ids.iter().filter_map(|id| crate::cases::get(id)).collect();
         }
         let res = if job.cancelled() { Err(CANCELLED.to_string()) } else { make_evidence_zip(ffmpeg_path, tmpdir, vis, cases, out, password, o.playable, &job, Some(&id2)).await };
@@ -5270,28 +5264,27 @@ async fn cases_export_start(m: &Manager, user: &Option<axum::Extension<CurrentUs
     Json(json!({"id": id})).into_response()
 }
 
-async fn cases_export_post(State(m): App, user: Option<axum::Extension<CurrentUser>>, Path(id): Path<String>, Json(o): Json<ExportOptions>) -> Response {
+async fn cases_export_post(State(m): App, user: Viewer, Path(id): Path<String>, Json(o): Json<ExportOptions>) -> Response {
     let Some(c) = crate::cases::get(&id) else { return err(StatusCode::NOT_FOUND, "no such case") };
     let name = c.name.clone();
-    cases_export_start(&m, &user, vec![c], name, o).await
+    cases_export_start(&m, &user, vec![c], name, o)
 }
 
-async fn cases_export_all_post(State(m): App, user: Option<axum::Extension<CurrentUser>>, Json(o): Json<ExportOptions>) -> Response {
+async fn cases_export_all_post(State(m): App, user: Viewer, Json(o): Json<ExportOptions>) -> Response {
     let all = crate::cases::list();
     if all.is_empty() {
         return err(StatusCode::NOT_FOUND, "no cases to export");
     }
-    cases_export_start(&m, &user, all, "Evidence Locker".into(), o).await
+    cases_export_start(&m, &user, all, "Evidence Locker".into(), o)
 }
 
 /// A file kept in a case (only the case's own files, by name).
-async fn cases_file(user: Option<axum::Extension<CurrentUser>>, Path((id, name)): Path<(String, String)>, req: Request) -> Response {
+async fn cases_file(user: Viewer, Path((id, name)): Path<(String, String)>, req: Request) -> Response {
     let Some(case) = crate::cases::get(&id) else {
         return err(StatusCode::NOT_FOUND, "no such case");
     };
     let vis = visible(&user);
-    let ok =
-        case.items.iter().any(|i| (i.video.as_deref() == Some(name.as_str()) || i.picture.as_deref() == Some(name.as_str())) && vis.as_ref().is_none_or(|v| v.contains(&i.camera)));
+    let ok = case.items.iter().any(|i| (i.video.as_deref() == Some(name.as_str()) || i.picture.as_deref() == Some(name.as_str())) && sees(&vis, &i.camera));
     let Some(dir) = crate::cases::case_dir(&id) else {
         return err(StatusCode::NOT_FOUND, "no such case");
     };
@@ -5304,7 +5297,7 @@ async fn cases_file(user: Option<axum::Extension<CurrentUser>>, Path((id, name))
     // A case's files never change (each has its own name): the browser keeps
     // them, so thumbnails aren't fetched or made again every time.
     if !download && res.status().is_success() {
-        res.headers_mut().insert(header::CACHE_CONTROL, header::HeaderValue::from_static("private, max-age=31536000, immutable"));
+        res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=31536000, immutable"));
     }
     res
 }
@@ -5312,7 +5305,7 @@ async fn cases_file(user: Option<axum::Extension<CurrentUser>>, Path((id, name))
 async fn delete_recording(State(m): App, Path((id, name)): Path<(String, String)>) -> Response {
     let c = camera!(m, id);
     // (Listing and deleting take a while on a slow drive: not on a thread that serves the page.)
-    let done = tokio::task::spawn_blocking(move || {
+    let res = tokio::task::spawn_blocking(move || {
         if storage::resolve(&c.dir, &name).is_err() {
             return Err((StatusCode::NOT_FOUND, "recording not found".to_string()));
         }
@@ -5329,10 +5322,10 @@ async fn delete_recording(State(m): App, Path((id, name)): Path<(String, String)
         Ok(())
     })
     .await;
-    match done {
+    match res {
         Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
         Ok(Err((code, why))) => err(code, why),
-        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => failed(e),
     }
 }
 
@@ -5367,9 +5360,9 @@ async fn event_backup(State(m): App, Path((id, eid)): Path<(String, String)>) ->
     if c.events.get(&eid).is_none() {
         return err(StatusCode::NOT_FOUND, "event not found");
     }
-    let Some(cam) = m.config().cameras.iter().find(|x| x.id == id).cloned() else { return err(StatusCode::NOT_FOUND, "camera not found") };
-    match crate::backup::start(m.clone(), cam, eid) {
-        Ok(()) => Json(json!({"ok": true})).into_response(),
+    let Some(cam) = m.config().cameras.iter().find(|x| x.id == id).cloned() else { return no_camera() };
+    match crate::backup::start(m, cam, eid) {
+        Ok(()) => done(),
         Err(e) => bad(e),
     }
 }
@@ -5539,13 +5532,13 @@ async fn play_converted(State(m): App, Path((id, kind, name)): Path<(String, Str
         cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
         let (mut child, said) = match crate::ran::start(&mut cmd, &format!("[{}] converting for a browser", c.cfg.name)) {
             Ok(c) => c,
-            Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+            Err(e) => return failed(e),
         };
         said.listen(child.stderr.take());
         let mut r = tokio_util::io::ReaderStream::new(child.stdout.take().unwrap());
         use futures_util::StreamExt;
         // (Starting a graphics card's encoder can take several seconds.)
-        let first = tokio::time::timeout(std::time::Duration::from_secs(40), r.next()).await;
+        let first = tokio::time::timeout(Duration::from_secs(40), r.next()).await;
         match first {
             Ok(Some(Ok(chunk))) => {
                 // The ffmpeg process lives as long as the response body (browser disconnect ends it).
@@ -5652,7 +5645,7 @@ fn timelapse_footage(segs: Vec<library::Segment>, dir: &std::path::Path, from: D
         if (b - a).num_milliseconds() < 1000 {
             continue;
         }
-        out.push((library::segment_path(dir, &s), (a - s.start).num_milliseconds() as f64 / 1000.0, (b - a).num_milliseconds() as f64 / 1000.0));
+        out.push((segment_path(dir, &s), (a - s.start).num_milliseconds() as f64 / 1000.0, (b - a).num_milliseconds() as f64 / 1000.0));
         cursor = b;
     }
     out
@@ -5662,7 +5655,7 @@ fn timelapse_footage(segs: Vec<library::Segment>, dir: &std::path::Path, from: D
 /// time-lapse pictures already kept (a whole day takes seconds), or from
 /// frames of the recorded video (`source=video`: sharper and at any
 /// spacing, but the footage is read through, so it takes longer).
-async fn timelapse_export(State(m): App, user: Option<axum::Extension<CurrentUser>>, Query(q): Query<TimelapseQuery>) -> Response {
+async fn timelapse_export(State(m): App, user: Viewer, Query(q): Query<TimelapseQuery>) -> Response {
     if let Some(denied) = camera_denied(&user, &q.camera) {
         return denied;
     }
@@ -5697,7 +5690,7 @@ async fn timelapse_export(State(m): App, user: Option<axum::Extension<CurrentUse
     let Ok(_permit) = CONVERSIONS.clone().try_acquire_owned() else {
         return err(StatusCode::SERVICE_UNAVAILABLE, "too many videos are being made right now — try again in a moment");
     };
-    let ffmpeg_path = m.config().server.ffmpeg_path.clone();
+    let ffmpeg_path = m.config().server.ffmpeg_path;
     let mut cmd = crate::load::cmd(&ffmpeg_path);
     cmd.args(["-hide_banner", "-loglevel", "error", "-f", "image2pipe", "-framerate", &fps.to_string(), "-c:v", "mjpeg", "-i", "pipe:0"])
         // Even sizes for H.264; the pictures may differ in size over time.
@@ -5709,12 +5702,12 @@ async fn timelapse_export(State(m): App, user: Option<axum::Extension<CurrentUse
         .kill_on_drop(true);
     let (mut child, said) = match crate::ran::start(&mut cmd, &format!("[{}] time-lapse", c.cfg.name)) {
         Ok(c) => c,
-        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Err(e) => return failed(e),
     };
     said.listen(child.stderr.take());
     let mut stdin = child.stdin.take().unwrap();
     let of = c.cfg.name.clone();
-    let ffmpeg2 = ffmpeg_path.clone();
+    let ffmpeg2 = ffmpeg_path;
     // Shown in System → Tasks while it's being made (the download itself
     // is in the browser): one step per picture, or per recorded file.
     let what = if hd {
@@ -5848,7 +5841,7 @@ async fn recording_thumb(State(m): App, Path((id, name)): Path<(String, String)>
         if !fresh(&cache, &src) {
             let _ = std::fs::create_dir_all(c.dir.join(".thumbs"));
             if let Err(e) = ffmpeg::thumbnail(&m.config().server.ffmpeg_path, &src, &cache).await {
-                return err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}"));
+                return failed(e);
             }
         }
     }
@@ -5894,7 +5887,7 @@ async fn update_install(State(m): App, body: Option<Json<serde_json::Value>>) ->
             tracing::warn!("update failed: {e:#}");
         }
     });
-    Json(json!({"ok": true})).into_response()
+    done()
 }
 
 /// The releases on GitHub with their dates, to install another version.
@@ -5920,16 +5913,9 @@ async fn notify_test(State(m): App, Json(mut n): Json<crate::config::NotifyConfi
     let newest =
         m.cameras().into_iter().filter_map(|c| c.events.all().into_iter().filter(|e| e.thumb.is_some()).max_by_key(|e| e.start).map(|e| (c, e))).max_by_key(|(_, e)| e.start);
     let picture = newest.as_ref().and_then(|(c, e)| std::fs::read(c.events.dir().join(e.thumb.as_ref()?)).ok());
-    let msg = crate::notify::Message {
-        title: format!("{}: test notification", m.config().server.name),
-        body: if picture.is_some() { "Notifications work. This is the newest alert picture.".into() } else { "Notifications work.".into() },
-        tags: "white_check_mark",
-        priority: 3,
-        click: (!n.link.trim().is_empty()).then(|| n.link.trim().to_string()),
-        picture,
-        actions: None,
-        clip: None,
-    };
+    let title = format!("{}: test notification", m.config().server.name);
+    let body = if picture.is_some() { "Notifications work. This is the newest alert picture." } else { "Notifications work." };
+    let msg = crate::notify::Message { click: n.address(), picture, ..crate::notify::Message::new(title, body.into(), "white_check_mark") };
     match crate::notify::send_now(&n, msg, newest.map(|(c, e)| format!("{}~{}", c.cfg.id, e.id))).await {
         Ok(()) => Json(json!({"ok": true, "message": "Sent — check your phone"})).into_response(),
         Err(e) => bad(e),
@@ -6008,7 +5994,7 @@ async fn where_work_runs(State(m): App) -> Response {
     .into_response()
 }
 
-async fn jobs_list(State(m): App, user: Option<axum::Extension<CurrentUser>>) -> Response {
+async fn jobs_list(State(m): App, user: Viewer) -> Response {
     // Task titles name cameras, cases and shared files: an account limited to
     // some cameras sees no tasks (its own downloads are under Downloads).
     if visible(&user).is_some() {
@@ -6041,9 +6027,8 @@ struct PauseReq {
     paused: bool,
 }
 
-/// Pause a kind of background work to lighten the load, until resumed.
 /// Tasks → Cancel (administrators): the task stops where it is and removes what it left half made.
-async fn jobs_cancel(user: Option<axum::Extension<CurrentUser>>, Path(id): Path<u64>) -> Response {
+async fn jobs_cancel(user: Viewer, Path(id): Path<u64>) -> Response {
     let title = crate::jobs::list().into_iter().find(|j| j.id == id).map(|j| j.title).unwrap_or_default();
     match crate::jobs::cancel(id) {
         Ok(()) => {
@@ -6054,6 +6039,7 @@ async fn jobs_cancel(user: Option<axum::Extension<CurrentUser>>, Path(id): Path<
     }
 }
 
+/// Pause a kind of background work to lighten the load, until resumed.
 async fn jobs_pause(Json(r): Json<PauseReq>) -> Response {
     if r.kind == "all" {
         for k in crate::jobs::PAUSABLE {
@@ -6093,19 +6079,14 @@ async fn rebuild_previews(State(m): App) -> Response {
     if !crate::picturelog::enabled() {
         return err(StatusCode::BAD_REQUEST, "time-lapse previews are switched off");
     }
-    let mut removed = 0;
-    for c in m.cameras() {
-        for dir in [c.dir.clone(), crate::storage::timeline_dir(&c.dir), c.events.dir().to_path_buf()] {
-            let t = dir.join(".thumbs");
-            if t.is_dir() && std::fs::remove_dir_all(&t).is_ok() {
-                removed += 1;
-            }
-        }
-    }
+    // (Thousands of small files: not on a thread that serves the page.)
+    let folders = m.cameras().into_iter().flat_map(|c| {
+        let small = [c.dir.clone(), storage::timeline_dir(&c.dir), c.events.dir().to_path_buf()].map(|d| d.join(".thumbs"));
+        small.into_iter().chain([crate::scrub::dir(&c.dir)]).collect::<Vec<_>>()
+    });
+    let folders: Vec<PathBuf> = folders.collect();
+    let removed = tokio::task::spawn_blocking(move || folders.iter().filter(|d| d.is_dir() && std::fs::remove_dir_all(d).is_ok()).count()).await.unwrap_or(0);
     tracing::info!("previews cleared ({removed} folder(s)); making them again");
-    for c in m.cameras() {
-        let _ = std::fs::remove_dir_all(crate::scrub::dir(&c.dir));
-    }
     crate::scrub::forget();
     crate::scrub::rebuild_now();
     Json(json!({"ok": true, "message": "Previews cleared — being made again, newest first (see Tasks)"})).into_response()
@@ -6135,15 +6116,14 @@ async fn delete_all_footage(State(m): App) -> Response {
             kept += store.all().len();
         }
         // Where each camera's footage on this computer starts (the newest file in deep storage ends there at the latest).
-        let local_from: std::collections::HashMap<String, crate::clock::DateTime<crate::clock::Local>> =
-            m.cameras().iter().filter_map(|c| Some((c.cfg.id.clone(), crate::storage::list(&c.dir).last()?.start))).collect();
+        let local_from: HashMap<String, DateTime<Local>> = m.cameras().iter().filter_map(|c| Some((c.cfg.id.clone(), storage::list(&c.dir).last()?.start))).collect();
         for c in m.cameras() {
             let _ = std::fs::remove_dir_all(crate::talkmix::talk_dir(&c.dir));
             // Files of locked footage stay: recordings covering a locked
             // time, and the pictures and clips of locked alerts.
-            let mut keep: std::collections::HashSet<std::path::PathBuf> = Default::default();
-            for dir in [c.dir.clone(), crate::storage::timeline_dir(&c.dir)] {
-                for r in crate::storage::list(&dir) {
+            let mut keep: std::collections::HashSet<PathBuf> = Default::default();
+            for dir in [c.dir.clone(), storage::timeline_dir(&c.dir)] {
+                for r in storage::list(&dir) {
                     if crate::cases::locks_time(&c.cfg.id, r.start, r.end).is_some() {
                         keep.insert(dir.join(&r.name));
                     }
@@ -6154,7 +6134,7 @@ async fn delete_all_footage(State(m): App) -> Response {
                     keep.insert(c.events.dir().join(f));
                 }
             }
-            for dir in [c.dir.clone(), crate::storage::timeline_dir(&c.dir), c.events.dir().to_path_buf()] {
+            for dir in [c.dir.clone(), storage::timeline_dir(&c.dir), c.events.dir().to_path_buf()] {
                 if keep.is_empty() {
                     let _ = std::fs::remove_dir_all(dir.join(".thumbs"));
                 }
@@ -6172,7 +6152,7 @@ async fn delete_all_footage(State(m): App) -> Response {
                         open_now += 1;
                         continue;
                     }
-                    let size = e.metadata().map(|m| m.len()).unwrap_or(0);
+                    let size = e.metadata().map_or(0, |m| m.len());
                     if std::fs::remove_file(&p).is_ok() {
                         files += 1;
                         bytes += size;
@@ -6206,8 +6186,8 @@ async fn delete_all_footage(State(m): App) -> Response {
             let mut kept_here = false;
             // (Each file's real end: a file copied by an older version carries the time of the copy, which would
             // make it seem to reach into a time a case holds.)
-            let mut recs = crate::storage::list_fresh(&dest);
-            crate::storage::trim_ends(&mut recs);
+            let mut recs = storage::list_fresh(&dest);
+            storage::trim_ends(&mut recs);
             if let (Some(newest), Some(from)) = (recs.first_mut(), local_from.get(&c.cfg.id)) {
                 newest.end = newest.end.min(*from).max(newest.start);
             }
@@ -6217,12 +6197,12 @@ async fn delete_all_footage(State(m): App) -> Response {
                     continue;
                 }
                 bytes += r.size;
-                if crate::storage::delete_recording(&dest, &r.name).is_ok() {
+                if storage::delete_recording(&dest, &r.name).is_ok() {
                     files += 1;
                     deep += 1;
                 }
             }
-            crate::storage::flush_pending_thumbs();
+            storage::flush_pending_thumbs();
             // The previews kept beside the footage in deep storage (also those of files deleted long ago).
             if !kept_here {
                 let _ = std::fs::remove_dir_all(dest.join(".thumbs"));
@@ -6240,13 +6220,13 @@ async fn delete_all_footage(State(m): App) -> Response {
                 unreachable.push(r.name.clone());
             }
         }
-        crate::storage::forget_index();
+        storage::forget_index();
         // Everything made from the footage: the time-lapse pictures for scrubbing, the long-term time-lapse,
         // heat maps, AI boxes, floor-plan walks, daily summaries and the caches of what was indexed. Settings, cameras, people,
         // taught states and Evidence Locker cases stay.
         let mut data = 0usize;
         // (Every camera in the settings, also ones that are switched off, and folders of removed cameras.)
-        let mut dirs: Vec<std::path::PathBuf> = cfg.cameras.iter().map(|c| cfg.camera_dir(c)).collect();
+        let mut dirs: Vec<PathBuf> = cfg.cameras.iter().map(|c| cfg.camera_dir(c)).collect();
         dirs.extend(m.cameras().iter().map(|c| c.dir.clone()));
         dirs.extend(gone.into_iter().map(|r| r.dir));
         dirs.sort();
@@ -6276,7 +6256,7 @@ async fn delete_all_footage(State(m): App) -> Response {
         }
         // The record of each learned state's changes (◆ on the timelines) and the parcel log: the states, their
         // examples and the parcel settings stay. What an Evidence Locker case holds stays here too.
-        let tomorrow = crate::clock::Local::now() + crate::clock::Duration::days(1);
+        let tomorrow = Local::now() + crate::clock::Duration::days(1);
         let changes = m.states.tidy_history(|_| Some(tomorrow));
         for c in &cfg.cameras {
             let id = c.id.clone();
@@ -6284,10 +6264,10 @@ async fn delete_all_footage(State(m): App) -> Response {
                 crate::cases::locks_event(&id, &e.event).is_some() || crate::cases::locks_time(&id, e.at, e.at).is_some()
             });
         }
-        crate::storage::flush_pending_thumbs();
+        storage::flush_pending_thumbs();
         // What is remembered of the folders goes too: the page's next look must not get the deleted files back.
-        crate::storage::forget_lists();
-        crate::storage::forget_index();
+        storage::forget_lists();
+        storage::forget_index();
         (files, bytes, alerts, kept, deep, data, changes, open_now, unreachable)
     })
     .await;
@@ -6325,7 +6305,7 @@ fn seven() -> i64 {
 
 /// Alert pictures again, from the full-quality recordings.
 async fn refresh_alert_pictures(State(m): App, Json(r): Json<RefreshPictures>) -> Response {
-    tokio::spawn(crate::identify::refresh_pictures(m.clone(), r.days.clamp(1, 90)));
+    tokio::spawn(crate::identify::refresh_pictures(m, r.days.clamp(1, 90)));
     Json(json!({"ok": true, "message": "Making sharper alert pictures from the recordings (see Tasks)"})).into_response()
 }
 
@@ -6495,7 +6475,7 @@ async fn live_audio(State(m): App, Path(id): Path<String>) -> Response {
         .kill_on_drop(true);
     let (mut child, said) = match crate::ran::start(&mut cmd, &format!("[{}] live sound", c.cfg.name)) {
         Ok(c) => c,
-        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        Err(e) => return failed(e),
     };
     said.listen(child.stderr.take());
     let stop = tokio_util::sync::CancellationToken::new();
@@ -6505,7 +6485,7 @@ async fn live_audio(State(m): App, Path(id): Path<String>) -> Response {
     // Wait for the first sound before answering, so a camera without sound
     // gets a message the page can show instead of an empty file.
     let mut buf = vec![0u8; 4096];
-    let first = tokio::time::timeout(std::time::Duration::from_secs(15), stdout.read(&mut buf)).await;
+    let first = tokio::time::timeout(Duration::from_secs(15), stdout.read(&mut buf)).await;
     let n = match first {
         Ok(Ok(n)) if n > 0 => n,
         other => {
@@ -6544,10 +6524,7 @@ async fn live_audio(State(m): App, Path(id): Path<String>) -> Response {
         stop.cancel();
         let _ = child.kill().await;
     });
-    (
-        [(header::CONTENT_TYPE, "audio/mpeg"), (header::CACHE_CONTROL, "no-cache, no-store")],
-        axum::body::Body::from_stream(futures_util::stream::poll_fn(move |cx| out.poll_recv(cx))),
-    )
+    ([(header::CONTENT_TYPE, "audio/mpeg"), (header::CACHE_CONTROL, "no-cache, no-store")], Body::from_stream(futures_util::stream::poll_fn(move |cx| out.poll_recv(cx))))
         .into_response()
 }
 
@@ -6563,7 +6540,7 @@ async fn live_frame(State(m): App, Path(id): Path<String>, Query(q): Query<Quali
 
 /// The entry an id names, when the account may see its camera.
 #[allow(clippy::result_large_err)]
-fn longlapse_entry(m: &Manager, user: &Option<axum::Extension<CurrentUser>>, id: &str) -> Result<crate::config::LongLapse, Response> {
+fn longlapse_entry(m: &Manager, user: &Viewer, id: &str) -> Result<crate::config::LongLapse, Response> {
     let e = m.config().longlapse.into_iter().find(|e| e.id == id).ok_or_else(|| err(StatusCode::NOT_FOUND, "no such time-lapse"))?;
     match camera_denied(user, &e.camera) {
         Some(r) => Err(r),
@@ -6571,13 +6548,13 @@ fn longlapse_entry(m: &Manager, user: &Option<axum::Extension<CurrentUser>>, id:
     }
 }
 
-async fn longlapse_list(State(m): App, user: Option<axum::Extension<CurrentUser>>) -> Response {
+async fn longlapse_list(State(m): App, user: Viewer) -> Response {
     let vis = visible(&user);
     let out: Vec<_> = m
         .config()
         .longlapse
         .into_iter()
-        .filter(|e| vis.as_ref().is_none_or(|v| v.contains(&e.camera)))
+        .filter(|e| sees(&vis, &e.camera))
         .map(|e| {
             let pics = crate::longlapse::pictures(&m.data_dir, &e.id);
             let st = crate::longlapse::state(&e.id);
@@ -6594,13 +6571,13 @@ async fn longlapse_list(State(m): App, user: Option<axum::Extension<CurrentUser>
     Json(out).into_response()
 }
 
-async fn longlapse_capture(State(m): App, user: Option<axum::Extension<CurrentUser>>, Path(id): Path<String>) -> Response {
+async fn longlapse_capture(State(m): App, user: Viewer, Path(id): Path<String>) -> Response {
     let e = match longlapse_entry(&m, &user, &id) {
         Ok(e) => e,
         Err(r) => return r,
     };
     match crate::longlapse::capture(&m, &e).await {
-        Ok(_) => Json(json!({ "ok": true })).into_response(),
+        Ok(_) => done(),
         Err(e) => err(StatusCode::BAD_GATEWAY, format!("{e:#}")),
     }
 }
@@ -6621,7 +6598,7 @@ fn ll_fps() -> u32 {
 /// Makes the video in the background (it can take minutes), as a task (System → Tasks, with Cancel) and as a
 /// download (System → Downloads): the page downloads it when it's ready (`id`: the download), and the
 /// entry's list of videos shows it too.
-async fn longlapse_video(State(m): App, user: Option<axum::Extension<CurrentUser>>, Path(id): Path<String>, Json(r): Json<LongLapseVideoReq>) -> Response {
+async fn longlapse_video(State(m): App, user: Viewer, Path(id): Path<String>, Json(r): Json<LongLapseVideoReq>) -> Response {
     let e = match longlapse_entry(&m, &user, &id) {
         Ok(e) => e,
         Err(r) => return r,
@@ -6641,7 +6618,7 @@ async fn longlapse_video(State(m): App, user: Option<axum::Extension<CurrentUser
             },
         );
     }
-    let cam_name = m.config().cameras.iter().find(|c| c.id == e.camera).map(|c| c.name.clone()).unwrap_or_else(|| e.camera.clone());
+    let cam_name = m.config().cameras.iter().find(|c| c.id == e.camera).map_or_else(|| e.camera.clone(), |c| c.name.clone());
     let (first, last) = (pics[0].date, pics[pics.len() - 1].date);
     let title = format!("Long-term time-lapse: {cam_name}, {} to {} ({} pictures, {} a second)", first.format("%d %b %Y"), last.format("%d %b %Y"), pics.len(), r.fps.clamp(1, 60));
     let name = format!("{} long-term time-lapse {} to {}.mp4", file_safe(&cam_name), first.format("%Y-%m-%d"), last.format("%Y-%m-%d"));
@@ -6650,7 +6627,7 @@ async fn longlapse_video(State(m): App, user: Option<axum::Extension<CurrentUser
         Err(e) => return bad(e),
     };
     crate::downloads::progress(&dl, 0.0, pics.len() as f64);
-    let (mgr, dl2) = (m.clone(), dl.clone());
+    let (mgr, dl2) = (m, dl.clone());
     tokio::spawn(async move {
         let res = match crate::longlapse::make_video(&mgr, &e.id, opts, Some(&dl2)).await {
             // Kept in Downloads as well: the same file (linked: it takes no more room), or else a copy.
@@ -6682,7 +6659,7 @@ fn longlapse_path(m: &Manager, id: &str, sub: &str, name: &str) -> Option<PathBu
     Some(d.join(name))
 }
 
-async fn longlapse_pic(State(m): App, user: Option<axum::Extension<CurrentUser>>, Path((id, name)): Path<(String, String)>, req: Request) -> Response {
+async fn longlapse_pic(State(m): App, user: Viewer, Path((id, name)): Path<(String, String)>, req: Request) -> Response {
     if let Err(r) = longlapse_entry(&m, &user, &id) {
         return r;
     }
@@ -6692,7 +6669,7 @@ async fn longlapse_pic(State(m): App, user: Option<axum::Extension<CurrentUser>>
     }
 }
 
-async fn longlapse_thumb(State(m): App, user: Option<axum::Extension<CurrentUser>>, Path((id, name)): Path<(String, String)>, req: Request) -> Response {
+async fn longlapse_thumb(State(m): App, user: Viewer, Path((id, name)): Path<(String, String)>, req: Request) -> Response {
     if let Err(r) = longlapse_entry(&m, &user, &id) {
         return r;
     }
@@ -6700,12 +6677,12 @@ async fn longlapse_thumb(State(m): App, user: Option<axum::Extension<CurrentUser
     let dir = full.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
     match tokio::task::spawn_blocking(move || crate::longlapse::thumbnail(&dir, &name)).await {
         Ok(Ok(p)) => serve_file(p, req, None, false).await,
-        Ok(Err(e)) => err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
-        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Ok(Err(e)) => failed(e),
+        Err(e) => failed(e),
     }
 }
 
-async fn longlapse_video_file(State(m): App, user: Option<axum::Extension<CurrentUser>>, Path((id, name)): Path<(String, String)>, req: Request) -> Response {
+async fn longlapse_video_file(State(m): App, user: Viewer, Path((id, name)): Path<(String, String)>, req: Request) -> Response {
     if let Err(r) = longlapse_entry(&m, &user, &id) {
         return r;
     }
@@ -6715,7 +6692,7 @@ async fn longlapse_video_file(State(m): App, user: Option<axum::Extension<Curren
     }
 }
 
-async fn longlapse_delete_pic(State(m): App, user: Option<axum::Extension<CurrentUser>>, Path((id, name)): Path<(String, String)>) -> Response {
+async fn longlapse_delete_pic(State(m): App, user: Viewer, Path((id, name)): Path<(String, String)>) -> Response {
     if let Err(r) = longlapse_entry(&m, &user, &id) {
         return r;
     }
@@ -6723,7 +6700,7 @@ async fn longlapse_delete_pic(State(m): App, user: Option<axum::Extension<Curren
         Some(p) => {
             let _ = std::fs::remove_file(p.parent().unwrap_or(&p).join("thumbs").join(&name));
             match std::fs::remove_file(&p) {
-                Ok(_) => Json(json!({ "ok": true })).into_response(),
+                Ok(_) => done(),
                 Err(e) => err(StatusCode::NOT_FOUND, e),
             }
         }
@@ -6731,13 +6708,13 @@ async fn longlapse_delete_pic(State(m): App, user: Option<axum::Extension<Curren
     }
 }
 
-async fn longlapse_delete_video(State(m): App, user: Option<axum::Extension<CurrentUser>>, Path((id, name)): Path<(String, String)>) -> Response {
+async fn longlapse_delete_video(State(m): App, user: Viewer, Path((id, name)): Path<(String, String)>) -> Response {
     if let Err(r) = longlapse_entry(&m, &user, &id) {
         return r;
     }
     match longlapse_path(&m, &id, "videos", &name) {
         Some(p) => match std::fs::remove_file(&p) {
-            Ok(_) => Json(json!({ "ok": true })).into_response(),
+            Ok(_) => done(),
             Err(e) => err(StatusCode::NOT_FOUND, e),
         },
         None => err(StatusCode::NOT_FOUND, "no such video"),
@@ -6765,7 +6742,7 @@ async fn snapshot(State(m): App, Path(id): Path<String>, Query(q): Query<HashMap
 /// All live video goes over one WebSocket: the browser says which cameras it
 /// wants at which quality and frame rate; the server pushes JPEG frames.
 /// Binary message layout: [quality: 0 sub / 1 main][id length][id][JPEG].
-async fn live_ws(State(m): App, user: Option<axum::Extension<CurrentUser>>, access: axum::Extension<Access>, Query(dq): Query<DeviceQuery>, ws: WebSocketUpgrade) -> Response {
+async fn live_ws(State(m): App, user: Viewer, access: Extension<Access>, Query(dq): Query<DeviceQuery>, ws: WebSocketUpgrade) -> Response {
     let vis = visible(&user);
     ws.on_upgrade(move |socket| live_socket(socket, m, vis, user, access.0, dq.device))
 }
@@ -6834,13 +6811,21 @@ async fn safe_config_save(State(m): App, Json(r): Json<SafeText>) -> Response {
     if let Err(e) = Config::from_toml(&r.text) {
         return err(StatusCode::BAD_REQUEST, format!("still not right: {e:#}"));
     }
-    let _ = std::fs::copy(&m.cfg_path, m.cfg_path.with_extension("toml.broken"));
-    if let Err(e) = crate::sync::write_atomic(&m.cfg_path, r.text.as_bytes()) {
-        return err(StatusCode::INTERNAL_SERVER_ERROR, e);
+    if let Err(e) = replace_settings(&m.cfg_path, &r.text) {
+        return failed(e);
     }
     tracing::info!("settings file fixed from the web page; restarting");
     restart_soon();
     Json(json!({ "ok": true, "message": "Saved — GAZE is restarting with the fixed settings" })).into_response()
+}
+
+/// The settings file that can't be used is kept as `….toml.broken`, and this put in its place.
+fn replace_settings(file: &std::path::Path, text: &str) -> std::io::Result<()> {
+    let kept = file.with_extension("toml.broken");
+    if let Err(e) = std::fs::copy(file, &kept) {
+        tracing::warn!("the settings file that can't be used couldn't be kept as {}: {}", kept.display(), crate::oswhy::file(&e, &kept));
+    }
+    crate::sync::write_atomic(file, text.as_bytes())
 }
 
 /// Put back the settings from the last time GAZE started fine, and restart.
@@ -6852,9 +6837,8 @@ async fn safe_config_restore(State(m): App) -> Response {
     if let Err(e) = Config::from_toml(&text) {
         return err(StatusCode::BAD_REQUEST, format!("the last good copy can't be read either: {e:#}"));
     }
-    let _ = std::fs::copy(&m.cfg_path, m.cfg_path.with_extension("toml.broken"));
-    if let Err(e) = crate::sync::write_atomic(&m.cfg_path, text.as_bytes()) {
-        return err(StatusCode::INTERNAL_SERVER_ERROR, e);
+    if let Err(e) = replace_settings(&m.cfg_path, &text) {
+        return failed(e);
     }
     tracing::info!("settings restored from the last good copy; restarting");
     restart_soon();
@@ -6876,10 +6860,10 @@ struct ModeReq {
 }
 
 /// Switch Home / Away / Night.
-async fn set_mode(State(m): App, user: Option<axum::Extension<CurrentUser>>, Json(r): Json<ModeReq>) -> Response {
+async fn set_mode(State(m): App, user: Viewer, Json(r): Json<ModeReq>) -> Response {
     match m.set_mode(&r.mode).await {
         Ok(()) => {
-            let who = user.map(|u| u.0.0.username.clone()).unwrap_or_default();
+            let who = who(&user).0;
             tracing::info!("mode: {} ({})", r.mode, if who.is_empty() { "API" } else { &who });
             Json(json!({ "ok": true, "mode": r.mode })).into_response()
         }
@@ -6889,7 +6873,7 @@ async fn set_mode(State(m): App, user: Option<axum::Extension<CurrentUser>>, Jso
 
 async fn put_modes(State(m): App, Json(c): Json<crate::config::ModesConfig>) -> Response {
     match m.update_modes(c).await {
-        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Ok(()) => done(),
         Err(e) => bad(e),
     }
 }
@@ -6997,14 +6981,14 @@ struct RemoteCamera {
 }
 
 async fn remotes_camera(State(m): App, Path(id): Path<String>, Json(q): Json<RemoteCamera>) -> Response {
-    let done = match q.what.as_str() {
+    let res = match q.what.as_str() {
         "show" => crate::remote::show(&m, &id, &q.camera, true).await,
         "hide" => crate::remote::show(&m, &id, &q.camera, false).await,
         "record" => crate::remote::record_here(&m, &id, &q.camera).await,
         _ => return err(StatusCode::BAD_REQUEST, "show, hide or record"),
     };
-    match done {
-        Ok(()) => Json(json!({"ok": true})).into_response(),
+    match res {
+        Ok(()) => done(),
         Err(e) => bad(e),
     }
 }
@@ -7053,9 +7037,9 @@ async fn live_stream_mp4(
     State(m): App,
     Path(id): Path<String>,
     Query(lq): Query<LiveVideoQuery>,
-    axum::extract::ConnectInfo(addr): axum::extract::ConnectInfo<std::net::SocketAddr>,
-    headers: axum::http::HeaderMap,
-    user: Option<axum::Extension<CurrentUser>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    user: Viewer,
 ) -> Response {
     let c = camera!(m, id);
     let what = format!("[{}] video for another GAZE ({})", c.cfg.name, client_ip(addr, &headers));
@@ -7065,11 +7049,11 @@ async fn live_stream_mp4(
     // again by itself.)
     let Ok(Some(_connected)) = tokio::time::timeout(Duration::from_secs(10), relay.video()).await else {
         let s = relay.status();
-        let admin = user.is_none_or(|u| u.0.0.role == crate::users::Role::Admin);
+        let admin = user.is_none_or(|u| u.role == crate::users::Role::Admin);
         let why = s.hint.filter(|_| admin).or(s.error);
         return err(StatusCode::SERVICE_UNAVAILABLE, why.map_or("the camera sends no video just now".into(), |w| format!("the camera is offline ({w})")));
     };
-    let ffmpeg_path = m.config().server.ffmpeg_path.clone();
+    let ffmpeg_path = m.config().server.ffmpeg_path;
     let mut cmd = crate::load::cmd(&ffmpeg_path);
     cmd.args(["-hide_banner", "-loglevel", "error", "-fflags", "+genpts"])
         .args(relay.input_args())
@@ -7130,9 +7114,9 @@ async fn live_video_ws(
     State(m): App,
     Path(id): Path<String>,
     Query(lq): Query<LiveVideoQuery>,
-    axum::extract::ConnectInfo(addr): axum::extract::ConnectInfo<std::net::SocketAddr>,
-    headers: axum::http::HeaderMap,
-    access: axum::Extension<Access>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    access: Extension<Access>,
     ws: WebSocketUpgrade,
 ) -> Response {
     let c = camera!(m, id);
@@ -7172,7 +7156,7 @@ async fn live_video_ws(
                 }
                 msg = socket.recv() => {
                     match msg {
-                        Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                        Some(Ok(Message::Close(_)) | Err(_)) | None => break,
                         _ => {}
                     }
                 }
@@ -7198,7 +7182,7 @@ fn overview_size(q: &OverviewQuery) -> (u32, u32) {
 }
 
 /// Every camera in one picture.
-async fn overview_jpg(State(m): App, user: Option<axum::Extension<CurrentUser>>, Query(q): Query<OverviewQuery>) -> Response {
+async fn overview_jpg(State(m): App, user: Viewer, Query(q): Query<OverviewQuery>) -> Response {
     let vis = visible(&user);
     let (w, h) = overview_size(&q);
     let m2 = m.clone();
@@ -7210,7 +7194,7 @@ async fn overview_jpg(State(m): App, user: Option<axum::Extension<CurrentUser>>,
 
 /// Every camera in one moving picture (MJPEG: plays in any browser, in
 /// Home Assistant's generic camera, in VLC).
-async fn overview_mjpeg(State(m): App, user: Option<axum::Extension<CurrentUser>>, Query(q): Query<OverviewQuery>) -> Response {
+async fn overview_mjpeg(State(m): App, user: Viewer, Query(q): Query<OverviewQuery>) -> Response {
     let vis = visible(&user);
     let (w, h) = overview_size(&q);
     let every = Duration::from_secs_f32(1.0 / q.fps.unwrap_or(2.0).clamp(0.2, 10.0));
@@ -7241,7 +7225,7 @@ struct DescribeQuery {
 }
 
 /// Alerts found by description ("a red car", "someone with a ladder").
-async fn describe_search(State(m): App, user: Option<axum::Extension<CurrentUser>>, Query(q): Query<DescribeQuery>) -> Response {
+async fn describe_search(State(m): App, user: Viewer, Query(q): Query<DescribeQuery>) -> Response {
     let vis = visible(&user);
     match crate::clip::search(&m, vis.as_deref(), &q.q, q.days.unwrap_or(30)).await {
         Ok((hits, looked, closest)) => Json(json!({
@@ -7272,12 +7256,12 @@ async fn describe_status(State(m): App) -> Response {
 }
 
 /// What can be listened for, and what each camera is hearing now.
-async fn sound_status(user: Option<axum::Extension<CurrentUser>>) -> Response {
+async fn sound_status(user: Viewer) -> Response {
     let kinds: Vec<_> = crate::sound::KINDS.iter().map(|k| json!({"id": k.0, "name": k.1})).collect();
     // What a camera hears is that camera's data: only the account's cameras.
     let vis = visible(&user);
     let mut status = crate::sound::STATUS.locked().clone();
-    status.retain(|cam, _| vis.as_ref().is_none_or(|v| v.contains(cam)));
+    status.retain(|cam, _| sees(&vis, cam));
     Json(json!({ "kinds": kinds, "cameras": status })).into_response()
 }
 
@@ -7297,17 +7281,17 @@ async fn overview_key_renew(State(m): App) -> Response {
 /// messages); GAZE plays it on the camera's speaker. The first text message
 /// from the server says whether it worked: {"ok":true,"codec":".."} or
 /// {"error":".."}.
-async fn talk_ws(State(m): App, Path(id): Path<String>, user: Option<axum::Extension<CurrentUser>>, access: axum::Extension<Access>, ws: WebSocketUpgrade) -> Response {
+async fn talk_ws(State(m): App, Path(id): Path<String>, user: Viewer, access: Extension<Access>, ws: WebSocketUpgrade) -> Response {
     let vis = visible(&user);
     let cam = m.config().cameras.iter().find(|c| c.id == id).cloned();
-    let Some(cam) = cam.filter(|_| vis.as_ref().is_none_or(|v| v.contains(&id))) else {
-        return err(StatusCode::NOT_FOUND, "no such camera");
+    let Some(cam) = cam.filter(|_| sees(&vis, &id)) else {
+        return no_camera();
     };
     if !cam.talk {
         return err(StatusCode::BAD_REQUEST, "two-way audio is off for this camera (camera settings → Recording)");
     }
     let talk_url = if cam.talk_url.trim().is_empty() { cam.url.clone() } else { cam.talk_url.trim().to_string() };
-    let who = user.map(|u| u.0.0.username.clone()).unwrap_or_default();
+    let who = who(&user).0;
     ws.on_upgrade(move |mut socket| async move {
         let mut talk = match crate::talk::Talk::open(&cam.id, &talk_url).await {
             Ok(t) => t,
@@ -7401,23 +7385,23 @@ struct PreviewReq {
 async fn tts_preview(State(m): App, Json(r): Json<PreviewReq>) -> Response {
     let ffmpeg = m.config().server.ffmpeg_path.clone();
     match crate::tts::speak(&ffmpeg, &r.text, &r.tts).await {
-        Ok(s) => ([(axum::http::header::CONTENT_TYPE, "audio/wav")], crate::tts::wav(&s)).into_response(),
+        Ok(s) => ([(header::CONTENT_TYPE, "audio/wav")], crate::tts::wav(&s)).into_response(),
         Err(e) => bad(e),
     }
 }
 
 /// Live view → 🚨 Siren: the alarm and spoken warnings through the
 /// camera's speaker, in the background, for the set time or until stopped.
-async fn siren_start(State(m): App, Path(id): Path<String>, user: Option<axum::Extension<CurrentUser>>) -> Response {
+async fn siren_start(State(m): App, Path(id): Path<String>, user: Viewer) -> Response {
     let vis = visible(&user);
     let cfg = m.config();
-    let Some(cam) = cfg.cameras.iter().find(|c| c.id == id && vis.as_ref().is_none_or(|v| v.contains(&id))).cloned() else {
-        return err(StatusCode::NOT_FOUND, "no such camera");
+    let Some(cam) = cfg.cameras.iter().find(|c| c.id == id && sees(&vis, &id)).cloned() else {
+        return no_camera();
     };
     if !cam.talk {
         return err(StatusCode::BAD_REQUEST, "two-way audio is off for this camera (camera settings → Recording)");
     }
-    let who = user.map(|u| u.0.0.username.clone()).unwrap_or_default();
+    let who = who(&user).0;
     match crate::siren::sound(m.clone(), cam, if who.is_empty() { "someone".into() } else { who }).await {
         Ok(seconds) => Json(json!({"ok": true, "seconds": seconds})).into_response(),
         Err(e) if crate::siren::is_running(&id) && format!("{e}").contains("already sounding") => err(StatusCode::CONFLICT, "the siren is already sounding on this camera"),
@@ -7442,7 +7426,7 @@ async fn siren_preview(State(m): App, Json(t): Json<crate::config::TtsConfig>) -
             Err(e) => return bad(e),
         }
     }
-    ([(axum::http::header::CONTENT_TYPE, "audio/wav")], crate::tts::wav(&s)).into_response()
+    ([(header::CONTENT_TYPE, "audio/wav")], crate::tts::wav(&s)).into_response()
 }
 
 #[derive(Deserialize)]
@@ -7458,31 +7442,31 @@ struct SayReady {
 
 /// The "Say…" box of a camera is open (asked again while it is) or was closed: its speaker is kept connected meanwhile, so
 /// what is chosen there is said at once.
-async fn say_ready(State(m): App, Path(id): Path<String>, user: Option<axum::Extension<CurrentUser>>, Json(r): Json<SayReady>) -> Response {
+async fn say_ready(State(m): App, Path(id): Path<String>, user: Viewer, Json(r): Json<SayReady>) -> Response {
     let vis = visible(&user);
     let cfg = m.config();
-    let Some(cam) = cfg.cameras.iter().find(|c| c.id == id && c.talk && vis.as_ref().is_none_or(|v| v.contains(&id))) else {
-        return err(StatusCode::NOT_FOUND, "no such camera");
+    let Some(cam) = cfg.cameras.iter().find(|c| c.id == id && c.talk && sees(&vis, &id)) else {
+        return no_camera();
     };
     if r.on {
         crate::siren::ready(cam);
     } else {
         crate::talk::cool(&id);
     }
-    Json(json!({"ok": true})).into_response()
+    done()
 }
 
 /// Live view → "Say": the camera's speaker says the typed words.
-async fn say(State(m): App, Path(id): Path<String>, user: Option<axum::Extension<CurrentUser>>, Json(r): Json<SayReq>) -> Response {
+async fn say(State(m): App, Path(id): Path<String>, user: Viewer, Json(r): Json<SayReq>) -> Response {
     let vis = visible(&user);
     let cfg = m.config();
-    let Some(cam) = cfg.cameras.iter().find(|c| c.id == id && vis.as_ref().is_none_or(|v| v.contains(&id))).cloned() else {
-        return err(StatusCode::NOT_FOUND, "no such camera");
+    let Some(cam) = cfg.cameras.iter().find(|c| c.id == id && sees(&vis, &id)).cloned() else {
+        return no_camera();
     };
     if !cam.talk {
         return err(StatusCode::BAD_REQUEST, "two-way audio is off for this camera (camera settings → Recording)");
     }
-    let who = user.map(|u| u.0.0.username.clone()).unwrap_or_default();
+    let who = who(&user).0;
     match crate::siren::say(&m, &cam, &r.text, if who.is_empty() { "someone" } else { &who }).await {
         Ok(seconds) => Json(json!({"ok": true, "seconds": seconds})).into_response(),
         Err(e) => bad(e),
@@ -7548,7 +7532,7 @@ struct WsMsg {
     subs: Vec<WsSub>,
 }
 
-async fn live_socket(mut socket: WebSocket, m: Arc<Manager>, vis: Option<Vec<String>>, user: Option<axum::Extension<CurrentUser>>, access: Access, device: String) {
+async fn live_socket(mut socket: WebSocket, m: Arc<Manager>, vis: Option<Vec<String>>, user: Viewer, access: Access, device: String) {
     let mut ended = std::pin::pin!(access.ended());
     let (tx, mut rx) = tokio::sync::mpsc::channel::<Bytes>(16);
     let mut tasks: HashMap<(String, u8), (WsSub, tokio::task::JoinHandle<()>)> = HashMap::new();
@@ -7579,7 +7563,7 @@ async fn live_socket(mut socket: WebSocket, m: Arc<Manager>, vis: Option<Vec<Str
                 let wanted: HashMap<(String, u8), WsSub> = req
                     .subs
                     .into_iter()
-                    .filter(|s| vis.as_ref().is_none_or(|v| v.contains(&s.camera)))
+                    .filter(|s| sees(&vis, &s.camera))
                     .map(|s| ((s.camera.clone(), (s.q == Quality::Main) as u8), s))
                     .collect();
                 tasks.retain(|k, (sub, h)| {
@@ -7663,7 +7647,7 @@ const COOKIE: &str = "gaze_session";
 /// the plain address: the two keep their own.
 const COOKIE_SECURE: &str = "gaze_session_s";
 
-fn session_token(headers: &axum::http::HeaderMap) -> Option<String> {
+fn session_token(headers: &HeaderMap) -> Option<String> {
     headers
         .get_all(header::COOKIE)
         .iter()
@@ -7677,10 +7661,10 @@ fn session_token(headers: &axum::http::HeaderMap) -> Option<String> {
 
 /// Reached over HTTPS (e.g. through `tailscale serve` or another proxy)?
 /// Came in on GAZE's own https port.
-fn secure_request(headers: &axum::http::HeaderMap) -> bool {
+fn secure_request(headers: &HeaderMap) -> bool {
     headers.contains_key("x-gaze-https")
 }
-fn https(headers: &axum::http::HeaderMap) -> bool {
+fn https(headers: &HeaderMap) -> bool {
     secure_request(headers) || headers.get("x-forwarded-proto").and_then(|v| v.to_str().ok()).is_some_and(|v| v.eq_ignore_ascii_case("https"))
 }
 
@@ -7696,7 +7680,7 @@ fn session_cookie(token: &str, remember: bool, secure: bool) -> HeaderValue {
 /// `X-Forwarded-For` puts the address it saw at the end, while everything
 /// before it is whatever the visitor sent (so the first can be made up to
 /// dodge the sign-in lock-out).
-fn client_ip(addr: std::net::SocketAddr, headers: &axum::http::HeaderMap) -> std::net::IpAddr {
+fn client_ip(addr: SocketAddr, headers: &HeaderMap) -> std::net::IpAddr {
     let ip = addr.ip();
     if ip.is_loopback()
         && let Some(f) = headers.get_all("x-forwarded-for").iter().next_back().and_then(|v| v.to_str().ok()).and_then(|v| v.rsplit(',').next()).and_then(|v| v.trim().parse().ok())
@@ -7720,7 +7704,7 @@ async fn check_password_blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send
 /// password or two-step sign-in, or make an API token (also the GAZE Windows
 /// Notifier's). A wrong one counts towards the sign-in lock-out. `Err`: the
 /// answer to send (`wrong` for a wrong password).
-async fn password_again(m: &Arc<Manager>, addr: std::net::SocketAddr, headers: &axum::http::HeaderMap, name: &str, password: &str, wrong: &str) -> Result<(), Response> {
+async fn password_again(m: &Arc<Manager>, addr: SocketAddr, headers: &HeaderMap, name: &str, password: &str, wrong: &str) -> Result<(), Response> {
     if password.is_empty() {
         // (An old page that never asked; not counted as a wrong try.)
         return Err(err(StatusCode::BAD_REQUEST, "this needs your password (reload the page if it didn't ask for it)"));
@@ -7741,12 +7725,22 @@ async fn password_again(m: &Arc<Manager>, addr: std::net::SocketAddr, headers: &
 #[derive(Clone)]
 pub struct CurrentUser(pub Arc<crate::users::User>);
 
+impl std::ops::Deref for CurrentUser {
+    type Target = crate::users::User;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+/// Who asks: the signed-in user (None: opened by a link with its own key, or sign-in is off).
+type Viewer = Option<Extension<CurrentUser>>;
+
 /// Camera id in a path like /api/cameras/{id}/…, /media/{id}/…, /live/{id}/….
 fn camera_in_path(path: &str) -> Option<&str> {
     let mut parts = path.trim_start_matches('/').split('/');
     match (parts.next()?, parts.next()?) {
-        ("api", "cameras") | ("api", "scrub") | ("api", "hls") | ("api", "hls-file") => parts.next(),
-        ("media", id) | ("live", id) | ("snapshot", id) => Some(id),
+        ("api", "cameras" | "scrub" | "hls" | "hls-file") => parts.next(),
+        ("media" | "live" | "snapshot", id) => Some(id),
         _ => None,
     }
 }
@@ -7755,8 +7749,8 @@ fn camera_in_path(path: &str) -> Option<&str> {
 /// teach the face (`/api/known/{id}/learn`, also "none" / "discard"), name
 /// a new person for it. Allowed to any account with `User::faces` (on by
 /// default), whatever its role; `known_learn` still checks the camera.
-fn faces_path(method: &axum::http::Method, path: &str) -> bool {
-    method == axum::http::Method::POST && ((path.starts_with("/api/known/") && path.ends_with("/learn") && path.matches('/').count() == 4) || path == "/api/known")
+fn faces_path(method: &Method, path: &str) -> bool {
+    method == Method::POST && ((path.starts_with("/api/known/") && path.ends_with("/learn") && path.matches('/').count() == 4) || path == "/api/known")
 }
 
 /// What accounts that aren't administrators may read: everything else read
@@ -7887,12 +7881,12 @@ fn admin_path(path: &str) -> bool {
 }
 
 /// What a role may change (everything else that isn't a read needs admin).
-fn allowed(role: crate::users::Role, method: &axum::http::Method, path: &str) -> bool {
+fn allowed(role: crate::users::Role, method: &Method, path: &str) -> bool {
     use crate::users::Role::*;
     if role == Admin {
         return true;
     }
-    let read = method == axum::http::Method::GET || method == axum::http::Method::HEAD;
+    let read = method == Method::GET || method == Method::HEAD;
     if admin_path(path) {
         return false;
     }
@@ -7926,11 +7920,11 @@ fn allowed(role: crate::users::Role, method: &axum::http::Method, path: &str) ->
     }
     // Operators may keep evidence: make cases and add to them (deleting a
     // case or an item, and unprotecting, is for administrators).
-    if role == Operator && path.starts_with("/api/cases") && method != axum::http::Method::DELETE {
+    if role == Operator && path.starts_with("/api/cases") && method != Method::DELETE {
         return true;
     }
     // Deleting a kept download: the handler checks it is the account's own (or it's an administrator).
-    if path.starts_with("/api/downloads/") && method == axum::http::Method::DELETE {
+    if path.starts_with("/api/downloads/") && method == Method::DELETE {
         return true;
     }
     // Exporting a case (made in the background; the password isn't in the address): anyone who may read it.
@@ -7954,7 +7948,7 @@ fn allowed(role: crate::users::Role, method: &axum::http::Method, path: &str) ->
 fn foreign_origin(req: &Request) -> bool {
     let h = req.headers();
     let upgrade = h.get(header::UPGRADE).is_some();
-    let read = matches!(*req.method(), axum::http::Method::GET | axum::http::Method::HEAD);
+    let read = matches!(*req.method(), Method::GET | Method::HEAD);
     if read && !upgrade {
         return false;
     }
@@ -7985,7 +7979,6 @@ fn authority(a: &str, scheme: &str) -> String {
     a.strip_suffix(default).map(str::to_string).unwrap_or(a)
 }
 
-/// Security headers on every answer.
 /// The page's content security policy: scripts only from GAZE itself (the
 /// one small inline script in index.html — the day/night colours, set before
 /// anything is drawn — is allowed by its fingerprint, worked out from the
@@ -8015,6 +8008,7 @@ static CSP: std::sync::LazyLock<HeaderValue> = std::sync::LazyLock::new(|| {
     HeaderValue::from_str(&policy).expect("valid header")
 });
 
+/// Security headers on every answer.
 fn harden(mut r: Response) -> Response {
     let h = r.headers_mut();
     h.insert("content-security-policy", CSP.clone());
@@ -8033,7 +8027,7 @@ fn harden(mut r: Response) -> Response {
 /// certificate or port problem): nobody is locked out.
 pub async fn https_only(req: Request, next: Next) -> Response {
     let st = crate::tls::status();
-    let peer = req.extensions().get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|c| c.0.ip());
+    let peer = req.extensions().get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip());
     if plain_http_answers(peer, st.on) {
         return next.run(req).await;
     }
@@ -8077,7 +8071,7 @@ fn https_location(host: Option<&str>, port: u16, uri: &axum::http::Uri) -> Optio
 async fn auth(State(m): App, req: Request, next: Next) -> Response {
     let t = Instant::now();
     let asked = format!("{} {}", req.method(), req.uri().path());
-    let from = req.extensions().get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|a| client_ip(a.0, req.headers()));
+    let from = req.extensions().get::<ConnectInfo<SocketAddr>>().map(|a| client_ip(a.0, req.headers()));
     let res = if foreign_origin(&req) { err(StatusCode::FORBIDDEN, "requests from other websites are not allowed") } else { check_access(m, req, next).await };
     note_failure(&asked, from, t.elapsed(), &res);
     harden(res)
@@ -8155,7 +8149,7 @@ fn link_opens(data_dir: &std::path::Path, path: &str, key: &str) -> bool {
 }
 
 /// Whether an account may ask for this: what its role allows, on a camera it can see.
-fn may(user: &crate::users::User, method: &axum::http::Method, path: &str) -> Result<(), &'static str> {
+fn may(user: &crate::users::User, method: &Method, path: &str) -> Result<(), &'static str> {
     if !allowed(user.role, method, path) && !(user.may_confirm_faces() && faces_path(method, path)) {
         return Err("your account isn't allowed to do this — ask the admin");
     }
@@ -8193,7 +8187,7 @@ enum Way {
 struct Access {
     m: Arc<Manager>,
     way: Way,
-    method: axum::http::Method,
+    method: Method,
     path: String,
     /// The account as it was then (none: a private link).
     user: Option<Arc<crate::users::User>>,
@@ -8221,7 +8215,7 @@ impl Access {
 }
 
 /// See `Access::holds`; `then`: the account as it was when this was opened.
-fn still_holds(users: &crate::users::Users, data_dir: &std::path::Path, way: &Way, method: &axum::http::Method, path: &str, then: Option<&crate::users::User>) -> bool {
+fn still_holds(users: &crate::users::Users, data_dir: &std::path::Path, way: &Way, method: &Method, path: &str, then: Option<&crate::users::User>) -> bool {
     let now = match way {
         Way::Link(k) => return link_opens(data_dir, path, k),
         Way::Token(t) => users.token_user(t),
@@ -8248,23 +8242,23 @@ fn has_sound(c: &crate::manager::CameraRuntime) -> Option<bool> {
     }
 }
 
-/// Cameras the signed-in user may see (None = all).
 /// The one place that decides whether an account may use a camera by id:
 /// `Some(403 response)` when a restricted account can't see it, `None` when
 /// it may (no restriction, or the camera is in its list). Handlers that take
 /// a camera call this first (see docs/SECURITY-CHECKLIST.md).
-fn camera_denied(user: &Option<axum::Extension<CurrentUser>>, camera: &str) -> Option<Response> {
-    if visible(user).is_some_and(|v| !v.iter().any(|c| c == camera)) {
+fn camera_denied(user: &Viewer, camera: &str) -> Option<Response> {
+    if !sees(&visible(user), camera) {
         return Some(err(StatusCode::FORBIDDEN, "your account can't see this camera"));
     }
     None
 }
 
-fn visible(user: &Option<axum::Extension<CurrentUser>>) -> Option<Vec<String>> {
-    user.as_ref().map(|u| u.0.0.cameras.clone()).filter(|c| !c.is_empty())
+/// Cameras the signed-in user may see (None = all).
+fn visible(user: &Viewer) -> Option<Vec<String>> {
+    user.as_ref().map(|u| u.cameras.clone()).filter(|c| !c.is_empty())
 }
 
-async fn auth_state(State(m): App, axum::extract::ConnectInfo(addr): axum::extract::ConnectInfo<std::net::SocketAddr>, headers: axum::http::HeaderMap) -> Response {
+async fn auth_state(State(m): App, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
     let me = session_token(&headers).and_then(|t| m.users.session_user(&t)).map(|u| crate::users::Me {
         two_step: u.two_step(),
         faces: u.may_confirm_faces(),
@@ -8293,12 +8287,7 @@ struct LoginReq {
     remember: bool,
 }
 
-async fn auth_setup(
-    State(m): App,
-    axum::extract::ConnectInfo(addr): axum::extract::ConnectInfo<std::net::SocketAddr>,
-    headers: axum::http::HeaderMap,
-    Json(r): Json<LoginReq>,
-) -> Response {
+async fn auth_setup(State(m): App, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Json(r): Json<LoginReq>) -> Response {
     let m2 = m.clone();
     let (u, p, code) = (r.username.clone(), r.password.clone(), r.code.clone());
     let here = client_ip(addr, &headers).is_loopback();
@@ -8317,12 +8306,7 @@ async fn auth_setup(
     }
 }
 
-async fn auth_login(
-    State(m): App,
-    axum::extract::ConnectInfo(addr): axum::extract::ConnectInfo<std::net::SocketAddr>,
-    headers: axum::http::HeaderMap,
-    Json(r): Json<LoginReq>,
-) -> Response {
+async fn auth_login(State(m): App, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, Json(r): Json<LoginReq>) -> Response {
     let ip = client_ip(addr, &headers).to_string();
     let m2 = m.clone();
     let (u, p, remember, from, code) = (r.username.clone(), r.password.clone(), r.remember, ip.clone(), r.code.clone());
@@ -8361,14 +8345,8 @@ struct NotifierReq {
 }
 
 /// The notifier for this account, with its connection added (a new access token).
-async fn notifier_download(
-    State(m): App,
-    axum::extract::ConnectInfo(addr): axum::extract::ConnectInfo<std::net::SocketAddr>,
-    headers: axum::http::HeaderMap,
-    user: axum::Extension<CurrentUser>,
-    Json(r): Json<NotifierReq>,
-) -> Response {
-    let who = user.0.0.username.clone();
+async fn notifier_download(State(m): App, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, user: Extension<CurrentUser>, Json(r): Json<NotifierReq>) -> Response {
+    let who = user.username.clone();
     if let Err(res) = password_again(&m, addr, &headers, &who, &r.password, "the password is wrong").await {
         return res;
     }
@@ -8391,13 +8369,13 @@ struct DesktopQuery {
 }
 
 /// New Windows notifications for GAZE Windows Notifier: only the cameras this account may see.
-async fn desktop_alerts(State(m): App, user: Option<axum::Extension<CurrentUser>>, Query(q): Query<DesktopQuery>) -> Response {
+async fn desktop_alerts(State(m): App, user: Viewer, Query(q): Query<DesktopQuery>) -> Response {
     let vis = visible(&user);
     let (top, items) = crate::desktop::for_viewer(&m.data_dir, q.after, vis.as_deref());
     Json(json!({"top": top, "items": items, "on": m.config().notify.desktop})).into_response()
 }
 
-async fn desktop_pic(State(m): App, user: Option<axum::Extension<CurrentUser>>, Path(name): Path<String>) -> Response {
+async fn desktop_pic(State(m): App, user: Viewer, Path(name): Path<String>) -> Response {
     let vis = visible(&user);
     match crate::desktop::picture_for_viewer(&m.data_dir, &name, vis.as_deref()).and_then(|p| std::fs::read(p).ok()) {
         Some(b) => ([(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, "private, max-age=3600")], b).into_response(),
@@ -8406,8 +8384,8 @@ async fn desktop_pic(State(m): App, user: Option<axum::Extension<CurrentUser>>, 
 }
 
 /// API tokens of the signed-in user.
-async fn tokens_list(State(m): App, user: axum::Extension<CurrentUser>) -> Response {
-    Json(m.users.tokens(&user.0.0.username)).into_response()
+async fn tokens_list(State(m): App, user: Extension<CurrentUser>) -> Response {
+    Json(m.users.tokens(&user.username)).into_response()
 }
 
 #[derive(Deserialize)]
@@ -8418,29 +8396,23 @@ struct TokenReq {
     password: String,
 }
 
-async fn tokens_new(
-    State(m): App,
-    axum::extract::ConnectInfo(addr): axum::extract::ConnectInfo<std::net::SocketAddr>,
-    headers: axum::http::HeaderMap,
-    user: axum::Extension<CurrentUser>,
-    Json(r): Json<TokenReq>,
-) -> Response {
-    if let Err(res) = password_again(&m, addr, &headers, &user.0.0.username, &r.password, "the password is wrong").await {
+async fn tokens_new(State(m): App, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, user: Extension<CurrentUser>, Json(r): Json<TokenReq>) -> Response {
+    if let Err(res) = password_again(&m, addr, &headers, &user.username, &r.password, "the password is wrong").await {
         return res;
     }
-    match m.users.new_token(&user.0.0.username, &r.name) {
+    match m.users.new_token(&user.username, &r.name) {
         Ok((id, token)) => {
-            tracing::info!(target: "access", "{:?} made an API token \"{}\"", user.0.0.username, r.name.trim());
+            tracing::info!(target: "access", "{:?} made an API token \"{}\"", user.username, r.name.trim());
             Json(json!({ "id": id, "token": token })).into_response()
         }
         Err(e) => bad(e),
     }
 }
 
-async fn tokens_remove(State(m): App, user: axum::Extension<CurrentUser>, Path(id): Path<String>) -> Response {
-    match m.users.remove_token(&user.0.0.username, &id) {
+async fn tokens_remove(State(m): App, user: Extension<CurrentUser>, Path(id): Path<String>) -> Response {
+    match m.users.remove_token(&user.username, &id) {
         Ok(()) => {
-            tracing::info!(target: "access", "{:?} removed an API token", user.0.0.username);
+            tracing::info!(target: "access", "{:?} removed an API token", user.username);
             StatusCode::NO_CONTENT.into_response()
         }
         Err(e) => bad(e),
@@ -8448,8 +8420,8 @@ async fn tokens_remove(State(m): App, user: axum::Extension<CurrentUser>, Path(i
 }
 
 /// Turning on two-step sign-in: a new secret and its QR code to scan.
-async fn two_step_start(State(m): App, user: axum::Extension<CurrentUser>) -> Response {
-    let name = user.0.0.username.clone();
+async fn two_step_start(State(m): App, user: Extension<CurrentUser>) -> Response {
+    let name = user.username.clone();
     let (secret, uri) = m.users.start_two_step(&name);
     let qr = qrcode::QrCode::new(uri.as_bytes()).map(|q| q.render::<qrcode::render::svg::Color>().min_dimensions(200, 200).quiet_zone(true).build()).unwrap_or_default();
     // Spaced in fours, for typing it in instead.
@@ -8467,19 +8439,13 @@ struct CodeReq {
 
 /// Turned on (or put on another phone) with a code from the app and the
 /// password: a stolen session can't put its own authenticator on the account.
-async fn two_step_finish(
-    State(m): App,
-    axum::extract::ConnectInfo(addr): axum::extract::ConnectInfo<std::net::SocketAddr>,
-    headers: axum::http::HeaderMap,
-    user: axum::Extension<CurrentUser>,
-    Json(r): Json<CodeReq>,
-) -> Response {
-    if let Err(res) = password_again(&m, addr, &headers, &user.0.0.username, &r.password, "the password is wrong").await {
+async fn two_step_finish(State(m): App, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, user: Extension<CurrentUser>, Json(r): Json<CodeReq>) -> Response {
+    if let Err(res) = password_again(&m, addr, &headers, &user.username, &r.password, "the password is wrong").await {
         return res;
     }
-    match m.users.finish_two_step(&user.0.0.username, &r.code) {
+    match m.users.finish_two_step(&user.username, &r.code) {
         Ok(codes) => {
-            tracing::info!(target: "access", "{:?} turned on two-step sign-in", user.0.0.username);
+            tracing::info!(target: "access", "{:?} turned on two-step sign-in", user.username);
             Json(json!({ "ok": true, "recovery": codes })).into_response()
         }
         Err(e) => bad(e),
@@ -8487,21 +8453,15 @@ async fn two_step_finish(
 }
 
 /// Turn it off for yourself: needs your password.
-async fn two_step_off(
-    State(m): App,
-    axum::extract::ConnectInfo(addr): axum::extract::ConnectInfo<std::net::SocketAddr>,
-    headers: axum::http::HeaderMap,
-    user: axum::Extension<CurrentUser>,
-    Json(r): Json<CodeReq>,
-) -> Response {
-    let name = user.0.0.username.clone();
+async fn two_step_off(State(m): App, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, user: Extension<CurrentUser>, Json(r): Json<CodeReq>) -> Response {
+    let name = user.username.clone();
     if let Err(res) = password_again(&m, addr, &headers, &name, &r.password, "the password is wrong").await {
         return res;
     }
     match m.users.stop_two_step(&name) {
         Ok(()) => {
             tracing::info!(target: "access", "{name:?} turned off two-step sign-in");
-            Json(json!({ "ok": true })).into_response()
+            done()
         }
         Err(e) => bad(e),
     }
@@ -8515,13 +8475,13 @@ async fn two_step_off_admin(State(m): App, Path(name): Path<String>, admin: Admi
     match m.users.stop_two_step(&name) {
         Ok(()) => {
             tracing::info!(target: "access", "two-step sign-in turned off for {name:?} by {:?}", admin.name);
-            Json(json!({ "ok": true })).into_response()
+            done()
         }
         Err(e) => bad(e),
     }
 }
 
-async fn auth_logout(State(m): App, headers: axum::http::HeaderMap) -> Response {
+async fn auth_logout(State(m): App, headers: HeaderMap) -> Response {
     if let Some(t) = session_token(&headers) {
         if let Some(u) = m.users.session_user(&t) {
             tracing::info!(target: "access", "{:?} signed out", u.username);
@@ -8548,7 +8508,7 @@ async fn auth_logout(State(m): App, headers: axum::http::HeaderMap) -> Response 
 /// what it can reach itself). Open without signing in (it only affects the browser that asks), but only with the
 /// page's own header, which another site can't send without the browser asking GAZE first, so a link elsewhere
 /// can't sign anyone out.
-async fn auth_wipe(State(m): App, headers: axum::http::HeaderMap) -> Response {
+async fn auth_wipe(State(m): App, headers: HeaderMap) -> Response {
     if headers.get("x-gaze-wipe").and_then(|v| v.to_str().ok()) != Some("1") {
         return StatusCode::FORBIDDEN.into_response();
     }
@@ -8558,7 +8518,7 @@ async fn auth_wipe(State(m): App, headers: axum::http::HeaderMap) -> Response {
         }
         m.users.logout(&t);
     }
-    let mut r = Json(json!({ "ok": true })).into_response();
+    let mut r = done();
     let h = r.headers_mut();
     h.append(header::SET_COOKIE, HeaderValue::from_static("gaze_session=; Path=/; Max-Age=0"));
     if secure_request(&headers) {
@@ -8579,14 +8539,8 @@ struct PasswordReq {
     remove_tokens: bool,
 }
 
-async fn auth_password(
-    State(m): App,
-    axum::extract::ConnectInfo(addr): axum::extract::ConnectInfo<std::net::SocketAddr>,
-    headers: axum::http::HeaderMap,
-    user: axum::Extension<CurrentUser>,
-    Json(r): Json<PasswordReq>,
-) -> Response {
-    let name = user.0.0.username.clone();
+async fn auth_password(State(m): App, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, user: Extension<CurrentUser>, Json(r): Json<PasswordReq>) -> Response {
+    let name = user.username.clone();
     if let Err(res) = password_again(&m, addr, &headers, &name, &r.current, "the current password is wrong").await {
         return res;
     }
@@ -8651,15 +8605,15 @@ struct AdminReq {
 /// session that somebody else got hold of must not make a way in that outlasts it.
 struct Admin {
     name: String,
-    addr: std::net::SocketAddr,
-    headers: axum::http::HeaderMap,
+    addr: SocketAddr,
+    headers: HeaderMap,
 }
 
 impl axum::extract::FromRequestParts<Arc<Manager>> for Admin {
     type Rejection = Response;
     async fn from_request_parts(p: &mut axum::http::request::Parts, _: &Arc<Manager>) -> Result<Self, Response> {
-        let user = p.extensions.get::<CurrentUser>().map(|u| u.0.username.clone());
-        let addr = p.extensions.get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|a| a.0);
+        let user = p.extensions.get::<CurrentUser>().map(|u| u.username.clone());
+        let addr = p.extensions.get::<ConnectInfo<SocketAddr>>().map(|a| a.0);
         match user.zip(addr) {
             Some((name, addr)) => Ok(Admin { name, addr, headers: p.headers.clone() }),
             None => Err(err(StatusCode::UNAUTHORIZED, "sign in first")),
@@ -8674,11 +8628,11 @@ impl Admin {
 }
 
 /// `UserReq::expires` read: Some(None) clears it, Some(Some(t)) sets it.
-fn expiry_of(r: &UserReq) -> Result<Option<Option<crate::clock::DateTime<crate::clock::Utc>>>, &'static str> {
+fn expiry_of(r: &UserReq) -> Result<Option<Option<DateTime<crate::clock::Utc>>>, &'static str> {
     match r.expires.as_deref().map(str::trim) {
         None => Ok(None),
         Some("") => Ok(Some(None)),
-        Some(t) => crate::clock::DateTime::parse_from_rfc3339(t).map(|d| Some(Some(d.with_timezone(&crate::clock::Utc)))).map_err(|_| "the end date isn't a date"),
+        Some(t) => DateTime::parse_from_rfc3339(t).map(|d| Some(Some(d.with_timezone(&crate::clock::Utc)))).map_err(|_| "the end date isn't a date"),
     }
 }
 
@@ -8701,7 +8655,7 @@ async fn users_create(State(m): App, admin: Admin, Json(r): Json<UserReq>) -> Re
                 return bad(e);
             }
             tracing::info!(target: "access", "user {:?} created ({}) by {:?}", r.username.trim(), r.role.unwrap_or(crate::users::Role::Viewer).name(), admin.name);
-            Json(json!({ "ok": true })).into_response()
+            done()
         }
         Err(e) => bad(e),
     }
@@ -8727,7 +8681,7 @@ async fn users_update(State(m): App, Path(name): Path<String>, admin: Admin, Jso
         r.cameras.as_ref().map(|_| "cameras".to_string()),
         pw.map(|_| "password".to_string()),
         r.faces.map(|f| format!("confirm faces: {}", if f { "yes" } else { "no" })),
-        expires.map(|e| format!("access ends: {}", e.map(|t| t.to_rfc3339()).unwrap_or_else(|| "never".into()))),
+        expires.map(|e| format!("access ends: {}", e.map_or_else(|| "never".into(), |t| t.to_rfc3339()))),
     ]
     .into_iter()
     .flatten()
@@ -8736,7 +8690,7 @@ async fn users_update(State(m): App, Path(name): Path<String>, admin: Admin, Jso
     match m.users.update(&name, r.role, r.cameras, pw, r.faces) {
         Ok(()) => {
             tracing::info!(target: "access", "user {name:?} changed ({what}) by {:?}", admin.name);
-            Json(json!({ "ok": true })).into_response()
+            done()
         }
         Err(e) => bad(e),
     }
@@ -8762,7 +8716,7 @@ async fn users_delete(State(m): App, Path(name): Path<String>, admin: Admin, r: 
 mod tests {
     #[test]
     fn a_camera_that_takes_its_time_is_no_slow_drive() {
-        use axum::http::Method;
+        use Method;
         // Testing a camera (each new one), its own settings, moving it, another GAZE, making a video …
         for (method, path) in [
             (Method::POST, "/api/probe"),
@@ -8778,24 +8732,24 @@ mod tests {
             (Method::GET, "/api/logs/report"),
             (Method::GET, "/api/update/releases"),
         ] {
-            assert!(super::takes_its_time(&method, path), "{method} {path}");
+            assert!(takes_its_time(&method, path), "{method} {path}");
         }
         // … but what GAZE reads itself should be quick, whatever the camera is called.
         for path in
             ["/api/timeline", "/api/recordings", "/api/status", "/api/cameras", "/api/storage", "/media/device/rec/a.mp4", "/media/export/events/a.jpg", "/api/logs", "/api/cases"]
         {
-            assert!(!super::takes_its_time(&Method::GET, path), "{path}");
+            assert!(!takes_its_time(&Method::GET, path), "{path}");
         }
     }
 
     #[test]
     fn statistics_camera_choice() {
         // None (or only commas and spaces): every camera the account may see; else just those named.
-        assert_eq!(super::chosen_cameras(None), None);
-        assert_eq!(super::chosen_cameras(Some("")), None);
-        assert_eq!(super::chosen_cameras(Some(" , ")), None);
-        assert_eq!(super::chosen_cameras(Some("yard")), Some(vec!["yard".to_string()]));
-        assert_eq!(super::chosen_cameras(Some("yard, garage,")), Some(vec!["yard".to_string(), "garage".to_string()]));
+        assert_eq!(chosen_cameras(None), None);
+        assert_eq!(chosen_cameras(Some("")), None);
+        assert_eq!(chosen_cameras(Some(" , ")), None);
+        assert_eq!(chosen_cameras(Some("yard")), Some(vec!["yard".to_string()]));
+        assert_eq!(chosen_cameras(Some("yard, garage,")), Some(vec!["yard".to_string(), "garage".to_string()]));
     }
 
     #[test]
@@ -8877,7 +8831,7 @@ mod tests {
     /// decides which it is (see docs/SECURITY-CHECKLIST.md): that is the point.
     #[test]
     fn confirming_faces_is_its_own_permission() {
-        let (post, get) = (axum::http::Method::POST, axum::http::Method::GET);
+        let (post, get) = (Method::POST, Method::GET);
         assert!(faces_path(&post, "/api/known/abc/learn") && faces_path(&post, "/api/known/none/learn") && faces_path(&post, "/api/known"));
         assert!(!faces_path(&get, "/api/known/abc/learn"), "only teaching");
         assert!(!faces_path(&post, "/api/known/abc/photo") && !faces_path(&post, "/api/known/abc/x/learn"), "not photos or other paths");
@@ -8889,7 +8843,7 @@ mod tests {
     #[test]
     fn operators_may_make_a_day_summary_but_viewers_only_watch_it() {
         use crate::users::Role::*;
-        let (post, get) = (axum::http::Method::POST, axum::http::Method::GET);
+        let (post, get) = (Method::POST, Method::GET);
         let p = "/api/cameras/front/synopsis";
         assert!(allowed(Admin, &post, p) && allowed(Operator, &post, p));
         assert!(!allowed(Viewer, &post, p));
@@ -9101,7 +9055,7 @@ mod tests {
     #[test]
     fn other_roles_read_only_what_is_listed() {
         use crate::users::Role::*;
-        let get = axum::http::Method::GET;
+        let get = Method::GET;
         for p in [
             "/api/status",
             "/api/recordings",
@@ -9141,7 +9095,7 @@ mod tests {
         let text = "console.log('hello');\n".repeat(200);
         let p = pack(&text);
         assert!(p.gz.len() < p.plain.len() / 5);
-        let mut h = axum::http::HeaderMap::new();
+        let mut h = HeaderMap::new();
         // A browser that takes gzip gets it, and it unpacks to the same text.
         h.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip, br"));
         let r = static_text(&h, &p, "text/javascript", "no-cache");
@@ -9151,7 +9105,7 @@ mod tests {
         flate2::read::GzDecoder::new(&p.gz[..]).read_to_string(&mut out).unwrap();
         assert_eq!(out, text);
         // One that doesn't gets the text as it is.
-        let r = static_text(&axum::http::HeaderMap::new(), &p, "text/javascript", "no-cache");
+        let r = static_text(&HeaderMap::new(), &p, "text/javascript", "no-cache");
         assert!(r.headers().get(header::CONTENT_ENCODING).is_none());
         // One that already has this version gets 304.
         h.insert(header::IF_NONE_MATCH, HeaderValue::from_str(&p.etag).unwrap());
@@ -9260,7 +9214,7 @@ mod tests {
         let u = Users::open(&dir);
         u.setup("open-admin", "a good password").unwrap();
         u.create("vera", "another password", Operator, vec!["front".into(), "back".into()]).unwrap();
-        let get = axum::http::Method::GET;
+        let get = Method::GET;
         let session = u.new_session("vera", false);
         let (token_id, token) = u.new_token("vera", "another GAZE").unwrap();
         let ways = || [Way::Session(session.clone()), Way::Token(token.clone())];
@@ -9334,18 +9288,15 @@ mod tests {
             let body = &chunk[..chunk.find("\n}\n").unwrap_or(chunk.len())];
             let name = body.split('(').next().unwrap_or_default();
             if body.contains("ws: WebSocketUpgrade") {
-                assert!(
-                    body.contains("access: axum::Extension<Access>") && (body.contains("access.0.ended()") || body.contains("access.0,")),
-                    "{name} doesn't end with its access"
-                );
+                assert!(body.contains("access: Extension<Access>") && (body.contains("access.0.ended()") || body.contains("access.0,")), "{name} doesn't end with its access");
                 sockets.push(name);
             } else if body.contains("mjpeg_response(") {
                 assert!(goes_on(&route_of(name)), "{name} goes on after its access has ended: add it to goes_on");
                 pictures.push(name);
             }
         }
-        sockets.sort();
-        pictures.sort();
+        sockets.sort_unstable();
+        pictures.sort_unstable();
         assert_eq!(sockets, ["live_video_ws", "live_ws", "talk_ws"]);
         assert_eq!(pictures, ["live_mjpeg", "overview_mjpeg", "preview_stream"]);
         for (path, on) in [
@@ -9369,9 +9320,9 @@ mod tests {
     /// (open paths) are not stopped here.
     #[test]
     fn a_restricted_account_is_refused_on_other_cameras() {
-        let user = |cams: &[&str]| -> Option<axum::Extension<CurrentUser>> {
+        let user = |cams: &[&str]| -> Viewer {
             let u: crate::users::User = serde_json::from_value(json!({"username": "v", "role": "viewer", "cameras": cams})).unwrap();
-            Some(axum::Extension(CurrentUser(Arc::new(u))))
+            Some(Extension(CurrentUser(Arc::new(u))))
         };
         let restricted = user(&["front"]);
         assert!(camera_denied(&restricted, "front").is_none());
@@ -9389,7 +9340,7 @@ mod tests {
     #[test]
     fn only_a_proxy_on_this_computer_is_believed_and_its_last_address_counts() {
         let from = |peer: &str, xff: &[&str]| {
-            let mut h = axum::http::HeaderMap::new();
+            let mut h = HeaderMap::new();
             for v in xff {
                 h.append("x-forwarded-for", HeaderValue::from_str(v).unwrap());
             }
@@ -9417,8 +9368,8 @@ mod tests {
             stream: "main",
             archived,
         };
-        let local = std::path::PathBuf::from("/data/recordings/Front");
-        let deep = std::path::PathBuf::from("/nas/cameras/Front");
+        let local = PathBuf::from("/data/recordings/Front");
+        let deep = PathBuf::from("/nas/cameras/Front");
         storage::set_archive(&local, Some(deep.clone()));
         // Footage still on the local disk, and a timeline copy: where they always were.
         assert_eq!(segment_path(&local, &seg("recording", false)), local.join("a.mp4"));
@@ -9426,7 +9377,7 @@ mod tests {
         // Footage that moved: the deep folder (this was the bug: the local folder was used).
         assert_eq!(segment_path(&local, &seg("recording", true)), deep.join("a.mp4"));
         // A camera with no deep folder registered: nothing to redirect to.
-        let other = std::path::PathBuf::from("/data/recordings/Other");
+        let other = PathBuf::from("/data/recordings/Other");
         assert_eq!(segment_path(&other, &seg("recording", true)), other.join("a.mp4"));
         storage::set_archive(&local, None);
     }
@@ -9451,17 +9402,17 @@ mod tests {
     #[test]
     fn viewers_can_load_previews_but_not_settings() {
         use crate::users::Role::*;
-        let post = axum::http::Method::POST;
+        let post = Method::POST;
         assert!(!allowed(Viewer, &post, "/api/settings"));
         // Only an administrator may restart GAZE (recording stops while it does).
         assert!(allowed(Admin, &post, "/api/restart"));
         assert!(!allowed(Operator, &post, "/api/restart"));
         assert!(!allowed(Viewer, &post, "/api/restart"));
-        assert!(!allowed(Operator, &axum::http::Method::GET, "/api/cameras"));
-        assert!(!allowed(Operator, &axum::http::Method::POST, "/api/cameras/a/copy"));
-        assert!(!allowed(Viewer, &axum::http::Method::POST, "/api/cameras/a/copy"));
+        assert!(!allowed(Operator, &Method::GET, "/api/cameras"));
+        assert!(!allowed(Operator, &Method::POST, "/api/cameras/a/copy"));
+        assert!(!allowed(Viewer, &Method::POST, "/api/cameras/a/copy"));
         // Only administrators delete footage.
-        let del = axum::http::Method::DELETE;
+        let del = Method::DELETE;
         assert!(!allowed(Operator, &del, "/api/cameras/front/events/ev-1"));
         assert!(!allowed(Operator, &del, "/api/cameras/front/recordings/a.mp4"));
         assert!(allowed(Admin, &del, "/api/cameras/front/events/ev-1"));

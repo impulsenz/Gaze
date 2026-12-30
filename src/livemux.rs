@@ -14,6 +14,7 @@
 //! can't keep up (a slow phone connection) is dropped and reconnects, rather
 //! than holding video in memory or slowing the others down.
 
+use crate::mp4::{Head, be32, boxes};
 use crate::relay::{Consumer, Relay, RelayState, Video};
 use crate::sync::MutexExt;
 use bytes::{Bytes, BytesMut};
@@ -120,7 +121,7 @@ impl LiveMux {
         match self.serve().await {
             // (The camera went away, as its connection says, or GAZE closes.)
             Err(e) if self.relay.closing() || matches!(self.relay.status().state, RelayState::Retrying | RelayState::Connecting) => {
-                debug!("{name}: live video (browser) stopped: {e:#}")
+                debug!("{name}: live video (browser) stopped: {e:#}");
             }
             Err(e) => warn!("{name}: live video (browser) stopped: {e:#}"),
             Ok(()) => {}
@@ -257,33 +258,18 @@ impl BoxReader {
     fn push(&mut self, data: &[u8]) -> Vec<Piece> {
         self.buf.extend_from_slice(data);
         let mut out = Vec::new();
-        loop {
-            if self.buf.len() < 8 {
-                break;
-            }
-            let size32 = u32::from_be_bytes(self.buf[0..4].try_into().unwrap()) as u64;
-            let kind: [u8; 4] = self.buf[4..8].try_into().unwrap();
-            let size = match size32 {
-                1 => {
-                    if self.buf.len() < 16 {
-                        break;
-                    }
-                    u64::from_be_bytes(self.buf[8..16].try_into().unwrap())
-                }
-                // "To the end of the file": not used for live fragments.
-                0 => break,
-                n => n,
-            } as usize;
-            if size < 8 {
-                // Not an MP4 box: drop what we have and wait for a header.
+        while let Some(head) = Head::of(&self.buf) {
+            if head.size < head.len {
+                // Not an MP4 box (nor is "to the end of the file" one, in live video): drop what we have and wait for one.
                 self.buf.clear();
                 break;
             }
+            let size = head.size as usize;
             if self.buf.len() < size {
                 break;
             }
             let b = self.buf.split_to(size).freeze();
-            match &kind {
+            match &head.name {
                 b"ftyp" => {
                     self.pending.clear();
                     self.pending.extend_from_slice(&b);
@@ -295,7 +281,7 @@ impl BoxReader {
                 }
                 b"moof" => {
                     self.pending.clear();
-                    self.keyframe = moof_starts_with_keyframe(&b[8..]);
+                    self.keyframe = moof_starts_with_keyframe(&b[head.len as usize..]);
                     self.pending.extend_from_slice(&b);
                 }
                 b"mdat" => {
@@ -316,37 +302,20 @@ impl BoxReader {
     }
 }
 
-/// The child boxes of a box's body: (type, body).
-fn children(mut d: &[u8]) -> impl Iterator<Item = ([u8; 4], &[u8])> {
-    std::iter::from_fn(move || {
-        if d.len() < 8 {
-            return None;
-        }
-        let size = u32::from_be_bytes(d[0..4].try_into().ok()?) as usize;
-        let kind: [u8; 4] = d[4..8].try_into().ok()?;
-        if size < 8 || size > d.len() {
-            return None;
-        }
-        let body = &d[8..size];
-        d = &d[size..];
-        Some((kind, body))
-    })
-}
-
 /// Does this fragment start with a keyframe (a sync sample)? From the
 /// track fragment's first sample flags (or its default sample flags). When
 /// it can't tell, it says yes: a joining viewer then starts there, which at
 /// worst shows a moment of grey instead of waiting.
 fn moof_starts_with_keyframe(moof: &[u8]) -> bool {
     const NON_SYNC: u32 = 0x0001_0000;
-    for (k, traf) in children(moof) {
-        if &k != b"traf" {
+    for (k, traf) in boxes(moof) {
+        if k != b"traf" {
             continue;
         }
         let mut default_flags = None;
-        for (k, body) in children(traf) {
-            let be = |o: usize| body.get(o..o + 4).map(|x| u32::from_be_bytes(x.try_into().unwrap()));
-            match &k {
+        for (k, body) in boxes(traf) {
+            let be = |o: usize| be32(body, o);
+            match k {
                 b"tfhd" => {
                     let Some(vf) = be(0) else { continue };
                     let flags = vf & 0xFF_FFFF;
@@ -394,7 +363,7 @@ mod tests {
     #[tokio::test]
     async fn viewers_of_an_offline_camera_wait_until_it_is_set_up_anew() {
         let cancel = CancellationToken::new();
-        let relay = crate::relay::Relay::new("t", ("t", false), "main stream", "rtsp://127.0.0.1:1/x", "tcp", "no-such-ffmpeg", cancel.clone(), 0);
+        let relay = Relay::new("t", ("t", false), "main stream", "rtsp://127.0.0.1:1/x", "tcp", "no-such-ffmpeg", cancel.clone(), 0);
         let mux = LiveMux::new(relay, "no-such-ffmpeg");
         let mut viewer = mux.subscribe();
         assert!(tokio::time::timeout(Duration::from_millis(2500), viewer.recv()).await.is_err(), "it waits");
@@ -405,13 +374,7 @@ mod tests {
     }
 
     use super::*;
-
-    fn bx(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
-        let mut v = ((body.len() + 8) as u32).to_be_bytes().to_vec();
-        v.extend_from_slice(kind);
-        v.extend_from_slice(body);
-        v
-    }
+    use crate::mp4::tests::a_box as bx;
 
     /// A moof whose trun gives the first sample's flags.
     fn moof(first_flags: u32) -> Vec<u8> {

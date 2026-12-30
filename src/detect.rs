@@ -283,7 +283,7 @@ pub fn parcel_history(camera_dir: &std::path::Path) -> Vec<ParcelEntry> {
 }
 
 /// Held while a camera's parcel log is rewritten (logging and tidying).
-static PARCEL_LOG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static PARCEL_LOG_LOCK: Mutex<()> = Mutex::new(());
 
 /// Log a decision, dropping what is older than `PARCEL_HISTORY_DAYS`.
 pub fn record_parcel(camera_dir: &std::path::Path, e: ParcelEntry) -> Result<()> {
@@ -426,7 +426,7 @@ pub fn captioned(f: &Frame, text: &str) -> Frame {
 }
 
 /// A full-quality picture of this moment (at most 1920 px wide).
-pub async fn hd_frame(relay: &crate::relay::Relay, ffmpeg: &str) -> anyhow::Result<Frame> {
+pub async fn hd_frame(relay: &crate::relay::Relay, ffmpeg: &str) -> Result<Frame> {
     let _connect = relay.subscribe();
     let info = relay.wait_info(Duration::from_secs(10)).await;
     let (sw, sh) = info.and_then(|i| Some((i.width?, i.height?))).map(|(w, h)| relay.rotated(w, h)).ok_or_else(|| anyhow::anyhow!("main stream size not known"))?;
@@ -774,8 +774,7 @@ impl Detector {
             // reports damage on a separate channel, sometimes after the
             // broken frame itself has come out.
             let delay = if self.watched() { ANALYSIS_DELAY_WATCHED } else { ANALYSIS_DELAY };
-            while pending.front().is_some_and(|(_, at)| at.elapsed() >= delay) {
-                let (frame, at) = pending.pop_front().unwrap();
+            while let Some((frame, at)) = pending.pop_front_if(|(_, at)| at.elapsed() >= delay) {
                 let damaged = damaged_at.locked().is_some_and(|t| t + Duration::from_millis(1500) >= at);
                 if damaged {
                     // Keep the event alive but don't learn from or save broken
@@ -823,9 +822,9 @@ impl Detector {
                 {
                     let mut s = self.status.locked();
                     s.motion = moving;
-                    s.motion_level = m.as_ref().map(|m| m.fraction).unwrap_or(0.0);
+                    s.motion_level = m.as_ref().map_or(0.0, |m| m.fraction);
                     s.objects = m.as_ref().map(|m| m.objects.clone()).unwrap_or_default();
-                    s.biggest_px = m.as_ref().map(|m| m.biggest).unwrap_or(0);
+                    s.biggest_px = m.as_ref().map_or(0, |m| m.biggest);
                     if peak_at.elapsed() > Duration::from_secs(3) {
                         s.peak_px = 0;
                     }
@@ -1149,9 +1148,7 @@ impl Detector {
             hits = r.keep;
             zone_notes = r.notes;
         }
-        if hits.is_empty() {
-            return;
-        }
+        let Some(best) = hits.iter().max_by(|x, y| x.score.total_cmp(&y.score)) else { return };
         let now = Local::now();
         let a = active.get_or_insert_with(|| self.new_event(now));
         for n in zone_notes {
@@ -1191,7 +1188,6 @@ impl Detector {
             }
         }
         a.event.labels.sort_by(|x, y| y.score.total_cmp(&x.score));
-        let best = hits.iter().max_by(|x, y| x.score.total_cmp(&y.score)).unwrap();
         // AI pictures always win over motion pictures; then the most confident one.
         if best.score > a.thumb_score + 0.05 && (a.thumb_score <= 0.0 || a.thumb_at.elapsed() > Duration::from_secs(1)) {
             let boxes = hits.iter().map(|h| SeenBox { label: h.label.clone(), score: h.score, x: h.x, y: h.y, w: h.w, h: h.h }).collect();
@@ -1258,16 +1254,12 @@ impl Detector {
 
     /// End the event when activity has stopped for the post-event time.
     fn check_end(&self, active: &mut Option<Active>) {
-        let Some(a) = active.as_ref() else { return };
         let now = Local::now();
-        let idle = (now - a.last_activity).num_seconds();
         // Kept open while more activity comes within the join time: one
         // alert and one video, however many times it triggers.
         let d = &self.cam.detect;
         let post = d.post_seconds.max(d.join_seconds).max(3) as i64;
-        let too_long = (now - a.event.start).num_seconds() > MAX_EVENT_SECONDS;
-        if idle >= post || too_long {
-            let a = active.take().unwrap();
+        if let Some(a) = active.take_if(|a| (now - a.last_activity).num_seconds() >= post || (now - a.event.start).num_seconds() > MAX_EVENT_SECONDS) {
             self.finish(a);
         }
     }
@@ -1535,7 +1527,7 @@ impl Watched {
                 }
             }
         }
-        let crop = Frame { width: crop.width, height: crop.height, rgb: std::sync::Arc::new(rgb) };
+        let crop = Frame { width: crop.width, height: crop.height, rgb: Arc::new(rgb) };
         crop.fit(640)
     }
 }
@@ -1758,7 +1750,7 @@ impl MotionDetector {
 
         let mut objects = self.objects(&changed);
         objects.sort_by_key(|x| std::cmp::Reverse(x.size));
-        let biggest = objects.first().map(|o| o.size).unwrap_or(0);
+        let biggest = objects.first().map_or(0, |o| o.size);
         objects.retain(|o| o.size >= self.s.min_object_px.max(1));
         let raw = if self.masked {
             let mut r = self.objects(&changed_all);
@@ -1772,11 +1764,11 @@ impl MotionDetector {
         if let Some(o) = objects.first() {
             let c = (o.x + o.w / 2.0, o.y + o.h / 2.0);
             self.gap = 0;
-            if self.since.is_none() {
-                self.since = Some(now);
+            let since = *self.since.get_or_insert_with(|| {
                 self.start = c;
-            }
-            let lasted = now.duration_since(self.since.unwrap()) >= self.s.make_time;
+                now
+            });
+            let lasted = now.duration_since(since) >= self.s.make_time;
             let (dx, dy) = ((c.0 - self.start.0) * 640.0, (c.1 - self.start.1) * 640.0 * h as f32 / w as f32);
             let travelled = self.s.min_travel_px <= 0.0 || (dx * dx + dy * dy).sqrt() >= self.s.min_travel_px;
             if lasted && travelled {
@@ -2064,7 +2056,7 @@ mod tests {
                 (0.05..0.3).contains(&x) && (0.7..0.95).contains(&y)
             })
             .collect();
-        let spot = super::Watched { cells };
+        let spot = Watched { cells };
         assert!(spot.reaches(0.1, 0.4, 0.15, 0.45)); // someone at the door
         assert!(spot.reaches(0.0, 0.0, 1.0, 1.0)); // covers it all
         assert!(!spot.reaches(0.6, 0.1, 0.2, 0.3)); // a tree, top right
@@ -2073,11 +2065,11 @@ mod tests {
 
     #[test]
     fn zooms_on_small_motion_only() {
-        let f = Frame { width: 640, height: 360, rgb: std::sync::Arc::new(vec![0; 640 * 360 * 3]) };
-        let (c, [x, y, w, h]) = super::zoom_on(&f, (0.9, 0.9, 0.05, 0.08)).unwrap();
+        let f = Frame { width: 640, height: 360, rgb: Arc::new(vec![0; 640 * 360 * 3]) };
+        let (c, [x, y, w, h]) = zoom_on(&f, (0.9, 0.9, 0.05, 0.08)).unwrap();
         assert!(c.width >= 126 && c.width == c.height);
         assert!(x + w <= 1.0001 && y + h <= 1.0001 && x > 0.5 && y > 0.3);
-        assert!(super::zoom_on(&f, (0.1, 0.1, 0.6, 0.6)).is_none());
+        assert!(zoom_on(&f, (0.1, 0.1, 0.6, 0.6)).is_none());
     }
 
     #[test]
@@ -2090,7 +2082,7 @@ mod tests {
                 cells[y * MASK_W + x] = true;
             }
         }
-        let spot = super::Watched { cells };
+        let spot = Watched { cells };
         let frame = |parcel: bool, beside: bool| {
             let (w, h) = (320u32, 180u32);
             let mut rgb = vec![90u8; (w * h * 3) as usize];
@@ -2104,7 +2096,7 @@ mod tests {
                     }
                 }
             }
-            Frame { width: w, height: h, rgb: std::sync::Arc::new(rgb) }
+            Frame { width: w, height: h, rgb: Arc::new(rgb) }
         };
         let before = spot.signature(&frame(false, false));
         assert!(crate::zones::area_change(&before, &spot.signature(&frame(true, false))) > 0.15); // parcel left
@@ -2164,23 +2156,23 @@ mod tests {
                     }
                 }
             }
-            Frame { width: w, height: h, rgb: std::sync::Arc::new(rgb) }
+            Frame { width: w, height: h, rgb: Arc::new(rgb) }
         };
         let dir = std::env::temp_dir().join(format!("gaze-pkgst-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         // Nothing taught: it can't tell.
-        let (v, dist, taught, pic) = super::package_spot_now(&d, &dir, &frame(true)).unwrap();
+        let (v, dist, taught, pic) = package_spot_now(&d, &dir, &frame(true)).unwrap();
         assert_eq!((v, dist, taught), ("unknown", None, 0));
         assert!(pic.width > 0);
         // A picture of it empty taught.
-        std::fs::create_dir_all(dir.join(super::EMPTY_SPOT_DIR)).unwrap();
-        std::fs::write(dir.join(super::EMPTY_SPOT_DIR).join("empty-1.jpg"), frame(false).jpeg(90).unwrap()).unwrap();
-        assert_eq!(super::package_spot_now(&d, &dir, &frame(false)).unwrap().0, "empty");
-        let (v, dist, taught, _) = super::package_spot_now(&d, &dir, &frame(true)).unwrap();
+        std::fs::create_dir_all(dir.join(EMPTY_SPOT_DIR)).unwrap();
+        std::fs::write(dir.join(EMPTY_SPOT_DIR).join("empty-1.jpg"), frame(false).jpeg(90).unwrap()).unwrap();
+        assert_eq!(package_spot_now(&d, &dir, &frame(false)).unwrap().0, "empty");
+        let (v, dist, taught, _) = package_spot_now(&d, &dir, &frame(true)).unwrap();
         assert_eq!((v, taught), ("something", 1));
-        assert!(dist.unwrap() >= super::EMPTY_SPOT_ALIKE);
+        assert!(dist.unwrap() >= EMPTY_SPOT_ALIKE);
         // No spot painted: no status.
-        assert!(super::package_spot_now(&crate::config::DetectConfig::default(), &dir, &frame(true)).is_none());
+        assert!(package_spot_now(&crate::config::DetectConfig::default(), &dir, &frame(true)).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2194,9 +2186,9 @@ mod tests {
             }
         }
         let det = |y: f32| Detection { label: "car".into(), score: 0.9, x: 0.4, y, w: 0.2, h: 0.2 };
-        assert!(super::masked_share(&mask, &det(0.1)) > 0.99); // in the trees
-        assert!(super::masked_share(&mask, &det(0.7)) < 0.01); // on the drive
-        assert!(super::masked_share(&mask, &det(0.4)) <= 0.5); // half in: kept
+        assert!(masked_share(&mask, &det(0.1)) > 0.99); // in the trees
+        assert!(masked_share(&mask, &det(0.7)) < 0.01); // on the drive
+        assert!(masked_share(&mask, &det(0.4)) <= 0.5); // half in: kept
     }
 
     #[test]

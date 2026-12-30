@@ -94,6 +94,11 @@ fn with<T>(f: impl FnOnce(&mut Store) -> T) -> Option<T> {
     STORE.locked().as_mut().map(f)
 }
 
+/// Change one in the list (not on the disk yet).
+fn change(id: &str, f: impl FnOnce(&mut Download)) {
+    with(|s| s.list.iter_mut().find(|d| d.id == id).map(f));
+}
+
 /// Start a new one: its id and the path to write the file to.
 pub fn begin(kind: &str, title: String, name: String, cameras: Vec<String>, by: String) -> Result<(String, PathBuf)> {
     with(|s| {
@@ -127,39 +132,21 @@ pub fn begin(kind: &str, title: String, name: String, cameras: Vec<String>, by: 
 
 /// How far it is (not saved to disk: a stop marks it failed anyway).
 pub fn progress(id: &str, done: f64, total: f64) {
-    with(|s| {
-        if let Some(d) = s.list.iter_mut().find(|d| d.id == id) {
-            d.done = done;
-            d.total = total;
-        }
-    });
+    change(id, |d| (d.done, d.total) = (done, total));
 }
 
 /// The task making it (see [`Download::job`]).
 pub fn set_job(id: &str, job: u64) {
-    with(|s| {
-        if let Some(d) = s.list.iter_mut().find(|d| d.id == id) {
-            d.job = job;
-        }
-    });
+    change(id, |d| d.job = job);
 }
 
 pub fn step(id: &str, what: impl Into<String>) {
-    let w = what.into();
-    with(|s| {
-        if let Some(d) = s.list.iter_mut().find(|d| d.id == id) {
-            d.step = w;
-        }
-    });
+    change(id, |d| d.step = what.into());
 }
 
 /// What should be in it and couldn't be added (see [`Download::missing`]).
 pub fn set_missing(id: &str, what: String) {
-    with(|s| {
-        if let Some(d) = s.list.iter_mut().find(|d| d.id == id) {
-            d.missing = what;
-        }
-    });
+    change(id, |d| d.missing = what);
 }
 
 /// It's made, or it failed or was cancelled (its partial file is removed, with
@@ -172,7 +159,7 @@ pub fn finish(id: &str, res: std::result::Result<(), String>) {
             match res {
                 Ok(()) => {
                     d.state = "ready".into();
-                    d.size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                    d.size = std::fs::metadata(&path).map_or(0, |m| m.len());
                     d.done = d.total;
                 }
                 Err(e) => {

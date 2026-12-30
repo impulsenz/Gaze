@@ -7,8 +7,7 @@
 //! or worse is in the report (`report.rs`).
 
 use crate::clock::{DateTime, Duration as Time, Local};
-use crate::onvif::{tag_text, xml_unescape};
-use crate::onvif_device::elements;
+use crate::xml::{attr, elements, tag_text, unescape};
 use std::fmt::Write as _;
 use tracing::{info, warn};
 
@@ -53,7 +52,7 @@ fn parse(xml: &str) -> Vec<Event> {
             .chain(elements(xml, "UserData"))
             .flat_map(|(_, inside)| elements(inside, "Data"))
             .enumerate()
-            .map(|(i, (tag, v))| (attr(tag, "Name").unwrap_or_else(|| (i + 1).to_string()), xml_unescape(v.trim())))
+            .map(|(i, (tag, v))| (attr(tag, "Name").unwrap_or_else(|| (i + 1).to_string()), unescape(v.trim())))
             .filter(|(_, v)| !v.is_empty())
             .collect();
         Some(Event {
@@ -61,18 +60,11 @@ fn parse(xml: &str) -> Vec<Event> {
             level: tag_text(system, "Level").and_then(|l| l.parse().ok()).unwrap_or(0),
             from: elements(system, "Provider").first().and_then(|(tag, _)| attr(tag, "Name")).unwrap_or_default(),
             id: tag_text(system, "EventID")?.parse().ok()?,
-            message: elements(xml, "Message").first().map(|(_, m)| xml_unescape(m).replace("\r\n", "\n").trim().to_string()).unwrap_or_default(),
+            message: elements(xml, "Message").first().map(|(_, m)| unescape(m).replace("\r\n", "\n").trim().to_string()).unwrap_or_default(),
             data,
         })
     };
     elements(xml, "Event").into_iter().filter_map(one).collect()
-}
-
-/// An attribute's value, in either kind of quotes.
-fn attr(tag: &str, name: &str) -> Option<String> {
-    let rest = &tag[tag.find(&format!(" {name}="))? + name.len() + 2..];
-    let quote = rest.chars().next().filter(|c| ['"', '\''].contains(c))?;
-    Some(xml_unescape(rest[1..].split(quote).next()?))
 }
 
 /// What an event means for GAZE, in plain words, and whether something is wrong; None: nothing to do with it.

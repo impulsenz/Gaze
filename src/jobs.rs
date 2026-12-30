@@ -243,7 +243,7 @@ impl Job {
     }
     /// Run `work` until it ends or the user cancels this job; cancelled, the
     /// work is dropped where it is and the answer is [`Cancelled`].
-    pub async fn unless_cancelled<T>(&self, work: impl std::future::Future<Output = T>) -> Result<T, Cancelled> {
+    pub async fn unless_cancelled<T>(&self, work: impl Future<Output = T>) -> Result<T, Cancelled> {
         tokio::pin!(work);
         let mut tick = tokio::time::interval(std::time::Duration::from_millis(250));
         loop {
@@ -308,7 +308,7 @@ pub async fn until_stopped(stop: &(impl Fn() -> bool + ?Sized)) {
 
 /// Did this error come from cancelling (see [`Cancelled`])?
 pub fn was_cancelled(e: &anyhow::Error) -> bool {
-    e.chain().any(|c| c.is::<Cancelled>())
+    e.chain().any(|e| e.is::<Cancelled>())
 }
 
 fn asked_to_stop(id: u64) -> bool {
@@ -484,84 +484,84 @@ mod tests {
 
     #[test]
     fn jobs_finish_when_dropped() {
-        let j = super::start("ai", "Testing");
+        let j = start("ai", "Testing");
         j.total(3).done_one();
         let id = j.id;
-        let find = || super::list().into_iter().find(|x| x.id == id).unwrap();
+        let find = || list().into_iter().find(|x| x.id == id).unwrap();
         assert_eq!((find().done, find().total, find().state), (1, 3, "running"));
         drop(j);
         assert_eq!(find().state, "done");
-        let k = super::start("ai", "Broken");
+        let k = start("ai", "Broken");
         k.fail("no model");
         let kid = k.id;
         drop(k);
-        let f = super::list().into_iter().find(|x| x.id == kid).unwrap();
+        let f = list().into_iter().find(|x| x.id == kid).unwrap();
         assert_eq!((f.state, f.error.as_str()), ("failed", "no model"));
     }
 
     #[tokio::test]
     async fn a_cancelled_job_stops_its_work_and_shows_cancelled() {
         // Only a job that offers it can be cancelled, and only while it runs.
-        let fixed = super::start("export", "Testing: no cancel");
-        assert!(super::cancel(fixed.id()).is_err());
+        let fixed = start("export", "Testing: no cancel");
+        assert!(cancel(fixed.id()).is_err());
         drop(fixed);
-        let j = super::start("export", "Testing cancel");
+        let j = start("export", "Testing cancel");
         j.can_cancel();
         let id = j.id();
-        let state = || super::list().into_iter().find(|x| x.id == id).unwrap().state;
+        let state = || list().into_iter().find(|x| x.id == id).unwrap().state;
         assert!(!j.cancelled());
-        super::cancel(id).unwrap();
+        cancel(id).unwrap();
         assert_eq!(state(), "cancelling", "shown at once, before the work looks");
         // Work that would never end is dropped where it is.
         let t = std::time::Instant::now();
         let r = j.unless_cancelled(std::future::pending::<()>()).await;
         assert!(r.is_err() && t.elapsed() < std::time::Duration::from_secs(2));
         let e: anyhow::Error = r.unwrap_err().into();
-        assert!(super::was_cancelled(&e) && super::was_cancelled(&e.context("making the video")));
+        assert!(was_cancelled(&e) && was_cancelled(&e.context("making the video")));
         // A failure after cancelling shows as cancelled, not failed.
         j.fail("ffmpeg was stopped");
         drop(j);
-        let f = super::list().into_iter().find(|x| x.id == id).unwrap();
+        let f = list().into_iter().find(|x| x.id == id).unwrap();
         assert_eq!((f.state, f.error.as_str()), ("cancelled", ""));
-        assert!(super::cancel(id).is_err(), "a finished one can't be cancelled");
+        assert!(cancel(id).is_err(), "a finished one can't be cancelled");
         // Asked to stop but done before it looked: done.
-        let k = super::start("download", "Testing late cancel");
+        let k = start("download", "Testing late cancel");
         k.can_cancel();
-        super::cancel(k.id()).unwrap();
+        cancel(k.id()).unwrap();
         let kid = k.id();
         drop(k);
-        assert_eq!(super::list().into_iter().find(|x| x.id == kid).unwrap().state, "done");
+        assert_eq!(list().into_iter().find(|x| x.id == kid).unwrap().state, "done");
         // A paused job can still be cancelled: it leaves the pause point.
         // (Its own kind of work: the pause test runs at the same time with "cloud".)
-        let p = super::start("maintenance", "Testing cancel while paused");
+        let p = start("maintenance", "Testing cancel while paused");
         p.can_cancel();
-        super::set_paused("maintenance", true);
+        set_paused("maintenance", true);
         let pid = p.id();
         let w = tokio::spawn(async move { (p.stop_point().await, p) });
         tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
-        super::cancel(pid).unwrap();
+        cancel(pid).unwrap();
         let (stopped, p) = tokio::time::timeout(std::time::Duration::from_secs(5), w).await.unwrap().unwrap();
-        super::set_paused("maintenance", false);
+        set_paused("maintenance", false);
         assert!(stopped);
         drop(p);
-        assert_eq!(super::list().into_iter().find(|x| x.id == pid).unwrap().state, "cancelled");
+        assert_eq!(list().into_iter().find(|x| x.id == pid).unwrap().state, "cancelled");
     }
 
     #[tokio::test]
     async fn paused_work_waits_until_resumed() {
-        assert!(!super::set_paused("download", true));
-        let j = super::start("cloud", "Testing pause");
-        assert!(super::set_paused("cloud", true));
+        assert!(!set_paused("download", true));
+        let j = start("cloud", "Testing pause");
+        assert!(set_paused("cloud", true));
         let id = j.id;
         let t = tokio::spawn(async move {
             j.pause_point().await;
             j
         });
         tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
-        let st = || super::list().into_iter().find(|x| x.id == id).unwrap().state;
+        let st = || list().into_iter().find(|x| x.id == id).unwrap().state;
         assert_eq!(st(), "paused");
         assert!(!t.is_finished());
-        super::set_paused("cloud", false);
+        set_paused("cloud", false);
         let j = t.await.unwrap();
         assert_eq!(st(), "running");
         drop(j);

@@ -28,7 +28,7 @@
 
 use crate::clock::{DateTime, Local};
 use crate::sync::{MutexExt, RwLockExt};
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -91,6 +91,8 @@ pub struct Example {
 /// `Example.m` of an example cut to a new area: its numbers are made again
 /// (`renew_examples`) before it counts.
 const RECUT: &str = "!area";
+/// (It was deleted meanwhile, on another page.)
+const UNKNOWN: &str = "no such state";
 
 /// The smallest picture (shorter side, pixels) an old example may be cut
 /// down to when there is no whole picture to cut it from.
@@ -339,7 +341,7 @@ pub struct LabelInfo {
 
 fn clean(s: &str, what: &str) -> Result<String> {
     let s = s.trim();
-    if s.is_empty() || s.chars().count() > 40 || s.chars().any(|c| c.is_control()) {
+    if s.is_empty() || s.chars().count() > 40 || s.chars().any(char::is_control) {
         bail!("{what}: 1 to 40 characters");
     }
     Ok(s.to_string())
@@ -567,7 +569,7 @@ impl StateStore {
     /// Changing the area to `new`: what would happen to the examples
     /// (nothing is changed).
     pub fn recut_preview(&self, id: &str, new: Option<[f32; 4]>, mask: &str) -> Result<Recut> {
-        let s = self.get(id).ok_or_else(|| anyhow::anyhow!("no such state"))?;
+        let s = self.get(id).context(UNKNOWN)?;
         let (new, mask) = area_ok(new, mask)?;
         if s.region == new && s.mask == mask {
             return Ok(Recut::default());
@@ -590,7 +592,7 @@ impl StateStore {
     pub fn update(&self, id: &str, name: &str, region: Option<[f32; 4]>, mask: &str, interval_secs: u32, notify: bool) -> Result<Recut> {
         let name = clean(name, "name")?;
         let (region, mask) = area_ok(region, mask)?;
-        let before = self.get(id).ok_or_else(|| anyhow::anyhow!("no such state"))?;
+        let before = self.get(id).context(UNKNOWN)?;
         let mut done = Recut::default();
         // New pictures first (written under new names), then the change.
         let mut cuts: HashMap<String, String> = HashMap::new();
@@ -614,7 +616,7 @@ impl StateStore {
         let mut gone: Vec<String> = Vec::new();
         {
             let mut it = self.items.writer();
-            let s = it.iter_mut().find(|s| s.id == id).ok_or_else(|| anyhow::anyhow!("no such state"))?;
+            let s = it.iter_mut().find(|s| s.id == id).context(UNKNOWN)?;
             s.name = name;
             s.interval_secs = interval_secs.clamp(2, 3600);
             s.notify = notify;
@@ -667,7 +669,7 @@ impl StateStore {
         let label = clean(label, "state name")?;
         let file = {
             let mut it = self.items.writer();
-            let s = it.iter_mut().find(|s| s.id == id).ok_or_else(|| anyhow::anyhow!("no such state"))?;
+            let s = it.iter_mut().find(|s| s.id == id).context(UNKNOWN)?;
             let pos = match s.labels.iter().position(|l| l.name.eq_ignore_ascii_case(&label)) {
                 Some(p) => p,
                 None => {
@@ -679,7 +681,7 @@ impl StateStore {
                 }
             };
             if s.labels[pos].examples.len() >= MAX_EXAMPLES {
-                bail!("{} examples already: remove one first", MAX_EXAMPLES);
+                bail!("{MAX_EXAMPLES} examples already: remove one first");
             }
             // (Unique in the state: two added in the same millisecond.)
             let mut t = Local::now().timestamp_millis();
@@ -750,7 +752,7 @@ impl StateStore {
         let mut files = vec![thumb.to_string()];
         {
             let mut it = self.items.writer();
-            let s = it.iter_mut().find(|s| s.id == id).ok_or_else(|| anyhow::anyhow!("no such state"))?;
+            let s = it.iter_mut().find(|s| s.id == id).context(UNKNOWN)?;
             for l in &mut s.labels {
                 l.examples.retain(|e| {
                     if e.thumb == thumb && !e.full.is_empty() {
@@ -791,7 +793,7 @@ impl StateStore {
     /// `HISTORY_DAYS` and its pictures.
     pub fn record_change(&self, id: &str, c: Change, pic: Option<&[u8]>) -> Result<()> {
         if self.get(id).is_none() {
-            bail!("no such state");
+            bail!(UNKNOWN);
         }
         let dir = self.dir.join(id);
         std::fs::create_dir_all(&dir)?;
@@ -804,8 +806,7 @@ impl StateStore {
             c.pic = name;
         }
         let cutoff = c.at - crate::clock::Duration::days(HISTORY_DAYS);
-        let mut all = self.history(id);
-        let (old, mut keep): (Vec<Change>, Vec<Change>) = all.drain(..).partition(|x| x.at < cutoff);
+        let (old, mut keep): (Vec<Change>, Vec<Change>) = self.history(id).into_iter().partition(|x| x.at < cutoff);
         for x in old.iter().filter(|x| !x.pic.is_empty()) {
             let _ = std::fs::remove_file(dir.join(&x.pic));
         }
@@ -975,7 +976,7 @@ pub async fn picture_jpeg_at(mgr: &crate::manager::Manager, rt: &crate::manager:
 /// The files with this camera's footage at `at`, each with the seconds into
 /// it, to try in turn: the recording GAZE keeps (deep storage included), then
 /// the timeline's sub-stream copy; `sub_first`: the copy first.
-fn footage_at(rt: &crate::manager::CameraRuntime, at: DateTime<Local>, sub_first: bool) -> Result<Vec<(std::path::PathBuf, f64)>> {
+fn footage_at(rt: &crate::manager::CameraRuntime, at: DateTime<Local>, sub_first: bool) -> Result<Vec<(PathBuf, f64)>> {
     let tl = crate::storage::timeline_dir(&rt.dir);
     let mut sources = [(rt.dir.clone(), crate::library::recordings_all(rt)), (tl, crate::library::timeline_recordings(rt))];
     if sub_first {
@@ -1041,7 +1042,7 @@ pub async fn run(mgr: Arc<crate::manager::Manager>) {
     loop {
         mgr.states.carry_on_from_history();
         let asked = mgr.states.take_asked();
-        let todo: Vec<State> = mgr.states.all().into_iter().filter(|s| s.ready()).collect();
+        let todo: Vec<State> = mgr.states.all().into_iter().filter(State::ready).collect();
         if todo.is_empty() {
             tokio::select! {
                 _ = tokio::time::sleep(Duration::from_secs(10)) => {}
@@ -1068,7 +1069,7 @@ pub async fn run(mgr: Arc<crate::manager::Manager>) {
             let now_asked = asked.contains(&s.id);
             // A change seen once is looked at again on the next round (2 s),
             // not after a whole interval: changes show in seconds.
-            let half_way = debounce.get(&s.id).is_some_and(|d| d.pending());
+            let half_way = debounce.get(&s.id).is_some_and(Debounce::pending);
             if !now_asked && !half_way && last.get(&s.id).is_some_and(|t| t.elapsed() < Duration::from_secs(s.interval_secs as u64)) {
                 continue;
             }
@@ -1222,16 +1223,8 @@ async fn notify_change(mgr: &crate::manager::Manager, camera: &str, s: &State, o
     let picture = tokio::task::spawn_blocking(move || change_picture(&s2, &new2, &shot)).await.ok().flatten();
     // (When it changed: now, as a change is told as soon as it is confirmed.)
     let at = crate::notify::clock(Local::now());
-    let msg = crate::notify::Message {
-        title: format!("{camera}: {} is now {new}", s.name),
-        body: format!("{} changed from {old} to {new} at {at}.", s.name),
-        tags: "eyes",
-        priority: 3,
-        click: (!cfg.link.trim().is_empty()).then(|| cfg.link.trim().to_string()),
-        picture,
-        actions: None,
-        clip: None,
-    };
+    let (title, body) = (format!("{camera}: {} is now {new}", s.name), format!("{} changed from {old} to {new} at {at}.", s.name));
+    let msg = crate::notify::Message { click: cfg.address(), picture, ..crate::notify::Message::new(title, body, "eyes") };
     if windows {
         // (The notification's title is the camera's name already.)
         crate::desktop::tell(&mgr.data_dir, &s.camera, camera, &format!("{} is now {new} at {at}", s.name), "#settings/states", msg.picture.as_deref());
@@ -1272,22 +1265,22 @@ mod tests {
             notify: false,
             labels: vec![LabelSet { name: "open".into(), examples: vec![ex("1.jpg")] }, LabelSet { name: "closed".into(), examples: vec![ex("2.jpg")] }],
         };
-        let t = super::teaching(&s);
+        let t = teaching(&s);
         let mut other = s.clone();
         (other.name, other.interval_secs, other.notify) = ("Garage".into(), 30, true);
-        assert_eq!(super::teaching(&other), t, "name, interval and notifying don't change the answer");
+        assert_eq!(teaching(&other), t, "name, interval and notifying don't change the answer");
         let mut more = s.clone();
         more.labels[0].examples.push(ex("3.jpg"));
-        assert_ne!(super::teaching(&more), t, "an example added");
+        assert_ne!(teaching(&more), t, "an example added");
         let mut fewer = s.clone();
         fewer.labels[1].examples.clear();
-        assert_ne!(super::teaching(&fewer), t, "an example removed");
+        assert_ne!(teaching(&fewer), t, "an example removed");
         let mut area = s.clone();
         area.region = Some([0.2, 0.1, 0.5, 0.5]);
-        assert_ne!(super::teaching(&area), t, "the area moved");
-        let mut remade = s.clone();
+        assert_ne!(teaching(&area), t, "the area moved");
+        let mut remade = s;
         remade.labels[0].examples[0].m = "other-model".into();
-        assert_ne!(super::teaching(&remade), t, "examples made again by another model");
+        assert_ne!(teaching(&remade), t, "examples made again by another model");
     }
 
     #[test]
@@ -1514,7 +1507,7 @@ mod tests {
         // Opened again (after a restart): still there.
         assert!(StateStore::open(&b).get(&id).is_some());
         // A name that is a path is refused.
-        let bad = json.clone();
+        let bad = json;
         let bad = String::from_utf8(bad).unwrap().replace(&id, "../evil");
         assert_eq!(to.import(bad.as_bytes(), |_, _| None).unwrap(), 0);
         let _ = std::fs::remove_dir_all(&base);

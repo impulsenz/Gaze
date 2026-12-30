@@ -135,12 +135,11 @@ pub fn compose(server: &str, from: DateTime<Local>, to: DateTime<Local>, cams: &
         if !kinds_line.is_empty() {
             lines.push(kinds_line.join(" · "));
         }
-        if cams.len() > 1 {
-            per_cam.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
-            let (top, bottom) = (per_cam.first().unwrap(), per_cam.last().unwrap());
-            if top.0 != bottom.0 {
-                lines.push(format!("Busiest: {} ({}). Quietest: {} ({}).", top.1, top.0, bottom.1, bottom.0));
-            }
+        per_cam.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
+        if let [top, .., bottom] = &per_cam[..]
+            && top.0 != bottom.0
+        {
+            lines.push(format!("Busiest: {} ({}). Quietest: {} ({}).", top.1, top.0, bottom.1, bottom.0));
         }
         if !who.is_empty() {
             let mut w: Vec<(&String, &usize)> = who.iter().collect();
@@ -166,7 +165,7 @@ pub fn compose(server: &str, from: DateTime<Local>, to: DateTime<Local>, cams: &
 }
 
 /// Problems that exist right now.
-async fn warnings(mgr: &Manager) -> Vec<String> {
+fn warnings(mgr: &Manager) -> Vec<String> {
     let cfg = mgr.config();
     let mut w = Vec::new();
     for rt in mgr.cameras() {
@@ -194,34 +193,33 @@ async fn warnings(mgr: &Manager) -> Vec<String> {
 }
 
 /// The digest for the 24 hours ending at `to`, ready to send.
-pub async fn build(mgr: &Manager, to: DateTime<Local>) -> (Digest, Option<Vec<u8>>) {
+fn build(mgr: &Manager, to: DateTime<Local>) -> (Digest, Option<Vec<u8>>) {
     let cfg = mgr.config();
     let from = to - crate::clock::Duration::hours(24);
     let rts: Vec<_> = mgr.cameras().into_iter().filter(|rt| cfg.notify.camera_told(&rt.cfg.id)).collect();
     let cams: Vec<CamDay> = rts.iter().map(|rt| CamDay { name: rt.cfg.name.clone(), events: rt.events.between(from, to) }).collect();
-    let warn = warnings(mgr).await;
+    let warn = warnings(mgr);
     let n = cfg.notify.clone();
     let d = compose(&cfg.server.name, from, to, &cams, &warn, &|t| crate::notify::is_night(&n, t));
     let picture = if cfg.notify.digest.picture { d.picture.as_ref().and_then(|(ci, thumb)| std::fs::read(rts[*ci].events.dir().join(thumb)).ok()) } else { None };
     (d, picture)
 }
 
-pub async fn send(mgr: &Manager, to: DateTime<Local>) -> anyhow::Result<usize> {
-    let cfg = mgr.config();
-    let (d, picture) = build(mgr, to).await;
-    let alerts = d.alerts;
-    let msg = crate::notify::Message {
-        title: d.title,
-        body: d.body,
-        tags: "calendar",
-        priority: 3,
-        click: (!cfg.notify.link.trim().is_empty()).then(|| cfg.notify.link.trim().to_string()),
-        picture,
-        actions: None,
-        clip: None,
-    };
-    crate::notify::send_now(&cfg.notify, msg, None).await?;
-    Ok(alerts)
+/// Send the one for the 24 hours ending at `to`; how many alerts it is about.
+pub async fn send(mgr: &Arc<Manager>, to: DateTime<Local>) -> anyhow::Result<usize> {
+    deliver(&mgr.config().notify, made(mgr, to).await?).await
+}
+
+/// (Off to the side: it reads the drives.)
+async fn made(mgr: &Arc<Manager>, to: DateTime<Local>) -> anyhow::Result<(Digest, Option<Vec<u8>>)> {
+    let m = mgr.clone();
+    Ok(tokio::task::spawn_blocking(move || build(&m, to)).await?)
+}
+
+async fn deliver(n: &crate::config::NotifyConfig, (d, picture): (Digest, Option<Vec<u8>>)) -> anyhow::Result<usize> {
+    let msg = crate::notify::Message { click: n.address(), picture, ..crate::notify::Message::new(d.title, d.body, "calendar") };
+    crate::notify::send_now(n, msg, None).await?;
+    Ok(d.alerts)
 }
 
 fn parse_time(s: &str) -> NaiveTime {
@@ -251,23 +249,19 @@ pub async fn run(mgr: Arc<Manager>) {
         if std::fs::read_to_string(&marker).is_ok_and(|t| t.trim() == today) {
             continue;
         }
-        let (d, picture) = build(&mgr, at).await;
-        // Marked first: a failing channel must not be retried every minute.
+        // Marked first: what fails must not be tried again every minute.
         let _ = crate::sync::write(&marker, &today);
-        if d.alerts == 0 && !dg.when_quiet && !d.body.contains("Needs attention") {
+        let digest = match made(&mgr, at).await {
+            Ok(d) => d,
+            Err(e) => {
+                tracing::warn!(target: "notify", "daily digest: {e:#}");
+                continue;
+            }
+        };
+        if digest.0.alerts == 0 && !dg.when_quiet && !digest.0.body.contains("Needs attention") {
             continue;
         }
-        let msg = crate::notify::Message {
-            title: d.title,
-            body: d.body,
-            tags: "calendar",
-            priority: 3,
-            click: (!n.link.trim().is_empty()).then(|| n.link.trim().to_string()),
-            picture,
-            actions: None,
-            clip: None,
-        };
-        if let Err(e) = crate::notify::send_now(n, msg, None).await {
+        if let Err(e) = deliver(n, digest).await {
             tracing::warn!(target: "notify", "daily digest: {e:#}");
         }
     }

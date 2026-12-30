@@ -1605,7 +1605,7 @@ async fn one(mgr: &Arc<Manager>, cfg: &Config, cam: &CameraConfig, id: &str, pla
                 anyhow::ensure!(from.elapsed() < Duration::from_secs(3600), "its video never came");
                 with_ones(|m| {
                     if let Some(b) = m.get_mut(key) {
-                        b.unknown = true
+                        b.unknown = true;
                     }
                 });
             }
@@ -1760,7 +1760,7 @@ mod tests {
         begin(&CloudConfig::default(), &mut now);
         assert_eq!(now.since, None, "off");
         let off = now.clone();
-        let mut now = on.clone();
+        let mut now = on;
         begin(&off, &mut now);
         let first = now.since.expect("turned on");
         // Other ticks: it goes on as it was.
@@ -1781,7 +1781,7 @@ mod tests {
         assert!(now.since.unwrap() > second);
         // An account that is disconnected and connected again: nothing is lost in between.
         let was = CloudConfig { enabled: true, service: "google".into(), account: "a@b.c".into(), token: "t".into(), ..Default::default() };
-        let mut now = was.clone();
+        let mut now = was;
         begin(&CloudConfig::default(), &mut now);
         let (since, was) = (now.since, now.clone());
         now.token.clear();
@@ -1912,7 +1912,7 @@ mod tests {
         // Its clip comes a moment later; one that doesn't come isn't waited for for ever.
         let bare = |ended| Event { clip: None, ..alert("a", ended, &["person"]) };
         assert!(!over(&bare(40), &cam, false, now) && over(&bare(200), &cam, false, now));
-        let no_clips = CameraConfig { record_mode: crate::config::RecordMode::Continuous, ..cam.clone() };
+        let no_clips = CameraConfig { record_mode: crate::config::RecordMode::Continuous, ..cam };
         assert!(over(&bare(40), &no_clips, false, now));
     }
 

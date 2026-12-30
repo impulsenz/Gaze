@@ -55,7 +55,7 @@ pub fn unpack(file: &[u8]) -> Option<Conn> {
 
 /// The program without any connection added to it.
 pub fn strip(file: &[u8]) -> &[u8] {
-    split(file).map(|(_, p)| p).unwrap_or(file)
+    split(file).map_or(file, |(_, p)| p)
 }
 
 /// (the details, the program before them).
@@ -91,7 +91,7 @@ mod tests {
         assert_eq!(unpack(&again), Some(c2));
         assert_eq!(again.len(), packed.len());
         // A damaged end: nothing believed.
-        let mut bad = packed.clone();
+        let mut bad = packed;
         let n = bad.len();
         bad[n - 12] = 0xff;
         assert_eq!(unpack(&bad), None);

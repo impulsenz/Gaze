@@ -349,7 +349,7 @@ impl Recorder {
             let mut watchdog = tokio::time::interval(Duration::from_secs(5));
             let outcome = loop {
                 tokio::select! {
-                    res = child.wait() => break Exit::Died(res.map(crate::ran::ended).unwrap_or_else(|e| e.to_string())),
+                    res = child.wait() => break Exit::Died(res.map_or_else(|e| e.to_string(), crate::ran::ended)),
                     _ = wait_until_false(&mut want) => break Exit::Stopped,
                     _ = self.cancel.cancelled() => break Exit::Cancelled,
                     _ = watchdog.tick() => {

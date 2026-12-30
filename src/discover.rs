@@ -45,7 +45,7 @@ fn rand_id() -> u128 {
 
 /// Read one ProbeMatch reply.
 pub fn parse_match(xml: &str) -> Option<Found> {
-    let xaddrs = crate::onvif::tag_text(xml, "XAddrs")?;
+    let xaddrs = crate::xml::tag_text(xml, "XAddrs")?;
     let first = xaddrs.split_whitespace().find(|u| u.starts_with("http://"))?;
     let hostport = first.trim_start_matches("http://").split('/').next()?;
     let (ip, port) = match hostport.rsplit_once(':') {
@@ -53,7 +53,7 @@ pub fn parse_match(xml: &str) -> Option<Found> {
         None => (hostport.to_string(), 80),
     };
     ip.parse::<Ipv4Addr>().ok()?;
-    let scopes = crate::onvif::tag_text(xml, "Scopes").unwrap_or_default();
+    let scopes = crate::xml::tag_text(xml, "Scopes").unwrap_or_default();
     let scope = |key: &str| {
         scopes
             .split_whitespace()
@@ -67,9 +67,8 @@ pub fn parse_match(xml: &str) -> Option<Found> {
 /// ONVIF discovery: the probe goes out of every network adapter (sent from
 /// one socket it would only reach the network Windows picks by default).
 async fn ws_discovery(wait: Duration) -> Vec<Found> {
-    let mut from: Vec<Ipv4Addr> = crate::web::local_addresses().iter().filter_map(|a| a.parse().ok()).collect();
-    from.push(Ipv4Addr::UNSPECIFIED);
-    let tasks: Vec<_> = from.into_iter().map(|ip| tokio::spawn(ws_discovery_from(ip, wait))).collect();
+    let from = crate::web::local_addresses().into_iter().filter_map(|a| a.parse().ok()).chain([Ipv4Addr::UNSPECIFIED]);
+    let tasks: Vec<_> = from.map(|ip| tokio::spawn(ws_discovery_from(ip, wait))).collect();
     let mut out: BTreeMap<String, Found> = BTreeMap::new();
     for t in tasks {
         for f in t.await.unwrap_or_default() {
@@ -245,7 +244,7 @@ pub async fn scan(mgr: &Manager, extra: &[[u8; 3]]) -> Vec<Found> {
         }
         f.added = known.contains(&f.ip);
     }
-    list.sort_by_key(|f| f.ip.parse::<Ipv4Addr>().map(u32::from).unwrap_or(0));
+    list.sort_by_key(|f| f.ip.parse::<Ipv4Addr>().map_or(0, u32::from));
     list
 }
 

@@ -31,49 +31,36 @@ fn hd_source(rt: &CameraRuntime, e: &Event, t: crate::clock::DateTime<crate::clo
     Some((rt.dir.join(&r.name), ((t - r.start).num_milliseconds() as f64 / 1000.0).max(0.0)))
 }
 
-/// How long taking a picture out of a video may take (a slow network drive).
-const ONE_PICTURE: std::time::Duration = std::time::Duration::from_secs(180);
+/// How long taking pictures out of a video may take (a slow network drive).
+const ONE_PICTURE: Duration = Duration::from_secs(180);
 
-/// One picture at `offset` seconds into a video, full size.
-pub(crate) async fn grab(ffmpeg: &str, file: &std::path::Path, offset: f64) -> anyhow::Result<Frame> {
+/// One picture at `offset` seconds into a video, as a JPEG that ffmpeg makes the way `how` says.
+async fn one_picture(ffmpeg: &str, file: &std::path::Path, offset: f64, how: &[&str]) -> anyhow::Result<Vec<u8>> {
     let mut cmd = crate::load::cmd(ffmpeg);
     crate::load::background(&mut cmd)
         .args(["-hide_banner", "-loglevel", "error"])
         .args(crate::ffmpeg::angle_args(file).await)
         .args(["-ss", &format!("{offset:.2}"), "-i"])
         .arg(file)
-        .args(["-frames:v", "1", "-f", "image2pipe", "-c:v", "mjpeg", "-q:v", "2", "pipe:1"])
-        .stdin(std::process::Stdio::null());
-    let out = crate::ran::output(&mut cmd, ONE_PICTURE).await?;
-    anyhow::ensure!(out.status.success() && !out.stdout.is_empty(), "no picture at {offset:.1} s");
-    crate::imgutil::decode_jpeg(&out.stdout)
-}
-
-/// One picture at `offset` seconds into a video as a JPEG, made smaller by
-/// ffmpeg to at most `max_w` wide (never larger): no full-size picture
-/// encoded, decoded and shrunk again.
-pub(crate) async fn grab_jpeg(ffmpeg: &str, file: &std::path::Path, offset: f64, max_w: u32) -> anyhow::Result<Vec<u8>> {
-    let mut cmd = crate::load::cmd(ffmpeg);
-    crate::load::background(&mut cmd)
-        .args(["-hide_banner", "-loglevel", "error"])
-        .args(crate::ffmpeg::angle_args(file).await)
-        .args(["-ss", &format!("{offset:.2}"), "-i"])
-        .arg(file)
-        .args(["-frames:v", "1", "-vf", &format!("scale='min({max_w},iw)':-2"), "-f", "image2pipe", "-c:v", "mjpeg", "-q:v", "4", "pipe:1"])
+        .args(["-frames:v", "1"])
+        .args(how)
+        .args(["-f", "image2pipe", "-c:v", "mjpeg", "pipe:1"])
         .stdin(std::process::Stdio::null());
     let out = crate::ran::output(&mut cmd, ONE_PICTURE).await?;
     anyhow::ensure!(out.status.success() && !out.stdout.is_empty(), "no picture at {offset:.1} s");
     Ok(out.stdout)
 }
 
-fn iou(a: &[f32; 4], b: &[f32; 4]) -> f32 {
-    let ix = (a[0] + a[2]).min(b[0] + b[2]) - a[0].max(b[0]);
-    let iy = (a[1] + a[3]).min(b[1] + b[3]) - a[1].max(b[1]);
-    if ix <= 0.0 || iy <= 0.0 {
-        return 0.0;
-    }
-    let i = ix * iy;
-    i / (a[2] * a[3] + b[2] * b[3] - i)
+/// One picture at `offset` seconds into a video, full size.
+pub(crate) async fn grab(ffmpeg: &str, file: &std::path::Path, offset: f64) -> anyhow::Result<Frame> {
+    crate::imgutil::decode_jpeg(&one_picture(ffmpeg, file, offset, &["-q:v", "2"]).await?)
+}
+
+/// One picture at `offset` seconds into a video as a JPEG, made smaller by
+/// ffmpeg to at most `max_w` wide (never larger): no full-size picture
+/// encoded, decoded and shrunk again.
+pub(crate) async fn grab_jpeg(ffmpeg: &str, file: &std::path::Path, offset: f64, max_w: u32) -> anyhow::Result<Vec<u8>> {
+    one_picture(ffmpeg, file, offset, &["-vf", &format!("scale='min({max_w},iw)':-2"), "-q:v", "4"]).await
 }
 
 /// Full-quality pictures spread between two times of an alert (other than
@@ -145,7 +132,7 @@ async fn faces_in(mgr: &Manager, store: &EventStore, e: &mut Event, frame: &Fram
                 continue; // too unsure or too small to recognise
             }
             let r = [face.x + cx, face.y + cy, face.w, face.h];
-            if taken.iter().any(|t| iou(t, &r) > 0.3) {
+            if taken.iter().any(|t| crate::ai::iou(t, &r) > 0.3) {
                 continue;
             }
             taken.push(r);
@@ -297,7 +284,7 @@ async fn identify(mgr: &Manager, rt: &CameraRuntime, store: &EventStore, mut e: 
             notes.push("Unknown face".into());
         }
     }
-    for b in e.boxes.clone().iter() {
+    for b in &e.boxes {
         let (x, y, w, h) = (b.x * fw, b.y * fh, b.w * fw, b.h * fh);
         if want_plates && VEHICLES.contains(&b.label.as_str()) {
             let c = crate::recog::crop(&frame, x, y, w, h);
@@ -525,7 +512,7 @@ async fn sharpen_new(mgr: &Manager, tries: &mut std::collections::HashMap<String
             .collect();
         for mut e in todo {
             let key = format!("{}:{}", e.id, e.thumb.as_deref().unwrap_or(""));
-            let n = tries.get(&key).map(|x| x.0).unwrap_or(0);
+            let n = tries.get(&key).map_or(0, |x| x.0);
             tries.insert(key, (n + 1, crate::clock::Local::now()));
             crate::load::wait_for_cpu(90, Duration::from_secs(30)).await;
             if sharpen(&ffmpeg, &rt, &mut e).await {

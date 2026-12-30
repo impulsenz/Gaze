@@ -84,7 +84,7 @@ fn own_file() -> String {
 
 /// A folder, and what kind of place it is.
 fn place(dir: &Path) -> String {
-    let full = std::path::absolute(dir).unwrap_or(dir.to_path_buf());
+    let full = crate::fsbrowse::full_path(dir);
     let kind = if crate::storage::is_network_path(&full) {
         " (on the network)"
     } else if full.to_string_lossy().contains("OneDrive") {
@@ -485,7 +485,7 @@ mod tests {
         let mut cfg = Config { cameras: vec![CameraConfig { id: "front".into(), name: "Front".into(), folder: "front".into(), ..Default::default() }], ..Default::default() };
         cfg.storage.dir = dir.clone();
         assert!(settings(&cfg).iter().any(|s| s == "cameras[Front].name = Front"));
-        let mut copy = Config { cameras: vec![CameraConfig { id: "front".into(), ..Default::default() }], ..cfg.clone() };
+        let mut copy = Config { cameras: vec![CameraConfig { id: "front".into(), ..Default::default() }], ..cfg };
         copy.migrate();
         let there: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
         assert_eq!(there, ["front"]);

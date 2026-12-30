@@ -43,6 +43,12 @@ pub struct Face {
     pub marks: [[f32; 2]; 5],
 }
 
+impl Face {
+    fn rect(&self) -> [f32; 4] {
+        [self.x, self.y, self.w, self.h]
+    }
+}
+
 /// How good a look at a face this is, for a person (and the faceprint) to
 /// tell who it is (0..1): how sure the detector is, how big the face is (up
 /// to 96 px across) and how squarely it faces the camera (the nose tip
@@ -142,7 +148,7 @@ impl Recog {
         let plan = tokio::task::spawn_blocking(move || -> Result<Plan> {
             let net = crate::infer::load(&p, &what, || {
                 use tract_onnx::prelude::*;
-                let mut m = tract_onnx::onnx().with_ignore_value_info(true).with_ignore_output_shapes(true).model_for_path(&p).map_err(|e| anyhow!("{e}"))?;
+                let mut m = onnx().with_ignore_value_info(true).with_ignore_output_shapes(true).model_for_path(&p).map_err(|e| anyhow!("{e}"))?;
                 if let Some(shape) = u8_input {
                     m = m.with_input_fact(0, u8::fact(shape).into()).map_err(|e| anyhow!("{e}"))?;
                 }
@@ -283,22 +289,11 @@ fn detect_faces(plan: &Plan, f: &Frame) -> Result<Vec<Face>> {
     faces.sort_by(|a, b| b.score.total_cmp(&a.score));
     let mut keep: Vec<Face> = Vec::new();
     for f in faces {
-        if !keep.iter().any(|k| iou(k.x, k.y, k.w, k.h, f.x, f.y, f.w, f.h) > 0.3) {
+        if !keep.iter().any(|k| crate::ai::iou(&k.rect(), &f.rect()) > 0.3) {
             keep.push(f);
         }
     }
     Ok(keep)
-}
-
-#[allow(clippy::too_many_arguments)] // two boxes, written out
-fn iou(ax: f32, ay: f32, aw: f32, ah: f32, bx: f32, by: f32, bw: f32, bh: f32) -> f32 {
-    let x0 = ax.max(bx);
-    let y0 = ay.max(by);
-    let x1 = (ax + aw).min(bx + bw);
-    let y1 = (ay + ah).min(by + bh);
-    let i = (x1 - x0).max(0.0) * (y1 - y0).max(0.0);
-    let u = aw * ah + bw * bh - i;
-    if u <= 0.0 { 0.0 } else { i / u }
 }
 
 /// Straighten a face to the standard 112×112 position (eyes, nose and
@@ -394,7 +389,7 @@ fn read_plate(plan: &Plan, f: &Frame) -> Result<Option<(String, f32)>> {
 
 /// Plates that are the same allowing one misread character.
 pub fn plate_matches(a: &str, b: &str) -> bool {
-    let norm = |s: &str| s.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_uppercase()).collect::<Vec<_>>();
+    let norm = |s: &str| s.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_uppercase()).collect::<Vec<_>>();
     let (a, b) = (norm(a), norm(b));
     if a.is_empty() || b.is_empty() {
         return false;

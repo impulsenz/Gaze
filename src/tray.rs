@@ -286,7 +286,7 @@ mod win {
             if on {
                 let Some((info, _)) = INFO.get() else { return };
                 let exe = std::env::current_exe().unwrap_or_default();
-                let cfg = std::path::absolute(&info.config).unwrap_or(info.config.clone());
+                let cfg = &info.config;
                 // The folder too: Windows starts it in its own system folder.
                 // ("C:\\" would end in \" and swallow the quote: "C:\\.").
                 let mut dir = cfg.parent().map(|p| p.display().to_string()).unwrap_or_default();
@@ -348,9 +348,8 @@ mod win {
                         "Run GAZE as a Windows service?\n\nGAZE will start when the computer starts — even before anyone signs in — and keep recording after you sign out. Windows will ask for permission once.\n\nYou can turn this back into a normal program from this icon.",
                         "Run as a Windows service",
                     ) {
-                        let cfg = std::path::absolute(&info.config).unwrap_or(info.config.clone());
                         let dir = std::env::current_dir().unwrap_or_default();
-                        match crate::winservice::elevate(&format!("--install-service \"{}\" --dir \"{}\"", cfg.display(), dir.display()), false) {
+                        match crate::winservice::elevate(&format!("--install-service \"{}\" --dir \"{}\"", info.config.display(), dir.display()), false) {
                             Some(_) => {
                                 // The icon comes back at sign-in.
                                 set_autostart(true);

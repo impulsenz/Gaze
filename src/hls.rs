@@ -11,6 +11,7 @@
 //! and plays across files without a break. Nothing is converted or copied.
 
 use crate::clock::{DateTime, Local};
+use crate::mp4::{self, Head, be32, be64, boxes};
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::io::{Read, Seek, SeekFrom};
@@ -34,57 +35,10 @@ pub struct FileIndex {
     pub pieces: Vec<Piece>,
 }
 
-fn be32(b: &[u8], i: usize) -> Option<u32> {
-    Some(u32::from_be_bytes(b.get(i..i + 4)?.try_into().ok()?))
-}
-fn be64(b: &[u8], i: usize) -> Option<u64> {
-    Some(u64::from_be_bytes(b.get(i..i + 8)?.try_into().ok()?))
-}
-
-/// Child boxes of a box body: (type, body).
-fn boxes(b: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
-    let mut i = 0;
-    std::iter::from_fn(move || {
-        let size = be32(b, i)? as usize;
-        let (hdr, size) = if size == 1 { (16, be64(b, i + 8)? as usize) } else { (8, size) };
-        if size < hdr || i + size > b.len() {
-            return None;
-        }
-        let item = (&b[i + 4..i + 8], &b[i + hdr..i + size]);
-        i += size;
-        Some(item)
-    })
-}
-
-/// The video track of a `moov`: (track id, timescale, default sample duration).
 /// Is a video file marked as turned by a quarter or a half ("Rotate picture")? None when that can't be read.
 pub fn turned(path: &Path) -> Option<bool> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut f = std::fs::File::open(path).ok()?;
-    let (mut at, len) = (0u64, f.metadata().ok()?.len());
-    // The index: at the front, or behind the video in some files.
-    while at + 8 <= len {
-        let mut head = [0u8; 16];
-        f.seek(SeekFrom::Start(at)).ok()?;
-        let n = if at + 16 <= len { 16 } else { 8 };
-        f.read_exact(&mut head[..n]).ok()?;
-        let (skip, size) = match be32(&head, 0)? {
-            0 => (8, len - at),
-            1 => (16, be64(&head, 8)?),
-            n => (8, u64::from(n)),
-        };
-        if size < skip {
-            return None;
-        }
-        if &head[4..8] == b"moov" {
-            let mut moov = Vec::new();
-            f.seek(SeekFrom::Start(at + skip)).ok()?;
-            f.take((size - skip).min(32 << 20)).read_to_end(&mut moov).ok()?;
-            return Some(boxes(&moov).filter(|(t, _)| t == b"trak").flat_map(|(_, b)| boxes(b)).any(|(t, b)| t == b"tkhd" && turned_track(b)));
-        }
-        at = at.checked_add(size)?;
-    }
-    None
+    let moov = mp4::moov(path)?;
+    Some(boxes(&moov).filter(|(t, _)| *t == b"trak").flat_map(|(_, b)| boxes(b)).any(|(t, b)| t == b"tkhd" && turned_track(b)))
 }
 
 /// The picture's matrix in a track's header: a quarter turn has nothing on its diagonal, a half turn is negative there.
@@ -98,6 +52,7 @@ fn turned_track(tkhd: &[u8]) -> bool {
     }
 }
 
+/// The video track of a `moov`: (track id, timescale, default sample duration).
 fn video_track(moov: &[u8]) -> Option<(u32, u32, u32)> {
     let mut trex = HashMap::new();
     let mut found = None;
@@ -226,32 +181,24 @@ fn index_from(path: &Path, len: u64, mut out: FileIndex, from: Resume) -> Option
             }
             at = pos;
         }
-        let mut h = [0u8; 16];
-        f.read_exact(&mut h[..8]).ok()?;
-        at += 8;
-        let mut size = u32::from_be_bytes(h[0..4].try_into().ok()?) as u64;
-        let mut hdr = 8u64;
-        if size == 1 {
-            f.read_exact(&mut h[8..16]).ok()?;
-            at += 8;
-            size = u64::from_be_bytes(h[8..16].try_into().ok()?);
-            hdr = 16;
-        } else if size == 0 {
+        let head = Head::read(&mut f).ok()?;
+        at += head.len;
+        let size = head.size;
+        if size == 0 {
             break; // runs to the end: still being written
         }
-        if size < hdr || pos + size > len {
+        if size < head.len || size > len - pos {
             break; // not complete yet
         }
-        let kind = [h[4], h[5], h[6], h[7]];
-        match &kind {
+        match &head.name {
             b"moov" | b"moof" => {
                 if size > 64 << 20 {
                     return None;
                 }
-                let mut body = vec![0; (size - hdr) as usize];
+                let mut body = vec![0; (size - head.len) as usize];
                 f.read_exact(&mut body).ok()?;
-                at += size - hdr;
-                if &kind == b"moov" {
+                at += size - head.len;
+                if &head.name == b"moov" {
                     track = video_track(&body);
                     out.init_len = pos + size;
                     done = Resume { pos: pos + size, track };
@@ -514,9 +461,8 @@ pub fn playlist_as(files: &[PlaylistFile], part: f64, up: &str, live: bool) -> S
 
 #[cfg(test)]
 mod tests {
-    fn bx(t: &[u8], body: &[u8]) -> Vec<u8> {
-        [&((body.len() + 8) as u32).to_be_bytes()[..], t, body].concat()
-    }
+    use crate::mp4::tests::a_box as bx;
+
     fn full(v: u8, flags: u32, rest: &[u8]) -> Vec<u8> {
         [&(((v as u32) << 24) | flags).to_be_bytes()[..], rest].concat()
     }
@@ -556,7 +502,7 @@ mod tests {
         assert_eq!(ix.pieces.len(), 4);
         assert!(ix.pieces.iter().all(|x| (x.dur - 2.0).abs() < 1e-9));
         assert_eq!(ix.pieces[1].off, ix.pieces[0].off + ix.pieces[0].len);
-        let pl = super::playlist(&[super::PlaylistFile { path: p.clone(), url: "media/c/rec/a.mp4".into(), start: crate::clock::Local::now() }], 4.0, "../../../");
+        let pl = super::playlist(&[super::PlaylistFile { path: p, url: "media/c/rec/a.mp4".into(), start: crate::clock::Local::now() }], 4.0, "../../../");
         assert_eq!(pl.matches("#EXTINF:4.000").count(), 2);
         assert!(pl.contains(&format!("BYTERANGE=\"{}@0\"", ix.init_len)));
         let _ = std::fs::remove_dir_all(&dir);

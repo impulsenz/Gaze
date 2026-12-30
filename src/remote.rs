@@ -196,7 +196,7 @@ pub fn imported(cfg: &Config) -> Vec<Imported> {
         .collect()
 }
 
-pub fn find(cfg: &crate::config::Config, id: &str) -> Option<Imported> {
+pub fn find(cfg: &Config, id: &str) -> Option<Imported> {
     imported(cfg).into_iter().find(|i| i.id == id)
 }
 

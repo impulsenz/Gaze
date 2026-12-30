@@ -219,28 +219,23 @@ mod dpapi {
     const FLAGS: u32 = CRYPTPROTECT_LOCAL_MACHINE | CRYPTPROTECT_UI_FORBIDDEN;
 
     pub fn protect(data: &[u8]) -> Option<Vec<u8>> {
-        let (input, entropy) = (blob(data), blob(ENTROPY));
-        let mut out = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
-        // SAFETY: the input blobs point at live slices; the output is
-        // allocated by Windows and freed with LocalFree after copying.
-        unsafe {
-            if CryptProtectData(&input, std::ptr::null(), &entropy, std::ptr::null(), std::ptr::null(), FLAGS, &mut out) == 0 {
-                return None;
-            }
-            let v = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
-            LocalFree(out.pbData as _);
-            Some(v)
-        }
+        // SAFETY: `converted` gives it pointers to live data.
+        converted(data, |data, entropy, out| unsafe { CryptProtectData(data, std::ptr::null(), entropy, std::ptr::null(), std::ptr::null(), FLAGS, out) })
     }
 
     pub fn unprotect(data: &[u8]) -> Option<Vec<u8>> {
-        let (input, entropy) = (blob(data), blob(ENTROPY));
-        let mut out = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
         // SAFETY: as in `protect`.
+        converted(data, |data, entropy, out| unsafe { CryptUnprotectData(data, std::ptr::null_mut(), entropy, std::ptr::null(), std::ptr::null(), FLAGS, out) })
+    }
+
+    /// What Windows makes of `data`: `call` gets it, the entropy, and where the answer goes (0: it failed).
+    fn converted(data: &[u8], call: impl FnOnce(&CRYPT_INTEGER_BLOB, &CRYPT_INTEGER_BLOB, &mut CRYPT_INTEGER_BLOB) -> i32) -> Option<Vec<u8>> {
+        let mut out = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
+        if call(&blob(data), &blob(ENTROPY), &mut out) == 0 {
+            return None;
+        }
+        // SAFETY: the answer was allocated by Windows, which said that it is there; it is freed with LocalFree after copying.
         unsafe {
-            if CryptUnprotectData(&input, std::ptr::null_mut(), &entropy, std::ptr::null(), std::ptr::null(), FLAGS, &mut out) == 0 {
-                return None;
-            }
             let v = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
             LocalFree(out.pbData as _);
             Some(v)

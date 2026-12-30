@@ -52,9 +52,9 @@ pub fn written(t: DateTime<Local>, format: &str) -> String {
             rest = &rest[code.len()..];
         } else {
             if c == 'a' {
-                out.push_str(if t.hour() < 12 { "am" } else { "pm" })
+                out.push_str(if t.hour() < 12 { "am" } else { "pm" });
             } else {
-                out.push(c)
+                out.push(c);
             }
             rest = &rest[c.len_utf8()..];
         }
@@ -163,7 +163,7 @@ impl Osd {
 
 /// The filter that draws the subtitles in `file` (a path can have any sign in it that ffmpeg's filters use themselves).
 pub fn filter(file: &std::path::Path) -> String {
-    let full = std::path::absolute(file).unwrap_or_else(|_| file.to_path_buf()).display().to_string();
+    let full = crate::fsbrowse::full_path(file).display().to_string();
     let full = if cfg!(windows) { full.replace('\\', "/") } else { full };
     let marked = |s: &str, signs: &str| s.chars().flat_map(|c| signs.contains(c).then_some('\\').into_iter().chain([c])).collect::<String>();
     format!("ass=filename={}", marked(&marked(&full, "\\':"), "\\'[],;"))

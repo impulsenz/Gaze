@@ -108,6 +108,16 @@ impl User {
     }
 }
 
+/// Whether an account with these cameras (None: every camera) sees this one.
+pub fn sees(cameras: &Option<impl AsRef<[String]>>, camera: &str) -> bool {
+    cameras.as_ref().is_none_or(|all| all.as_ref().iter().any(|c| c == camera))
+}
+
+/// The account `name`.
+fn named<'a>(all: &'a mut [User], name: &str) -> Result<&'a mut User> {
+    all.iter_mut().find(|u| u.username == name).ok_or_else(|| anyhow!("no such user"))
+}
+
 /// Admins other than `name` whose access never ends: at least one must stay,
 /// so nobody is locked out of the settings when a date passes.
 fn lasting_admins(all: &[User], name: &str) -> usize {
@@ -603,14 +613,23 @@ impl Users {
         Ok(name)
     }
 
+    /// Change the account `name`, and save it.
+    fn change<T>(&self, name: &str, f: impl FnOnce(&mut User) -> Result<T>) -> Result<T> {
+        let out = f(named(&mut self.users.writer(), name)?)?;
+        self.save()?;
+        Ok(out)
+    }
+
     pub fn update(&self, username: &str, role: Option<Role>, cameras: Option<Vec<String>>, password: Option<&str>, faces: Option<bool>) -> Result<()> {
         if let Some(p) = password {
             check_password(p)?;
         }
+        // (Takes a moment on purpose: not while everyone else waits for the list.)
+        let new_hash = password.map(hash).transpose()?;
         {
             let mut all = self.users.writer();
             let lasting = lasting_admins(&all, username);
-            let u = all.iter_mut().find(|u| u.username == username).ok_or_else(|| anyhow!("no such user"))?;
+            let u = named(&mut all, username)?;
             if let Some(r) = role {
                 if u.role == Role::Admin && r != Role::Admin && lasting == 0 {
                     bail!("there must be at least one admin");
@@ -623,8 +642,8 @@ impl Users {
             if let Some(f) = faces {
                 u.faces = f;
             }
-            if let Some(p) = password {
-                u.hash = hash(p)?;
+            if let Some(h) = new_hash {
+                u.hash = h;
             }
         }
         if password.is_some() {
@@ -641,7 +660,7 @@ impl Users {
     pub fn new_password(&self, username: &str, password: &str) -> Result<String> {
         check_password(password)?;
         let h = hash(password)?;
-        self.users.writer().iter_mut().find(|u| u.username == username).ok_or_else(|| anyhow!("no such user"))?.hash = h;
+        named(&mut self.users.writer(), username)?.hash = h;
         let saved = self.save();
         let t = token();
         {
@@ -663,7 +682,7 @@ impl Users {
         {
             let mut all = self.users.writer();
             let lasting = lasting_admins(&all, username);
-            let u = all.iter_mut().find(|u| u.username == username).ok_or_else(|| anyhow!("no such user"))?;
+            let u = named(&mut all, username)?;
             if expires.is_some() && u.role == Role::Admin && lasting == 0 {
                 bail!("at least one admin's access must never end — give another admin no end date first");
             }
@@ -676,8 +695,7 @@ impl Users {
         {
             let mut all = self.users.writer();
             let lasting = lasting_admins(&all, username);
-            let u = all.iter().find(|u| u.username == username).ok_or_else(|| anyhow!("no such user"))?;
-            if u.role == Role::Admin && lasting == 0 {
+            if named(&mut all, username)?.role == Role::Admin && lasting == 0 {
                 bail!("the last admin can't be deleted");
             }
             all.retain(|u| u.username != username);
@@ -749,7 +767,7 @@ impl Users {
         let mut users = self.users.writer();
         let Some(u) = users.iter_mut().find(|u| u.username == name) else { return false };
         let Some(secret) = u.totp.as_ref().and_then(|s| base32_decode(s)) else { return false };
-        let digits: String = code.chars().filter(|c| c.is_ascii_digit()).collect();
+        let digits: String = code.chars().filter(char::is_ascii_digit).collect();
         if digits.len() == 6 {
             let step = Utc::now().timestamp() / 30;
             let mut last = LAST_STEP.locked();
@@ -791,7 +809,7 @@ impl Users {
         let secret = PENDING.locked().get(name).cloned().ok_or_else(|| anyhow::anyhow!("start again: scan the new QR code"))?;
         let key = base32_decode(&secret).unwrap_or_default();
         let step = Utc::now().timestamp() / 30;
-        let digits: String = code.chars().filter(|c| c.is_ascii_digit()).collect();
+        let digits: String = code.chars().filter(char::is_ascii_digit).collect();
         let Some(used) = [step - 1, step, step + 1].into_iter().find(|s| format!("{:06}", totp(&key, *s as u64)) == digits) else {
             bail!("that code isn't right — check the phone's clock is set automatically, and type the code the app shows now");
         };
@@ -806,26 +824,22 @@ impl Users {
                 format!("{}-{}", &c[..4], &c[4..8])
             })
             .collect();
-        {
-            let mut users = self.users.writer();
-            let u = users.iter_mut().find(|u| u.username == name).ok_or_else(|| anyhow::anyhow!("no such user"))?;
+        self.change(name, |u| {
             u.totp = Some(secret);
             u.recovery = codes.iter().map(|c| sha256_hex(&c.replace('-', ""))).collect();
-        }
+            Ok(())
+        })?;
         PENDING.locked().remove(name);
-        self.save()?;
         Ok(codes)
     }
 
     /// Turn two-step sign-in off (the user, after their password; or an admin).
     pub fn stop_two_step(&self, name: &str) -> Result<()> {
-        {
-            let mut users = self.users.writer();
-            let u = users.iter_mut().find(|u| u.username == name).ok_or_else(|| anyhow::anyhow!("no such user"))?;
+        self.change(name, |u| {
             u.totp = None;
             u.recovery.clear();
-        }
-        self.save()
+            Ok(())
+        })
     }
 
     /// The user's name (as stored) if the password is right. Counts wrong
@@ -833,26 +847,19 @@ impl Users {
     pub fn check(&self, username: &str, password: &str, from: &str) -> Result<String> {
         let keys = [format!("user:{}", username.trim().to_lowercase()), format!("ip:{}", ip_bucket(from))];
         self.wait_for(&keys)?;
-        let user = self.users.reader().iter().find(|u| u.username.eq_ignore_ascii_case(username.trim())).map(|u| (u.username.clone(), u.hash.clone(), u.expired()));
+        let user = self.users.reader().iter().find(|u| u.username.eq_ignore_ascii_case(username.trim())).cloned();
         // Always check a hash, so unknown names aren't faster.
-        let ok = match &user {
-            Some((_, h, _)) => verify(password, h),
-            None => {
-                verify(password, dummy_hash());
-                false
-            }
-        };
+        let ok = verify(password, user.as_ref().map_or(dummy_hash(), |u| &u.hash));
         let mut f = self.failures.locked();
-        if ok {
+        if let Some(user) = user.filter(|_| ok) {
             for k in &keys {
                 f.remove(k);
             }
-            let (name, _, expired) = user.unwrap();
             // (Said only to someone who knows the password.)
-            if expired {
+            if user.expired() {
                 bail!("this account's access has ended — ask an administrator");
             }
-            return Ok(name);
+            return Ok(user.username);
         }
         if f.len() > 10_000 {
             // Don't let random names fill memory; keep the locked-out ones.
@@ -897,15 +904,13 @@ impl Users {
         }
         let t = format!("gaze_{}", token());
         let id = token()[..12].to_string();
-        {
-            let mut users = self.users.writer();
-            let u = users.iter_mut().find(|u| u.username == user).ok_or_else(|| anyhow::anyhow!("no such user"))?;
+        self.change(user, |u| {
             if u.tokens.len() >= 20 {
                 bail!("at most 20 tokens per user — remove one first");
             }
             u.tokens.push(ApiToken { id: id.clone(), name: name.to_string(), hash: digest(&t), created: Some(Utc::now()) });
-        }
-        self.save()?;
+            Ok(())
+        })?;
         Ok((id, t))
     }
 
@@ -919,24 +924,16 @@ impl Users {
     }
 
     pub fn remove_token(&self, user: &str, id: &str) -> Result<()> {
-        {
-            let mut users = self.users.writer();
-            let u = users.iter_mut().find(|u| u.username == user).ok_or_else(|| anyhow::anyhow!("no such user"))?;
+        self.change(user, |u| {
             u.tokens.retain(|t| t.id != id);
-        }
-        self.save()
+            Ok(())
+        })
     }
 
     /// Every API token of `user` removed (asked for with a password
     /// change, when someone else may have known the old one): how many.
     pub fn remove_all_tokens(&self, user: &str) -> Result<usize> {
-        let n = {
-            let mut users = self.users.writer();
-            let u = users.iter_mut().find(|u| u.username == user).ok_or_else(|| anyhow::anyhow!("no such user"))?;
-            std::mem::take(&mut u.tokens).len()
-        };
-        self.save()?;
-        Ok(n)
+        self.change(user, |u| Ok(std::mem::take(&mut u.tokens).len()))
     }
 
     /// The user signed in with this session token. Being asked is activity: it keeps the sign-in from ending for want of any.
@@ -961,7 +958,7 @@ impl Users {
             }
             // Nothing for longer than allowed (the app or browser closed,
             // the computer asleep): signed out.
-            let role = self.users.reader().iter().find(|u| u.username == sess.user).map(|u| u.role).unwrap_or(Role::Viewer);
+            let role = self.users.reader().iter().find(|u| u.username == sess.user).map_or(Role::Viewer, |u| u.role);
             let idle = idle_minutes_for(role);
             if idle > 0 && now - sess.last_seen > Duration::minutes(idle as i64) {
                 s.remove(&key);
@@ -989,12 +986,10 @@ impl Users {
     }
 
     pub fn set_layout(&self, username: &str, device: &str, d: DashboardConfig) -> Result<()> {
-        {
-            let mut all = self.users.writer();
-            let u = all.iter_mut().find(|u| u.username == username).ok_or_else(|| anyhow!("no such user"))?;
+        self.change(username, |u| {
             u.layouts.insert(device.to_string(), d);
-        }
-        self.save()
+            Ok(())
+        })
     }
 }
 

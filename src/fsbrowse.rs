@@ -7,6 +7,11 @@ use serde::Serialize;
 use std::path::{Path, PathBuf};
 use tracing::{info, warn};
 
+/// The whole path of `p`: worked out from the name alone, without asking the drive (a NAS that is off would hold it up).
+pub fn full_path(p: impl AsRef<Path>) -> PathBuf {
+    std::path::absolute(&p).unwrap_or_else(|_| p.as_ref().to_path_buf())
+}
+
 #[derive(Debug, Serialize)]
 pub struct Place {
     pub name: String,
@@ -77,7 +82,7 @@ pub fn list(path: &str) -> Result<Listing> {
     let mut folders: Vec<Place> = std::fs::read_dir(&p)
         .map_err(crate::oswhy::failed("can't open", &p))?
         .flatten()
-        .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().to_string();
             let hidden = name.starts_with('.') || name.starts_with('$') || name == "System Volume Information";
@@ -161,7 +166,7 @@ fn move_inner(src: &Path, dst: &Path, r: &mut MoveReport, on: &mut dyn FnMut(&Mo
             continue;
         }
         let name = e.file_name().to_string_lossy().to_string();
-        let len = e.metadata().map(|m| m.len()).unwrap_or(0);
+        let len = e.metadata().map_or(0, |m| m.len());
         if to.exists() {
             // Lists kept by the NVR are merged; other duplicates stay where they are.
             if name == "events.jsonl" || name == ".cloud-uploaded" {

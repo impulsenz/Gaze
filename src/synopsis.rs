@@ -251,7 +251,7 @@ const SAMPLE_EVERY: &str = "1/90:round=up";
 type Scenes = (Vec<Option<Vec<u8>>>, Vec<u8>);
 
 fn backgrounds(sources: &[Source], from: DateTime<Local>, ffmpeg: &str, pr: &Progress) -> Result<Scenes> {
-    let last = sources.last().map(|s| s.start + CDuration::milliseconds((s.skip * 1000.0) as i64 + (s.dur * 1000.0) as i64)).unwrap_or(from);
+    let last = sources.last().map_or(from, |s| s.start + CDuration::milliseconds((s.skip * 1000.0) as i64 + (s.dur * 1000.0) as i64));
     let nblocks = (((last - from).num_seconds() / BLOCK_SECS) + 1).max(1) as usize;
     let mut samples: Vec<Vec<Vec<u8>>> = vec![Vec::new(); nblocks];
     let mut strides = vec![1usize; nblocks];
@@ -283,12 +283,9 @@ fn backgrounds(sources: &[Source], from: DateTime<Local>, ffmpeg: &str, pr: &Pro
     }
     tracing::debug!("synopsis: {} sources, {} blocks, samples per block {:?}", sources.len(), nblocks, samples.iter().map(|s| s.len()).collect::<Vec<_>>());
     let bgs: Vec<Option<Vec<u8>>> = samples.iter().map(|s| (!s.is_empty()).then(|| median_frame(s))).collect();
-    let mut lit: Vec<(f64, usize)> = bgs.iter().enumerate().filter_map(|(i, b)| b.as_ref().map(|b| (luma(b), i))).collect();
-    if lit.is_empty() {
-        bail!("no readable footage found for that day");
-    }
+    let mut lit: Vec<(f64, &Vec<u8>)> = bgs.iter().flatten().map(|b| (luma(b), b)).collect();
     lit.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let show = bgs[lit[lit.len() / 2].1].clone().unwrap();
+    let show = lit.get(lit.len() / 2).context("no readable footage found for that day")?.1.clone();
     Ok((bgs, show))
 }
 
@@ -658,7 +655,7 @@ impl Tracker {
     /// takes the wanted kind found where it is.
     pub fn apply(&mut self, ms: i64, dets: &[Det]) {
         let mut freed = 0;
-        for t in self.active.iter_mut() {
+        for t in &mut self.active {
             if !t.needs_look(ms) {
                 continue;
             }
@@ -1077,7 +1074,7 @@ pub fn render(bg: &[u8], tubes: &[Tube], plan: &Plan, sink: &mut dyn FnMut(&[u8]
             let ia = frame_at(t, rel);
             let fa = &t.frames[ia];
             let next = t.frames.get(ia + 1).filter(|n| n.rel_ms.saturating_sub(fa.rel_ms) <= 600);
-            let frac = next.map(|n| ((rel - fa.rel_ms as f64) / (n.rel_ms - fa.rel_ms).max(1) as f64).clamp(0.0, 1.0) as f32).unwrap_or(0.0);
+            let frac = next.map_or(0.0, |n| ((rel - fa.rel_ms as f64) / (n.rel_ms - fa.rel_ms).max(1) as f64).clamp(0.0, 1.0) as f32);
             let bx = blit_between(&mut frame, fa, next, frac);
             outline(&mut frame, bx, colour_of(&metas[i].label));
             let label = format!("{} {}", metas[i].label, clock(t.start_ms + fa.rel_ms as i64));
@@ -1275,7 +1272,7 @@ pub fn make(req: &Request, sources: &[Source], ffmpeg: &str, out: &Path, classif
         Ok(())
     })?;
     let r = result.context("nothing was drawn")?;
-    let _ = std::fs::write(out.with_extension("jpg"), crate::imgutil::encode_jpeg(&r.poster, W as u32, H as u32, 80)?);
+    let _ = crate::sync::write(&out.with_extension("jpg"), crate::imgutil::encode_jpeg(&r.poster, W as u32, H as u32, 80)?);
     let mut counts: Vec<(String, usize)> = Vec::new();
     for o in &r.objects {
         match counts.iter_mut().find(|c| c.0 == o.label) {
@@ -1517,9 +1514,10 @@ fn run_one(req: &Request, mgr: &Arc<Manager>, handle: &tokio::runtime::Handle, p
     }
     let rt = mgr.camera(&req.camera).context("camera not found")?;
     let dir = dir_for(mgr, &req.camera).context("camera folder")?;
-    let ffmpeg = mgr.config().server.ffmpeg_path.clone();
-    *HW.locked() = Some(mgr.config().hardware.clone());
-    tidy(&dir, mgr.config().summary.keep_days);
+    let cfg = mgr.config();
+    let ffmpeg = cfg.server.ffmpeg_path;
+    *HW.locked() = Some(cfg.hardware);
+    tidy(&dir, cfg.summary.keep_days);
     let sources = pick_sources(&rt, req.from, req.to);
     let mut classify = |rgb: &[u8]| -> Result<Vec<Det>> {
         let frame = crate::imgutil::Frame { width: W as u32, height: H as u32, rgb: Arc::new(rgb.to_vec()) };
@@ -1641,7 +1639,7 @@ pub fn list(mgr: &Manager, visible: Option<&[String]>, limit: usize) -> (Vec<Car
     let mut cards: Vec<Card> = Vec::new();
     for rt in mgr.cameras() {
         let id = &rt.cfg.id;
-        if visible.is_some_and(|v| !v.contains(id)) {
+        if !crate::users::sees(&visible, id) {
             continue;
         }
         let Some(dir) = dir_for(mgr, id) else { continue };
@@ -1688,7 +1686,7 @@ pub fn list(mgr: &Manager, visible: Option<&[String]>, limit: usize) -> (Vec<Car
     let active: Vec<serde_json::Value> = {
         let jobs = JOBS.locked();
         let mut v: Vec<(std::time::Instant, serde_json::Value)> =
-            jobs.iter().filter(|(_, j)| visible.is_none_or(|vis| vis.contains(&j.req.camera))).filter_map(|(k, j)| job_json(k, j).map(|x| (j.queued_at, x))).collect();
+            jobs.iter().filter(|(_, j)| crate::users::sees(&visible, &j.req.camera)).filter_map(|(k, j)| job_json(k, j).map(|x| (j.queued_at, x))).collect();
         v.sort_by_key(|x| x.0);
         v.into_iter().map(|x| x.1).collect()
     };

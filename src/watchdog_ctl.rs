@@ -8,6 +8,7 @@
 //! purpose, so the watchdog doesn't open it again against your wish.
 
 use crate::manager::Manager;
+use crate::sync::MutexExt;
 use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -80,15 +81,15 @@ fn check_url(port: u16) -> String {
 
 /// Keep the address the watchdog checks up to date (it is another program's port when GAZE couldn't have its usual one).
 pub fn keep_url(mgr: &Manager) {
-    let data = std::path::absolute(&mgr.data_dir).unwrap_or(mgr.data_dir.clone());
-    if !installed(&data) {
+    let data = &mgr.data_dir;
+    if !installed(data) {
         return;
     }
-    let mut m = read_settings(&data, mgr);
+    let mut m = read_settings(data, mgr);
     let url = json!(check_url(crate::launch::own_port(&mgr.config().server.listen)));
     if m["auto_url"] == json!(true) && m["check_url"] != url {
         m.insert("check_url".into(), url);
-        let _ = write_settings(&data, &m);
+        let _ = write_settings(data, &m);
     }
 }
 
@@ -96,12 +97,11 @@ pub fn keep_url(mgr: &Manager) {
 fn defaults(mgr: &Manager) -> Map<String, Value> {
     let cfg = mgr.config();
     let exe = std::env::current_exe().unwrap_or_default();
-    let config = std::path::absolute(&mgr.cfg_path).unwrap_or(mgr.cfg_path.clone());
     let cwd = std::env::current_dir().unwrap_or_default();
     let mut m = Map::new();
     m.insert("enabled".into(), json!(true));
     m.insert("gaze_exe".into(), json!(exe.to_string_lossy()));
-    m.insert("gaze_args".into(), json!([config.to_string_lossy(), "--dir", cwd.to_string_lossy()]));
+    m.insert("gaze_args".into(), json!([mgr.cfg_path.to_string_lossy(), "--dir", cwd.to_string_lossy()]));
     m.insert("launch".into(), json!("auto"));
     m.insert("service_name".into(), json!("GAZE"));
     m.insert("check_url".into(), json!(check_url(crate::launch::own_port(&cfg.server.listen))));
@@ -214,7 +214,7 @@ static AUTO: std::sync::Mutex<Auto> = std::sync::Mutex::new(Auto { down_since: N
 /// For the title bar: is the watchdog installed, and running? (read from its status file at most every 2 s)
 pub fn summary(data: &Path) -> Value {
     static CACHE: std::sync::Mutex<Option<(std::time::Instant, Value)>> = std::sync::Mutex::new(None);
-    if let Some((at, v)) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+    if let Some((at, v)) = CACHE.locked().as_ref()
         && at.elapsed() < Duration::from_secs(2)
     {
         return v.clone();
@@ -224,7 +224,7 @@ pub fn summary(data: &Path) -> Value {
     let ask_install = !installed && !data.join("watchdog-dont-ask").exists();
     let st = status(data);
     let running = installed && alive(&st);
-    let a = AUTO.lock().unwrap_or_else(|e| e.into_inner());
+    let a = AUTO.locked();
     let v = json!({
         "installed": installed,
         // The page offers to install it (a box with Install / No, and "don't ask me again").
@@ -238,7 +238,7 @@ pub fn summary(data: &Path) -> Value {
         "error": a.error,
     });
     drop(a);
-    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), v.clone()));
+    *CACHE.locked() = Some((std::time::Instant::now(), v.clone()));
     v
 }
 
@@ -327,9 +327,8 @@ pub fn start(data: &Path) -> Result<()> {
         }
         return Ok(());
     }
-    let abs = std::path::absolute(data).unwrap_or(data.to_path_buf());
     let mut cmd = std::process::Command::new(exe);
-    cmd.arg("--run").arg("--data").arg(abs).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    cmd.arg("--run").arg("--data").arg(data).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -346,21 +345,21 @@ pub async fn install(mgr: &Manager, mode: &str) -> Result<String> {
     if !["login", "service"].contains(&mode) {
         bail!("choose how the watchdog starts");
     }
-    let data = std::path::absolute(&mgr.data_dir).unwrap_or(mgr.data_dir.clone());
+    let data = &mgr.data_dir;
     let repo = crate::update::repo(&mgr.config().update);
     // A running one is stopped first.
-    if alive(&status(&data)) {
-        let _ = command(&data, "stop");
+    if alive(&status(data)) {
+        let _ = command(data, "stop");
         tokio::time::sleep(Duration::from_secs(3)).await;
     }
-    download(&data, &repo).await?;
-    if !dir(&data).join("settings.toml").exists() {
-        write_settings(&data, &defaults(mgr))?;
+    download(data, &repo).await?;
+    if !dir(data).join("settings.toml").exists() {
+        write_settings(data, &defaults(mgr))?;
     }
     // (A Windows service asks for administrator rights; give it time to be answered.)
-    let msg = run_exe_for(&exe_path(&data), &["--install", "--mode", mode, "--data", &data.to_string_lossy()], 180).await?;
+    let msg = run_exe_for(&exe_path(data), &["--install", "--mode", mode, "--data", &data.to_string_lossy()], 180).await?;
     if mode == "login" {
-        start(&data)?;
+        start(data)?;
     }
     tracing::info!("watchdog installed ({mode})");
     Ok(msg)
@@ -368,16 +367,16 @@ pub async fn install(mgr: &Manager, mode: &str) -> Result<String> {
 
 /// Take the watchdog out of Windows' start-up and stop it (its settings stay).
 pub async fn uninstall(mgr: &Manager) -> Result<()> {
-    let data = std::path::absolute(&mgr.data_dir).unwrap_or(mgr.data_dir.clone());
-    if exe_path(&data).exists() {
-        let _ = run_exe(&exe_path(&data), &["--uninstall", "--data", &data.to_string_lossy()]).await;
+    let data = &mgr.data_dir;
+    if exe_path(data).exists() {
+        let _ = run_exe(&exe_path(data), &["--uninstall", "--data", &data.to_string_lossy()]).await;
     }
-    let _ = command(&data, "stop");
+    let _ = command(data, "stop");
     tokio::time::sleep(Duration::from_secs(2)).await;
     for f in ["GAZE-Watchdog.exe", "GAZE-Watchdog.old.exe", "GAZE-Watchdog.new.exe"] {
-        let _ = std::fs::remove_file(dir(&data).join(f));
+        let _ = std::fs::remove_file(dir(data).join(f));
     }
-    let _ = std::fs::remove_file(dir(&data).join("status.json"));
+    let _ = std::fs::remove_file(dir(data).join("status.json"));
     tracing::info!("watchdog removed");
     Ok(())
 }
@@ -391,17 +390,17 @@ pub async fn run(mgr: Arc<Manager>) {
     loop {
         tick.tick().await;
         n += 1;
-        let data = std::path::absolute(&mgr.data_dir).unwrap_or(mgr.data_dir.clone());
-        if !installed(&data) {
+        let data = &mgr.data_dir;
+        if !installed(data) {
             was_running = None;
-            *AUTO.lock().unwrap_or_else(|e| e.into_inner()) = Auto::default();
+            *AUTO.locked() = Auto::default();
             continue;
         }
         // Is it running? Said in the log when that changes, and started again when it isn't (unless you stopped it).
-        let running = alive(&status(&data));
-        let on_purpose = dir(&data).join("stopped-on-purpose").exists();
+        let running = alive(&status(data));
+        let on_purpose = dir(data).join("stopped-on-purpose").exists();
         {
-            let mut a = AUTO.lock().unwrap_or_else(|e| e.into_inner());
+            let mut a = AUTO.locked();
             if running {
                 if was_running == Some(false) {
                     tracing::info!(
@@ -423,24 +422,24 @@ pub async fn run(mgr: Arc<Manager>) {
         if !running && !on_purpose {
             // After a minute without it, and then at most every 2 minutes (three tries; then only the title bar's button).
             let try_now = {
-                let a = AUTO.lock().unwrap_or_else(|e| e.into_inner());
+                let a = AUTO.locked();
                 a.down_since.is_some_and(|t| t.elapsed() >= Duration::from_secs(45)) && a.attempts < 3 && a.last_try.is_none_or(|t| t.elapsed() >= Duration::from_secs(120))
             };
             if try_now {
                 let attempt = {
-                    let mut a = AUTO.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut a = AUTO.locked();
                     a.attempts += 1;
                     a.last_try = Some(std::time::Instant::now());
                     a.attempts
                 };
                 tracing::warn!("watchdog: not running — GAZE is starting it (attempt {attempt} of 3)");
-                match start(&data) {
+                match start(data) {
                     Ok(()) => {
-                        AUTO.lock().unwrap_or_else(|e| e.into_inner()).error = None;
+                        AUTO.locked().error = None;
                         tracing::info!("watchdog: start requested — waiting for it to report in");
                     }
                     Err(e) => {
-                        AUTO.lock().unwrap_or_else(|x| x.into_inner()).error = Some(format!("{e:#}"));
+                        AUTO.locked().error = Some(format!("{e:#}"));
                         tracing::warn!(
                             "watchdog: could not start it: {e:#}{}",
                             if attempt >= 3 { " — GAZE won't try again by itself; click the Watchdog button at the top to start it" } else { "" }
@@ -453,7 +452,7 @@ pub async fn run(mgr: Arc<Manager>) {
         if n % 4 != 1 {
             continue;
         }
-        let _ = std::fs::remove_file(dir(&data).join("GAZE-Watchdog.old.exe"));
+        let _ = std::fs::remove_file(dir(data).join("GAZE-Watchdog.old.exe"));
         keep_url(&mgr);
     }
 }

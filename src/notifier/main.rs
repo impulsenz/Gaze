@@ -88,11 +88,11 @@ struct Shared {
 static SHARED: Mutex<Shared> = Mutex::new(Shared { status: String::new(), toast: None, paused_until: None });
 
 fn shared() -> std::sync::MutexGuard<'static, Shared> {
-    SHARED.lock().unwrap_or_else(|e| e.into_inner())
+    SHARED.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn local_app_data() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir)
+    std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from)
 }
 
 /// Where it's installed: `%LOCALAPPDATA%\GAZE Windows Notifier`.

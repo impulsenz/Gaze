@@ -37,11 +37,10 @@ pub fn valid_component(s: &str) -> bool {
     !s.is_empty() && !s.starts_with('.') && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
 }
 
-/// All continuous recordings in one camera folder, newest first.
 /// The recordings in a folder, newest first. Kept for a few seconds:
 /// reading the details of thousands of files takes a while (on Windows
 /// especially), and pages ask for them often (alerts, timelines).
-type ListCache = HashMap<PathBuf, (std::time::Instant, std::sync::Arc<Vec<Recording>>)>;
+type ListCache = HashMap<PathBuf, (std::time::Instant, Arc<Vec<Recording>>)>;
 static LIST_CACHE: std::sync::Mutex<Option<ListCache>> = std::sync::Mutex::new(None);
 
 /// How long a listing of a folder on this computer is trusted, and one of deep storage (a network drive with
@@ -113,7 +112,7 @@ fn load_index(dir: &Path) -> Option<Vec<Recording>> {
         return None;
     }
     let rows: Vec<IndexRow> = serde_json::from_value(v["files"].clone()).ok()?;
-    let at = |ms: i64| crate::clock::DateTime::from_timestamp_millis(ms).map(|t| t.with_timezone(&Local));
+    let at = |ms: i64| DateTime::from_timestamp_millis(ms).map(|t| t.with_timezone(&Local));
     let mut out: Vec<Recording> = rows.into_iter().filter_map(|(name, size, s, e)| Some(Recording { name, size, start: at(s)?, end: at(e)? })).collect();
     out.sort_by(|a, b| b.start.cmp(&a.start).then(b.name.cmp(&a.name)));
     Some(out)
@@ -125,7 +124,7 @@ pub fn load_deep_index(dirs: &[PathBuf]) -> usize {
     for d in dirs {
         if let Some(v) = load_index(d) {
             let old = std::time::Instant::now().checked_sub(DEEP_TTL * 2).unwrap_or_else(std::time::Instant::now);
-            LIST_CACHE.locked().get_or_insert_with(HashMap::new).entry(d.clone()).or_insert((old, std::sync::Arc::new(v)));
+            LIST_CACHE.locked().get_or_insert_with(HashMap::new).entry(d.clone()).or_insert((old, Arc::new(v)));
             n += 1;
         }
     }
@@ -181,9 +180,10 @@ fn list_store(dir: &Path, mut v: Vec<Recording>) {
     let map = c.get_or_insert_with(HashMap::new);
     let keep: Vec<PathBuf> = ARCHIVES.locked().values().cloned().collect();
     map.retain(|k, (t, _)| t.elapsed() < std::time::Duration::from_secs(60) || (keep.contains(k) && t.elapsed() < std::time::Duration::from_secs(3600)));
-    map.insert(dir.to_path_buf(), (std::time::Instant::now(), std::sync::Arc::new(v)));
+    map.insert(dir.to_path_buf(), (std::time::Instant::now(), Arc::new(v)));
 }
 
+/// All continuous recordings in one camera folder, newest first.
 pub fn list(dir: &Path) -> Vec<Recording> {
     let deep = is_deep(dir);
     let stale = {
@@ -243,7 +243,7 @@ pub fn list_quick(dir: &Path) -> Vec<Recording> {
             // Kept from the last run: shown now, the folder is read again at once.
             Some(v) => {
                 let old = std::time::Instant::now().checked_sub(ttl * 2).unwrap_or_else(std::time::Instant::now);
-                let v = std::sync::Arc::new(v);
+                let v = Arc::new(v);
                 LIST_CACHE.locked().get_or_insert_with(HashMap::new).insert(dir.to_path_buf(), (old, v.clone()));
                 (ttl * 2, v)
             }
@@ -285,7 +285,7 @@ pub fn list_added(dir: &Path, r: &Recording) {
         let mut n: Vec<Recording> = v.iter().filter(|x| x.name != r.name).cloned().collect();
         n.push(r.clone());
         n.sort_by(|a, b| b.start.cmp(&a.start).then(b.name.cmp(&a.name)));
-        *v = std::sync::Arc::new(n);
+        *v = Arc::new(n);
     }
 }
 
@@ -299,19 +299,15 @@ pub fn warm_deep(dirs: &[PathBuf]) {
     }
 }
 
-/// The names of the files in a folder (one listing, kept a few seconds):
-/// cheaper than checking files one by one on a network drive.
 /// `names_in` for the pages: the last list at once, read again behind the scenes when it is old.
-pub fn names_in_quick(dir: &Path) -> std::sync::Arc<std::collections::HashSet<String>> {
+pub fn names_in_quick(dir: &Path) -> Arc<std::collections::HashSet<String>> {
     let cached = NAMES_CACHE.locked().get(dir).map(|(t, v)| (t.elapsed(), v.clone()));
     match cached {
         Some((age, v)) => {
             if age >= std::time::Duration::from_secs(5) && REFRESHING.locked().insert(dir.to_path_buf()) {
                 let d = dir.to_path_buf();
                 std::thread::spawn(move || {
-                    let v: std::sync::Arc<std::collections::HashSet<String>> =
-                        std::sync::Arc::new(std::fs::read_dir(&d).map(|rd| rd.flatten().filter_map(|e| e.file_name().into_string().ok()).collect()).unwrap_or_default());
-                    NAMES_CACHE.locked().insert(d.clone(), (std::time::Instant::now(), v));
+                    names_now(&d);
                     REFRESHING.locked().remove(&d);
                 });
             }
@@ -324,14 +320,21 @@ pub fn names_in_quick(dir: &Path) -> std::sync::Arc<std::collections::HashSet<St
 type NamesCache = HashMap<PathBuf, (std::time::Instant, Arc<std::collections::HashSet<String>>)>;
 static NAMES_CACHE: std::sync::LazyLock<std::sync::Mutex<NamesCache>> = std::sync::LazyLock::new(Default::default);
 
-pub fn names_in(dir: &Path) -> std::sync::Arc<std::collections::HashSet<String>> {
-    use std::collections::HashSet;
+/// The names of the files in a folder (one listing, kept a few seconds):
+/// cheaper than checking files one by one on a network drive.
+pub fn names_in(dir: &Path) -> Arc<std::collections::HashSet<String>> {
     if let Some((t, v)) = NAMES_CACHE.locked().get(dir)
         && t.elapsed() < std::time::Duration::from_secs(5)
     {
         return v.clone();
     }
-    let v: Arc<HashSet<String>> = Arc::new(std::fs::read_dir(dir).map(|rd| rd.flatten().filter_map(|e| e.file_name().into_string().ok()).collect()).unwrap_or_default());
+    names_now(dir)
+}
+
+/// The same, read now.
+fn names_now(dir: &Path) -> Arc<std::collections::HashSet<String>> {
+    let v: Arc<std::collections::HashSet<String>> =
+        Arc::new(std::fs::read_dir(dir).map(|rd| rd.flatten().filter_map(|e| e.file_name().into_string().ok()).collect()).unwrap_or_default());
     let mut c = NAMES_CACHE.locked();
     c.retain(|_, (t, _)| t.elapsed() < std::time::Duration::from_secs(60));
     c.insert(dir.to_path_buf(), (std::time::Instant::now(), v.clone()));
@@ -352,7 +355,6 @@ pub fn list_removed(dir: &Path, name: &str) {
     }
 }
 
-/// The recordings in a folder, read now.
 /// Raised when every recording was deleted at once (`forget_lists`): a folder read begun before that
 /// (behind the scenes, slowly on a NAS) would put the deleted files back on the timeline.
 static LIST_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -382,6 +384,7 @@ pub fn forget_lists() {
     RECENT_ADDED.locked().clear();
 }
 
+/// The recordings in a folder, read now.
 fn list_now(dir: &Path) -> Vec<Recording> {
     list_try(dir).unwrap_or_default()
 }
@@ -503,7 +506,7 @@ fn tz_followed(ffmpeg: &str) -> Result<bool> {
 /// Where each camera's older footage went (deep storage): its folder on the
 /// local disk → its folder in deep storage. Kept up to date by the timeline
 /// and the mover (see archive.rs).
-static ARCHIVES: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<PathBuf, PathBuf>>> = std::sync::LazyLock::new(Default::default);
+static ARCHIVES: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, PathBuf>>> = std::sync::LazyLock::new(Default::default);
 
 pub fn set_archive(local: &Path, deep: Option<PathBuf>) {
     let mut m = ARCHIVES.locked();
@@ -592,7 +595,7 @@ pub fn camera_usage(id: &str, dir: &Path) -> CameraUsage {
             if let Ok(m) = e.metadata()
                 && m.is_file()
             {
-                let t: DateTime<Local> = m.modified().map(Into::into).unwrap_or(now);
+                let t: DateTime<Local> = m.modified().map_or(now, Into::into);
                 items.push((t, m.len()));
             }
         }
@@ -675,7 +678,7 @@ pub fn delete_recording(dir: &Path, name: &str) -> std::io::Result<()> {
     std::fs::remove_file(&path)?;
     list_removed(dir, name);
     let due = {
-        let mut p = PENDING_THUMBS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut p = PENDING_THUMBS.locked();
         p.1.entry(dir.to_path_buf()).or_default().insert(name.to_string());
         p.1.values().map(|v| v.len()).sum::<usize>() >= 40 || p.0.elapsed() > std::time::Duration::from_secs(20)
     };
@@ -688,7 +691,7 @@ pub fn delete_recording(dir: &Path, name: &str) -> std::io::Result<()> {
 /// Remove the cached previews of the recordings deleted lately ("<name>.jpg", "<name>.sprite-000.jpg" …).
 pub fn flush_pending_thumbs() {
     let pending = {
-        let mut p = PENDING_THUMBS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut p = PENDING_THUMBS.locked();
         p.0 = std::time::Instant::now();
         std::mem::take(&mut p.1)
     };
@@ -975,7 +978,7 @@ fn cleanup_inner(cfg: &Config, stores: &HashMap<String, Arc<EventStore>>, space_
                     continue;
                 }
                 if let Some(clip) = &e.clip {
-                    let size = std::fs::metadata(store.dir().join(clip)).map(|m| m.len()).unwrap_or(0);
+                    let size = std::fs::metadata(store.dir().join(clip)).map_or(0, |m| m.len());
                     cands.push(Candidate {
                         start: e.start,
                         size,
@@ -1228,7 +1231,7 @@ pub fn unreachable() -> Vec<String> {
     UNREACHABLE.locked().clone()
 }
 
-pub async fn watch_roots(m: std::sync::Arc<crate::manager::Manager>) {
+pub async fn watch_roots(m: Arc<crate::manager::Manager>) {
     loop {
         let cfg = m.config();
         let mut roots: Vec<PathBuf> = vec![cfg.storage.dir.clone()];
@@ -1266,7 +1269,7 @@ pub fn is_network_path(p: &Path) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;
-        let abs = std::path::absolute(p).unwrap_or(p.to_path_buf());
+        let abs = crate::fsbrowse::full_path(p);
         let mut root = abs.components().next().map(|c| c.as_os_str().to_os_string()).unwrap_or_default();
         root.push("\\");
         let w: Vec<u16> = root.encode_wide().chain(std::iter::once(0)).collect();
@@ -1313,7 +1316,7 @@ mod tests {
             times.push(s.elapsed());
             assert_eq!(l.len(), 8640);
         }
-        println!("list of 8,640 recordings: {:?} (each run)", times);
+        println!("list of 8,640 recordings: {times:?} (each run)");
         let _ = std::fs::remove_dir_all(&d);
     }
     use crate::config::CameraConfig;
@@ -1620,7 +1623,7 @@ mod tests {
         cfg.storage.alert_retention_days = 0;
         cfg.cameras.push(CameraConfig { id: "here".into(), url: "x".into(), ..Default::default() });
         let long_ago = Local::now() - CDuration::days(30);
-        let count = |p: &str| std::fs::read_dir(root.join(p)).map(|rd| rd.flatten().filter(|e| e.path().is_file()).count()).unwrap_or(0);
+        let count = |p: &str| std::fs::read_dir(root.join(p)).map_or(0, |rd| rd.flatten().filter(|e| e.path().is_file()).count());
         let events = |p: &str| std::fs::create_dir_all(root.join(p).join("events")).unwrap();
         // Removed today; a case holds its 2nd recording (by the camera's id: the folder has another name).
         let gone = CameraConfig { id: "gone-cam".into(), name: "Gone".into(), folder: "Old garage".into(), ..Default::default() };

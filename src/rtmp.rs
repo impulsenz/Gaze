@@ -58,7 +58,7 @@ fn safe(url: &str) -> String {
     }
 }
 
-async fn stream(mgr: &Arc<Manager>, cam: &CameraConfig) -> anyhow::Result<()> {
+async fn stream(mgr: Arc<Manager>, cam: CameraConfig) -> anyhow::Result<()> {
     let rt = mgr.camera(&cam.id).ok_or_else(|| anyhow::anyhow!("camera not running"))?;
     let relay = rt.relay_main.clone();
     // (While the camera is offline there is nothing to send. The settings changed: it starts anew with them.)
@@ -121,7 +121,7 @@ async fn stream(mgr: &Arc<Manager>, cam: &CameraConfig) -> anyhow::Result<()> {
     let cfg_changed = async {
         loop {
             tokio::time::sleep(Duration::from_secs(3)).await;
-            if mgr.config().cameras.iter().find(|c| c.id == cam.id) != Some(cam) {
+            if mgr.config().cameras.iter().find(|c| c.id == cam.id) != Some(&cam) {
                 return;
             }
         }
@@ -152,42 +152,20 @@ async fn stream(mgr: &Arc<Manager>, cam: &CameraConfig) -> anyhow::Result<()> {
 }
 
 pub async fn run(mgr: Arc<Manager>) {
-    let mut tasks: HashMap<String, (CameraConfig, tokio::task::JoinHandle<()>)> = HashMap::new();
-    loop {
-        let want: Vec<CameraConfig> = mgr.config().cameras.into_iter().filter(|c| c.enabled && c.stream_live && !c.stream_url.trim().is_empty()).collect();
-        tasks.retain(|id, (c, h)| {
-            let keep = want.iter().any(|w| w == c) && !h.is_finished();
-            if !keep {
-                h.abort();
-                if !want.iter().any(|w| &w.id == id) {
-                    STATUS.locked().remove(id);
-                }
-            }
-            keep
-        });
-        for c in want {
-            if tasks.contains_key(&c.id) {
-                continue;
-            }
-            let (m, cam) = (mgr.clone(), c.clone());
-            let h = tokio::spawn(async move {
-                let mut wait = 5u64;
-                loop {
-                    match stream(&m, &cam).await {
-                        Ok(()) => return,
-                        Err(e) => {
-                            warn!("[{}] live stream: {e:#} — trying again in {wait} s", cam.name);
-                            STATUS.locked().insert(cam.id.clone(), Status { live: false, since: None, error: Some(format!("{e:#}")) });
-                        }
-                    }
-                    tokio::time::sleep(Duration::from_secs(wait)).await;
-                    wait = (wait * 2).min(120);
-                }
-            });
-            tasks.insert(c.id.clone(), (c, h));
-        }
-        tokio::time::sleep(Duration::from_secs(5)).await;
-    }
+    crate::manager::each_camera(
+        mgr,
+        120,
+        |c| c.stream_live && !c.stream_url.trim().is_empty(),
+        stream,
+        |cam, e, wait| {
+            warn!("[{}] live stream: {e:#} — trying again in {wait} s", cam.name);
+            STATUS.locked().insert(cam.id.clone(), Status { live: false, since: None, error: Some(format!("{e:#}")) });
+        },
+        |id| {
+            STATUS.locked().remove(id);
+        },
+    )
+    .await;
 }
 
 #[cfg(test)]

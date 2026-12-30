@@ -96,7 +96,7 @@ pub fn meta(path: &Path) -> std::io::Result<(u64, SystemTime)> {
     // A file being recorded: asked of the open file itself (on Windows a
     // folder's listing — and with it a plain look — can tell an old size
     // and time for a file still being written).
-    let md = if is_growing(path, kept.map(|m| m.modified).unwrap_or(SystemTime::now())) {
+    let md = if is_growing(path, kept.map_or(SystemTime::now(), |m| m.modified)) {
         match open(path).and_then(|f| f.metadata()) {
             Ok(m) => m,
             Err(_) => std::fs::metadata(path)?,
@@ -167,7 +167,7 @@ fn read_at(f: &File, buf: &mut [u8], off: u64) -> std::io::Result<usize> {
 /// time alone isn't enough: on Windows a file still being written can show
 /// the time it was started for minutes.
 fn growing(modified: SystemTime) -> bool {
-    modified.elapsed().map(|e| e < Duration::from_secs(90)).unwrap_or(true)
+    modified.elapsed().map_or(true, |e| e < Duration::from_secs(90))
 }
 
 pub fn is_growing(path: &Path, modified: SystemTime) -> bool {

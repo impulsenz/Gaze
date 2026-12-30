@@ -16,7 +16,7 @@ use tokio::process::Command;
 pub fn gaze_url(url: &str) -> Option<(String, String)> {
     let (tls, rest) = if let Some(r) = url.strip_prefix("gazes://") { (true, r) } else { (false, url.strip_prefix("gaze://")?) };
     let (auth, hostpath) = rest.rsplit_once('@').unwrap_or(("", rest));
-    let token = auth.split_once(':').map(|(_, t)| t).unwrap_or(auth);
+    let token = auth.split_once(':').map_or(auth, |(_, t)| t);
     let token = crate::address::pct_decode(token);
     let (hostport, path) = hostpath.split_once('/')?;
     let (cam, query) = path.split_once('?').unwrap_or((path, ""));
@@ -476,12 +476,6 @@ async fn decode_cost(ffmpeg: &str, hw: &HardwareConfig, clip: &std::path::Path) 
     bench_cpu(&o.stderr)
 }
 
-/// The best GPU video setup on this computer, measured: every GPU decoder
-/// that works decodes a full-HD and a sub-stream-sized test clip, and the
-/// one that leaves the processor least busy is used (for the small
-/// sub-streams only when that's really cheaper than the processor alone);
-/// then the first GPU encoder that encodes. Nothing on the GPU works: the
-/// processor, as before.
 /// What "Choose automatically" picked, remembered with what it was measured
 /// with (ffmpeg's version and abilities): measuring takes a while.
 const AUTO_FILE: &str = "hardware-auto.json";
@@ -531,6 +525,12 @@ pub async fn auto_in_background(m: std::sync::Arc<crate::manager::Manager>, caps
     job.step("done".to_string());
 }
 
+/// The best GPU video setup on this computer, measured: every GPU decoder
+/// that works decodes a full-HD and a sub-stream-sized test clip, and the
+/// one that leaves the processor least busy is used (for the small
+/// sub-streams only when that's really cheaper than the processor alone);
+/// then the first GPU encoder that encodes. Nothing on the GPU works: the
+/// processor, as before.
 pub async fn auto_hardware(ffmpeg: &str, caps: &Capabilities, cur: &HardwareConfig) -> HardwareConfig {
     let mut hw = HardwareConfig { hwaccel: "none".into(), encoder: "libx264".into(), gpu_substreams: false, ..cur.clone() };
     // NVIDIA's own (CUDA) first: it decodes on the card with the least
@@ -705,7 +705,6 @@ pub async fn probe(ffmpeg: &str, url: &str, transport: &str) -> ProbeResult {
 
 // ---------- recorded files ----------
 
-/// Video codec of a media file (e.g. "h264", "hevc").
 /// A recording's picture and sound in one line (for the log): codec,
 /// profile, size, frame rate; sound codec, rate, channels — or "no sound".
 pub async fn describe(ffmpeg: &str, file: &std::path::Path) -> String {
@@ -733,7 +732,7 @@ pub async fn describe(ffmpeg: &str, file: &std::path::Path) -> String {
                 },
                 s(st, "width"),
                 s(st, "height"),
-                s(st, "r_frame_rate").split('/').collect::<Vec<_>>().as_slice().pipe_fps()
+                parse_rate(&s(st, "r_frame_rate")).map_or_else(|| "?".into(), |r| format!("{r:.0}"))
             )),
             Some("audio") => parts.push(format!("sound {} {} Hz {} ch", s(st, "codec_name"), s(st, "sample_rate"), s(st, "channels"))),
             _ => {}
@@ -745,21 +744,7 @@ pub async fn describe(ffmpeg: &str, file: &std::path::Path) -> String {
     parts.join(", ")
 }
 
-trait PipeFps {
-    fn pipe_fps(&self) -> String;
-}
-impl PipeFps for [&str] {
-    fn pipe_fps(&self) -> String {
-        match self {
-            [n, d] => match (n.parse::<f64>(), d.parse::<f64>()) {
-                (Ok(n), Ok(d)) if d > 0.0 => format!("{:.0}", n / d),
-                _ => "?".into(),
-            },
-            _ => "?".into(),
-        }
-    }
-}
-
+/// Video codec of a media file (e.g. "h264", "hevc").
 pub async fn video_codec(ffmpeg: &str, file: &std::path::Path) -> Option<String> {
     let o =
         run(crate::load::cmd(ffprobe_path(ffmpeg)).args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name", "-of", "default=nw=1:nk=1"]).arg(file), 20)
@@ -972,7 +957,7 @@ async fn sprite_with(ffmpeg: &str, file: &std::path::Path, prefix: &std::path::P
     if cut_short && duration > 0.0 && (count as f64) * interval < duration * 0.8 {
         bail!("the preview was cut short ({count} pictures of about {}): the drive was too slow", (duration / interval).round());
     }
-    let version = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let version = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     Ok(SpriteInfo {
         interval,
         count,
@@ -1035,8 +1020,7 @@ pub fn flat_picture(rgb: &[u8]) -> bool {
 /// list against the list file's own folder, so always write the full path
 /// (with forward slashes, and quotes escaped).
 pub fn concat_path(path: &std::path::Path) -> String {
-    let full = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-    full.display().to_string().replace('\\', "/").replace('\'', "'\\''")
+    crate::fsbrowse::full_path(path).display().to_string().replace('\\', "/").replace('\'', "'\\''")
 }
 
 /// Join pieces of recordings into one MP4 as they are (no re-encoding, so
@@ -1357,7 +1341,7 @@ pub enum WebPlan {
 /// (`load::cmd`); a 10-minute limit. `may_encode`: false keeps the picture
 /// as it is (no copy is made when only re-encoding would help: None), for
 /// 24/7 recordings, whose re-encoding would keep the processor busy.
-pub async fn web_copy(ffmpeg: &str, hw: &crate::config::HardwareConfig, input: &std::path::Path, out: &std::path::Path, may_encode: bool) -> Result<Option<WebPlan>> {
+pub async fn web_copy(ffmpeg: &str, hw: &HardwareConfig, input: &std::path::Path, out: &std::path::Path, may_encode: bool) -> Result<Option<WebPlan>> {
     let (v, a) = codecs(ffmpeg, input).await;
     if v.is_empty() {
         bail!("no video in {}", input.display());
@@ -1441,7 +1425,7 @@ mod web_tests {
             .is_ok_and(|s| s.success());
         assert!(made);
         let before = std::fs::read(&src).unwrap();
-        let hw = crate::config::HardwareConfig::default();
+        let hw = HardwareConfig::default();
         assert_eq!(web_copy("ffmpeg", &hw, &src, &out, true).await.unwrap(), Some(WebPlan::Encode));
         assert_eq!(codecs("ffmpeg", &out).await, ("h264".to_string(), "aac".to_string()));
         let o = std::fs::read(&out).unwrap();
@@ -1720,7 +1704,7 @@ mod tests {
         );
         let out = dir.join("out.mp4");
         let parts = vec![(sub.clone(), 0.0, 3.0), (main.clone(), 0.0, 3.0), (sub.clone(), 1.0, 4.0), (main.clone(), 1.0, 3.0)];
-        super::export_progress("ffmpeg", &parts, &out, Some((640, 360)), None, None, |_| {}).await.unwrap();
+        export_progress("ffmpeg", &parts, &out, Some((640, 360)), None, None, |_| {}).await.unwrap();
         let o = out.to_str().unwrap();
         let check = Command::new("ffmpeg").args(["-hide_banner", "-v", "error", "-i", o, "-f", "null", "-"]).output().unwrap();
         assert!(check.status.success() && check.stderr.is_empty(), "decoding errors: {}", String::from_utf8_lossy(&check.stderr));
@@ -1734,10 +1718,10 @@ mod tests {
 
     #[test]
     fn flat_pictures() {
-        assert!(super::flat_picture(&[0, 135, 0].repeat(1000)));
-        assert!(super::flat_picture(&[0u8; 3000]));
+        assert!(flat_picture(&[0, 135, 0].repeat(1000)));
+        assert!(flat_picture(&[0u8; 3000]));
         let noisy: Vec<u8> = (0..3000u32).map(|i| (i * 7919 % 251) as u8).collect();
-        assert!(!super::flat_picture(&noisy));
+        assert!(!flat_picture(&noisy));
     }
 
     use super::*;
@@ -1765,19 +1749,19 @@ mod tests {
 
     #[test]
     fn only_the_decoders_this_ffmpeg_has_are_tried() {
-        let caps = super::Capabilities { hwaccels: vec!["d3d11va".into(), "qsv".into()], ..Default::default() };
-        let c = super::candidates(&caps, &["cuda", "d3d11va", "qsv", "dxva2"], &HardwareConfig::default());
+        let caps = Capabilities { hwaccels: vec!["d3d11va".into(), "qsv".into()], ..Default::default() };
+        let c = candidates(&caps, &["cuda", "d3d11va", "qsv", "dxva2"], &HardwareConfig::default());
         assert_eq!(c.iter().map(|h| h.hwaccel.as_str()).collect::<Vec<_>>(), ["d3d11va", "qsv"]);
         // Every encoder the settings offer has arguments of its own.
         for e in crate::config::ENCODERS.iter().filter(|e| **e != "auto") {
-            let out = super::encoder_args(e, false);
+            let out = encoder_args(e, false);
             assert!(out.windows(2).any(|w| w[0] == "-c:v" && w[1] == *e), "{e}: {out:?}");
         }
     }
 
     #[test]
     fn names_the_fault_and_not_what_stands_before_it() {
-        let of = |l: &[&str]| super::first_error(l.join("\n").as_bytes());
+        let of = |l: &[&str]| first_error(l.join("\n").as_bytes());
         assert_eq!(of(&["[h264_nvenc @ 0x55d0] Cannot load libnvidia-encode.so.1", "Conversion failed!"]), "Cannot load libnvidia-encode.so.1");
         let advice = "[vist#0:0/h264 @ 0x55cb] [warning] WARNING: defaulting hwaccel_output_format to qsv for compatibility with old commandlines.";
         assert_eq!(

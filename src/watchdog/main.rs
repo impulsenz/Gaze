@@ -234,7 +234,7 @@ fn log(data: &Path, msg: &str) {
     let _ = std::fs::create_dir_all(&dir);
     let file = dir.join("watchdog.log");
     // Kept small: the old log is set aside at 1 MB.
-    if std::fs::metadata(&file).map(|m| m.len() > 1_000_000).unwrap_or(false) {
+    if std::fs::metadata(&file).is_ok_and(|m| m.len() > 1_000_000) {
         let _ = std::fs::rename(&file, dir.join("watchdog.log.1"));
     }
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&file) {
@@ -408,7 +408,7 @@ fn hide(cmd: &mut std::process::Command) -> &mut std::process::Command {
 
 /// Is GAZE installed as a Windows service?
 fn service_exists(name: &str) -> bool {
-    cfg!(windows) && hide(std::process::Command::new("sc").args(["query", name])).output().map(|o| o.status.success()).unwrap_or(false)
+    cfg!(windows) && hide(std::process::Command::new("sc").args(["query", name])).output().is_ok_and(|o| o.status.success())
 }
 
 fn use_service(s: &Settings) -> bool {
@@ -984,8 +984,7 @@ fn main() {
     // HTTPS (update checks) uses rustls with the ring crypto backend.
     let _ = rustls::crypto::ring::default_provider().install_default();
     let data = arg_value(&args, "--data")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::current_exe().ok().and_then(|e| e.parent().and_then(|p| p.parent()).map(|p| p.to_path_buf())).unwrap_or_default());
+        .map_or_else(|| std::env::current_exe().ok().and_then(|e| e.parent().and_then(|p| p.parent()).map(Path::to_path_buf)).unwrap_or_default(), PathBuf::from);
     if args.iter().any(|a| a == "--version") {
         println!("{VERSION}");
     } else if args.iter().any(|a| a == "--install") {
@@ -1017,7 +1016,7 @@ fn main() {
     } else if args.iter().any(|a| a == "--service") {
         // Started by the Windows service manager.
         IS_SERVICE.store(true, Ordering::SeqCst);
-        let d = data.clone();
+        let d = data;
         let ok = win::run_service(
             move || {
                 let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("runtime");

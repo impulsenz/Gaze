@@ -956,12 +956,12 @@ pub mod tests {
             if let Some((user, pass)) = self.login {
                 let signed = if self.http_digest {
                     self.knows(login.as_deref(), method, path) == Some(true)
-                } else if let Some(created) = crate::onvif::tag_text(body, "Created") {
+                } else if let Some(created) = crate::xml::tag_text(body, "Created") {
                     use base64::Engine;
-                    let nonce = base64::engine::general_purpose::STANDARD.decode(crate::onvif::tag_text(body, "Nonce").unwrap()).unwrap();
+                    let nonce = base64::engine::general_purpose::STANDARD.decode(crate::xml::tag_text(body, "Nonce").unwrap()).unwrap();
                     let digest = crate::onvif::password_digest(&nonce, &created, pass);
                     let near = crate::clock::DateTime::parse_from_rfc3339(&created).is_ok_and(|c| (c.timestamp() - now.timestamp()).abs() < 5);
-                    let right = near && body.contains(&digest) && crate::onvif::tag_text(body, "Username").as_deref() == Some(user);
+                    let right = near && body.contains(&digest) && crate::xml::tag_text(body, "Username").as_deref() == Some(user);
                     *self.wrong.locked() += !right as u32;
                     right
                 } else {
@@ -979,11 +979,11 @@ pub mod tests {
                     };
                 }
             }
-            let token = crate::onvif::tag_text(body, "ProfileToken").unwrap_or_default();
+            let token = crate::xml::tag_text(body, "ProfileToken").unwrap_or_default();
             let x = if body.contains("<SetSystemDateAndTime") {
                 self.set.fetch_add(1, Relaxed);
                 self.clock.store((crate::onvif::camera_clock(body).unwrap().timestamp_millis() - crate::clock::Utc::now().timestamp_millis() + 500).div_euclid(1000), Relaxed);
-                let tz = crate::onvif::tag_text(body, "TZ").unwrap_or_default();
+                let tz = crate::xml::tag_text(body, "TZ").unwrap_or_default();
                 if let Some(hours) = tz.strip_prefix("UTC").and_then(|h| h.split(':').next()?.parse::<i64>().ok()).filter(|_| !self.own_zone) {
                     self.shown.store(-hours * 3600, Relaxed);
                 }
@@ -1020,7 +1020,7 @@ pub mod tests {
                 (0..=self.more).map(one).collect()
             } else if body.contains("<SetAudioOutputConfiguration") {
                 assert!(body.contains(r#"token="A0""#) && body.contains("<tt:OutputToken>O</tt:OutputToken>"), "{body}");
-                self.volume.store(crate::onvif::tag_text(body, "OutputLevel").unwrap().parse().unwrap(), Relaxed);
+                self.volume.store(crate::xml::tag_text(body, "OutputLevel").unwrap().parse().unwrap(), Relaxed);
                 String::new()
             } else if body.contains("GetNodes") {
                 let space = |name: &str| format!("<tt:{name}><tt:URI>x</tt:URI><tt:XRange><tt:Min>-1</tt:Min><tt:Max>1</tt:Max></tt:XRange></tt:{name}>");

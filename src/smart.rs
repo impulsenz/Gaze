@@ -103,22 +103,22 @@ pub fn parse(name: &str, json: &str) -> Result<Drive> {
         }
     }
     if let Some(n) = j["nvme_smart_health_information_log"].as_object() {
-        if n.get("critical_warning").and_then(|v| v.as_u64()).is_some_and(|v| v != 0) {
+        if n.get("critical_warning").and_then(Value::as_u64).is_some_and(|v| v != 0) {
             failing = true;
             d.problems.push("The drive raised a critical warning".into());
         }
-        let spare = n.get("available_spare").and_then(|v| v.as_u64());
-        let limit = n.get("available_spare_threshold").and_then(|v| v.as_u64());
+        let spare = n.get("available_spare").and_then(Value::as_u64);
+        let limit = n.get("available_spare_threshold").and_then(Value::as_u64);
         if let (Some(s), Some(l)) = (spare, limit)
             && s < l
         {
             failing = true;
             d.problems.push(format!("Spare capacity is down to {s}%"));
         }
-        if let Some(p) = n.get("percentage_used").and_then(|v| v.as_u64()).filter(|p| *p >= 90) {
+        if let Some(p) = n.get("percentage_used").and_then(Value::as_u64).filter(|p| *p >= 90) {
             warn.push(format!("{p}% of its rated life used"));
         }
-        if let Some(e) = n.get("media_errors").and_then(|v| v.as_u64()).filter(|e| *e > 0) {
+        if let Some(e) = n.get("media_errors").and_then(Value::as_u64).filter(|e| *e > 0) {
             warn.push(format!("{e} media errors"));
         }
     }
@@ -267,7 +267,7 @@ async fn install_windows() -> Result<()> {
         Ok(Ok(s)) if !s.success() => tracing::debug!("the smartmontools installer {}", crate::ran::ended(s)),
         Ok(Ok(_)) => {}
     }
-    if smartctl(&["--version"]).await.map(|t| t.contains("smartctl")).unwrap_or(false) {
+    if smartctl(&["--version"]).await.is_ok_and(|t| t.contains("smartctl")) {
         Ok(())
     } else {
         anyhow::bail!(
@@ -310,16 +310,10 @@ pub async fn run(mgr: Arc<Manager>) {
                 continue;
             }
             let bad = d.health == "failing";
-            let msg = crate::notify::Message {
-                title: format!("{}: drive {} {}", cfg.server.name, d.name, if bad { "is failing" } else { "needs attention" }),
-                body: format!("{} {}\n{}", d.model, d.kind, d.problems.join("\n")),
-                tags: if bad { "rotating_light" } else { "warning" },
-                priority: if bad { 5 } else { 4 },
-                click: None,
-                picture: None,
-                actions: None,
-                clip: None,
-            };
+            let (priority, tags, how) = if bad { (5, "rotating_light", "is failing") } else { (4, "warning", "needs attention") };
+            let title = format!("{}: drive {} {how}", cfg.server.name, d.name);
+            let body = format!("{} {}\n{}", d.model, d.kind, d.problems.join("\n"));
+            let msg = crate::notify::Message { priority, ..crate::notify::Message::new(title, body, tags) };
             crate::notify::warn_about(&mgr, "", "#system", msg).await;
         }
         tokio::time::sleep(EVERY).await;

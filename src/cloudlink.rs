@@ -139,7 +139,7 @@ impl Refused {
         let e = &body["error"];
         // (A sign-in: `error` is the word itself. Google: errors[].reason; Microsoft: error.innerError.code or error.code.)
         let word = [e, &e["errors"][0]["reason"], &e["innerError"]["code"], &e["code"]].into_iter().find_map(Value::as_str).unwrap_or("").to_string();
-        let said = body["error_description"].as_str().or(e["message"].as_str()).or(e.as_str()).map(str::to_string).unwrap_or_else(|| code.to_string());
+        let said = body["error_description"].as_str().or(e["message"].as_str()).or(e.as_str()).map_or_else(|| code.to_string(), str::to_string);
         Refused { code: code.as_u16(), word, said }
     }
 

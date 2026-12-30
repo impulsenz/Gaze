@@ -37,7 +37,7 @@ pub const CATALOG: &[(&str, &str, &str, &str)] = &[
 static DIR: OnceLock<PathBuf> = OnceLock::new();
 
 pub fn init(data_dir: &Path) {
-    let _ = DIR.set(std::path::absolute(data_dir.join("voices")).unwrap_or(data_dir.join("voices")));
+    let _ = DIR.set(data_dir.join("voices"));
 }
 
 fn dir() -> PathBuf {

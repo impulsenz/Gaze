@@ -92,6 +92,16 @@ struct Settle {
     sig: Vec<f32>,
 }
 
+/// Follow how the spot looks: `since` when it has looked the same.
+fn follow<'a>(it: &'a mut Option<Settle>, now: Instant, sig: &[f32]) -> &'a Settle {
+    let s = it.get_or_insert_with(|| Settle { since: now, first: now, sig: sig.to_vec() });
+    if crate::zones::area_change(&s.sig, sig) > SAME {
+        s.since = now;
+        s.sig = sig.to_vec();
+    }
+    s
+}
+
 /// What the frame shows near the spot.
 pub struct Seen<'a> {
     /// Something moving reaches the spot, or the AI sees a person or animal on it.
@@ -202,24 +212,18 @@ impl Spot {
             return None;
         };
         let hold = if self.present.is_some() { hold_taken } else { hold_left };
-        if self.visit.is_some() {
+        if let Some(v) = self.visit.take() {
             // Quiet after a visit: wait until it has stayed the same for the hold.
-            match &mut self.settle {
-                Some(s) if crate::zones::area_change(&s.sig, &look.sig) <= SAME => {}
-                Some(s) => {
-                    s.since = now;
-                    s.sig = look.sig.clone();
-                }
-                None => self.settle = Some(Settle { since: now, first: now, sig: look.sig.clone() }),
-            }
-            let s = self.settle.as_ref().unwrap();
-            if now.duration_since(s.since) >= hold {
-                return Some(self.decide(look, empties, judge));
+            let s = follow(&mut self.settle, now, &look.sig);
+            let (quiet, waited) = (now.duration_since(s.since), now.duration_since(s.first));
+            if quiet >= hold {
+                self.settle = None;
+                let base = base.clone();
+                return Some(self.decide(v, base, look, empties, judge));
             }
             // Kept changing (rain, a flapping cover): give up on this visit;
             // a lasting change is still caught as one nobody was seen making.
-            if now.duration_since(s.first) >= hold * 3 + Duration::from_secs(60) {
-                let v = self.visit.take().unwrap();
+            if waited >= hold * 3 + Duration::from_secs(60) {
                 self.settle = None;
                 let why = ParcelWhy {
                     zone: "the package spot".into(),
@@ -231,33 +235,27 @@ impl Spot {
                 };
                 return Some(Verdict { text: "The spot kept changing after the visit — not decided".into(), parcel: None, event: v.event, pictures: None, why });
             }
+            self.visit = Some(v);
             return None;
         }
         // No visit: follow the light while the spot looks as it did.
-        let reference = self.present.as_ref().map(|p| p.sig.clone()).unwrap_or_else(|| base.sig.clone());
-        if crate::zones::area_change(&reference, &look.sig) <= CHANGE {
+        let usual = self.present.as_ref().map_or(&base.sig, |p| &p.sig);
+        if crate::zones::area_change(usual, &look.sig) <= CHANGE {
             self.drift = None;
             if now.duration_since(*refreshed) >= REFRESH {
                 match &mut self.present {
-                    Some(p) => p.sig = look.sig.clone(),
+                    Some(p) => p.sig = look.sig,
                     None => self.base = Some((look, now)),
                 }
             }
             return None;
         }
-        match &mut self.drift {
-            Some(s) if crate::zones::area_change(&s.sig, &look.sig) <= SAME => {}
-            Some(s) => {
-                s.since = now;
-                s.sig = look.sig.clone();
-            }
-            None => self.drift = Some(Settle { since: now, first: now, sig: look.sig.clone() }),
-        }
-        if now.duration_since(self.drift.as_ref().unwrap().since) < hold.max(DRIFT_HOLD) {
+        if now.duration_since(follow(&mut self.drift, now, &look.sig).since) < hold.max(DRIFT_HOLD) {
             return None;
         }
         self.drift = None;
-        self.unseen_change(look, now, empties, judge)
+        let base = base.clone();
+        self.unseen_change(base, look, now, empties, judge)
     }
 
     fn looks_empty(empties: &[Vec<f32>], sig: &[f32]) -> bool {
@@ -265,10 +263,7 @@ impl Spot {
     }
 
     /// After a visit, quiet for the hold: what changed?
-    fn decide(&mut self, look: Look, empties: &[Vec<f32>], judge: &mut Judge) -> Verdict {
-        let v = self.visit.take().unwrap();
-        self.settle = None;
-        let (base, _) = self.base.clone().unwrap();
+    fn decide(&mut self, v: Visit, base: Look, look: Look, empties: &[Vec<f32>], judge: &mut Judge) -> Verdict {
         let taught = !empties.is_empty();
         let mut why = ParcelWhy {
             zone: "the package spot".into(),
@@ -345,8 +340,7 @@ impl Spot {
     }
 
     /// A change nobody was seen making, stayed a while: counted only when sure.
-    fn unseen_change(&mut self, look: Look, now: Instant, empties: &[Vec<f32>], judge: &mut Judge) -> Option<Verdict> {
-        let (base, _) = self.base.clone()?;
+    fn unseen_change(&mut self, base: Look, look: Look, now: Instant, empties: &[Vec<f32>], judge: &mut Judge) -> Option<Verdict> {
         let why = |change: f32, ai: Option<(f32, f32)>| ParcelWhy {
             zone: "the package spot".into(),
             limit: CHANGE,

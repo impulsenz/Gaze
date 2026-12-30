@@ -6,8 +6,9 @@
 //! finds such a file and cuts it back to the last complete piece, so it
 //! always plays (losing at most a second or two at the very end).
 
+use crate::mp4::Head;
 use std::fs::OpenOptions;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{ErrorKind, Seek, SeekFrom};
 use std::path::Path;
 use tracing::{info, warn};
 
@@ -36,34 +37,22 @@ pub fn check(path: &Path) -> std::io::Result<Check> {
     let mut seen_moov = false;
     // Video data (an `mdat`) is among what is kept.
     let mut media = false;
-    let mut header = [0u8; 16];
     while pos < len {
-        if len - pos < 8 {
-            break;
-        }
         f.seek(SeekFrom::Start(pos))?;
-        f.read_exact(&mut header[..8])?;
-        let size32 = u32::from_be_bytes(header[..4].try_into().unwrap()) as u64;
-        let kind = [header[4], header[5], header[6], header[7]];
-        let size = match size32 {
-            0 => len - pos, // extends to end of file
-            1 => {
-                if len - pos < 16 {
-                    break;
-                }
-                f.read_exact(&mut header[8..16])?;
-                u64::from_be_bytes(header[8..16].try_into().unwrap())
-            }
-            n => n,
+        let head = match Head::read(&mut f) {
+            // Cut off in the middle of a box's front.
+            Err(e) if e.kind() == ErrorKind::UnexpectedEof => break,
+            h => h?,
         };
-        if size < 8 || !kind.iter().all(|c| c.is_ascii_alphanumeric() || *c == b' ') {
+        let size = if head.size == 0 { len - pos } else { head.size };
+        if size < head.len || !head.name.iter().all(|c| c.is_ascii_alphanumeric() || *c == b' ') {
             break; // garbage
         }
-        if pos + size > len {
+        if size > len - pos {
             break; // box cut off
         }
         pos += size;
-        match &kind {
+        match &head.name {
             b"moov" => {
                 seen_moov = true;
                 good = pos;
@@ -90,7 +79,7 @@ pub fn check(path: &Path) -> std::io::Result<Check> {
 pub fn repair(path: &Path) -> bool {
     match check(path) {
         Ok(Check::Truncated { good_len }) => {
-            let len = path.metadata().map(|m| m.len()).unwrap_or(0);
+            let len = path.metadata().map_or(0, |m| m.len());
             match OpenOptions::new().write(true).open(path).and_then(|f| {
                 f.set_len(good_len)?;
                 f.sync_all()
@@ -189,7 +178,7 @@ pub fn repair_recent(dir: &Path, prefix: &str, minutes: u64) -> usize {
     rd.flatten()
         .filter(|e| {
             let name = e.file_name().to_string_lossy().to_string();
-            name.starts_with(prefix) && name.ends_with(".mp4") && e.metadata().and_then(|m| m.modified()).map(|t| t >= cutoff).unwrap_or(false)
+            name.starts_with(prefix) && name.ends_with(".mp4") && e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t >= cutoff)
         })
         .filter(|e| repair(&e.path()))
         .count()
@@ -200,10 +189,7 @@ mod tests {
     use super::*;
 
     fn bx(kind: &[u8; 4], body: usize) -> Vec<u8> {
-        let mut v = ((body + 8) as u32).to_be_bytes().to_vec();
-        v.extend_from_slice(kind);
-        v.extend(std::iter::repeat_n(0u8, body));
-        v
+        crate::mp4::tests::a_box(kind, &vec![0; body])
     }
 
     #[test]
@@ -251,7 +237,7 @@ mod tests {
         }
         // One whole piece of video: kept (and the cut-off piece after it trimmed).
         let p = dir.join("e.mp4");
-        let kept = [header.clone(), bx(b"moof", 50), bx(b"mdat", 1000)].concat();
+        let kept = [header, bx(b"moof", 50), bx(b"mdat", 1000)].concat();
         std::fs::write(&p, [kept.clone(), bx(b"moof", 50), bx(b"mdat", 1000)[..10].to_vec()].concat()).unwrap();
         assert!(repair(&p));
         assert_eq!(std::fs::read(&p).unwrap(), kept);

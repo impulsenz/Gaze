@@ -159,9 +159,8 @@ mod win {
     /// `--install-service`: create and start the service (elevated).
     pub fn install(config: &Path, dir: &Path) -> i32 {
         let exe = std::env::current_exe().unwrap_or_default();
-        let config = std::path::absolute(config).unwrap_or(config.to_path_buf());
         // The normal GAZE is stopping: wait until it has ended.
-        drop(crate::launch::only_one(&crate::launch::data_dir(&config), Duration::from_secs(90)));
+        drop(crate::launch::only_one(&crate::launch::data_dir(config), Duration::from_secs(90)));
         let Some(scm) = manager(SC_MANAGER_ALL_ACCESS) else {
             msg("GAZE could not set itself up as a Windows service: no permission.", true);
             return 1;

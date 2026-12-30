@@ -190,7 +190,7 @@ pub fn passwords(url: &str) -> Vec<Range<usize>> {
     if let Some(login) = p.login {
         // (`tapo://PASSWORD@camera`: the password on its own.)
         let own = p.scheme.eq_ignore_ascii_case("tapo");
-        let from = login.find(':').map(|i| i + 1).unwrap_or(if own { 0 } else { login.len() });
+        let from = login.find(':').map_or(if own { 0 } else { login.len() }, |i| i + 1);
         if from < login.len() {
             let at = p.scheme.len() + 3;
             out.push(at + from..at + login.len());

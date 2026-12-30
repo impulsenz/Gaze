@@ -10,7 +10,8 @@
 //! push-to-talk sound by older versions are done the same way.
 
 use crate::manager::Manager;
-use std::io::{Read, Seek, SeekFrom};
+use crate::mp4::Head;
+use std::io::{Seek, SeekFrom};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -21,32 +22,16 @@ pub fn is_fragmented(path: &Path) -> bool {
     let Ok(mut f) = std::fs::File::open(path) else {
         return false;
     };
-    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
     let mut pos = 0u64;
-    let mut h = [0u8; 16];
     for _ in 0..8 {
-        if pos + 8 > len || f.seek(SeekFrom::Start(pos)).is_err() || f.read_exact(&mut h[..8]).is_err() {
+        if f.seek(SeekFrom::Start(pos)).is_err() {
             return false;
         }
-        let size32 = u32::from_be_bytes(h[..4].try_into().unwrap()) as u64;
-        let kind = &h[4..8];
-        if kind == b"moof" {
-            return true;
+        match Head::read(&mut f) {
+            Ok(h) if &h.name == b"moof" => return true,
+            Ok(h) if h.size >= h.len => pos = pos.saturating_add(h.size),
+            _ => return false,
         }
-        let size = match size32 {
-            1 => {
-                if f.read_exact(&mut h[8..16]).is_err() {
-                    return false;
-                }
-                u64::from_be_bytes(h[8..16].try_into().unwrap())
-            }
-            0 => return false,
-            n => n,
-        };
-        if size < 8 {
-            return false;
-        }
-        pos += size;
     }
     false
 }
@@ -99,10 +84,8 @@ pub async fn run(mgr: Arc<Manager>) {
                 // The newest file may still be written: never touch it.
                 for r in crate::storage::list(&dir).iter().skip(1) {
                     let p = dir.join(&r.name);
-                    let old_enough = std::fs::metadata(&p)
-                        .and_then(|m| m.modified())
-                        .map(|t| SystemTime::now().duration_since(t).unwrap_or_default() > Duration::from_secs(120))
-                        .unwrap_or(false);
+                    let old_enough =
+                        std::fs::metadata(&p).and_then(|m| m.modified()).is_ok_and(|t| SystemTime::now().duration_since(t).unwrap_or_default() > Duration::from_secs(120));
                     if !old_enough || failed.contains_key(&p) || is_fragmented(&p) {
                         continue;
                     }
@@ -116,7 +99,7 @@ pub async fn run(mgr: Arc<Manager>) {
                         Ok(()) => done += 1,
                         Err(e) => {
                             failed.insert(p.clone(), std::time::Instant::now());
-                            warn!("could not prepare {} for smooth playback: {e:#}", p.display())
+                            warn!("could not prepare {} for smooth playback: {e:#}", p.display());
                         }
                     }
                 }
@@ -135,12 +118,7 @@ mod tests {
     fn detects_fragmented_files() {
         let dir = std::env::temp_dir().join(format!("nvr-frag-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let bx = |k: &[u8; 4], n: usize| {
-            let mut v = ((n + 8) as u32).to_be_bytes().to_vec();
-            v.extend_from_slice(k);
-            v.extend(std::iter::repeat_n(0u8, n));
-            v
-        };
+        let bx = |k: &[u8; 4], n: usize| crate::mp4::tests::a_box(k, &vec![0; n]);
         let frag = dir.join("f.mp4");
         std::fs::write(&frag, [bx(b"ftyp", 8), bx(b"moov", 20), bx(b"moof", 10), bx(b"mdat", 10)].concat()).unwrap();
         let plain = dir.join("p.mp4");

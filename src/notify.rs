@@ -61,6 +61,13 @@ pub struct Message<'a> {
     pub clip: Option<Vec<u8>>,
 }
 
+impl<'a> Message<'a> {
+    /// A normal one, of words only.
+    pub fn new(title: String, body: String, tags: &'a str) -> Self {
+        Self { title, body, tags, priority: 3, click: None, picture: None, actions: None, clip: None }
+    }
+}
+
 // ---------- snoozing a camera's notifications ----------
 
 static SNOOZE: std::sync::Mutex<Option<HashMap<String, DateTime<Local>>>> = std::sync::Mutex::new(None);
@@ -266,7 +273,7 @@ pub async fn test_kind(mgr: &Manager, n: &NotifyConfig, kind: &str) -> Result<St
     // (phone, email, windows), and the camera the sample is about.
     let (phone, email, windows, cam, title) = if let Some(id) = kind.strip_prefix("state:") {
         let st = mgr.states.all().into_iter().find(|s| s.id == id).context("that learned state is gone")?;
-        let ch = n.states.get(id).cloned().unwrap_or_default();
+        let ch = n.states.get(id).copied().unwrap_or_default();
         let cam = cams.iter().find(|c| c.cfg.id == st.camera).cloned();
         let now = mgr.states.current(id).label.or_else(|| st.labels.first().map(|l| l.name.clone())).unwrap_or_else(|| "changed".into());
         (ch.phone, ch.email, ch.windows, cam, format!("{} is now {now}", st.name))
@@ -278,7 +285,7 @@ pub async fn test_kind(mgr: &Manager, n: &NotifyConfig, kind: &str) -> Result<St
         let (ph, em, wi) = (ticked(Channel::Phone), ticked(Channel::Email), ticked(Channel::Windows));
         let cam = ph.clone().or(em.clone()).or(wi.clone());
         let title = match kind {
-            "known" => chosen_names(&mgr.known, n).first().map(|k| format!("Recognised {k}")).unwrap_or_else(|| "Recognised someone you know".into()),
+            "known" => chosen_names(&mgr.known, n).first().map_or_else(|| "Recognised someone you know".into(), |k| format!("Recognised {k}")),
             "unknown" => "Unknown person".into(),
             "sound" => "Sound heard".into(),
             k => format!("{} detected", cap(k)),
@@ -288,7 +295,7 @@ pub async fn test_kind(mgr: &Manager, n: &NotifyConfig, kind: &str) -> Result<St
     if !phone && !email && !windows {
         bail!("nothing is ticked for this yet: tick 📱, ✉ or 🖥 for it first");
     }
-    let cam_name = cam.as_ref().map(|c| c.cfg.name.clone()).unwrap_or_else(|| cfg.server.name.clone());
+    let cam_name = cam.as_ref().map_or_else(|| cfg.server.name.clone(), |c| c.cfg.name.clone());
     // The newest alert picture of this kind (any picture if none).
     let want = match kind {
         "known" | "unknown" => "person",
@@ -305,16 +312,8 @@ pub async fn test_kind(mgr: &Manager, n: &NotifyConfig, kind: &str) -> Result<St
     let mut sent = Vec::new();
     let mut errors = Vec::new();
     if phone || email {
-        let msg = Message {
-            title: title.clone(),
-            body: "A test of this notification: real ones look like this.".into(),
-            tags: if kind == "package" { "package" } else { "white_check_mark" },
-            priority: 3,
-            click: (!n.link.trim().is_empty()).then(|| n.link.trim().to_string()),
-            picture: picture.clone(),
-            actions: None,
-            clip: None,
-        };
+        let tags = if kind == "package" { "package" } else { "white_check_mark" };
+        let msg = Message { click: n.address(), picture: picture.clone(), ..Message::new(title.clone(), "A test of this notification: real ones look like this.".into(), tags) };
         match send_to(n, msg, phone, email, None, None).await {
             Ok(()) => {
                 if phone && n.phone() {
@@ -336,7 +335,7 @@ pub async fn test_kind(mgr: &Manager, n: &NotifyConfig, kind: &str) -> Result<St
                 &mgr.data_dir,
                 &cam.as_ref().map(|c| c.cfg.id.clone()).unwrap_or_default(),
                 &cam_name,
-                &format!("{} at {}", title.split_once(": ").map(|x| x.1).unwrap_or(&title), clock(Local::now())),
+                &format!("{} at {}", title.split_once(": ").map_or(title.as_str(), |x| x.1), clock(Local::now())),
                 "#settings/notify",
                 picture.as_deref(),
             );
@@ -355,12 +354,12 @@ pub async fn test_kind(mgr: &Manager, n: &NotifyConfig, kind: &str) -> Result<St
     Ok(msg)
 }
 
-/// Every phone notification says it's from GAZE (as every email subject does).
 /// When something happened, as notifications say it: "14:02", with the day when it wasn't today ("12 Dec 14:02").
 pub fn clock(t: DateTime<Local>) -> String {
     if t.date_naive() == Local::now().date_naive() { t.format("%H:%M").to_string() } else { t.format("%-d %b %H:%M").to_string() }
 }
 
+/// Every phone notification says it's from GAZE (as every email subject does).
 pub(crate) fn phone_title(t: &str) -> String {
     if t.starts_with("GAZE") { t.to_string() } else { format!("GAZE: {t}") }
 }
@@ -588,7 +587,7 @@ async fn alert_clip(rt: &Arc<CameraRuntime>, cfg: &crate::config::Config, tmp: &
         }
         // Keep the smaller of the two to shrink.
         match &too_big {
-            Some(b) if std::fs::metadata(b).map(|m| m.len()).unwrap_or(u64::MAX) <= std::fs::metadata(&out)?.len() => {
+            Some(b) if std::fs::metadata(b).map_or(u64::MAX, |m| m.len()) <= std::fs::metadata(&out)?.len() => {
                 let _ = std::fs::remove_file(&out);
             }
             _ => {
@@ -639,10 +638,7 @@ fn tags(e: &Event, sus: bool) -> &'static str {
 /// address in the settings, this computer's secure (https) address on the
 /// home network: the address the phone opens GAZE at.
 fn base(cfg: &NotifyConfig, server: &crate::config::ServerConfig) -> Option<String> {
-    Some(match cfg.link.trim().trim_end_matches('/') {
-        "" => format!("https://{}:{}", lan_ip()?, server.https_port),
-        b => b.to_string(),
-    })
+    cfg.address().or_else(|| Some(format!("https://{}:{}", lan_ip()?, server.https_port)))
 }
 
 fn link(cfg: &NotifyConfig, server: &crate::config::ServerConfig, e: &Event) -> Option<String> {
@@ -693,8 +689,6 @@ struct Notifier {
     /// None until the first round (what's there then isn't news).
     parcels: Option<HashMap<String, DateTime<Local>>>,
     last_error: String,
-    /// Descriptions made for alerts whose picture isn't sent yet (so a
-    /// failed send doesn't ask the AI again).
     /// After a failed send: wait before trying again.
     retry_after: Option<std::time::Instant>,
 }
@@ -758,11 +752,11 @@ impl Notifier {
             let title = format!("{}: {head}", rt.cfg.name);
             let body = format!("{} at {}", d.text, d.at.format("%H:%M"));
             if n.parcels.windows && n.desktop {
-                let open = e.as_ref().map(|e| format!("#alerts?open={}~{}", e.camera, e.id)).unwrap_or_else(|| "#settings/parcels".into());
+                let open = e.as_ref().map_or_else(|| "#settings/parcels".into(), |e| format!("#alerts?open={}~{}", e.camera, e.id));
                 crate::desktop::tell(&mgr.data_dir, &rt.cfg.id, &rt.cfg.name, &format!("{head} at {}", clock(d.at)), &open, after.as_deref());
             }
             if (n.parcels.phone && to_phone(n)) || (n.parcels.email && n.email.ready()) {
-                let msg = Message { title, body, tags: "package", priority: 3, click: e.as_ref().and_then(|e| link(n, &cfg.server, e)), picture: after, actions: None, clip: None };
+                let msg = Message { click: e.as_ref().and_then(|e| link(n, &cfg.server, e)), picture: after, ..Message::new(title, body, "package") };
                 self.report(send_to(n, msg, n.parcels.phone, n.parcels.email, e.map(|e| format!("{}~{}", rt.cfg.id, e.id)), Some(String::new())).await);
             }
         }
@@ -1078,7 +1072,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&other);
     }
 
-    fn event(labels: serde_json::Value) -> Event {
+    fn event(labels: Value) -> Event {
         serde_json::from_value(serde_json::json!({"id": "1", "camera": "c", "start": "2026-12-08T10:00:00+13:00", "end": "2026-12-08T10:00:10+13:00", "labels": labels})).unwrap()
     }
 
@@ -1103,7 +1097,7 @@ mod tests {
     fn every_channel_switched_on_gets_notifications() {
         let email = crate::config::EmailConfig { enabled: true, host: "smtp.example.com".into(), to: "a@example.com".into(), ..Default::default() };
         // Email alone, with the phone switched off: delivered.
-        let n = NotifyConfig { enabled: false, topic: "gaze-x".into(), email: email.clone(), ..Default::default() };
+        let n = NotifyConfig { enabled: false, topic: "gaze-x".into(), email, ..Default::default() };
         assert!(delivers(&n) && !n.phone());
         // The phone needs its switch and a topic.
         let n = NotifyConfig { enabled: true, topic: "gaze-x".into(), ..Default::default() };

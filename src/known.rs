@@ -256,7 +256,7 @@ impl KnownStore {
 }
 
 fn clean_plates(p: Vec<String>) -> Vec<String> {
-    p.into_iter().map(|s| s.chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_uppercase()).collect::<String>()).filter(|s| s.len() >= 2).collect()
+    p.into_iter().map(|s| s.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_uppercase()).collect::<String>()).filter(|s| s.len() >= 2).collect()
 }
 
 #[cfg(test)]

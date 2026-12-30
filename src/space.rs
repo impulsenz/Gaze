@@ -404,7 +404,7 @@ fn data_parts(data_dir: &Path, cfg: &Config, skip: &[PathBuf], history: u64) -> 
                     x.items.sort();
                 }
             }
-            "cases" => x.count = std::fs::read_dir(data_dir.join("cases")).map(|rd| rd.flatten().filter(|e| e.path().is_dir()).count() as u64).unwrap_or(0),
+            "cases" => x.count = std::fs::read_dir(data_dir.join("cases")).map_or(0, |rd| rd.flatten().filter(|e| e.path().is_dir()).count() as u64),
             "summaries" => x.count = walk_count(&data_dir.join("synopsis")),
             _ => {}
         }
@@ -557,7 +557,7 @@ fn day_items(dir: &Path, ext: &str, day: Option<NaiveDate>) -> Vec<(PathBuf, u64
             let d = NaiveDate::parse_from_str(name.strip_suffix(ext)?, "%Y-%m-%d").ok()?;
             day.is_none_or(|c| d < c).then(|| {
                 let p = e.path();
-                let n = if p.is_dir() { crate::library::dir_size(&p) } else { e.metadata().map(|m| m.len()).unwrap_or(0) };
+                let n = if p.is_dir() { crate::library::dir_size(&p) } else { e.metadata().map_or(0, |m| m.len()) };
                 (p, n)
             })
         })
@@ -708,7 +708,7 @@ pub fn delete(m: &Manager, ask: &Ask) -> Result<Outcome> {
                 }
             }
             // (Both logs drop what is older than their days anyway.)
-            let size = |p: &Path| std::fs::metadata(p).map(|md| md.len()).unwrap_or(0);
+            let size = |p: &Path| std::fs::metadata(p).map_or(0, |md| md.len());
             let states: Vec<_> = m.states.all().into_iter().filter(|st| st.camera == id).collect();
             let upto = cutoff.max(now - crate::clock::Duration::days(crate::states::HISTORY_DAYS));
             for st in &states {
@@ -755,7 +755,7 @@ pub fn delete(m: &Manager, ask: &Ask) -> Result<Outcome> {
         *CACHE.locked() = None;
         let names: Vec<&str> = cams.iter().map(|c| c.cfg.name.as_str()).collect();
         let mut kinds: Vec<&str> = kinds.into_iter().collect();
-        kinds.sort();
+        kinds.sort_unstable();
         let size = if out.bytes < 1_000_000 { format!("{:.1} KB", out.bytes as f64 / 1e3) } else { format!("{:.1} MB", out.bytes as f64 / 1e6) };
         tracing::warn!(
             "deleted from Insights → Storage: {} file(s), {size}, {} alert(s) of {} ({}{}); kept {} held by Evidence Locker cases, {} being written",

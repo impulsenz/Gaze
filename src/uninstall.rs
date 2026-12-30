@@ -25,6 +25,7 @@
 //! folder itself only if that leaves it empty.
 
 use crate::config::Config;
+use crate::fsbrowse::full_path;
 use anyhow::Result;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -92,12 +93,11 @@ fn camera_folders(cfg: &Config) -> Vec<(String, PathBuf)> {
 
 /// (No sizes: counting a few million recordings on a slow drive took so long that nobody got to uninstall.)
 pub fn plan(cfg: &Config, data_dir: &Path, program: &Path) -> Plan {
-    let abs = |p: &Path| std::path::absolute(p).unwrap_or(p.to_path_buf());
-    let footage: Vec<Place> = camera_folders(cfg).into_iter().map(|(camera, p)| Place { camera, path: abs(&p).display().to_string() }).collect();
+    let footage: Vec<Place> = camera_folders(cfg).into_iter().map(|(camera, p)| Place { camera, path: full_path(p).display().to_string() }).collect();
     let cases = crate::cases::list();
     Plan {
-        program: abs(program).display().to_string(),
-        data: abs(data_dir).display().to_string(),
+        program: full_path(program).display().to_string(),
+        data: full_path(data_dir).display().to_string(),
         footage,
         protected: cases.iter().flat_map(|c| &c.items).filter(|i| i.protected).count(),
         cases: cases.len(),
@@ -152,11 +152,10 @@ pub fn removal(cfg: &Config, data_dir: &Path, exe: &Path, what: What) -> Removal
         r.if_empty.push(data_dir.to_path_buf());
     }
     r.if_empty.push(program);
-    let abs = |p: &PathBuf| std::path::absolute(p).unwrap_or(p.clone());
-    r.remove = r.remove.iter().map(abs).collect();
+    r.remove = r.remove.iter().map(full_path).collect();
     r.remove.sort();
     r.remove.dedup();
-    r.if_empty = r.if_empty.iter().map(abs).collect();
+    r.if_empty = r.if_empty.iter().map(full_path).collect();
     r
 }
 
@@ -203,7 +202,6 @@ if ($env:GAZE_DONE) {
 #[cfg(windows)]
 pub fn start(cfg: &Config, data_dir: &Path, what: What, done: &str) -> Result<()> {
     let exe = std::env::current_exe()?;
-    let data = std::path::absolute(data_dir).unwrap_or(data_dir.to_path_buf());
     if crate::winservice::installed() {
         match crate::winservice::elevate("--uninstall-service", true) {
             Some(0) => {}
@@ -211,14 +209,14 @@ pub fn start(cfg: &Config, data_dir: &Path, what: What, done: &str) -> Result<()
             None => anyhow::bail!("Windows didn't give permission to remove GAZE's service: nothing was changed"),
         }
     }
-    let r = removal(cfg, &data, &exe, what);
+    let r = removal(cfg, data_dir, &exe, what);
     let join = |v: &[PathBuf]| v.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n");
     crate::load::std_cmd("powershell")
         .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", SCRIPT])
         .env("GAZE_PID", std::process::id().to_string())
         .env("GAZE_EXE", &exe)
-        .env("GAZE_DATA", &data)
-        .env("GAZE_WD", crate::watchdog_ctl::exe_path(&data))
+        .env("GAZE_DATA", data_dir)
+        .env("GAZE_WD", crate::watchdog_ctl::exe_path(data_dir))
         .env("GAZE_REMOVE", join(&r.remove))
         .env("GAZE_IF_EMPTY", join(&r.if_empty))
         .env("GAZE_DONE", done)
@@ -358,13 +356,13 @@ pub fn by_windows(settings: &Path, args: &[String]) -> i32 {
         if what.footage {
             let folders = camera_folders(&cfg);
             text += "\n\nThe recordings folders:\n";
-            text += &folders.iter().take(12).map(|(_, p)| std::path::absolute(p).unwrap_or(p.clone()).display().to_string()).collect::<Vec<_>>().join("\n");
+            text += &folders.iter().take(12).map(|(_, p)| full_path(p).display().to_string()).collect::<Vec<_>>().join("\n");
             if folders.len() > 12 {
                 text += &format!("\n… and {} more", folders.len() - 12);
             }
         }
         if has_cases && !what.evidence {
-            text += &format!("\n\nThe Evidence Locker stays, in {}.", std::path::absolute(data.join("cases")).unwrap_or(data.join("cases")).display());
+            text += &format!("\n\nThe Evidence Locker stays, in {}.", data.join("cases").display());
         }
         text += "\n\nUninstall GAZE and delete this? With many recordings it can take some minutes; you are told when it is done.";
         if say(&text, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES {
@@ -381,7 +379,7 @@ pub fn by_windows(settings: &Path, args: &[String]) -> i32 {
         return 1;
     }
     // Close the GAZE that runs the normal way, so it finishes its recordings. (What doesn't close, the clean-up ends.)
-    crate::watchdog_ctl::mark_quit(&std::path::absolute(&data).unwrap_or(data.clone()));
+    crate::watchdog_ctl::mark_quit(&data);
     if crate::tray::close_running() && data.exists() {
         drop(crate::launch::only_one(&data, std::time::Duration::from_secs(45)));
     }
@@ -395,7 +393,6 @@ pub fn register(exe: &Path, settings: &Path) {
     let exe_s = exe.display().to_string();
     let dir = exe.parent().map(|d| d.display().to_string()).unwrap_or_default();
     // (The settings' folder too: Windows starts it in its own. "C:\" would end in \" and swallow the quote: "C:\.")
-    let settings = std::path::absolute(settings).unwrap_or(settings.to_path_buf());
     let mut home = settings.parent().map(|p| p.display().to_string()).unwrap_or_default();
     if home.ends_with('\\') {
         home.push('.');

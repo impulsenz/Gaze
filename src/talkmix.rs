@@ -155,7 +155,7 @@ async fn mix(ffmpeg: &str, target: &Path, talk: &Path, offset: f64) -> Result<()
     // Fragmented like the recordings (the continuous player streams it in pieces).
     cmd.args(crate::finalize::FRAGMENTED).args(["-f", "mp4"]).arg(&tmp).stdin(std::process::Stdio::null());
     let out = crate::ran::output(&mut cmd, Duration::from_secs(3 * 3600)).await?;
-    if !out.status.success() || std::fs::metadata(&tmp).map(|m| m.len()).unwrap_or(0) == 0 {
+    if !out.status.success() || std::fs::metadata(&tmp).map_or(0, |m| m.len()) == 0 {
         let _ = std::fs::remove_file(&tmp);
         bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
     }

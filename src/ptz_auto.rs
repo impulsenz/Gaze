@@ -172,9 +172,9 @@ pub fn parse(text: &str) -> Option<Ask> {
         let name = p.as_str().map_or_else(|| p.to_string(), String::from);
         return (!name.trim().is_empty()).then_some(Ask::Preset(name));
     }
-    let n = |k: &str| v.get(k).and_then(|x| x.as_f64()).unwrap_or(0.0) as f32;
+    let n = |k: &str| v.get(k).and_then(serde_json::Value::as_f64).unwrap_or(0.0) as f32;
     let (pan, tilt, zoom) = (n("pan").clamp(-1.0, 1.0), n("tilt").clamp(-1.0, 1.0), n("zoom").clamp(-1.0, 1.0));
-    let seconds = v.get("seconds").and_then(|x| x.as_f64()).unwrap_or(0.5) as f32;
+    let seconds = v.get("seconds").and_then(serde_json::Value::as_f64).unwrap_or(0.5) as f32;
     ((pan, tilt, zoom) != (0.0, 0.0, 0.0)).then_some(Ask::Step(pan, tilt, zoom, seconds.clamp(0.1, STEP_MAX)))
 }
 

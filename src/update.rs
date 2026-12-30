@@ -494,11 +494,8 @@ pub(crate) fn left_over_programs(exe: &Path) -> Vec<PathBuf> {
 /// earlier one is still in use (by a copy of GAZE that hasn't restarted).
 /// Returns where the replaced program is now.
 pub fn swap_in(new: &Path, exe: &Path) -> Result<PathBuf> {
-    let mut last = None;
-    for attempt in 0..6 {
-        if attempt > 0 {
-            std::thread::sleep(Duration::from_millis(500));
-        }
+    let mut tries = 1;
+    loop {
         let old = (1..10)
             .map(|n| sibling(exe, &if n == 1 { ".old".to_string() } else { format!(".old{n}") }))
             .find(|p| !same_name(p, new) && (!p.exists() || std::fs::remove_file(p).is_ok()));
@@ -520,10 +517,13 @@ pub fn swap_in(new: &Path, exe: &Path) -> Result<PathBuf> {
                 }
                 return Ok(old);
             }
-            Err(e) => last = Some(e),
+            Err(e) if tries == 6 => return Err(failed("could not move the running program aside,", exe)(e)),
+            Err(_) => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(500));
+            }
         }
     }
-    Err(failed("could not move the running program aside,", exe)(last.unwrap()))
 }
 
 /// One release on GitHub, for "Other versions" (Settings → About).
@@ -818,7 +818,7 @@ mod tests {
         for f in ["GAZE.exe", "GAZE.old2.exe", "GAZE.new.exe", "notes.old.exe", "GAZE.oldx.exe", "nvr.toml"] {
             std::fs::write(d.join(f), b"x").unwrap();
         }
-        let mut got: Vec<String> = super::left_over_programs(&d.join("GAZE.exe")).iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        let mut got: Vec<String> = left_over_programs(&d.join("GAZE.exe")).iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
         got.sort();
         assert_eq!(got, ["GAZE.new.exe", "GAZE.old2.exe"]);
         let _ = std::fs::remove_dir_all(&d);
@@ -831,14 +831,14 @@ mod tests {
             return;
         };
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let s = super::check(&repo).await.unwrap();
+        let s = check(&repo).await.unwrap();
         assert!(s.latest.is_some(), "{s:?}");
         println!("latest: {:?} available: {} url: {}", s.latest, s.available, s.url);
     }
 
     #[test]
     fn lists_releases_with_the_program_for_this_computer() {
-        let list: Vec<serde_json::Value> = serde_json::from_str(
+        let list: Vec<Value> = serde_json::from_str(
             r#"[
             {"tag_name":"v1.0.2","published_at":"2026-12-01T10:00:00Z","assets":[{"name":"GAZE.exe"},{"name":"GAZE.exe.sha256"}]},
             {"tag_name":"v1.0.10","published_at":"2026-12-09T10:00:00Z","assets":[{"name":"GAZE.exe"},{"name":"GAZE.exe.sha256"}]},
@@ -849,21 +849,21 @@ mod tests {
         ]"#,
         )
         .unwrap();
-        let r = super::release_list(&list, &["GAZE.exe"]);
+        let r = release_list(&list, &["GAZE.exe"]);
         let v: Vec<(&str, bool)> = r.iter().map(|r| (r.version.as_str(), r.ready)).collect();
         assert_eq!(v, [("1.0.10", true), ("1.0.3", false), ("1.0.2", true)], "newest first; drafts, test releases and odd tags left out; no checksum, not ready");
         assert_eq!(r[0].published.as_deref(), Some("2026-12-09T10:00:00Z"));
-        assert!(super::release_list(&list, &[]).iter().all(|r| !r.ready), "nothing ready-made for this computer");
-        assert!(!super::tag_ok("v1.0.4/../x") && !super::tag_ok("latest") && super::tag_ok("v1.0.32"));
+        assert!(release_list(&list, &[]).iter().all(|r| !r.ready), "nothing ready-made for this computer");
+        assert!(!tag_ok("v1.0.4/../x") && !tag_ok("latest") && tag_ok("v1.0.32"));
     }
 
     #[test]
     fn follows_a_renamed_repository() {
-        assert_eq!(super::moved_repo("https://github.com/impulsenz/Gaze/releases/latest").as_deref(), Some("impulsenz/Gaze"));
-        assert_eq!(super::moved_repo("/impulsenz/Gaze/releases/latest?x=1").as_deref(), Some("impulsenz/Gaze"));
-        assert_eq!(super::moved_repo("https://github.com/impulsenz/Gaze/releases/tag/v1.0.1"), None);
-        assert_eq!(super::moved_repo("https://github.com/impulsenz/Gaze/releases"), None);
-        assert_eq!(super::moved_repo("https://github.com/../releases/latest"), None);
+        assert_eq!(moved_repo("https://github.com/impulsenz/Gaze/releases/latest").as_deref(), Some("impulsenz/Gaze"));
+        assert_eq!(moved_repo("/impulsenz/Gaze/releases/latest?x=1").as_deref(), Some("impulsenz/Gaze"));
+        assert_eq!(moved_repo("https://github.com/impulsenz/Gaze/releases/tag/v1.0.1"), None);
+        assert_eq!(moved_repo("https://github.com/impulsenz/Gaze/releases"), None);
+        assert_eq!(moved_repo("https://github.com/../releases/latest"), None);
     }
 
     #[test]
