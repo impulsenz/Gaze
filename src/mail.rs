@@ -14,7 +14,7 @@
 //! the daily report go at once (`collects`); the phone and Windows never wait.
 
 use crate::clock::{DateTime, Local};
-use crate::config::EmailConfig;
+use crate::config::{Channel, EmailConfig};
 use crate::notify::Message;
 use crate::sync::MutexExt;
 use anyhow::{Context, Result, bail};
@@ -428,11 +428,14 @@ pub async fn run_collected(email: impl Fn() -> EmailConfig) {
         match send_collected(dir, &cfg, Local::now()).await {
             Ok(Some(n)) => {
                 info!(target: "notify", "emailed {n} collected notification(s) in one email to {}", cfg.to.trim());
+                crate::notify::went(Channel::Email, &Ok(()));
                 retry_at = None;
             }
             Ok(None) => {}
             Err(e) => {
-                warn!(target: "notify", "the collected email was not sent: {e:#} — trying again in 5 minutes");
+                let why = crate::oswhy::whole(&e);
+                warn!(target: "notify", "the collected email was not sent: {why} — trying again in 5 minutes");
+                crate::notify::went(Channel::Email, &Err(why));
                 retry_at = Some(std::time::Instant::now() + Duration::from_secs(300));
             }
         }
@@ -463,7 +466,7 @@ async fn send_collected(dir: &Path, cfg: &EmailConfig, now: DateTime<Local>) -> 
         if !refused(&e) {
             return Err(e);
         }
-        warn!(target: "notify", "the mail server refused the collected email ({e:#}); sending it without its pictures and videos");
+        warn!(target: "notify", "the mail server refused the collected email ({}); sending it without its pictures and videos", crate::oswhy::whole(&e));
         send_email(cfg, build_collected(cfg, dir, &q, false)?).await?;
     }
     // What was sent goes; what came in or changed meanwhile waits for the next.

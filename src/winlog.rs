@@ -143,7 +143,6 @@ fn lines(events: &[Event]) -> Vec<(bool, String, String)> {
 }
 
 /// Runs for as long as GAZE does.
-#[cfg_attr(not(windows), allow(dead_code))]
 pub async fn run(_mgr: std::sync::Arc<crate::manager::Manager>) {
     let day = Local::now() - Time::days(1);
     // (From when GAZE last ran: why did it end? But no more than three days.)

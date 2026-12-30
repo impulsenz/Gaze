@@ -107,7 +107,6 @@ pub fn cmd(program: impl AsRef<std::ffi::OsStr>) -> tokio::process::Command {
 }
 
 /// The same for programs run and waited on outside tokio.
-#[cfg_attr(not(windows), allow(dead_code))]
 pub fn std_cmd(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     #[allow(unused_mut)]
     let mut c = std::process::Command::new(program);

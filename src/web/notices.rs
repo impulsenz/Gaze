@@ -19,7 +19,7 @@ pub(super) async fn notify_test(State(m): App, Json(mut n): Json<crate::config::
     let title = format!("{}: test notification", m.config().server.name);
     let body = if picture.is_some() { "Notifications work. This is the newest alert picture." } else { "Notifications work." };
     let msg = crate::notify::Message { click: n.address(), picture, ..crate::notify::Message::new(title, body.into(), "white_check_mark") };
-    match crate::notify::send_now(&n, msg, newest.map(|(c, e)| format!("{}~{}", c.cfg.id, e.id))).await {
+    match crate::notify::send_now(&n, msg, newest.map(|(_, e)| e.key())).await {
         Ok(()) => Json(json!({"ok": true, "message": "Sent — check your phone"})).into_response(),
         Err(e) => bad(e),
     }

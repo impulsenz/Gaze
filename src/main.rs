@@ -476,9 +476,9 @@ fn start_jobs(mgr: &std::sync::Arc<manager::Manager>) {
     job(mgr, "siren and warnings", siren::respond);
     job(mgr, "ready phrases", siren::prepare);
     job(mgr, "presence", presence::run);
+    // Shown by the tray icon (tray.rs).
+    job(mgr, "Windows notifications", desktop::run);
     if cfg!(windows) {
-        // Shown by the tray icon (tray.rs).
-        job(mgr, "Windows notifications", desktop::run);
         job(mgr, "Windows' own log", winlog::run);
     }
     job(mgr, "health warnings", health::run);
@@ -553,6 +553,7 @@ async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
     cases::init(&data_dir);
     downloads::init(&data_dir);
     mail::init(&data_dir);
+    notify::init(&data_dir);
     camlog::init(&data_dir);
     if needs_save {
         cfg.save(&path)?;

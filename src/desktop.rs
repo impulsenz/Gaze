@@ -5,16 +5,19 @@
 //! The icon may be a separate program (the companion of the Windows
 //! service, in the signed-in user's session), so the two talk through a
 //! small file: `run` adds each alert with something ticked for Windows
-//! (Settings → Notifications → What to be told about), as soon as it is seen,
+//! (Settings → Notifications → What to be told about), as soon as that comes
+//! into view (`notify::wanted`, as for the phone; "how often" doesn't apply),
 //! to `nvr-data/desktop/alerts.json` with a small square picture; the icon
 //! reads what is new every few seconds (`newer`). Nothing here touches
 //! recording or alerts, and nothing is written when the setting is off.
 
-#![cfg_attr(not(windows), allow(dead_code))]
-
-use crate::manager::Manager;
+use crate::clock::Local;
+use crate::config::Channel;
+use crate::events::{Event, Told};
+use crate::manager::{CameraRuntime, Manager};
+use crate::notify::{self, Seen, Wanted};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -114,92 +117,73 @@ pub fn tell(data_dir: &Path, camera_id: &str, camera: &str, text: &str, open: &s
 }
 
 /// A small square picture of what was seen (the alert's focus, else the middle).
-fn square(rt: &crate::manager::CameraRuntime, e: &crate::events::Event) -> Option<Vec<u8>> {
-    let f = crate::imgutil::decode_jpeg(&std::fs::read(rt.events.dir().join(e.thumb.as_ref()?)).ok()?).ok()?;
+fn square(rt: &CameraRuntime, e: &Event, w: &Wanted) -> Option<Vec<u8>> {
+    let (f, focus) = match notify::picture_now(rt, e, w) {
+        Some(f) => (f, None),
+        None => (crate::imgutil::decode_jpeg(&std::fs::read(rt.events.dir().join(e.thumb.as_ref()?)).ok()?).ok()?, e.focus),
+    };
     let (fw, fh) = (f.width as f32, f.height as f32);
     // The focus box, grown to a square (in pixels) with some room around it.
-    let [x, y, w, h] = e.focus.unwrap_or([0.0, 0.0, 1.0, 1.0]);
+    let [x, y, w, h] = focus.unwrap_or([0.0, 0.0, 1.0, 1.0]);
     let side = ((w * fw).max(h * fh) * 1.3).clamp(32.0, fw.min(fh));
     let cx = ((x + w / 2.0) * fw - side / 2.0).clamp(0.0, fw - side);
     let cy = ((y + h / 2.0) * fh - side / 2.0).clamp(0.0, fh - side);
     f.crop(cx / fw, cy / fh, side / fw, side / fh).resize(PIC, PIC).jpeg(85).ok()
 }
 
-/// A Windows notification for this alert? The kinds ticked for Windows on
-/// this camera (Settings → Notifications, `NotifyConfig::kinds_for`), or a
-/// chosen known person or vehicle when "known" is ticked, or an unknown
-/// person when "unknown" is (once faces were looked for, `looked`).
-fn wanted(n: &crate::config::NotifyConfig, camera: &str, e: &crate::events::Event, names: &[String], chosen: &[String], looked: bool) -> bool {
-    use crate::config::Channel::Windows;
-    crate::notify::kind_wanted(n, camera, Windows, e)
-        || (crate::notify::tells_known(n, camera, Windows) && names.iter().any(|x| chosen.contains(x)))
-        || (crate::notify::tells_unknown(n, camera, Windows) && crate::notify::unknown_person(e, looked))
-}
-
 /// Runs for as long as GAZE does.
 pub async fn run(mgr: Arc<Manager>) {
-    let mut told: HashSet<String> = HashSet::new();
-    let mut first = true;
+    let mut told = Told::default();
+    // Per camera, since when there is something to tell: not what came into view before GAZE started or this was switched on, nor while the
+    // camera was quiet.
+    let mut since = HashMap::new();
     loop {
         tokio::time::sleep(Duration::from_secs(2)).await;
         let cfg = mgr.config();
         let n = &cfg.notify;
         if !n.desktop {
-            first = true;
+            since.clear();
             continue;
         }
-        let now = crate::clock::Local::now();
-        let mode = cfg.modes.effective(crate::notify::is_night(n, now)).to_string();
+        let chosen = notify::chosen_names(&mgr.known, n);
         for rt in mgr.cameras() {
-            for e in rt.events.between(now - crate::clock::Duration::minutes(3), now) {
-                let key = format!("{}|{}", rt.cfg.id, e.id);
-                if told.contains(&key) {
-                    continue;
-                }
-                // Starting (or switched back on): what's already there isn't news.
-                if first {
-                    told.insert(key);
-                    continue;
-                }
-                if e.thumb.is_none() {
-                    continue;
-                }
-                let names = crate::notify::names(&mgr.known, &e);
-                let chosen = crate::notify::chosen_names(&mgr.known, n);
-                let looked = !(cfg.ai.faces || cfg.ai.plates) || e.identified;
-                let maybe_known = (crate::notify::tells_known(n, &rt.cfg.id, crate::config::Channel::Windows)
-                    || crate::notify::tells_unknown(n, &rt.cfg.id, crate::config::Channel::Windows))
-                    && !looked
-                    && (now - e.start).num_seconds() < 300
-                    && e.labels.iter().any(|l| matches!(crate::ai::canon(&l.label), "person" | "vehicle"));
-                if !wanted(n, &rt.cfg.id, &e, &names, &chosen, looked) {
-                    // Faces and plates not looked at yet: ask again later.
-                    if !maybe_known {
-                        told.insert(key);
+            let (id, now) = (&rt.cfg.id, Local::now());
+            let from = *since.entry(id.clone()).or_insert(now);
+            if notify::quiet(&cfg, id) {
+                since.insert(id.clone(), now);
+                continue;
+            }
+            for e in rt.events.recent() {
+                let key = e.key();
+                let before = told.up_to(&key);
+                let s = Seen::new(&mgr, &cfg, &chosen, &rt, e);
+                let Some(w) = notify::wanted(n, Channel::Windows, &s).filter(|w| w.newest > from && w.news(now)) else {
+                    // (Whoever is named in it by hand afterwards isn't news.)
+                    if before.is_none() && s.settled() {
+                        told.add(key, now);
                     }
                     continue;
-                }
-                told.insert(key);
-                if !cfg.modes.notifies(&mode, &rt.cfg.id) || crate::notify::snoozed_until(&rt.cfg.id).is_some() {
+                };
+                if before.is_some_and(|t| w.newest < t + notify::AGAIN) {
                     continue;
                 }
+                let picture = square(&rt, &s.e, &w);
+                if picture.is_none() && now - w.newest < notify::PICTURE {
+                    continue;
+                }
+                told.add(key, w.newest);
                 let item = Item {
                     seq: 0,
                     title: rt.cfg.name.clone(),
-                    text: format!("{} detected at {}", crate::notify::headline(&names, &e), crate::notify::clock(e.start)),
-                    open: format!("#alerts?open={}~{}", e.camera, e.id),
+                    text: format!("{} detected at {}", notify::headline(&s.names, &s.e), notify::clock(w.newest)),
+                    open: format!("#alerts?open={}", s.e.key()),
                     picture: String::new(),
-                    camera: rt.cfg.id.clone(),
+                    camera: id.clone(),
                 };
-                if let Err(err) = add(&mgr.data_dir, item, square(&rt, &e)) {
+                if let Err(err) = add(&mgr.data_dir, item, picture) {
                     tracing::debug!("desktop notification: {err:#}");
                 }
             }
-        }
-        first = false;
-        if told.len() > 5000 {
-            told.clear();
-            first = true;
         }
     }
 }
@@ -225,42 +209,6 @@ mod tests {
         assert!(picture_for_viewer(&d, "2.jpg", Some(&only_front)).is_none(), "another camera's picture");
         assert!(picture_for_viewer(&d, "../nvr.toml", None).is_none(), "only listed pictures");
         let _ = std::fs::remove_dir_all(&d);
-    }
-
-    #[test]
-    fn windows_follow_their_column_of_the_table() {
-        let ev = |labels: serde_json::Value| -> crate::events::Event {
-            serde_json::from_value(serde_json::json!({"id": "x", "camera": "c", "start": "2026-01-01T00:00:00+00:00", "end": "2026-01-01T00:01:00+00:00", "labels": labels}))
-                .unwrap()
-        };
-        let person = ev(serde_json::json!([{"label": "person", "score": 0.9}]));
-        let truck = ev(serde_json::json!([{"label": "truck", "score": 0.9}]));
-        let w = |n: &crate::config::NotifyConfig, cam: &str, e: &crate::events::Event| wanted(n, cam, e, &[], &[], true);
-        let mut n = crate::config::NotifyConfig { objects: vec!["person".into()], cameras: vec!["front".into()], ..Default::default() };
-        // Settings from before the table: as the other notifications.
-        assert!(w(&n, "front", &person) && !w(&n, "back", &person) && !w(&n, "front", &truck));
-        // Windows' own table from before.
-        n.desktop_own = true;
-        n.desktop_kinds.insert("front".into(), vec!["person".into()]);
-        n.desktop_kinds.insert("back".into(), vec!["vehicle".into()]);
-        assert!(w(&n, "front", &person) && !w(&n, "front", &truck));
-        assert!(w(&n, "back", &truck), "a truck is a vehicle");
-        assert!(!w(&n, "back", &person) && !w(&n, "side", &person), "a camera not listed shows none");
-        // The table: its Windows column, whatever phone and email get.
-        let row = crate::config::ChannelKinds { phone: vec!["person".into()], email: vec![], windows: vec!["vehicle".into(), "known".into()] };
-        n.per_camera.insert("front".into(), row);
-        assert!(!w(&n, "front", &person) && w(&n, "front", &truck));
-        // "known": a chosen known person, once recognised.
-        n.known = vec!["k1".into()];
-        assert!(wanted(&n, "front", &person, &["Mum".into()], &["Mum".into()], true));
-        assert!(!wanted(&n, "front", &person, &["Bob".into()], &["Mum".into()], true));
-        // "unknown": a person with no named face, once faces were looked for.
-        n.per_camera.get_mut("front").unwrap().windows = vec!["unknown".into()];
-        assert!(w(&n, "front", &person) && !wanted(&n, "front", &person, &[], &[], false));
-        let mut mum = person;
-        mum.faces = serde_json::from_value(serde_json::json!([{"file": "f.jpg", "print": "", "name": "Mum"}])).unwrap();
-        assert!(!w(&n, "front", &mum), "a named face isn't unknown");
-        assert!(!w(&n, "front", &truck));
     }
 
     #[test]

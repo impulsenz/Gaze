@@ -207,7 +207,7 @@ pub(super) async fn status_value(m: &Arc<Manager>, user: &Viewer, device: &str) 
         "display": cfg.display,
         "live": cfg.live,
         // The user's own layout for this kind of device (else the shared one).
-        "mode": { "current": cfg.modes.current, "effective": cfg.modes.effective(crate::notify::is_night(&cfg.notify, Local::now())), "modes": cfg.modes },
+        "mode": { "current": cfg.modes.current, "effective": cfg.mode_now(), "modes": cfg.modes },
         "dashboard": dashboard,
         "me": user.as_ref().map(|u| crate::users::Me { expires: u.expires, username: u.username.clone(), role: u.role, two_step: u.two_step(), cameras: u.cameras.clone(), faces: u.may_confirm_faces() }),
         "cameras": cameras,

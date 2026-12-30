@@ -184,8 +184,9 @@ const DAYS = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
 const VEHICLE_KINDS = ['car', 'truck', 'bus', 'motorcycle', 'van'];
 const canonKind = (k) => VEHICLE_KINDS.includes(k) ? 'vehicle' : k;
 const canonKinds = (list) => [...new Set((list || []).map(canonKind))];
-const LABEL_GROUP = {person:'person', vehicle:'vehicle', car:'vehicle', truck:'vehicle', bus:'vehicle', motorcycle:'vehicle', bicycle:'vehicle',
-  dog:'animal', cat:'animal', bird:'animal', horse:'animal', cow:'animal', sheep:'animal', bear:'animal'};
+const ANIMALS = ['bird', 'cat', 'dog', 'horse', 'sheep', 'cow', 'elephant', 'bear', 'zebra', 'giraffe'];
+// Which group a kind counts as, for its colour ('' = none of them): the same as in the statistics (`stats::group`).
+const kindGroup = (k) => k === 'person' ? k : ANIMALS.includes(k) ? 'animal' : k === 'bicycle' || canonKind(k) === 'vehicle' ? 'vehicle' : '';
 // The Alerts filter chips. Faces and number plates show alerts where one was found. (Plain recordings aren't
 // listed: they are on the timeline.)
 const FILTER_BASE = [['motion','Motion'],['person','Person'],['vehicle','Vehicle'],['dog','Dog'],['cat','Cat'],['package','Item left/taken'],['sound','Sound'],
@@ -530,7 +531,7 @@ function boxesHtml(ev, labels) {
   }).join('') + '</div>';
 }
 function labelTags(labels, motion) {
-  if (labels && labels.length) return labels.map(l => `<span class="tag ${LABEL_GROUP[l.label] || ''}">${esc(l.label)} ${Math.round(l.score * 100)}%</span>`).join('');
+  if (labels && labels.length) return labels.map(l => `<span class="tag ${kindGroup(l.label)}">${esc(l.label)} ${Math.round(l.score * 100)}%</span>`).join('');
   return motion ? '<span class="tag motion">motion</span>' : '';
 }
 
@@ -5347,7 +5348,7 @@ function declutterAxis(axis, width) {
 function evCat(e) {
   if (!e.labels.length) return 'motion';
   const l = e.labels[0].label;
-  return l === 'package' ? 'package' : (LABEL_GROUP[l] || 'other');
+  return l === 'package' ? 'package' : (kindGroup(l) || 'other');
 }
 // Alert markers for a timeline lane: a thin bar in the colour of the kind
 // of alert for how long it lasted, and above the recording bar the alert's
@@ -7007,7 +7008,7 @@ function makeCard(it) {
     card.dataset.eid = it.event ? it.event.id : '';
     const dur = (new Date(it.end) - new Date(it.start)) / 1000;
     // Top left: a symbol for each thing found (how sure, in the tip).
-    const icons = it.kind === 'event' ? (alertLabels(it.event).length ? [...new Map(alertLabels(it.event).map(l => [l.label, l])).values()].map(l => `<span class="sym ${LABEL_GROUP[l.label] || ''}" title="${esc(l.label)} ${Math.round(l.score * 100)}%">${labelIcon(l.label)}</span>`).join('') : `<span class="sym motion" title="Motion">${labelIcon('motion')}</span>`) : '<span class="tag">recording</span>';
+    const icons = it.kind === 'event' ? (alertLabels(it.event).length ? [...new Map(alertLabels(it.event).map(l => [l.label, l])).values()].map(l => `<span class="sym ${kindGroup(l.label)}" title="${esc(l.label)} ${Math.round(l.score * 100)}%">${labelIcon(l.label)}</span>`).join('') : `<span class="sym motion" title="Motion">${labelIcon('motion')}</span>`) : '<span class="tag">recording</span>';
     card.innerHTML = `<div class="thumb">${it.thumb ? `<div class="zw"><img loading="lazy" src="${esc(it.thumb)}" alt="" data-err="drop">${boxesHtml(it.event, false)}</div>` : ''}
         <div class="tags">${isNew ? '<span class="newb">NEW</span>' : ''}${icons}</div>${whoTag(it.event)}
         <div class="tools">${it.kind === 'event' && status && status.cloud_backup ? `<button type="button" class="small op-only rc-bk" data-bk="${esc(it.camera + '/' + it.event.id)}" title="Back up this alert to the cloud now: its video, to the backup set up in Settings → Backup">☁</button>` : ''}<button type="button" class="small rc-dl" title="${it.download ? 'Download the video' : 'Download the video of this alert from the recordings'}">⇩</button><button type="button" class="small admin-only" data-a="del" title="Delete this alert and its clip">✕</button></div>
@@ -14727,7 +14728,7 @@ function renderDisplay(body) {
     ${osdItemsHtml('go', d.osd, false)}
     <label for="g-fmt">Date &amp; time format</label><div><select id="g-fmt">${CLOCK_FORMATS.map(f => `<option ${f === d.clock_format ? 'selected' : ''}>${f}</option>`).join('')}<option value="custom" ${custom ? 'selected' : ''}>Custom…</option></select>
       <input type="text" id="g-custom" value="${esc(d.clock_format)}" style="margin-top:6px" ${custom ? '' : 'hidden'}>
-      <div class="hint">Preview: <b id="g-prev"></b><br>Codes: YYYY YY · MMMM MMM MM M · DD D · dddd ddd · HH H (24 h) hh h (12 h) · mm ss · A a (AM/PM)</div></div>
+      <div class="hint">Preview: <b id="g-prev"></b> <br>Codes: YYYY YY · MMMM MMM MM M · DD D · dddd ddd · HH H (24 h) hh h (12 h) · mm ss · A a (AM/PM)</div></div>
     <label for="g-osdvid">In saved videos too${tip('Draws the camera’s name, the date and time and your extra text into the videos you download or share and into alert videos sent by email, so they show in any player. Those videos have to be made anew, which takes the computer some time (a download shows how far it is, and offers the video without it at once) and changes the picture slightly; the graphics card does it if one is set up. Recordings, the backup and the Evidence Locker always keep the original picture.')}</label><div class="row"><label class="check"><input type="checkbox" id="g-osdvid" ${d.osd_videos ? 'checked' : ''}> Put the name, time and extra text into downloads, shared videos and emailed alert videos</label></div>
   </div></div><div class="disp-right"><div class="surface" id="go-prev" style="aspect-ratio:16/9;width:100%">${status.cameras[0] ? `<img alt="" style="object-fit:fill" src="live/${enc(status.cameras[0].id)}/frame.jpg">` : ''}</div></div></div><div class="actions"><button class="primary">Save</button></div></form>`;
   const fmt = () => val('g-fmt') === 'custom' ? val('g-custom') : val('g-fmt');
@@ -17385,7 +17386,7 @@ function renderSummarySettings(body) {
         <label for="sm-keep">Keep for${tip('Each camera keeps only its latest summary (a new one replaces it). If no new one is made, it is deleted after this many days. The footage itself is not touched.')}</label><div class="row"><input type="number" id="sm-keep" min="1" max="365" value="${sm.keep_days}" style="width:90px"><span class="muted">days</span></div>
       </div>
       <p class="muted small">Needs object recognition (Settings → AI &amp; models) switched on. Summaries are made one after another when the computer is not busy; recording is never slowed.</p></div>
-    <div class="card"><div class="actions" style="margin:0"><button type="button" class="primary" id="sm-save">Save</button><a class="btn" href="#summaries">Open Summaries to make them now</a></div></div>`;
+    <div class="card"><div class="actions"><button type="button" class="primary" id="sm-save">Save</button><a class="btn" href="#summaries">Open Summaries to make them now</a></div></div>`;
   $('sm-save').onclick = async () => {
     const objs = [...body.querySelectorAll('.sm-obj:checked')].map(c => c.value);
     if (!objs.length) return toast('Choose at least one kind of object to show', true);
@@ -17865,6 +17866,8 @@ async function renderNotify(body) {
   if (!drawnHere(body, 'notify')) return;
   const stCh = (x) => (n.states || {})[x.id] || {phone: !!x.notify, email: !!x.notify, windows: false};
   const em = n.email || {enabled: false, host: '', port: 587, security: 'starttls', username: '', from: '', to: '', hd_clip: true, collect_minutes: 0};
+  // Why the last message didn't go, for the ways that are on.
+  const notSent = [n.enabled && st.phone_error, em.enabled && st.email_error].filter(Boolean).join(' · ');
   // Collected emails: the choices, and a saved value that isn't one of them.
   const everyOpts = [[0, 'Each notification at once'], [15, 'Together every 15 minutes'], [30, 'Together every 30 minutes'], [60, 'Together every hour'], [120, 'Together every 2 hours'], [360, 'Together every 6 hours'], [720, 'Together every 12 hours'], [1440, 'Together once a day']];
   const every = Number(em.collect_minutes) || 0;
@@ -17881,8 +17884,8 @@ async function renderNotify(body) {
     <p class="hint">A camera with nothing ticked sends nothing, parcels included. <b>Known people</b>: the people and vehicles chosen below, when recognised, even when their kind isn't ticked. <b>Unknown people</b>: a person whose face isn't one you've named (untick People and tick this to hear only about strangers; it waits for the face check, and with faces off every person counts). Parcels left or taken: <a href="#settings/parcels">on the Parcels tab</a> (${n.objects.includes('package') ? 'on' : 'off'}). Home / Away / Night and snoozing still apply. A camera added later starts with the kinds ticked anywhere here.</p>
     <div class="form">
       <label>Known people and vehicles${tip('Also tell me when one of these is recognised (by face, or a vehicle by its number plate), on the cameras and channels where Known people is ticked above, even when its kind is not. Example: untick People, tick Mum: only Mum\u2019s visits are sent. Add people and vehicles on the People & vehicles page.')}</label><div>${known.length ? `<div class="row" style="gap:8px;flex-wrap:wrap">${knownPick('person', 'People', known, kn)}${knownPick('vehicle', 'Vehicles', known, kn)}</div>` : '<span class="muted small">None yet: name someone on an alert, or add them on the People & vehicles page.</span>'}</div>
-      <label for="n-gap">How often${tip('So you are not told constantly: after a notification, the same camera waits this long before sending another. 0 = every alert. Example: 5 minutes.')}</label><div class="row"><span class="muted">at most one every</span><input type="number" id="n-gap" min="0" max="240" value="${n.gap_minutes}" style="width:80px"><span class="muted">minutes per camera</span></div>
-      <label for="n-nfrom">At night${tip('A different limit for night time, usually shorter, since someone outside at night matters more. Example: 23:00 to 06:00, one every 0 minutes = every alert at night.')}</label><div class="row"><input type="time" id="n-nfrom" value="${esc(n.night_from)}" style="width:130px"><span class="muted">to</span><input type="time" id="n-nto" value="${esc(n.night_to)}" style="width:130px"><span class="muted">: one every</span><input type="number" id="n-ngap" min="0" max="240" value="${n.night_gap_minutes}" style="width:80px"><span class="muted">minutes — people at night count as suspicious</span></div>
+      <label for="n-gap">How often${tip('So you are not told constantly: after a notification, the same camera waits this long before sending another, and what it sees meanwhile isn\u2019t sent later. 0 = every alert. Example: 5 minutes. Warnings (a person at night, loitering, a crossed line) don\u2019t wait.')}</label><div class="row"><span class="muted">at most one every</span><input type="number" id="n-gap" min="0" max="240" value="${n.gap_minutes}" style="width:80px"><span class="muted">minutes per camera</span></div>
+      <label for="n-nfrom">At night${tip('A different limit for night time, usually shorter, since someone outside at night matters more. Example: 23:00 to 06:00, one every 0 minutes = every alert at night.')}</label><div class="row"><input type="time" id="n-nfrom" value="${esc(n.night_from)}" style="width:130px"><span class="muted">to</span><input type="time" id="n-nto" value="${esc(n.night_to)}" style="width:130px"><span class="muted">: one every</span><input type="number" id="n-ngap" min="0" max="240" value="${n.night_gap_minutes}" style="width:80px"><span class="muted">minutes, but people at night at once, as a warning</span></div>
       <span></span><div><label class="check"><input type="checkbox" id="n-sum" ${n.summary ? 'checked' : ''}> Say who it was when the alert is over</label>
         <div class="hint">A second message with the names of the people and vehicles GAZE recognised, if it knows them.</div></div>
       <span></span><div><label class="check"><input type="checkbox" id="n-health" ${n.health !== false ? 'checked' : ''}> Warn me when something's wrong${tip('A notification when a camera goes offline for more than 2 minutes (and when it\u2019s back), when it stops recording or keeps dropping out, when the backup hasn\u2019t worked for 3 hours or its place is full, and when the recordings drive is nearly full or starts to fail \u2014 so a dead camera never goes unnoticed. It goes to your phone and email, and to Windows notifications if those are on. It is always in the log too.')}</label>
@@ -17925,7 +17928,7 @@ async function renderNotify(body) {
         <label for="m-to">Send to${tip('One or more addresses, separated by commas.')}</label><div><input type="text" id="m-to" value="${esc(em.to)}" placeholder="me@example.com, partner@example.com"></div>
         <span></span><div><label class="check"><input type="checkbox" id="m-clip" ${em.hd_clip !== false ? 'checked' : ''}> Email the alert's video when it is over${tip('Once the alert is over, a second email brings the video of the alert (HD if it was recorded, up to a minute long). Videos too large to email (over about 17 MB) are left out: open the alert in GAZE instead.')}</label></div>
         <label for="m-every">How often to email${tip('So your mail server isn\u2019t flooded: notifications wait, and once the first has waited this long they all go in one email, so at most one email a period and none waits longer. A follow-up about the same alert (who it was, its video) takes the place of the first message. The pictures are attached, numbered as in the list, and the videos while the email stays under about 17 MB.')}</label><div><select id="m-every">${everyOpts.map(([m, t]) => `<option value="${m}" ${m === every ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
-          <div class="hint">Warnings (suspicious activity, a camera offline), tests and the daily report still go at once. The phone and Windows never wait.</div></div>
+          <div class="hint">Warnings (a person at night, loitering, a crossed line, a camera offline), tests and the daily report still go at once. The phone and Windows never wait.</div></div>
       </div></div>
     <div class="card"><h2>Daily report${tip('One message each morning that sums up the last 24 hours: how many alerts, of people, vehicles and animals, who and which plates were recognised, anything after dark, and what needs attention (a camera offline, a drive nearly full or failing). It is built by counting what GAZE stored, with no AI, and goes through the phone and email settings above.')}</h2>
       <p class="muted" style="margin-top:0">Instead of going through every alert, get one short summary each morning. It also lists problems that exist right now, so a quiet message means all is well.</p>
@@ -17936,8 +17939,8 @@ async function renderNotify(body) {
         <span></span><div><label class="check"><input type="checkbox" id="dg-pic" ${dg.picture ? 'checked' : ''}> Include the most important alert picture</label></div>
       </div>
       <div class="actions"><button type="button" id="dg-test">Send a test report now</button><span class="muted small" style="margin-left:auto">Uses the saved settings: press Save first.</span></div></div>
-    <div class="card"><div class="actions" style="margin:0"><button type="button" class="primary" id="n-save">Save</button><button type="button" id="n-test">Send a test</button>
-      <span class="muted" style="margin-left:auto">${st.sent ? `${st.sent} sent since GAZE started${st.last_sent ? ', last ' + fmtDate(st.last_sent) : ''}` : ''}${st.last_error ? ` <span class="errc">· ${esc(st.last_error)}</span>` : ''}</span></div></div>`;
+    <div class="card"><div class="actions"><button type="button" class="primary" id="n-save">Save</button><button type="button" id="n-test">Send a test</button>
+      <span class="muted" style="margin-left:auto">${st.sent ? `${st.sent} sent since GAZE started${st.last_sent ? ', last ' + fmtDate(st.last_sent) : ''}` : ''}${notSent ? ` <span class="errc">· ${esc(notSent)}</span>` : ''}</span></div></div>`;
   const upd = () => { $('n-sub').textContent = sub(); };
   upd(); $('n-topic').oninput = upd; $('n-server').oninput = upd;
   // Remove the saved ntfy token: an empty field means "keep it", so this saves at once with forget_token.
@@ -18411,7 +18414,7 @@ function evCards(box, c, items) {
 function evCard(it) {
   const i = it.kept, card = document.createElement('div'), admin = isAdmin(), op = mayAct();
   card.className = 'rc' + (i.protected ? ' prot' : ''); card.dataset.item = i.id; card.title = i.title;
-  const seen = evSeen(i).map(l => `<span class="sym ${LABEL_GROUP[l] || ''}" title="${esc(l)}">${labelIcon(l)}</span>`).join('');
+  const seen = evSeen(i).map(l => `<span class="sym ${kindGroup(l)}" title="${esc(l)}">${labelIcon(l)}</span>`).join('');
   card.innerHTML = `<div class="thumb">${i.copying ? '<div class="ev-busy"><span class="spinner"></span>Copying into the case…<span class="muted small">It is already protected. This page updates by itself.</span></div>'
       : i.error ? `<div class="ev-busy ev-failed">Copying failed<span class="small">${esc(i.error)}</span></div>` : it.thumb ? `<div class="zw"><img loading="lazy" src="${it.thumb}" alt="" data-err="drop"></div>` : ''}
       <div class="tags">${i.protected ? '<span class="sym ev-prot" title="Protected: the original footage can\'t be deleted">🔒</span>' : ''}${seen}${it.play || i.copying || i.error ? '' : '<span class="tag">picture</span>'}</div>

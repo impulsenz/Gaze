@@ -74,10 +74,10 @@ pub struct Event {
     /// Areas where something was left or taken (checked for packages).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<ItemChange>,
-    /// Phone notifications sent: 1 = picture, 2 = picture and summary.
+    /// What the phone and email were told about it (`notify::TOLD` …: the phone's in the lower half, the email's in the upper).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub notified: u8,
-    /// Why this looks suspicious (empty = not suspicious).
+    /// Why this looked suspicious (old alerts only: nothing says so any more).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub suspicious: String,
     /// The camera itself reported it (its own detection, over ONVIF).
@@ -232,9 +232,42 @@ impl Event {
         self.from_camera || self.labels.iter().any(|l| l.score >= 1.0 && !matches!(l.label.as_str(), "sound" | "package"))
     }
 
+    /// When the first of these kinds was seen in it: maybe minutes after it began, with a car or with motion only.
+    pub fn first_seen(&self, kind: impl Fn(&str) -> bool) -> Option<DateTime<Local>> {
+        self.labels.iter().filter(|l| kind(&l.label)).map(|l| self.since(l)).min()
+    }
+
+    /// Since when this was seen in it.
+    pub fn since(&self, l: &Label) -> DateTime<Local> {
+        l.first.unwrap_or(self.start)
+    }
+
+    /// "<camera>~<alert id>": its name in links to it, and in the log.
+    pub fn key(&self) -> String {
+        format!("{}~{}", self.camera, self.id)
+    }
+
     #[cfg(test)]
     pub fn has_label(&self, l: &str) -> bool {
         self.labels.iter().any(|x| x.label == l)
+    }
+}
+
+/// What was told about each alert (to a webhook, as a Windows notification …), for longer than they are `recent`: up to what came into view
+/// then. (Not when it was told: a clock set back meanwhile would make that old news again.)
+#[derive(Default)]
+pub struct Told(HashMap<String, DateTime<Local>>);
+
+impl Told {
+    pub fn up_to(&self, key: &str) -> Option<DateTime<Local>> {
+        self.0.get(key).copied()
+    }
+
+    /// False: something was told about it already.
+    pub fn add(&mut self, key: String, up_to: DateTime<Local>) -> bool {
+        let now = Local::now();
+        self.0.retain(|_, at| now - *at < crate::clock::Duration::hours(1));
+        self.0.insert(key, up_to).is_none()
     }
 }
 
@@ -523,10 +556,7 @@ impl EventStore {
     /// descriptions, faces) is kept.
     pub fn save_detected(&self, mut e: Event) {
         if let Some(old) = self.get(&e.id) {
-            e.notified = e.notified.max(old.notified);
-            if e.suspicious.is_empty() {
-                e.suspicious = old.suspicious;
-            }
+            e.notified = old.notified;
             if e.faces.is_empty() {
                 e.faces = old.faces;
             }
@@ -599,6 +629,14 @@ impl EventStore {
 
     pub fn between(&self, from: DateTime<Local>, to: DateTime<Local>) -> Vec<Event> {
         self.shared.events.reader().iter().filter(|e| e.end >= from && e.start <= to).cloned().collect()
+    }
+
+    /// The alerts going on, and those that ended in the last 20 minutes: where notifications, webhooks, the siren … look for news. (Not only
+    /// those that began just now: an alert is up to 10 minutes old, from motion only, when a person comes into view. Until it is over its
+    /// start stands for its end.)
+    pub fn recent(&self) -> Vec<Event> {
+        let now = Local::now();
+        self.between(now - crate::clock::Duration::minutes(20), now)
     }
 
     /// What `f` makes of each event, for those it wants (nothing else copied). It holds up saving events: no slow work.

@@ -45,6 +45,7 @@
 //!   gaze/<camera>/state/<name>/check       anything: look now
 
 use crate::config::CameraConfig;
+use crate::events::Told;
 use crate::manager::Manager;
 use crate::sync::MutexExt;
 use rumqttc::{AsyncClient, Event, LastWill, MqttOptions, Packet, QoS};
@@ -381,7 +382,10 @@ async fn session(mgr: &Arc<Manager>, cfg: &crate::config::MqttConfig) {
     // Last published values, to send only changes.
     let mut sent: HashMap<String, String> = HashMap::new();
     // (Alerts from before this start aren't news.)
-    let mut seen_events: HashSet<String> = mgr.cameras().iter().flat_map(|rt| recent_alerts(rt).into_iter().filter(|e| e.thumb.is_some()).map(|e| alert_key(rt, &e))).collect();
+    let mut told = Told::default();
+    for rt in mgr.cameras() {
+        rt.events.recent().iter().filter(|e| e.thumb.is_some()).for_each(|e| _ = told.add(e.key(), e.start));
+    }
     let mut first = true;
     let mut live: HashMap<String, usize> = HashMap::new();
     // Counted once a minute.
@@ -459,7 +463,7 @@ async fn session(mgr: &Arc<Manager>, cfg: &crate::config::MqttConfig) {
                         states_sig = sig;
                     }
                 }
-                publish_state(mgr, &client, &p, &mut sent, &mut seen_events).await;
+                publish_state(mgr, &client, &p, &mut sent, &mut told).await;
                 if system_at.is_none_or(|t| t.elapsed() >= SYSTEM_EVERY) || !sent.contains_key(&format!("{p}/system")) {
                     system_at = Some(Instant::now());
                     put(&client, &mut sent, format!("{p}/system"), system(mgr, &mgr.config()).to_string()).await;
@@ -512,20 +516,9 @@ async fn put(client: &AsyncClient, sent: &mut HashMap<String, String>, topic: St
     }
 }
 
-/// Alerts of the last two minutes.
-fn recent_alerts(rt: &crate::manager::CameraRuntime) -> Vec<crate::events::Event> {
-    let now = crate::clock::Local::now();
-    rt.events.between(now - crate::clock::Duration::minutes(2), now)
-}
-
-fn alert_key(rt: &crate::manager::CameraRuntime, e: &crate::events::Event) -> String {
-    format!("{}|{}", rt.cfg.id, e.id)
-}
-
-async fn publish_state(mgr: &Arc<Manager>, client: &AsyncClient, p: &str, sent: &mut HashMap<String, String>, seen: &mut HashSet<String>) {
+async fn publish_state(mgr: &Arc<Manager>, client: &AsyncClient, p: &str, sent: &mut HashMap<String, String>, told: &mut Told) {
     let cfg = mgr.config();
-    let night = crate::notify::is_night(&cfg.notify, crate::clock::Local::now());
-    put(client, sent, format!("{p}/mode"), cfg.modes.effective(night).to_string()).await;
+    put(client, sent, format!("{p}/mode"), cfg.mode_now().to_string()).await;
     for rt in mgr.cameras() {
         let id = slug(&rt.cfg.id);
         let onoff = |b: bool| if b { "ON" } else { "OFF" }.to_string();
@@ -588,14 +581,13 @@ async fn publish_state(mgr: &Arc<Manager>, client: &AsyncClient, p: &str, sent: 
             }
         }
         // New alerts: their details and picture.
-        for e in recent_alerts(&rt) {
+        for e in rt.events.recent() {
             if e.labels.is_empty() && !e.motion {
                 continue;
             }
-            let key = alert_key(&rt, &e);
             // An alert is announced once its picture is there.
             let Some(thumb) = e.thumb.as_ref() else { continue };
-            if !seen.insert(key) {
+            if !told.add(e.key(), e.start) {
                 continue;
             }
             let ev = json!({
@@ -611,9 +603,6 @@ async fn publish_state(mgr: &Arc<Manager>, client: &AsyncClient, p: &str, sent: 
                 let _ = client.publish(format!("{p}/{id}/snapshot"), QoS::AtLeastOnce, true, jpg).await;
             }
         }
-    }
-    if seen.len() > 5000 {
-        seen.clear();
     }
 }
 

@@ -96,7 +96,6 @@ pub fn own_port(listen: &str) -> u16 {
 }
 
 /// Where the GAZE with these settings answers: as it noted itself, else as its settings say.
-#[cfg_attr(not(windows), allow(dead_code))]
 pub fn address_of(config: &Path) -> Address {
     let noted = std::fs::read(data_dir(config).join("address.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
     noted.unwrap_or_else(|| Address { port: port_of(config), https_port: https_port_of(config) })
@@ -128,7 +127,6 @@ pub async fn page_port(listen: &str) -> anyhow::Result<(tokio::net::TcpListener,
 }
 
 /// The web port from the settings file (8080 if there's none yet).
-#[cfg_attr(not(windows), allow(dead_code))]
 fn port_of(config: &Path) -> u16 {
     std::fs::read_to_string(config)
         .ok()
@@ -145,7 +143,6 @@ fn port_of(config: &Path) -> u16 {
 
 /// The secure (https) port in a settings file: 8443 when not set (the
 /// default), or set to 0 by a version from before https was always on.
-#[cfg_attr(not(windows), allow(dead_code))]
 fn https_port_of(config: &Path) -> u16 {
     std::fs::read_to_string(config)
         .ok()

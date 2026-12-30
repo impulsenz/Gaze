@@ -17,7 +17,7 @@ const MAX: u64 = 256 * 1024;
 /// Where the notifier finds GAZE and how it signs in.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Conn {
-    /// GAZE's address as the browser had it, ending in "/" (http://192.168.1.20:8080/).
+    /// GAZE's address as the browser had it, ending in "/" (https://192.168.1.20:8443/).
     pub url: String,
     /// An access token of the account that made the download ("gaze_…").
     pub token: String,

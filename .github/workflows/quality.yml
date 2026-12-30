@@ -167,6 +167,9 @@ jobs:
       - name: An alert plays on its card
         if: ${{ !cancelled() && steps.smoke.outcome != 'skipped' }}
         run: node tools/e2e/alert-hover.js
+      - name: Notifications (whoever comes later is told, once, while the mail server refuses too)
+        if: ${{ !cancelled() && steps.smoke.outcome != 'skipped' }}
+        run: node tools/e2e/notifications.js
       - name: Live's layouts fill the screen
         if: ${{ !cancelled() && steps.smoke.outcome != 'skipped' }}
         run: node tools/e2e/layouts.js

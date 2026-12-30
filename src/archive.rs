@@ -316,7 +316,7 @@ pub async fn run(mgr: Arc<Manager>) {
                         }
                     }
                     Err(e) => {
-                        let msg = crate::oswhy::explained(&format!("{e:#}")).into_owned();
+                        let msg = crate::oswhy::whole(&e);
                         warn!("[{name}] deep storage: {msg}");
                         job.fail(&msg);
                         STATUS.locked().last_error = Some(msg);

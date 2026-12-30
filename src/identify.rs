@@ -310,7 +310,7 @@ async fn identify(mgr: &Manager, rt: &CameraRuntime, store: &EventStore, mut e: 
         }
     }
     if !notes.is_empty() {
-        info!(target: "event", alert = %format!("{}~{}", rt.cfg.id, e.id), "[{}] {}", rt.cfg.name, notes.join("; "));
+        info!(target: "event", alert = %e.key(), "[{}] {}", rt.cfg.name, notes.join("; "));
     }
     // (It took a while: what else has changed since, such as what was notified, stays.)
     store.edit(&e.id, |x| {
@@ -536,6 +536,11 @@ async fn pictures_from_recordings(mgr: Arc<Manager>) {
     }
 }
 
+/// Is there something in this alert to look for faces or plates on?
+pub fn looks_at(e: &Event) -> bool {
+    e.boxes.iter().any(|b| b.label == "person" || VEHICLES.contains(&b.label.as_str()))
+}
+
 /// Background job: alerts with people or vehicles, newest first.
 pub async fn run(mgr: Arc<Manager>) {
     tokio::spawn(pictures_from_recordings(mgr.clone()));
@@ -551,7 +556,7 @@ pub async fn run(mgr: Arc<Manager>) {
                     .all()
                     .into_iter()
                     .filter(|e| !e.identified && e.start > cutoff && (crate::clock::Local::now() - e.end).num_seconds() > 20 && !rt.in_progress(e))
-                    .filter(|e| e.boxes.iter().any(|b| b.label == "person" || VEHICLES.contains(&b.label.as_str())))
+                    .filter(looks_at)
                     .collect();
                 todo.sort_by_key(|x| std::cmp::Reverse(x.start));
                 todo.truncate(20);

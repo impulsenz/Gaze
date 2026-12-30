@@ -350,22 +350,13 @@ pub const RESPONSES: &[&str] = &["", "say", "siren"];
 /// The same camera answers again only after this long.
 const RESPOND_GAP: Duration = Duration::from_secs(180);
 
-/// Does this alert call for an answer: a person seen in it?
-fn person_seen(e: &crate::events::Event) -> bool {
-    e.labels.iter().any(|l| l.label == "person")
-}
-
-/// Which alerts are new since the last look (`seen`: the newest start per camera;
-/// a camera seen for the first time starts from now, so nothing from before
-/// GAZE started is answered).
-fn new_people(seen: &mut HashMap<String, DateTime<Local>>, camera: &str, events: &[crate::events::Event], now: DateTime<Local>) -> bool {
-    let last = *seen.entry(camera.to_string()).or_insert(now);
-    let mut found = false;
-    for e in events.iter().filter(|e| e.start > last) {
-        seen.insert(camera.to_string(), e.start.max(*seen.get(camera).unwrap_or(&last)));
-        found |= person_seen(e);
-    }
-    found
+/// Has a person come into view since the last look, in a new alert or in one going on? (`seen`: when the last one did, per
+/// camera; at the first look at a camera that is now, so nobody from before GAZE started is answered.)
+fn new_person(seen: &mut HashMap<String, DateTime<Local>>, camera: &str, events: &[crate::events::Event], now: DateTime<Local>) -> bool {
+    let last = seen.entry(camera.to_string()).or_insert(now);
+    let newest = events.iter().filter_map(|e| e.first_seen(|k| k == "person")).max().filter(|at| at > last);
+    *last = newest.unwrap_or(*last);
+    newest.is_some()
 }
 
 /// The mode's answer to a person seen, on the cameras with two-way audio that
@@ -379,11 +370,12 @@ pub async fn respond(m: Arc<Manager>) {
         tick.tick().await;
         let cfg = m.config();
         let now = Local::now();
-        let mode = cfg.modes.effective(crate::notify::is_night(&cfg.notify, now)).to_string();
+        let mode = cfg.mode_now().to_string();
         let mc = cfg.modes.mode(&mode).clone();
         for rt in m.cameras() {
             let cam = &rt.cfg;
-            let fresh = new_people(&mut seen, &cam.id, &rt.events.between(now - crate::clock::Duration::minutes(2), now), now);
+            // (Looked at whatever the mode, so that who came before it was changed isn't answered now.)
+            let fresh = new_person(&mut seen, &cam.id, &rt.events.recent(), now);
             if !fresh || mc.respond.is_empty() || !cam.talk || !(mc.cameras.is_empty() || mc.cameras.contains(&cam.id)) || crate::notify::snoozed_until(&cam.id).is_some() {
                 continue;
             }
@@ -412,25 +404,25 @@ pub async fn respond(m: Arc<Manager>) {
 mod respond_tests {
     use super::*;
 
-    fn ev(start: DateTime<Local>, label: &str) -> crate::events::Event {
-        let mut e: crate::events::Event = serde_json::from_value(serde_json::json!({"id": "x", "camera": "c", "start": start, "end": start})).unwrap();
-        if !label.is_empty() {
-            e.labels.push(serde_json::from_value(serde_json::json!({"label": label, "score": 0.9})).unwrap());
-        }
-        e
-    }
-
     #[test]
-    fn only_people_seen_after_the_first_look_are_answered() {
-        let now = Local::now();
+    fn a_person_is_answered_once_when_they_come_into_view() {
+        let began = Local::now();
+        let at = |s: i64| began + crate::clock::Duration::seconds(s);
+        // An alert: when it began, and when each kind was first seen in it.
+        let ev = |start: i64, seen: &[(&str, i64)]| {
+            let labels: Vec<_> = seen.iter().map(|(l, s)| serde_json::json!({"label": l, "score": 0.9, "first": at(*s)})).collect();
+            serde_json::from_value::<crate::events::Event>(serde_json::json!({"id": "x", "camera": "c", "start": at(start), "end": at(start), "labels": labels})).unwrap()
+        };
         let mut seen = HashMap::new();
-        // Alerts from before GAZE looked: not answered.
-        assert!(!new_people(&mut seen, "c", &[ev(now - crate::clock::Duration::seconds(30), "person")], now));
-        let later = now + crate::clock::Duration::seconds(5);
-        assert!(!new_people(&mut seen, "c", &[ev(later, "car")], later));
-        let later2 = later + crate::clock::Duration::seconds(5);
-        assert!(new_people(&mut seen, "c", &[ev(later, "car"), ev(later2, "person")], later2));
-        // The same alert again (it is still going on): not a second time.
-        assert!(!new_people(&mut seen, "c", &[ev(later2, "person")], later2 + crate::clock::Duration::seconds(2)));
+        // From before GAZE looked: not answered.
+        assert!(!new_person(&mut seen, "c", &[ev(-30, &[("person", -30)])], at(0)));
+        assert!(!new_person(&mut seen, "c", &[ev(5, &[("vehicle", 5)])], at(6)));
+        // Three minutes later someone walks up, in the same alert.
+        let joined = ev(5, &[("vehicle", 5), ("person", 185)]);
+        assert!(new_person(&mut seen, "c", std::slice::from_ref(&joined), at(186)));
+        assert!(!new_person(&mut seen, "c", std::slice::from_ref(&joined), at(188)), "once");
+        // The next alert; and one that began with motion before GAZE first looked.
+        assert!(new_person(&mut seen, "c", &[joined, ev(400, &[("person", 401)])], at(402)));
+        assert!(!new_person(&mut seen, "d", &[], at(0)) && new_person(&mut seen, "d", &[ev(-300, &[("person", 10)])], at(11)));
     }
 }

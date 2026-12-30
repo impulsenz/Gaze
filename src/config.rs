@@ -823,7 +823,7 @@ pub struct NotifyConfig {
 /// One camera's row of the notification table: the kinds told to each
 /// channel ("person", "vehicle", …, "sound", "known" for the chosen known
 /// people and vehicles, `NotifyConfig::known`, and "unknown" for a person
-/// whose face isn't a named one, `notify::unknown_person`).
+/// whose face isn't a named one, `notify::Seen`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct ChannelKinds {
@@ -883,7 +883,7 @@ impl NotifyConfig {
     }
 }
 
-/// How a parcel left or taken is told (`notify.rs` `parcel_round`): once
+/// How a parcel left or taken is told (`notify::parcels`): once
 /// the parcel watch has decided, with the picture of the spot after.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -1454,6 +1454,11 @@ impl DetectConfig {
     /// (then "only recognised objects" can't apply).
     pub fn alert_on_motion(&self) -> bool {
         self.trigger == "motion" || !self.ai
+    }
+
+    /// How many seconds an alert stays open after the last thing seen, in case more comes.
+    pub fn kept_open(&self) -> i64 {
+        self.post_seconds.max(self.join_seconds).max(3) as i64
     }
 }
 
@@ -2132,6 +2137,11 @@ impl CameraConfig {
 }
 
 impl Config {
+    /// The mode in force now: "home", "away" or "night".
+    pub fn mode_now(&self) -> &str {
+        self.modes.effective(crate::notify::is_night(&self.notify, crate::clock::Local::now()))
+    }
+
     /// Load the config, creating a default one if missing. Returns whether
     /// the file was created or migrated (and so should be saved).
     pub fn load_or_create(path: &Path) -> Result<(Self, bool)> {

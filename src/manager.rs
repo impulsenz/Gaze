@@ -7,7 +7,7 @@ use crate::buffer::{self, EventBuffer};
 use crate::clock::{DateTime, Local};
 use crate::config::{AiConfig, CameraConfig, CloudConfig, Config, DashboardConfig, DisplayConfig, HardwareConfig, LiveConfig, StorageConfig};
 use crate::detect::Detector;
-use crate::events::EventStore;
+use crate::events::{Event, EventStore};
 use crate::live::{Live, Quality};
 use crate::recorder::{RecSpec, Recorder};
 use crate::relay::Relay;
@@ -184,11 +184,18 @@ impl CameraRuntime {
     }
 
     /// Is this alert still going on (its end not known yet)?
-    pub fn in_progress(&self, e: &crate::events::Event) -> bool {
+    pub fn in_progress(&self, e: &Event) -> bool {
         self.detector().is_some_and(|d| {
             let s = d.status();
             s.event_active && s.last_event == Some(e.start)
         })
+    }
+
+    /// What the camera sees now, for telling about one of these kinds that isn't in the alert's own picture (which shows what is surest: maybe
+    /// the car it began with, and not the person who came later). None when it is there, or the alert is over.
+    pub fn picture_now(&self, e: &Event, kind: impl Fn(&str) -> bool) -> Option<crate::imgutil::Frame> {
+        let missing = !e.boxes.is_empty() && !e.boxes.iter().any(|b| kind(&b.label));
+        if missing && self.in_progress(e) { self.detector()?.latest_frame() } else { None }
     }
 
     pub fn live(&self, q: Quality) -> Arc<Live> {
@@ -465,7 +472,7 @@ impl Manager {
         // it's only watched live (its footage is read from there).
         let mut cam = cam.clone();
         // Privacy areas only in the modes chosen for them (Home / Away / Night).
-        let mode = cfg.modes.effective(crate::notify::is_night(&cfg.notify, Local::now())).to_string();
+        let mode = cfg.mode_now().to_string();
         if !cam.privacy_on_in(&mode) {
             cam.privacy.clear();
         }
@@ -823,7 +830,7 @@ impl Manager {
                 _ = self.mode_changed.notified() => {}
             }
             let cfg = self.config();
-            let mode = cfg.modes.effective(crate::notify::is_night(&cfg.notify, Local::now())).to_string();
+            let mode = cfg.mode_now().to_string();
             let differs = |c: &CameraConfig| self.camera(&c.id).is_some_and(|rt| c.privacy_on_in(&mode) != !rt.cfg.privacy.is_empty() || c.use_in(&mode) != rt.mode_use);
             if !cfg.cameras.iter().any(&differs) {
                 continue;

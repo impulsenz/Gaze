@@ -575,7 +575,7 @@ pub(super) async fn share_email(State(m): App, user: Viewer, Json(r): Json<Share
             tracing::info!(target: "event", "{who} shared an alert of {} by email to {}", r.camera, to.join(", "));
             Json(json!({"message": format!("Sent to {}", to.join(", "))})).into_response()
         }
-        Err(e) => err(StatusCode::BAD_GATEWAY, format!("{e:#}")),
+        Err(e) => err(StatusCode::BAD_GATEWAY, crate::oswhy::whole(&e)),
     }
 }
 

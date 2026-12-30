@@ -18,16 +18,18 @@ pub const KINDS: [&str; 6] = ["person", "vehicle", "animal", "package", "other",
 /// The most days that can be asked for.
 pub const MAX_DAYS: i64 = 90;
 
-const VEHICLES: [&str; 6] = ["vehicle", "car", "truck", "bus", "motorcycle", "bicycle"];
-
 /// Which kind an alert counts as: its first (best) label's group, or
 /// motion when nothing was recognised (the same as the page's `evCat`).
 pub fn kind_of(e: &Event) -> usize {
-    let Some(l) = e.labels.first().map(|l| l.label.as_str()) else { return 5 };
-    match l {
+    e.labels.first().map_or(5, |l| group(&l.label))
+}
+
+/// Which of `KINDS` a label counts as.
+pub fn group(label: &str) -> usize {
+    match crate::ai::canon(label) {
         "person" => 0,
-        _ if VEHICLES.contains(&l) => 1,
-        _ if crate::ai::ANIMALS.contains(&l) || crate::ai::PETS.contains(&l) => 2,
+        "vehicle" | "bicycle" => 1,
+        l if crate::ai::ANIMALS.contains(&l) => 2,
         "package" => 3,
         _ => 4,
     }

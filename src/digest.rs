@@ -40,11 +40,13 @@ struct Kinds {
 fn kinds(e: &Event) -> Kinds {
     let mut k = Kinds::default();
     for l in &e.labels {
-        match l.label.as_str() {
+        // (A sound, a boat … is an alert, but none of these.)
+        match crate::stats::KINDS[crate::stats::group(&l.label)] {
             "person" => k.person = true,
-            "vehicle" | "bicycle" => k.vehicle = true,
+            "vehicle" => k.vehicle = true,
+            "animal" => k.animal = true,
             "package" => k.parcel = true,
-            _ => k.animal = true,
+            _ => {}
         }
     }
     k.parcel |= !e.items.is_empty();
@@ -69,7 +71,8 @@ pub fn compose(server: &str, from: DateTime<Local>, to: DateTime<Local>, cams: &
     let mut per_cam: Vec<(usize, &str)> = Vec::new();
     let mut who: BTreeMap<String, usize> = BTreeMap::new();
     let mut after_dark: Vec<(DateTime<Local>, String)> = Vec::new();
-    let mut suspicious: Vec<(DateTime<Local>, String)> = Vec::new();
+    // A line crossed, or loitering.
+    let mut odd: Vec<(DateTime<Local>, String)> = Vec::new();
     // (rank, time, camera, thumb): the best picture wins.
     let mut best: Option<(u8, DateTime<Local>, usize, String)> = None;
     let mut alerts = 0;
@@ -94,8 +97,9 @@ pub fn compose(server: &str, from: DateTime<Local>, to: DateTime<Local>, cams: &
                 let what = if k.person { "person" } else { "vehicle" };
                 after_dark.push((e.start, format!("{} {}: {what}", when(e.start), cam.name)));
             }
-            if !e.suspicious.is_empty() {
-                suspicious.push((e.start, format!("{} {}: {}", when(e.start), cam.name, e.suspicious)));
+            let note = crate::notify::zone_alarm(e);
+            if let Some(n) = note {
+                odd.push((e.start, format!("{} {}: {n}", when(e.start), cam.name)));
             }
             if let Some(t) = &e.thumb {
                 // A person at night matters most, then any person, then a vehicle.
@@ -107,7 +111,7 @@ pub fn compose(server: &str, from: DateTime<Local>, to: DateTime<Local>, cams: &
                     2
                 } else {
                     1
-                } + if e.suspicious.is_empty() { 0 } else { 1 };
+                } + note.is_some() as u8;
                 if best.as_ref().is_none_or(|(r, at, _, _)| (rank, e.start) > (*r, *at)) {
                     best = Some((rank, e.start, ci, t.clone()));
                 }
@@ -115,7 +119,7 @@ pub fn compose(server: &str, from: DateTime<Local>, to: DateTime<Local>, cams: &
         }
     }
     after_dark.sort();
-    suspicious.sort();
+    odd.sort();
 
     let mut lines: Vec<String> = Vec::new();
     let since = from.format("%H:%M").to_string();
@@ -147,7 +151,7 @@ pub fn compose(server: &str, from: DateTime<Local>, to: DateTime<Local>, cams: &
             let list: Vec<String> = w.iter().take(6).map(|(n, c)| if **c > 1 { format!("{n} ×{c}") } else { (*n).clone() }).collect();
             lines.push(format!("Recognised: {}.", list.join(", ")));
         }
-        for (heading, items) in [("After dark:", &after_dark), ("Worth a look:", &suspicious)] {
+        for (heading, items) in [("After dark:", &after_dark), ("Worth a look:", &odd)] {
             if !items.is_empty() {
                 lines.push(heading.to_string());
                 lines.extend(items.iter().take(5).map(|(_, t)| format!(" – {t}")));
@@ -297,16 +301,18 @@ mod tests {
         let mut b = ev("b", from + crate::clock::Duration::hours(2), &["vehicle"]);
         b.plates = vec!["ABC123".into()];
         let c = ev("c", from + crate::clock::Duration::hours(3), &["dog"]);
+        let mut s = ev("s", from + crate::clock::Duration::hours(4), &["sound"]);
+        s.notes = vec!["Person in Yard".into(), "Person loitering in Yard (60 s+)".into()];
         let old = ev("old", from - crate::clock::Duration::hours(1), &["person"]); // before the period
-        let cams = [CamDay { name: "Front".into(), events: vec![a, b, old] }, CamDay { name: "Back".into(), events: vec![c] }];
+        let cams = [CamDay { name: "Front".into(), events: vec![a, b, old] }, CamDay { name: "Back".into(), events: vec![c, s] }, CamDay { name: "Shed".into(), events: vec![] }];
         let d = compose("Home", from, to, &cams, &["Garage: camera offline".into()], &night);
-        assert_eq!(d.alerts, 3);
-        assert_eq!(d.title, "Home: 3 alerts");
+        assert_eq!(d.alerts, 4);
+        assert_eq!(d.title, "Home: 4 alerts");
         assert!(d.body.contains("1 person · 1 vehicle · 1 animal"), "{}", d.body);
-        assert!(d.body.contains("Busiest: Front (2). Quietest: Back (1)."), "{}", d.body);
-        assert!(d.body.contains("Recognised: ABC123") || d.body.contains("Sam"), "{}", d.body);
-        assert!(d.body.contains("plate ABC123") && d.body.contains("Sam"), "{}", d.body);
+        assert!(d.body.contains("Busiest: Back (2). Quietest: Shed (0)."), "{}", d.body);
+        assert!(d.body.contains("Recognised: Sam, plate ABC123."), "{}", d.body);
         assert!(d.body.contains("After dark:\n – yesterday 23:00 Front: person"), "{}", d.body);
+        assert!(d.body.contains("Worth a look:\n – yesterday 12:00 Back: Person loitering in Yard (60 s+)"), "{}", d.body);
         assert!(d.body.contains("Needs attention:\n – Garage: camera offline"));
         // The picture is the person at night, from the first camera.
         assert_eq!(d.picture, Some((0, "a.jpg".into())));

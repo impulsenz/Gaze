@@ -18,6 +18,18 @@ pub fn explained(text: &str) -> Cow<'_, str> {
     if cfg!(windows) { with_meanings(text) } else { text.into() }
 }
 
+/// An error with all its reasons, `explained`. (Each once: some errors say their reason themselves, and "{:#}" would then say it twice.)
+pub fn whole(e: &anyhow::Error) -> String {
+    let mut out = String::new();
+    for why in e.chain().map(|e| e.to_string()) {
+        if !out.ends_with(&why) {
+            out += if out.is_empty() { "" } else { ": " };
+            out += &why;
+        }
+    }
+    explained(&out).into_owned()
+}
+
 fn with_meanings(text: &str) -> Cow<'_, str> {
     let (mut out, mut done) = (String::new(), 0);
     for (i, _) in text.match_indices('(') {
@@ -317,6 +329,27 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         let Fault { why, full } = place(&dir, "Invalid argument").await.unwrap();
         assert!(!full && why.starts_with(&format!("GAZE can't save in {}: ", dir.display())) && why.contains("isn't there"), "{why}");
+    }
+
+    #[test]
+    fn says_every_reason_once() {
+        use anyhow::Context;
+        /// It says its reason itself, and gives it as its source too.
+        #[derive(Debug)]
+        struct Refused(Error);
+        impl std::fmt::Display for Refused {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(f, "refused: {}", self.0)
+            }
+        }
+        impl std::error::Error for Refused {
+            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+                Some(&self.0)
+            }
+        }
+        let e = Err::<(), _>(Refused(Error::other("busy"))).context("sending").unwrap_err();
+        assert_eq!((format!("{e:#}"), whole(&e)), ("sending: refused: busy: busy".into(), "sending: refused: busy".into()));
+        assert_eq!(whole(&anyhow::anyhow!("a").context("b").context("c")), "c: b: a");
     }
 
     #[test]

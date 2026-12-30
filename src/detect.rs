@@ -471,7 +471,7 @@ pub const PARCEL_STATE: &str = "parcel-state.json";
 /// Is this person, pet or animal: something that comes and goes (or sits
 /// down for a while) and is never a parcel.
 fn is_living(label: &str) -> bool {
-    label == "person" || crate::ai::ANIMALS.contains(&label) || crate::ai::PETS.contains(&label)
+    label == "person" || crate::ai::ANIMALS.contains(&label)
 }
 
 impl Detector {
@@ -1151,10 +1151,12 @@ impl Detector {
         let Some(best) = hits.iter().max_by(|x, y| x.score.total_cmp(&y.score)) else { return };
         let now = Local::now();
         let a = active.get_or_insert_with(|| self.new_event(now));
+        let mut changed = !a.qualified;
         for n in zone_notes {
             if !a.event.notes.contains(&n) {
                 info!(target: "event", "[{}] {n}", self.cam.name);
                 a.event.notes.push(n);
+                changed = true;
             }
         }
         for h in &hits {
@@ -1163,7 +1165,6 @@ impl Detector {
         a.last_activity = now;
         let mut new_labels = Vec::new();
         let mut new_person = false;
-        let mut changed = !a.qualified;
         for h in &hits {
             // The object's colour, measured from the pixels in its box.
             let color = frame.color_name(h.x, h.y, h.w, h.h).map(str::to_string);
@@ -1195,7 +1196,7 @@ impl Detector {
             changed = true;
         }
         if !new_labels.is_empty() {
-            info!(target: "event", alert = %format!("{}~{}", self.cam.id, a.event.id), "[{}] alert: {}", self.cam.name, new_labels.join(", "));
+            info!(target: "event", alert = %a.event.key(), "[{}] alert: {}", self.cam.name, new_labels.join(", "));
         }
         // A person, first seen on the sub-stream, on a camera that keeps no
         // full-quality video of this moment: one HD picture is kept for
@@ -1257,9 +1258,8 @@ impl Detector {
         let now = Local::now();
         // Kept open while more activity comes within the join time: one
         // alert and one video, however many times it triggers.
-        let d = &self.cam.detect;
-        let post = d.post_seconds.max(d.join_seconds).max(3) as i64;
-        if let Some(a) = active.take_if(|a| (now - a.last_activity).num_seconds() >= post || (now - a.event.start).num_seconds() > MAX_EVENT_SECONDS) {
+        let open = self.cam.detect.kept_open();
+        if let Some(a) = active.take_if(|a| (now - a.last_activity).num_seconds() >= open || (now - a.event.start).num_seconds() > MAX_EVENT_SECONDS) {
             self.finish(a);
         }
     }
@@ -1343,8 +1343,7 @@ impl Detector {
         v
     }
 
-    /// A parcel decision: logged (Settings → Parcels → History), told (notify.rs
-    /// `parcel_round`), and added to the alert of the visit with the spot's pictures.
+    /// A parcel decision: logged (Settings → Parcels → History), told (`notify::parcels`), and added to the alert of the visit with the spot's pictures.
     fn parcel_verdict(&self, v: crate::parcel::Verdict, active: &mut Option<Active>) {
         info!(target: "event", "[{}] parcels: {}", self.cam.name, v.text);
         let at = Local::now();

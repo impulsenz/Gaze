@@ -988,7 +988,7 @@ impl Worker {
 
     /// Something didn't get there.
     fn failed(&mut self, what: &str, key: &str, e: anyhow::Error) {
-        let msg = crate::oswhy::explained(&format!("{e:#}")).into_owned();
+        let msg = crate::oswhy::whole(&e);
         if msg != self.last_error {
             warn!("backup: {what}: {msg}");
             self.last_error.clone_from(&msg);
@@ -1143,7 +1143,7 @@ async fn clean_now_and_then(mgr: &Arc<Manager>) {
         if res.is_ok() {
             res = within_limit(mgr, &cfg, saved).await;
         }
-        let why = res.err().map(|e| crate::oswhy::explained(&format!("{e:#}")).into_owned()).unwrap_or_default();
+        let why = res.err().map(|e| crate::oswhy::whole(&e)).unwrap_or_default();
         let was = std::mem::replace(&mut *CLEAN_ERROR.locked(), why.clone());
         if !why.is_empty() && why != was {
             warn!("backup: old copies couldn't be deleted from {}: {why}; tried again in an hour", cloud::destination_name(&cfg.cloud));
