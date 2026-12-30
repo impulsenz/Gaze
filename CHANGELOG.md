@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## Unreleased
+## 1.0.67 — December 2026
 
 * **First start without internet.** GAZE still downloads the video software it needs (ffmpeg) by itself; there is nothing to install. If the download fails, it now tries again until it works. The page says what is wrong, with **Try again now** and what to do on a computer without internet: copy two files into a folder, and GAZE starts using them by itself.
 * **🚨 Siren sounds at once**, without asking first. Press it again to stop.
