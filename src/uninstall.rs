@@ -265,7 +265,8 @@ $t = @{}
 $t.footage = Tick 'Footage and alerts' "Every camera's recordings, alerts, time-lapses and downloads, on every drive. Copies in a cloud backup stay."
 $t.settings = Tick 'Settings and user accounts' 'Cameras, users and passwords, known faces and vehicles, learned states, logs.'
 if ($env:GAZE_CASES) { $t.evidence = Tick 'Evidence Locker' $env:GAZE_CASES }
-$all.Add_Click({ foreach ($c in $t.Values) { $c.Checked = $all.Checked } })
+# (Each box ticked sets $all again: what it was is kept.)
+$all.Add_Click({ $on = $all.Checked; foreach ($c in $t.Values) { $c.Checked = $on } })
 foreach ($c in $t.Values) { $c.Add_CheckedChanged({ $all.Checked = @($t.Values | Where-Object { -not $_.Checked }).Count -eq 0 }) }
 $script:y += 6
 $go = New-Object System.Windows.Forms.Button; $go.Text = 'Uninstall'; $go.DialogResult = 'OK'
@@ -296,14 +297,21 @@ pub fn by_windows(settings: &Path, args: &[String]) -> i32 {
     };
     let data = crate::launch::data_dir(settings);
     let mut cases = 0;
+    let mut has_cases = true;
     let what = if quiet {
         What { footage: has("--delete-footage"), settings: has("--delete-settings"), evidence: has("--delete-evidence") }
     } else {
-        if data.join("cases").exists() {
+        // (By its folders: a case whose list can't be read is one, too.)
+        has_cases = std::fs::read_dir(data.join("cases")).is_ok_and(|d| d.flatten().any(|e| e.path().is_dir()));
+        if has_cases {
             crate::cases::init(&data);
             cases = crate::cases::list().len();
         }
-        let about = if cases > 0 { format!("The {cases} case(s) you saved, with their copies of the footage. Protected items too.") } else { String::new() };
+        let about = match (has_cases, cases) {
+            (false, _) => String::new(),
+            (_, 0) => "The cases you saved, with their copies of the footage. Protected items too.".into(),
+            (_, n) => format!("The {n} case(s) you saved, with their copies of the footage. Protected items too."),
+        };
         let mut cmd = crate::load::std_cmd("powershell");
         cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", WINDOW]).env("GAZE_CASES", about).env("GAZE_EXE", std::env::current_exe().unwrap_or_default());
         let out = match cmd.output() {
@@ -322,7 +330,7 @@ pub fn by_windows(settings: &Path, args: &[String]) -> i32 {
             return 1;
         }
         let ticked: Vec<&str> = words.collect();
-        What { footage: ticked.contains(&"footage"), settings: ticked.contains(&"settings"), evidence: ticked.contains(&"evidence") }
+        What { footage: ticked.contains(&"footage"), settings: ticked.contains(&"settings"), evidence: ticked.contains(&"evidence") || (!has_cases && ticked.len() == 2) }
     };
     let read = |p: &Path| Config::load_or_create(p).ok().map(|c| c.0);
     let good = settings.with_extension("toml.good");
@@ -340,7 +348,7 @@ pub fn by_windows(settings: &Path, args: &[String]) -> i32 {
         }
         None => Config::default(),
     };
-    let ticked: Vec<&str> = [(what.footage, "all footage and alerts"), (what.settings, "all settings and user accounts"), (what.evidence, "the Evidence Locker")]
+    let ticked: Vec<&str> = [(what.footage, "all footage and alerts"), (what.settings, "all settings and user accounts"), (what.evidence && has_cases, "the Evidence Locker")]
         .iter()
         .filter(|x| x.0)
         .map(|x| x.1)
@@ -355,8 +363,8 @@ pub fn by_windows(settings: &Path, args: &[String]) -> i32 {
                 text += &format!("\n… and {} more", folders.len() - 12);
             }
         }
-        if cases > 0 && !what.evidence {
-            text += &format!("\n\nThe Evidence Locker ({cases} case(s)) stays, in {}.", std::path::absolute(data.join("cases")).unwrap_or(data.join("cases")).display());
+        if has_cases && !what.evidence {
+            text += &format!("\n\nThe Evidence Locker stays, in {}.", std::path::absolute(data.join("cases")).unwrap_or(data.join("cases")).display());
         }
         text += "\n\nUninstall GAZE and delete this? With many recordings it can take some minutes; you are told when it is done.";
         if say(&text, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES {
