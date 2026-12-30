@@ -236,6 +236,7 @@ pub struct SettingsUpdate {
     pub update: Option<crate::config::UpdateConfig>,
     pub streaming: Option<crate::config::StreamingConfig>,
     pub mqtt: Option<crate::config::MqttConfig>,
+    pub share: Option<crate::config::ShareConfig>,
     pub webhooks: Option<Vec<crate::config::Webhook>>,
     pub tts: Option<crate::config::TtsConfig>,
     /// When the recordings folder changes, move existing recordings there.
@@ -1029,6 +1030,10 @@ impl Manager {
                 q.password = old.mqtt.password.clone();
             }
             cfg.mqtt = q;
+        }
+        if let Some(s) = up.share {
+            anyhow::ensure!(s.port >= 1024, "the port of the live video streams must be a number from 1024 to 65535");
+            cfg.share = s;
         }
         if let Some(mut c) = up.cloud {
             // The form never receives the saved password; empty means "keep".

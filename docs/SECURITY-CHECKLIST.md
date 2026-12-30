@@ -37,6 +37,12 @@ X-1 in `TECH-DEBT.md`.
 ## Anything that reaches ffmpeg, go2rtc or a URL
 
 - [ ] Stream addresses: `config::stream_url_ok` (streaming schemes only); the talk address may also be a Tapo speaker, `config::talk_url_ok` (`tapo://…`, only ever opened by `talk::Talk::open`, never given to ffmpeg or go2rtc).
+- [ ] Live video streams (`share.rs`): the addresses (`/api/streams`) are for
+      administrators only, as an address goes on working when an account ends.
+      A stream's key opens `/live/{id}/stream.ts` of its camera, from this
+      computer, while the streams are on, and nothing else (it crosses the
+      network unencrypted, so it isn't the key of the camera's private link).
+      Keys stay out of the log (`Job::secret_names`).
 - [ ] Other GAZE servers (`/api/remotes/**`) are for administrators only, and no answer has their token. Their cameras are cameras here, so the camera check covers them; `status` names a site only to who may see a camera of it, and layouts leave out cameras the account may not see.
 - [ ] A camera's own address may also be a camera of another GAZE (`config::camera_url_ok`: `gaze(s)://`, host and camera id checked). ffmpeg gets it translated (`ffmpeg::input_args`), go2rtc never.
 - [ ] Certificates: a camera's is taken as it is (`ffmpeg::input_args`, `go2rtc::source_for`), because cameras make their own and nobody vouches for them. For another GAZE the owner decides (*trust its own certificate*, `remote::way`). Everything else (updates, models, cloud, notifications) needs a certificate that an authority vouches for.

@@ -162,6 +162,41 @@ pub(super) struct LiveVideoQuery {
     q: Option<Quality>,
 }
 
+/// A camera's video as GAZE has it from the camera, for the program on this computer that offers it to others
+/// (`share.rs`): for nobody else, and only while that is switched on.
+pub(super) async fn live_stream_ts(State(m): App, Path(id): Path<String>, Query(q): Query<QualityQuery>, ConnectInfo(addr): ConnectInfo<SocketAddr>) -> Response {
+    let c = camera!(m, id);
+    if !m.config().share.enabled || !addr.ip().is_loopback() {
+        return err(StatusCode::FORBIDDEN, "live video streams are switched off, or this isn't the way to them");
+    }
+    let relay = if matches!(q.q, Quality::Sub) && c.cfg.has_sub() { c.relay_sub.clone() } else { c.relay_main.clone() };
+    // (go2rtc gives up after a few seconds, and says so to whoever asked.)
+    let Ok(Some(connected)) = tokio::time::timeout(Duration::from_secs(4), relay.video()).await else {
+        return err(StatusCode::SERVICE_UNAVAILABLE, "the camera sends no video just now");
+    };
+    let video = relay.subscribe();
+    drop(connected);
+    let stream = futures_util::stream::unfold(video, |mut v| async move { v.recv().await.map(|b| (Ok::<_, std::io::Error>(b), v)) });
+    ([(header::CONTENT_TYPE, "video/mp2t"), (header::CACHE_CONTROL, "no-store")], Body::from_stream(stream)).into_response()
+}
+
+/// The addresses of the cameras' streams for other programs, without `rtsp://<this computer>:<port>/`.
+pub(super) async fn streams_get(State(m): App) -> Response {
+    let share = m.config().share;
+    let (works, says) = crate::share::status();
+    let cams: Vec<serde_json::Value> = m
+        .cameras()
+        .iter()
+        .filter(|c| c.cfg.enabled)
+        .map(|c| {
+            let at = |sub| crate::share::path(&m.data_dir, &c.cfg.id, sub);
+            json!({ "id": c.cfg.id, "name": c.cfg.name, "main": at(false), "sub": c.cfg.has_sub().then(|| at(true)) })
+        })
+        .collect();
+    Json(json!({ "enabled": share.enabled, "port": share.port, "works": works, "status": says, "host": crate::notify::lan_ip().map(|i| i.to_string()), "cameras": cams }))
+        .into_response()
+}
+
 /// A camera's video as one endless fragmented MP4 over plain HTTP (the
 /// camera's own video, not converted): for another GAZE that records this
 /// camera as one of its own (its address: gaze://…).

@@ -173,6 +173,9 @@ jobs:
       - name: The exported setup (locked with a password, and imported again)
         if: ${{ !cancelled() && steps.smoke.outcome != 'skipped' }}
         run: node tools/e2e/setup-file.js
+      - name: Live video streams for Home Assistant (RTSP; GAZE fetches go2rtc)
+        if: ${{ !cancelled() && steps.smoke.outcome != 'skipped' }}
+        run: node tools/e2e/streams.js
       - name: Live's layouts fill the screen
         if: ${{ !cancelled() && steps.smoke.outcome != 'skipped' }}
         run: node tools/e2e/layouts.js

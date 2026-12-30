@@ -330,6 +330,8 @@ pub fn router(mgr: Arc<Manager>) -> Router {
         .route("/live/{id}/frame.jpg", get(live_frame))
         .route("/live/{id}/video", get(live_video_ws))
         .route("/live/{id}/stream.mp4", get(live_stream_mp4))
+        .route("/live/{id}/stream.ts", get(live_stream_ts))
+        .route("/api/streams", get(streams_get))
         .route("/overview.jpg", get(overview_jpg))
         .route("/overview.mjpeg", get(overview_mjpeg))
         .route("/api/overview/key", get(overview_key).post(overview_key_renew))

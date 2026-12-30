@@ -21,6 +21,8 @@ const LOGIN = { username: 'admin', password: 'page-test-password-1' };
 const problems = []; let strict = false;
 const fail = (what) => { if (strict) throw new Error(what); problems.push(what); };
 const must = (ok, what) => { if (!ok) fail(what); return !!ok; };
+// (Stopped by hand or for taking too long: what it started ends too, see `start`.)
+for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => process.exit(1));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /** Waits until `f` gives something true, and gives that; after `ms` false, and a problem (without `what`: none). */
 async function until(what, ms, f) {
@@ -96,14 +98,14 @@ function folder(name, { port = PORT, toml = '', storage = '' }) {
 
 /** Starts GAZE in `dir`, and gives it once it answers: `stop()` ends it and waits until it has written everything. */
 async function start(dir, env = {}, port = PORT) {
-  const p = spawn(BIN, ['--dir', dir], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...env } });
+  const p = spawn(BIN, ['--dir', dir], { stdio: ['ignore', 'pipe', 'pipe'], detached: !WIN, env: { ...process.env, ...env } });
   let said = '';
   for (const s of [p.stdout, p.stderr]) s.on('data', (d) => { said = (said + d).slice(-2000); });
   p.on('error', (e) => { said += e.message; });
   const gone = () => !p.pid || p.exitCode !== null || p.signalCode !== null;
-  // (On Windows the programs GAZE started are ended with it: left running, they keep its folder in use. Only while it
-  // runs: a finished program's number can be given to another.)
-  const end = () => { try { if (gone()) return; if (WIN) execFileSync('taskkill', ['/pid', String(p.pid), '/t', '/f'], { stdio: 'ignore' }); else p.kill(); } catch { /* gone in between */ } };
+  // (The programs GAZE started are ended with it: left running, they keep its folder and their ports in use. Only while
+  // it runs: a finished program's number can be given to another.)
+  const end = () => { try { if (gone()) return; if (WIN) execFileSync('taskkill', ['/pid', String(p.pid), '/t', '/f'], { stdio: 'ignore' }); else process.kill(-p.pid); } catch { /* gone in between */ } };
   process.on('exit', end);
   const gaze = { stop: () => new Promise((r) => { running.delete(gaze); if (gone()) return r(); p.once('exit', r); end(); setTimeout(r, 5000); }) };
   running.add(gaze);

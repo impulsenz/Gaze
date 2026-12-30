@@ -268,6 +268,7 @@ pub(super) fn admin_path(path: &str) -> bool {
         "/api/safe-mode",
         "/api/webhooks",
         "/api/overview",
+        "/api/streams",
         "/api/smart",
         "/api/storage",
         "/api/remotes",
@@ -563,9 +564,11 @@ fn link_opens(data_dir: &std::path::Path, path: &str, key: &str) -> bool {
     if path == "/overview.jpg" || path == "/overview.mjpeg" {
         return crate::overview::key_ok(data_dir, key);
     }
-    path.strip_prefix("/live/")
-        .and_then(|rest| rest.split_once('/'))
-        .is_some_and(|(cam, what)| (what == "stream.mjpeg" || what == "frame.jpg") && crate::overview::camera_key_ok(data_dir, cam, key))
+    path.strip_prefix("/live/").and_then(|rest| rest.split_once('/')).is_some_and(|(cam, what)| match what {
+        "stream.mjpeg" | "frame.jpg" => crate::overview::camera_key_ok(data_dir, cam, key),
+        "stream.ts" => crate::overview::camera_key_ok(data_dir, &format!("rtsp|{cam}"), key),
+        _ => false,
+    })
 }
 
 /// Whether an account may ask for this: what its role allows, on a camera it can see.
@@ -585,7 +588,7 @@ fn may(user: &crate::users::User, method: &Method, path: &str) -> Result<(), &'s
 pub(super) fn goes_on(path: &str) -> bool {
     path == "/overview.mjpeg"
         || path.starts_with("/api/preview/")
-        || (path.starts_with("/live/") && ["/stream.mjpeg", "/stream.mp4", "/audio.mp3"].iter().any(|x| path.ends_with(x)))
+        || (path.starts_with("/live/") && ["/stream.mjpeg", "/stream.mp4", "/stream.ts", "/audio.mp3"].iter().any(|x| path.ends_with(x)))
 }
 
 /// See `Access::holds`; `then`: the account as it was when this was opened.

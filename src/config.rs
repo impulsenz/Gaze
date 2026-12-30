@@ -142,6 +142,20 @@ impl Default for MqttConfig {
     }
 }
 
+/// Each camera as an RTSP stream for other programs on the network (`share.rs`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ShareConfig {
+    pub enabled: bool,
+    pub port: u16,
+}
+
+impl Default for ShareConfig {
+    fn default() -> Self {
+        Self { enabled: false, port: 8554 }
+    }
+}
+
 /// Home, Away and Night (like an alarm system): each says which cameras
 /// notify (phone, email, Windows). Recording and alerts carry on in every mode.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -378,6 +392,8 @@ pub struct Config {
     pub modes: ModesConfig,
     /// MQTT (Home Assistant and other home automation).
     pub mqtt: MqttConfig,
+    /// Live video for other programs on the network (Home Assistant).
+    pub share: ShareConfig,
     /// Addresses each new alert is sent to (JSON).
     pub webhooks: Vec<Webhook>,
     /// Other GAZE servers whose cameras show on the Live page.

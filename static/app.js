@@ -11941,7 +11941,8 @@ async function sbLeave() {
     // A row of fields taken away (a webhook, a server…) from a part whose
     // Save is still there: that part has changed.
     for (const r of recs) for (const n of r.removedNodes) {
-      if (n.nodeType !== 1 || !(n.matches('input, select, textarea') || n.querySelector('input, select, textarea'))) continue;
+      const field = ':is(input, select, textarea):not([data-nosave])';
+      if (n.nodeType !== 1 || !(n.matches(field) || n.querySelector(field))) continue;
       for (const x of SaveBar.scopes) if (x.btn.isConnected && r.target.isConnected && x.cards.some(c => c.contains(r.target))) x.touched = x.used = true;
     }
     if (queued) return; queued = true; requestAnimationFrame(() => { queued = false; wireSaveBar(); });
@@ -17623,6 +17624,7 @@ function renderSmartHome(body) {
   const objs = [...new Set(['person', 'vehicle', 'bicycle', 'dog', 'cat', 'package', ...status.cameras.flatMap(c => c.watch || [])]), 'motion'];
   body.innerHTML = `<div class="sh-nav">
       <a href="#" data-to="f-mqtt"><b>🏠 Home Assistant</b><span class="muted small">${st.connected ? '<span class="okc">● Connected</span>' : q.enabled ? '<span class="errc">● Not connected</span>' : 'MQTT · off'}</span></a>
+      <a href="#" data-to="f-share"><b>📺 Live video streams</b><span class="muted small">${(settings.share || {}).enabled ? 'on' : 'off'}</span></a>
       <a href="#" data-to="sh-links"><b>🔗 Camera links</b><span class="muted small">Tablets, dashboards</span></a>
       <a href="#" data-to="sh-hooks"><b>📡 Webhooks</b><span class="muted small">${hooks.filter(h => h.enabled).length ? hooks.filter(h => h.enabled).length + ' on' : 'none on'}</span></a></div>
     <form class="card" id="f-mqtt"><h2>Home Assistant (MQTT)${tip('MQTT is how home automation systems talk to each other. Home Assistant gets, for every camera, a sensor for motion (something is moving now) and one for each object (on while it is in the picture, also when parked or standing still) with how many there are, a live picture, the last alert picture, an \u201calert\u201d event, whether each camera is online, and a Home / Away / Night switch. Example automation: turn the porch light on when Front Door sees a person after dark.')}</h2>
@@ -17674,6 +17676,39 @@ function renderSmartHome(body) {
       el.querySelector('.wh-del').onclick = () => { hooks.splice(+el.dataset.i, 1); draw(); };
       el.querySelector('.wh-test').onclick = async () => { read(); try { const r = await api('api/webhooks/test', {method: 'POST', json: h}); toast(r.message); } catch (e) { toast(e.message, true); } };
     });
+  };
+  // Each camera's video for other programs.
+  const share = settings.share || {};
+  body.insertAdjacentHTML('beforeend', `<form class="card" id="f-share"><h2>Live video streams (Home Assistant)${tip('Each camera as an RTSP stream: full, fast video with sound, for Home Assistant or any program on your home network that plays RTSP (VLC, a TV box). GAZE passes on the video it already receives: the cameras get no further connection, nothing is converted, and recording is not affected. A camera that is off or private sends nothing.')}</h2>
+    <p class="muted" style="margin-top:0">Full-speed video of each camera, for Home Assistant and other programs on your home network.</p>
+    <div class="form">
+      <span></span><label class="check"><input type="checkbox" id="q-share" ${share.enabled ? 'checked' : ''}> Offer live video streams</label>
+      <label for="q-share-port">Port${tip('8554 is the usual one. Choose another if a program on this computer already uses it.')}</label><div><input type="number" id="q-share-port" min="1024" max="65535" value="${+share.port || 8554}" style="width:100px"></div>
+    </div>
+    <div id="share-cams"></div>
+    <div class="actions"><button class="primary">Save</button></div></form>`);
+  const shareCams = async () => {
+    const r = await api('api/streams').catch(() => null), box = $('share-cams');
+    if (!r || !box) return;
+    if (!r.enabled) { box.innerHTML = ''; return; }
+    const host = /^(localhost|127\.|\[)/.test(location.hostname) ? r.host || location.hostname : location.hostname;
+    const line = (c, path, what) => path ? `<div class="row" style="margin-top:6px"><span class="muted small" style="width:110px">${what}</span><input type="text" readonly data-nosave value="${esc(`rtsp://${host}:${r.port}/${path}`)}" aria-label="${esc(c.name)}: ${what}" style="flex:1"><button type="button" class="share-copy">📋 Copy</button></div>` : '';
+    box.innerHTML = `<p>${r.works ? '<span class="okc">● Ready</span>' : `<span class="muted">● ${esc(r.status || 'Starting…')}</span>`}</p>
+      ${r.cameras.map(c => `<div style="margin-bottom:14px"><b>${esc(c.name)}</b>${line(c, c.main, 'Full quality')}${line(c, c.sub, 'Low resolution')}</div>`).join('') || '<p class="muted">No cameras are on.</p>'}
+      <details class="q-states"><summary>Add a camera to Home Assistant</summary><ol class="steps">
+        <li>Copy a camera's address above. On a dashboard with several cameras, the low resolution is the one that starts quickly and plays everywhere.</li>
+        <li>In Home Assistant: Settings → Devices &amp; services → Add integration → <b>Generic Camera</b>.</li>
+        <li>Paste it as the <b>Stream source URL</b>, leave the rest as it is, and submit.</li></ol></details>
+      <div class="hint">Keep these addresses to yourself: each opens its camera's video without signing in, unencrypted, so use them on your home network only. “New link” under Camera links replaces them too.</div>`;
+    box.querySelectorAll('.share-copy').forEach(b => { b.onclick = () => copyText(b.previousElementSibling.value, 'Address copied'); });
+    // (It fetches its program the first time.)
+    if (!r.works) setTimeout(() => { if (box.isConnected && !box.contains(document.activeElement)) shareCams(); }, 3000);
+  };
+  shareCams();
+  $('f-share').onsubmit = async (e) => {
+    e.preventDefault();
+    await saveSettings({share: {enabled: chk('q-share'), port: Math.round(num('q-share-port')) || 8554}});
+    shareCams();
   };
   // The overview: every camera in one picture, with a private link.
   body.insertAdjacentHTML('beforeend', `<div class="card" id="sh-links" data-own><h2>Camera links: overview of all cameras${tip('Every camera in one moving picture, made from what GAZE already decodes \u2014 almost no extra work. Handy for a wall tablet, a slow phone connection, or a Home Assistant dashboard (add it as an MJPEG camera with the link below). \u201cOnly cameras with something going on\u201d shows just the busy ones (full size when it\u2019s only one), and every camera when all is quiet.')}</h2>
@@ -17738,7 +17773,7 @@ function renderSmartHome(body) {
   ovPic();
   $('ov-active').onchange = ovLink;
   $('ov-copy').onclick = () => copyText(val('ov-link'), 'Link copied');
-  $('ov-new').onclick = async () => { if (!await askOk('Make a new link? The old one stops working (update it wherever you used it).', 'Make a new link')) return; const r = await api('api/overview/key', {method: 'POST'}); ovKey = r.key; ovCamKeys = r.cameras || {}; ovLink(); $('ov-cams').innerHTML = ''; $('ov-cams')._seen = null; ovCams(); toast('New links made'); };
+  $('ov-new').onclick = async () => { if (!await askOk('Make a new link? The old one stops working (update it wherever you used it).', 'Make a new link')) return; const r = await api('api/overview/key', {method: 'POST'}); ovKey = r.key; ovCamKeys = r.cameras || {}; ovLink(); $('ov-cams').innerHTML = ''; $('ov-cams')._seen = null; ovCams(); shareCams(); toast('New links made'); };
   // The learned states and their topics.
   api('api/states').then(list => {
     const box = $('q-st-list'); if (!box || !list.length) return;

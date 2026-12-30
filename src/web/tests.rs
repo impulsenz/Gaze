@@ -562,7 +562,12 @@ fn what_is_open_holds_only_as_long_as_its_access() {
     assert!(link(&key, "/overview.mjpeg") && link(&key, "/overview.jpg") && link(&front, "/live/front/stream.mjpeg") && link(&front, "/live/front/frame.jpg"));
     assert!(!link(&key, "/live/front/stream.mjpeg") && !link(&front, "/live/back/stream.mjpeg") && !link(&front, "/overview.mjpeg"));
     assert!(!link(&front, "/live/front/video") && !link(&front, "/live/front/audio.mp3") && !link(&key, "/api/status") && !link("", "/overview.mjpeg"));
+    // The key of a camera's stream for other programs crosses the network in the open: it opens nothing else.
+    let stream = crate::share::key(&dir, "front");
+    assert!(link(&stream, "/live/front/stream.ts") && !link(&stream, "/live/back/stream.ts") && !link(&front, "/live/front/stream.ts"));
+    assert!(!link(&stream, "/live/front/stream.mjpeg") && !link(&stream, "/live/front/frame.jpg") && !link(&stream, "/overview.mjpeg"));
     crate::overview::key(&dir, true);
+    assert!(!link(&stream, "/live/front/stream.ts"));
     assert!(!link(&key, "/overview.mjpeg") && !link(&front, "/live/front/stream.mjpeg"));
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -596,6 +601,7 @@ fn everything_that_stays_open_watches_its_access() {
         (route_of("live_mjpeg"), true),
         (route_of("live_audio"), true),
         (route_of("live_stream_mp4"), true),
+        (route_of("live_stream_ts"), true),
         (route_of("live_frame"), false),
         ("/overview.jpg".into(), false),
         ("/api/export".into(), false),

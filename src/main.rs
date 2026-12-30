@@ -94,6 +94,7 @@ mod rtsp;
 mod scrub;
 mod secrets;
 mod seen;
+mod share;
 mod signing;
 mod silence;
 mod siren;
@@ -519,6 +520,7 @@ fn start_jobs(mgr: &std::sync::Arc<manager::Manager>) {
     job(mgr, "updates", update::run);
     // go2rtc, when chosen as the streaming engine (Settings → Network & system).
     job(mgr, "go2rtc", go2rtc::run);
+    job(mgr, "live video streams", share::run);
     job(mgr, "AI engine", infer::run);
     job(mgr, "recording folders", storage::watch_roots);
 }
