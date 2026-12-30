@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## Unreleased
+## 1.0.69 — December 2026
 
 * **Fixed: uninstalling GAZE hung on “Looking at what GAZE has on this computer…”.** It added up the size of every recording on every drive first. It no longer does, and nothing waits for it. Uninstalling from Windows (Settings → Apps) doesn't open the browser or ask you to sign in any more: a small Windows window asks, GAZE closes, removes itself and tells you when it is done. It works when GAZE doesn't start, too.
 * **Choose what goes when you uninstall.** Tick **Footage and alerts**, **Settings and user accounts** and **Evidence Locker**, or **Delete everything, to start again fresh**, which leaves nothing of GAZE on the computer. Nothing is ticked at first; what you don't tick stays, and GAZE uses it again if you install it later.

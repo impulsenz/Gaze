@@ -295,7 +295,6 @@ async function uninstalls() {
     const p = spawn(EXE, ['--uninstall', '--dir', dir, config], { stdio: 'ignore' });
     const ended = new Promise((r) => p.on('exit', r));
     press(['Delete everything, to start again fresh', 'Uninstall'], process.env.UNINSTALL_SHOT);
-    if (process.env.UNINSTALL_SHOT) say(`PICTURE ${fs.readFileSync(process.env.UNINSTALL_SHOT).toString('base64')}`);
     press(['Yes']);
     must((await ended) === 0, 'the uninstall window: not done');
   });
