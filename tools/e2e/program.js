@@ -238,6 +238,10 @@ const ENDED = "GAZE wasn't closed the last time";
 function press(controls, shot) {
   const r = powershell(`Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
     $a = [System.Windows.Automation.AutomationElement]; $named = { param($n) New-Object System.Windows.Automation.PropertyCondition($a::NameProperty, $n) }
+    $picture = {
+      $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $m = New-Object System.Drawing.Bitmap($b.Width, $b.Height)
+      [System.Drawing.Graphics]::FromImage($m).CopyFromScreen(0, 0, 0, 0, $m.Size); $m.Save('${shot || ''}')
+    }
     $todo = @(${controls.map(([n, how]) => `,@('${n}', '${how}')`).join(' + ')}); $first = $true
     foreach ($c in $todo) {
       $e = $null
@@ -245,13 +249,17 @@ function press(controls, shot) {
         foreach ($w in $a::RootElement.FindAll('Children', (& $named 'Uninstall GAZE'))) { foreach ($x in $w.FindAll('Descendants', (& $named $c[0]))) { if ($x.Current.ControlType.ProgrammaticName -match 'Button|CheckBox') { $e = $x } } }
         if (-not $e) { Start-Sleep -Milliseconds 500 }
       }
-      if (-not $e) { "no '$($c[0])'"; exit 1 }
-      if ($c[1] -eq 'toggle') { $e.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle() }
-      if ($first -and '${shot || ''}') {
-        Start-Sleep -Seconds 1
-        $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $m = New-Object System.Drawing.Bitmap($b.Width, $b.Height)
-        [System.Drawing.Graphics]::FromImage($m).CopyFromScreen(0, 0, 0, 0, $m.Size); $m.Save('${shot || ''}')
+      if (-not $e) {
+        "no '$($c[0])' (a desktop: $([Environment]::UserInteractive)). The windows there are:"
+        foreach ($w in $a::RootElement.FindAll('Children', [System.Windows.Automation.Condition]::TrueCondition)) {
+          "  '$($w.Current.Name)' $($w.Current.ClassName)"
+          if ($w.Current.Name -match 'GAZE') { foreach ($x in $w.FindAll('Descendants', [System.Windows.Automation.Condition]::TrueCondition)) { "    $($x.Current.ControlType.ProgrammaticName) '$($x.Current.Name)'" } }
+        }
+        if ('${shot || ''}') { & $picture }
+        exit 1
       }
+      if ($c[1] -eq 'toggle') { $e.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle() }
+      if ($first -and '${shot || ''}') { Start-Sleep -Seconds 1; & $picture }
       $first = $false
       if ($c[1] -eq 'press') { $e.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }
     }`);
