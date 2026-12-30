@@ -525,7 +525,8 @@ $('ins-btn').onclick = (e) => {
 // changing under it (a button's label) can't move it.
 function popOnScreen(p) {
   for (const k of ['translate', 'position', 'left', 'right', 'top', 'bottom', 'width']) p.style[k] = '';
-  if (p.hidden) return;
+  // (Opened from a phone's tab bar: a sheet above it, placed by the CSS.)
+  if (p.hidden || p.classList.contains('sheet')) return;
   const r = p.getBoundingClientRect(), vw = document.documentElement.clientWidth;
   if (vw < 640 && r.width > vw - 40) {
     Object.assign(p.style, {position: 'fixed', left: '8px', right: '8px', width: 'auto', bottom: 'auto', top: `${Math.max(8, Math.round(r.top))}px`});
@@ -539,7 +540,8 @@ function closeOtherPops(keep) { document.querySelectorAll('.popover').forEach(p 
 // Close popovers when clicking elsewhere.
 document.addEventListener('click', (e) => {
   document.querySelectorAll('.popover').forEach(p => {
-    if (!p.hidden && !p.parentElement.contains(e.target)) p.hidden = true;
+    // (The way the click came, not where its button is now: another month draws the calendar anew.)
+    if (!p.hidden && !e.composedPath().includes(p.parentElement)) p.hidden = true;
   });
 });
 
@@ -2270,6 +2272,7 @@ function route() {
   else if (!sub && narrow()) { $('page-settings').classList.add('set-index'); document.querySelectorAll('#side a').forEach(a => a.classList.remove('active')); }
   else { $('page-settings').classList.remove('set-index'); showSettings(sub || 'overview'); }
   updateSubscriptions();
+  barTabs();
 }
 window.addEventListener('hashchange', route);
 // Clicking Recordings while it's open loads it afresh: every camera (a
@@ -2304,6 +2307,7 @@ let lastPage = null, pageNet = new AbortController();
 function cutPageDownloads() {
   cutSpriteDownloads();
   // Recordings' continuous players stop fetching (they carry on when shown).
+  tl.fill = 0;
   document.querySelectorAll('#tl-videos .surface').forEach(el => { if (el._h) { el._h.hls.stopLoad(); el._h.started = false; } });
   for (const s of PAGES) if (s !== page) parkVideos($('page-' + s));
 }
@@ -3934,6 +3938,7 @@ function renderGroupSelect() {
   const text = (groupId === PICK ? `${n} chosen camera${n === 1 ? '' : 's'}` : g ? `${g.name} (${g.cameras.length})` : groupId ? `${siteInfo(groupId.slice(SITE.length)).name} (${n})` : `All cameras (${status.cameras.length})`);
   btn.innerHTML = `<span>${esc(text)}</span><i>▾</i>`; btn.title = `${text}: click to choose which cameras to show`;
   if (!$('cam-pick-menu').hidden) paintCamPick();
+  barTabs();
   const many = groups().length > 0 || siteIds().length > 1;
   $('grp-prev').hidden = $('grp-next').hidden = !many;
   $('wall-cycle-s').hidden = !many;
@@ -4536,13 +4541,37 @@ function paintCamPick() {
 }
 let camPicking = false;
 function closeCamPick() { $('cam-pick-menu').hidden = true; document.removeEventListener('pointerdown', camPickAway, true); }
-function camPickAway(e) { if (!e.target.closest('#cam-pick')) closeCamPick(); }
-$('grp-sel').onclick = () => {
+function camPickAway(e) { if (!e.target.closest('#cam-pick, #cam-tab')) closeCamPick(); }
+function toggleCamPick(sheet) {
   const menu = $('cam-pick-menu');
   if (!menu.hidden) return closeCamPick();
+  menu.classList.toggle('sheet', sheet);
   paintCamPick(); menu.hidden = false; popOnScreen(menu);
   document.addEventListener('pointerdown', camPickAway, true);
+}
+$('grp-sel').onclick = () => toggleCamPick(false);
+// A phone's tab bar: Cameras (of the page shown: Live's, or those of Recordings and Alerts; from any other page, Live's)
+// and, on Recordings, the day. Each says what is chosen, and opens its menu as a sheet above the bar.
+function barTabs() {
+  if (!status || !status.cameras) return;
+  const inRec = page === 'recordings', cams = $('cam-tab'), day = $('day-tab');
+  const some = inRec ? rec.cameras.size > 0 : groupId !== '';
+  cams.lastElementChild.textContent = !some ? 'Cameras' : inRec ? camsText(rec.cameras) : groupId === PICK ? `${viewCams().length} chosen` : popName(groupId, []);
+  cams.classList.toggle('set', some);
+  day.hidden = !inRec || rec.mode !== 'timeline';
+  day.lastElementChild.textContent = rec.last24 ? '24 hours' : $('f-date-btn').title || 'Day';
+  day.classList.toggle('set', !rec.last24);
+}
+$('cam-tab').onclick = (e) => {
+  e.stopPropagation();
+  if (!status) return;
+  if (page === 'recordings') return toggleRecCams(true);
+  closeOtherPops();
+  if (page === 'live' && !focusId) return toggleCamPick(true);
+  window.addEventListener('hashchange', () => { if (page === 'live' && !focusId && $('cam-pick-menu').hidden) toggleCamPick(true); }, {once: true});
+  location.hash = '#live';
 };
+$('day-tab').onclick = (e) => { e.stopPropagation(); toggleRecDay(true); };
 $('grp-prev').onclick = () => stepGroup(-1);
 $('grp-next').onclick = () => stepGroup(1);
 $('grp-manage').onclick = () => openGroupDialog();
@@ -6474,39 +6503,10 @@ function camsText(set) {
   return names.length === 0 ? 'All cameras' : names.length <= 2 ? names.join(', ') : hidden <= 2 && hidden < names.length ? `All but ${hidden}` : `${names.length} cameras`;
 }
 function camsPop() {
-  camsMenu($('f-cams-pop'), rec.cameras, (set) => { rec.cameras = set; rec.prevCameras = null; rec.backView = null; tl.hd = null; camsLabel(); reloadRec(); });
+  camsMenu($('f-cams-pop'), rec.cameras, (set) => { rec.cameras = set; rec.prevCameras = null; rec.backView = null; tl.hd = null; if (narrow() && tl.solo) tlSolo(null); camsLabel(); reloadRec(); });
   camsLabel();
 }
-function camsLabel() { $('f-cams-btn').textContent = camsText(rec.cameras) + ' ▾'; phCams(); }
-// Recordings on a phone: the cameras along the top, a picture of each. Tap one to review just it, tap more to add
-// them, tap a chosen one again to take it away; All: every camera. (The same choice as the cameras menu.)
-function phCams() {
-  const box = $('ph-cams'), on = narrow() && rec.mode === 'timeline' && !!(status && status.cameras);
-  box.hidden = !on; if (!on) return;
-  const cams = status.cameras, all = !rec.cameras.size, key = cams.map(c => c.id + ':' + c.name).join('|');
-  if (box.dataset.k !== key) {
-    box.dataset.k = key;
-    box.innerHTML = '<button type="button" class="ph-all" title="Every camera"><i>▦</i>All</button>' + cams.map(c =>
-      `<button type="button" class="fc-tile" data-id="${esc(c.id)}" title="${esc(c.name)}"><span class="fc-pic"><img alt=""><span class="fc-none">📷</span></span><span class="fc-name">${esc(c.name)}</span></button>`).join('');
-    box.querySelectorAll('.fc-tile').forEach(t => camPic(t.dataset.id, t.querySelector('img')));
-  }
-  box.querySelector('.ph-all').classList.toggle('on', all);
-  box.querySelectorAll('.fc-tile').forEach(t => { const sel = !all && rec.cameras.has(t.dataset.id); t.classList.toggle('on', sel); t.setAttribute('aria-pressed', sel); });
-}
-$('ph-cams').addEventListener('click', (e) => {
-  const b = e.target.closest('button'); if (!b || !status) return;
-  let s = new Set(rec.cameras);
-  if (b.classList.contains('ph-all')) s = new Set();
-  else if (!s.size) s.add(b.dataset.id);
-  else if (s.has(b.dataset.id)) s.delete(b.dataset.id);
-  else s.add(b.dataset.id);
-  // (Every camera chosen: all of them.)
-  if (s.size === status.cameras.length) s = new Set();
-  if (s.size === rec.cameras.size && [...s].every(id => rec.cameras.has(id))) return;
-  rec.cameras = s; rec.prevCameras = null; rec.backView = null; tl.hd = null;
-  if (tl.solo) tlSolo(null);
-  camsLabel(); reloadRec();
-});
+function camsLabel() { $('f-cams-btn').textContent = camsText(rec.cameras) + ' ▾'; barTabs(); }
 function renderFilters() {
   if (!status) return;
   // Cameras
@@ -6520,6 +6520,7 @@ function renderFilters() {
   // timeline, or the alerts' day headings, say which.)
   $('f-date-btn').innerHTML = `📅<span class="dt-w"> ${esc(label)}</span>`; $('f-date-btn').title = label;
   $('f-date-btn').classList.toggle('set', !rec.last24);
+  barTabs();
   // Types
   const types = filterTypes();
   // A kind no camera raises any more can't stay ticked out of sight.
@@ -6534,15 +6535,29 @@ function renderFilters() {
 // there's more room below (a short window).
 function placeFilterPop(p) {
   p.classList.remove('down'); p.style.maxHeight = '';
-  if (p.hidden || !p.closest('#rec-timeline')) return;
+  if (p.hidden || p.classList.contains('sheet') || !p.closest('#rec-timeline')) return;
   const b = p.parentElement.getBoundingClientRect(), up = b.top - 60 - 8, down = innerHeight - b.bottom - 8;
   if (p.offsetHeight > up && down > up) p.classList.add('down');
   // (No room for all of it: it scrolls.)
   p.style.maxHeight = Math.max(160, down > up && p.offsetHeight > up ? down : up) + 'px';
 }
 $('f-view-btn').onclick = (e) => { e.stopPropagation(); closeOtherPops($('f-view-pop')); $('f-view-pop').hidden = !$('f-view-pop').hidden; $('f-cams-pop').hidden = $('f-date-pop').hidden = true; };
-$('f-cams-btn').onclick = (e) => { e.stopPropagation(); closeOtherPops($('f-cams-pop')); $('f-cams-pop').hidden = !$('f-cams-pop').hidden; $('f-date-pop').hidden = true; placeFilterPop($('f-cams-pop')); popOnScreen($('f-cams-pop')); const q = $('f-cams-pop').querySelector('.fc-q'); if (q && !$('f-cams-pop').hidden) q.focus(); };
-$('f-date-btn').onclick = (e) => { e.stopPropagation(); closeOtherPops($('f-date-pop')); const p = $('f-date-pop'); p.hidden = !p.hidden; $('f-cams-pop').hidden = true; if (!p.hidden) Calendar.open(); placeFilterPop(p); };
+// (`sheet`: opened from a phone's tab bar.)
+function toggleRecCams(sheet) {
+  const p = $('f-cams-pop');
+  closeOtherPops(p); p.classList.toggle('sheet', sheet); p.hidden = !p.hidden;
+  placeFilterPop(p); popOnScreen(p);
+  // (Not on a phone: its keyboard would cover the pictures.)
+  const q = p.querySelector('.fc-q'); if (q && !p.hidden && !sheet) q.focus();
+}
+function toggleRecDay(sheet) {
+  const p = $('f-date-pop');
+  closeOtherPops(p); p.classList.toggle('sheet', sheet); p.hidden = !p.hidden;
+  if (!p.hidden) Calendar.open();
+  placeFilterPop(p);
+}
+$('f-cams-btn').onclick = (e) => { e.stopPropagation(); toggleRecCams(false); };
+$('f-date-btn').onclick = (e) => { e.stopPropagation(); toggleRecDay(false); };
 function reloadRec() { rec.mode === 'list' ? loadRecordings() : loadTimeline(); }
 
 // ---------- calendar with range + time-of-day ----------
@@ -8339,10 +8354,10 @@ function tlHls(el, c, s, force) {
   v.playbackRate = vRate();
   const far = Math.abs(v.currentTime - at.m) > tlTol();
   // Paused, with the picture shown: nothing more is loaded (not even the
-  // way ahead, nor the growing playlist near now) until it plays or moves.
+  // way ahead, nor the growing playlist near now) until it plays or moves. (A phone's Pause: once enough is there.)
   if (h.idle && (tl.playing || force || far)) { h.hls.startLoad(at.m); h.idle = false; }
   if (force || far) v.currentTime = at.m;
-  else if (!tl.playing && !h.idle && v.readyState >= 2 && !v.seeking) { h.hls.stopLoad(); h.idle = true; }
+  else if (!tl.playing && !h.idle && v.readyState >= 2 && !v.seeking && !(tlFilling() && aheadSecs(el) < tlFillGoal())) { h.hls.stopLoad(); h.idle = true; }
   // Between two files: wait at the start of the next one.
   if (tl.playing && !at.gap && v.paused) v.play().catch(() => {});
   if ((!tl.playing || at.gap) && !v.paused) v.pause();
@@ -8946,22 +8961,28 @@ function holdPictures() {
     setTimeout(off, tl.playing ? 3000 : 600000);
   }
 }
-function tlPlay(on) {
+function tlPlay(on, byHand) {
   // From Live: play the recording from a few seconds ago.
   if (on && tl.live) { tlLeaveLive(); tl.T = Date.now() - 15000; drawHead(); }
   if (on !== tl.playing && page === 'recordings') holdPictures();
   tl.playing = on; tl.last = 0; tl.fastAt = Date.now();
+  tl.fill = !on && byHand && narrow() ? Date.now() : 0; tlTuneBuffer();
   $('tl-play').textContent = on ? '❚❚ Pause' : '▶ Play';
   tlSync(false);
   if (on) requestAnimationFrame(tlLoop);
 }
 function tlStop() { tlLeaveLive(); if (tl.playing) tlPlay(false); document.querySelectorAll('#tl-videos video').forEach(v => v.pause()); }
-$('tl-play').onclick = () => tlPlay(!tl.playing);
+$('tl-play').onclick = () => tlPlay(!tl.playing, true);
+// Paused with the button on a phone (often on a slow connection): loading goes on for a while, so that it then plays
+// without stopping. No further than this, for the phone's memory and data (the more cameras, the less for each), and
+// for three minutes at most. Any other pause loads nothing, as on a computer.
+const tlFilling = () => !!tl.fill && !tl.playing && Date.now() - tl.fill < 180000;
+const tlFillGoal = () => { const n = tl.solo ? 1 : document.querySelectorAll('#tl-videos > .surface').length; return n <= 1 ? 120 : n <= 4 ? 90 : 60; };
 // How far ahead footage is fetched follows the playing speed: the normal 20 s is
 // only 1-2 s of real time at 8-16×, so fast playback starved. Only the fast speeds
 // get more (32 s / 48 s), and it goes back to 20 s at normal speed, so nothing
 // else is held in memory for long.
-const tlAhead = () => tl.speed >= 32 ? 64 : tl.speed >= 16 ? 48 : tl.speed >= 8 ? 32 : AHEAD_SECS;
+const tlAhead = () => tlFilling() ? tlFillGoal() : tl.speed >= 32 ? 64 : tl.speed >= 16 ? 48 : tl.speed >= 8 ? 32 : AHEAD_SECS;
 // Browsers play a video at most 16× as fast: at 32× it plays at 16× and jumps ahead to keep up with
 // the clock (tlTol: how far behind it may fall first, half a second's worth of its own speed).
 const vRate = () => Math.min(tl.speed, 16);
@@ -9531,8 +9552,45 @@ function videoWallRanges(el) {
   for (let i = 0; i < v.buffered.length; i++) out.push([toWall(v.buffered.start(i)), toWall(v.buffered.end(i))]);
   return out;
 }
+// A phone's timeline is one line for every camera: how far all of them are loaded, from the moment shown on
+// ({to, end}; `end`: there is no more footage to load). A camera without footage here, or with nothing after what it
+// has, holds nobody up.
+function loadedTo() {
+  let to = null, last = null;
+  for (const el of document.querySelectorAll('#tl-videos .surface')) {
+    const c = tl.data.find(x => x.camera === el.dataset.cam);
+    if (!c || (tl.solo && c.camera !== tl.solo) || !segAt(c, tl.T)) continue;
+    let b = tl.T;
+    // (A small gap between two pieces is stepped over: hlsFor.)
+    for (const [x, y] of videoWallRanges(el).sort((p, q) => p[0] - q[0])) if (x <= b + 2000 && y > b) b = y;
+    last = Math.max(last || 0, b);
+    if (b > tl.T && !segAt(c, b + 3000)) continue;
+    to = to == null ? b : Math.min(to, b);
+  }
+  return last == null ? null : to == null ? {to: last, end: true} : {to, end: false};
+}
+const fmtAhead = (s) => s < 60 ? `${s} s` : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+/** It, as a bright stretch under the line across the timeline, and in words beside it. */
+function paintAhead() {
+  const bar = $('vready'), says = $('vready-says'); if (!bar || !narrow()) return;
+  const L = tl.live || tl.dragging || tl.T == null ? null : loadedTo();
+  bar.hidden = says.hidden = !L; if (!L) return;
+  const span = tl.zoom * 1000, secs = Math.max(0, Math.round((L.to - tl.T) / 1000)), goal = tlFillGoal();
+  const full = L.end || secs >= goal - 1, more = tlFilling() && !full;
+  bar.style.top = (tl.T - tl.winStart) / span * 100 + '%';
+  bar.style.height = Math.max(0, L.to - tl.T) / span * 100 + '%';
+  const text = L.end ? '✓ Loaded to the end' : more ? `Loading… ${fmtAhead(secs)} ready` : `${full ? '✓ ' : ''}${fmtAhead(secs)} loaded`;
+  if (says.textContent !== text) says.textContent = text;
+  says.classList.toggle('more', more);
+  says.style.setProperty('--of', (full ? 100 : Math.min(100, secs / goal * 100)) + '%');
+}
 function paintLoaded() {
   if (page !== 'recordings' || rec.mode !== 'timeline' || !tl.winStart || document.hidden) return;
+  paintAhead();
+  // (A phone's Pause has loaded enough, or long enough: that was it.)
+  if (tl.fill && !tl.playing) for (const el of document.querySelectorAll('#tl-videos .surface')) {
+    const h = el._h; if (h && h.started && !h.idle && (!tlFilling() || aheadSecs(el) >= tlFillGoal())) { h.hls.stopLoad(); h.idle = true; }
+  }
   const span = tl.zoom * 1000, pct = (t) => (t - tl.winStart) / span * 100;
   for (const el of document.querySelectorAll('#tl-videos .surface')) {
     const vb = document.querySelector(`#vtl .vlane[data-cam="${CSS.escape(el.dataset.cam)}"] .vbuf`);
@@ -10372,11 +10430,10 @@ function applyTlOrient() {
   $('vtl').hidden = !v;
   // The top bar: above the timeline on the right when it runs down the side, else (and on a phone) above the pictures.
   if (v && !ph) $('vtl-col').prepend($('tl-top')); else if ($('tl-top').parentElement !== $('rec-timeline')) $('rec-timeline').insertBefore($('tl-top'), $('tl-videos'));
-  // A phone: zoom with the other buttons, under the timeline (the top has the cameras to review).
+  // A phone: zoom with the other buttons, under the timeline (the cameras and the day are in the tab bar).
   const zb = document.querySelector('.tl-zoom-btns');
   if (ph && zb.parentElement !== $('tl-live').parentElement) $('tl-live').before(zb);
   else if (!ph && !zb.closest('.tl-top-r')) $('tl-left').before(zb);
-  phCams();
   $('tl-orient').textContent = store.get('tl-vertical2', false) === true ? '⇄ Horizontal' : '⇅ Vertical';
   $('tl-vmerge').textContent = tlMerged() ? '▥ By camera' : '▮ Merge cameras';
   layoutSoon();
@@ -10407,7 +10464,7 @@ function vtlGeom() {
 }
 let lastVtlW = 0;
 // Merged is the default (its own key, so an old choice of by camera doesn't keep the old default).
-// (A phone: always one line; its cameras are chosen above the pictures.)
+// (A phone: always one line; its cameras are chosen in the tab bar.)
 const tlMerged = () => narrow() || store.get('tl-merge', true) !== false;
 function drawVTimeline() {
   const box = $('vtl'); if (!box || box.hidden || tl.winStart == null) return;
@@ -10499,7 +10556,7 @@ function drawVTimeline() {
     <div class="vbar" id="vbar" style="top:${HEAD}px">${ph && nowP < 100 ? `<div class="vfuture" style="top:${Math.max(0, nowP)}%"></div>` : ''}<div class="vgrid" style="left:58px;width:${lanesW}px">${grid}</div><div class="vax">${axis}</div>${laneHtml}${sel}
       <div class="vevs" style="left:${58 + lanesW + 8}px">${thumbHtml}</div>
       ${nowP >= 0 && nowP <= 100 ? `<div class="vnow" style="top:${nowP}%;width:${lanesW + 12}px">${NOW_BTN}</div>` : ''}
-      <div class="vhead" id="vhead"><em></em></div><div class="vhover" id="vhover" hidden><em></em></div></div>`;
+      ${ph ? `<div class="vready" id="vready" style="width:${lanesW}px" hidden></div>` : ''}<div class="vhead" id="vhead"><em></em>${ph ? '<span class="vready-says" id="vready-says" hidden></span>' : ''}</div><div class="vhover" id="vhover" hidden><em></em></div></div>`;
   for (const nd of box.querySelectorAll('.vevt[data-k]')) {
     const old = keep.get(nd.dataset.k);
     if (!old) continue;
@@ -10541,6 +10598,7 @@ function drawVHead() {
   h.hidden = !(p >= 0 && p <= 1);
   h.style.top = p * 100 + '%';
   const em = h.querySelector('em'); if (em) em.textContent = ph ? phWhen(tl.T) : fmtTime(new Date(tl.T));
+  if (ph) paintAhead();
 }
 // The moment on a phone's timeline line: its time, and its day when that isn't today ("Yesterday", "Sat 19 Dec").
 function phWhen(t) {

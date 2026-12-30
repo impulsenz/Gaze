@@ -1,5 +1,13 @@
 # What's new in GAZE
 
+## 1.0.67 — December 2026
+
+* **On a phone, choose cameras in the bar at the bottom.** The camera list at the top of Live is now the **▦ Cameras** tab, within reach of your thumb. It says which group you are looking at, and opens as a sheet above the bar.
+* **Recordings on a phone has nothing at the top any more.** The cameras are under the same tab, and the day has a tab of its own, **📅**. The pictures and the timeline get the room. **← Back** and **▦ All cameras** are at the bottom while there is something to go back to.
+* **See how far a recording is loaded, on a phone.** The timeline in Recordings has a bright stretch from the line on, as far as the video is there for every camera shown, and says it in words (*20 s loaded*).
+* **Pause to let it load, on a phone.** After **❚❚ Pause** the video goes on loading: up to 2 minutes ahead for one camera, 1½ minutes for up to four, 1 minute for more. Then **▶ Play** runs without stopping. It loads no further, to spare your phone's memory and data.
+* **Fixed: going to another month closed the calendar** in Alerts and Recordings.
+
 ## 1.0.66 — December 2026
 
 * **Fast playback stays smooth.** When a camera's video can't keep up at 4× or more (deep storage, a busy drive, many cameras), Recordings now plays its time-lapse pictures instead, at the speed you chose and with the blue time-lapse outline, rather than stopping and starting. The video comes back by itself once it keeps up again.
