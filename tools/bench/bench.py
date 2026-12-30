@@ -43,7 +43,10 @@ def snap():
             if 'ffmpeg' in open(f'/proc/{p}/comm').read(): ff += 1
         except (FileNotFoundError, ProcessLookupError, StopIteration): pass
     return tot, pss, ff
-t0, _, _ = snap(); w0 = time.time()
+t0, _, recording = snap(); w0 = time.time()
+if recording < N:  # (one ffmpeg for each camera at least)
+    for v in viewers: v.terminate()
+    sys.exit(f'Nothing to measure: not every camera is recorded ({recording} ffmpeg for {N} cameras). See {B}/run/server.log')
 samples = []
 for _ in range(6):
     time.sleep(5); samples.append(snap())
