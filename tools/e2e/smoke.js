@@ -121,6 +121,22 @@ const EXPECTED = [/\/live\/[^/]+\/(frame\.jpg|stream\.mjpeg)/, /\/snapshot\// /*
     if (!/Nothing made yet/.test(txt) || !/All cameras/.test(txt)) problems.push(`${where}: unexpected dialog text: ${txt.slice(0, 120)}`);
     visited++;
   }
+  // The first start, when the video software can't be downloaded: what to do is said in the notice, and stays as it is
+  // (its button, its opened explanation) while the status comes in.
+  for (const theme of ['dark', 'light']) {
+    await page.emulateMedia({ colorScheme: theme });
+    where = `${theme} no ffmpeg`;
+    await page.goto(`${BASE}/?ff=${theme}#live`);
+    await page.waitForFunction(() => typeof status === 'object' && status && status.cameras);
+    const says = () => page.evaluate(() => refreshStatus({ ...structuredClone(status), ffmpeg_missing: true, ffmpeg_trouble: { why: 'no <b>internet</b>', folder: 'C:\\GAZE\\ffmpeg' } }));
+    await says();
+    await page.locator('#g-banner summary').click({ timeout: 5000 }).catch(() => problems.push(`${where}: no way to do it by hand`));
+    await says();
+    const txt = await page.locator('#g-banner').innerText();
+    if (!/Try again now/.test(txt) || !/ffprobe\.exe/.test(txt) || !txt.includes('C:\\GAZE\\ffmpeg') || !txt.includes('no <b>internet</b>')) problems.push(`${where}: it says: ${txt.slice(0, 300)}`);
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `${theme}-no-ffmpeg.png`) });
+    visited++;
+  }
   await browser.close();
   stop();
   try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { /* the server may still be writing as it stops: leave the temp folder */ }

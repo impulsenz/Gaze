@@ -391,6 +391,9 @@ deep storage <archive dir>/<camera folder>/*.mp4     archive::retention (days, G
   protected items block every delete path (`locks_time`, `locks_event`).
   File names in a case are plain names only (`cases::plain_file_name`): a
   backup naming a folder, `..` or a drive is refused on import.
+* No ffmpeg on the computer (`getffmpeg.rs`): GAZE starts without it, downloads it, and starts again with it. A failed
+  download is tried again after 1, 5 and then every 15 minutes, and meanwhile an `ffmpeg.exe` put in GAZE's `ffmpeg`
+  folder by hand is taken (`get`). Status `ffmpeg_missing` and `ffmpeg_trouble` (admins) are the notice (`#g-banner`).
 * Recording names are in UTC (`<camera>_YYYY-MM-DD_HH-MM-SSZ.mp4`, 1.0.30):
   ffmpeg runs with `TZ=UTC0`, so a clock change (daylight saving) can never
   make a new recording take an existing one's name. `storage::utc_names`
@@ -596,6 +599,8 @@ Phones (`max-width: 760px`, `narrow()` in `app.js`) are view-only: for watching 
 Controls (1.0.30) are the same on every page: the wheel moves a timeline, Ctrl (⌘) + wheel or a pinch zooms it about the pointer (`wheelTimeline`, used by the Recordings timelines, `tlWheel`, and the camera view's) or zooms the picture under the pointer (`digitalZoom`; zoomed in, the wheel alone moves around it; a pan/tilt/zoom camera's wheel zooms the camera otherwise). A double-click on the Recordings timeline opens that camera there (`tlDblOpen`, `tlOpenAt`), on a picture full screen; a learned state's ◆ (across or down) opens just that camera from before the change (`tlOpenState`, `stateLead`, `StateMark.every`); on the camera view's timeline it plays that camera from there (`camTl.playAt`). Keys on Recordings: Space, ← →, `,` `.`, + −. The ⌨ buttons list what works where (`controlsPanel`, `CONTROLS`). A click that must not fire for a double-click goes through `singleClick`. Fingers (`digitalZoom`): two zoom the picture, one moves it when zoomed, a double tap shows all of it, else opens or closes the camera as a double-click does (made from two taps where the browser sends none); the side tray is moved with a finger or dragged with the mouse (`camTray.wireDrag`).
 
 **What is written on the live pictures** can be hidden in one browser: *On screen* (`osdMenuHtml`, `OSD_VIEW`; `localStorage` `nvr-osd-off`) puts `osd-no-<kind>` on `body`, and the CSS hides `[data-osd]` of that kind on Live and an opened camera. The server's display settings are unchanged.
+
+**A right-click on a live picture** (`contextmenu` handler beside `saveSnapshot` in `app.js`) is one menu for tiles, full screen, pop-out windows and the opened camera, made with `popMenu` like the timelines'. Its stream choice is `switchStream` (per camera, separately for "among others" and "opened": `stream-pref` in the browser).
 
 **From one camera to the next, nothing stays behind** (`app.js`, checked by `tools/e2e/switching.js`). One picture on the page serves one camera after another, and answers, pictures and connections arrive late. So whatever ends lets go of everything it had: `stopFocus` (also when the Live page is left), `LiveVideo.hangUp` (the connection, and the one waiting to be made), `hideSprite` / `wipeSprite` (a time-lapse picture still on its way must not show itself again), `unparked` (the still that stands in while a video is let go of). And whatever waits for an answer checks afterwards that it is still wanted (`loadTimeline.n`, `playItem.n`, `camTl.id`, the question asked in `fetchRecordings`). `parkVideos` leaves videos fed by a script (`blob:`) alone: they can't be put back by their address.
 

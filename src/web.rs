@@ -601,6 +601,8 @@ async fn status_value(m: &Arc<Manager>, user: &Option<axum::Extension<CurrentUse
         "alerts_unseen": library::unseen_count(m, vis.as_deref()),
         "say_phrases": m.config().tts.phrases,
         "ffmpeg_missing": crate::getffmpeg::MISSING.load(std::sync::atomic::Ordering::SeqCst),
+        // (Names a folder of this computer: admins only.)
+        "ffmpeg_trouble": user.as_ref().is_none_or(|u| u.0.0.role == crate::users::Role::Admin).then(|| crate::getffmpeg::trouble(&m.data_dir)).flatten(),
         "storage_unreachable": crate::storage::unreachable(),
         "service": crate::winservice::installed(),
         "sirens": crate::siren::running(),

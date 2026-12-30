@@ -170,7 +170,7 @@ dt { color: var(--muted); } dd { margin: 0; text-align: right; word-break: break
 
 /* video surfaces + overlays */
 .surface { position: relative; background: #000; overflow: hidden; border-radius: 8px; border: 1px solid var(--border); touch-action: manipulation; }
-.surface > img, .surface > video { width: 100%; height: 100%; object-fit: contain; display: block; background: #000; }
+.surface > img, .surface > video { width: 100%; height: 100%; object-fit: contain; display: block; background: #000; user-select: none; -webkit-user-select: none; }
 /* Sub-stream picture standing in for HD (often a different shape): fill the box like HD. */
 .surface > img.sd-fill { object-fit: fill; }
 /* (No broken-picture sign before a live picture's first frame arrives.) */
@@ -255,7 +255,8 @@ dt { color: var(--muted); } dd { margin: 0; text-align: right; word-break: break
 .player .surface { aspect-ratio: 16/9; }
 .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
 .timecode { font-variant-numeric: tabular-nums; color: var(--muted); font-size: 13px; }
-.scrub { position: relative; height: 34px; margin-top: 8px; cursor: pointer; touch-action: none; }
+/* (Nothing here or on a picture can be selected: a drag that did turned the hover picture blue.) */
+.scrub { position: relative; height: 34px; margin-top: 8px; cursor: pointer; touch-action: none; user-select: none; -webkit-user-select: none; }
 .scrub .track { position: absolute; left: 0; right: 0; top: 14px; height: 6px; background: var(--panel3); border-radius: 3px; }
 .scrub .fill { position: absolute; left: 0; top: 14px; height: 6px; background: var(--accent); border-radius: 3px; }
 .scrub .sel { position: absolute; top: 10px; height: 14px; background: rgba(245,158,11,.25); border: 1px solid var(--amber); border-radius: 3px; }
@@ -608,7 +609,7 @@ button.save-bad { animation: savebad .6s ease; border-color: var(--red, #e74c3c)
 @keyframes spin { to { transform: rotate(360deg); } }
 /* PTZ pad */
 /* per-camera timeline */
-.camtl { margin-top: 10px; }
+.camtl { margin-top: 10px; user-select: none; -webkit-user-select: none; }
 .ctl-axis { position: relative; height: 26px; font-size: 11.5px; color: var(--muted); border-bottom: 1px solid var(--border); font-variant-numeric: tabular-nums; }
 .ctl-axis i { position: absolute; bottom: 0; width: 1px; background: var(--muted); }
 .ctl-axis i.mj { height: 8px; opacity: .9; }
@@ -1592,6 +1593,9 @@ dialog.wn-dlg ul { margin: 0; padding-left: 20px; display: grid; gap: 8px; line-
   background: var(--panel); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 10px 30px rgba(0,0,0,.45); }
 .tl-ctx .t { padding: 4px 10px 6px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; border-bottom: 1px solid var(--border); margin-bottom: 4px; }
 .tl-ctx button { text-align: left; background: none; border: 0; border-radius: 5px; padding: 7px 10px; color: var(--text); }
+.tl-ctx hr { width: 100%; margin: 4px 0; border: 0; border-top: 1px solid var(--border); }
+.tl-ctx button[aria-checked]::before { content: "✓"; display: inline-block; width: 1.4em; }
+.tl-ctx button[aria-checked="false"]::before { visibility: hidden; }
 .tl-ctx button:hover, .tl-ctx button:focus-visible { background: var(--accent2); }
 .evt-pop .it { --evc: #a78bfa; display: block; padding: 0; border: 2px solid var(--evc); border-radius: 6px; overflow: hidden; background: var(--tl-thumb-bg);
   color: var(--text); cursor: pointer; text-align: left; font: inherit; }

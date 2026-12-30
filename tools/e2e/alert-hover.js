@@ -1,6 +1,6 @@
 // Alerts: putting the pointer on a card plays the alert there, with the speeds along the bottom, whatever the alert has to
 // play: its light footage, only a full-quality clip this browser can't play (H.265: GAZE converts it), light footage that
-// is damaged. One that nothing can play says so.
+// is damaged. One that nothing can play says so. Opened, the picture over its bar can't be selected.
 //
 //   cargo build && node tools/e2e/alert-hover.js          # GAZE_BIN, GAZE_PORT (18197); about 20 s, no camera needed
 const { chromium } = require('playwright');
@@ -79,6 +79,20 @@ process.on('exit', stop);
       await sleep(150);
       must(await th.evaluate((el) => !el.querySelector('video, .scrub-guide')), `${id}: still playing after the pointer left`);
     }
+    // Opened: the picture over its bar stays as it is when a drag, or Ctrl + A, selects what is around it (it went blue).
+    await page.locator('.rc[data-eid=damaged] .thumb').click();
+    const bar = page.locator('#rp-controls .scrub'), look = bar.locator('.preview');
+    await page.waitForFunction(() => document.getElementById('rp-video').readyState >= 2);
+    await page.evaluate(() => document.getElementById('rp-video').pause());
+    const r = await bar.boundingBox(), at = r.x + r.width / 2;
+    await page.mouse.move(at, r.y + 17);
+    await page.waitForFunction(() => { const v = document.querySelector('#rp-controls .pv-v'); return v && v.style.visibility !== 'hidden' && v.readyState >= 2 && !v.seeking; });
+    await sleep(500);
+    const plain = await look.screenshot();
+    await page.keyboard.press('Control+a'); await sleep(200);
+    const selected = await look.screenshot();
+    if (process.env.SHOTS) fs.writeFileSync(path.join(process.env.SHOTS, 'alert-preview.png'), selected);
+    must(plain.equals(selected), 'the picture over the bar changes when the page around it is selected');
   } catch (e) {
     problems.push(e.message);
   }

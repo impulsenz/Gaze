@@ -7,14 +7,15 @@
 // - Straight from one camera to the next, faster than they can load, also with a slow and with a silent connection.
 // - Dragging one camera's timeline, or a recording just asked for, while going to the next camera.
 // - Recordings: one camera, another one, all of them, faster than they can load.
+// - The menu of a right-click on a live picture: standard or HD, and the rest of it.
 //
-//   cargo build && node tools/e2e/switching.js          # GAZE_BIN, GAZE_PORT (18240, and the next one); about 2 minutes, half with PART=live or PART=recorded; needs ffmpeg
+//   cargo build && node tools/e2e/switching.js          # GAZE_BIN, GAZE_PORT (18240, and the next one); about 2 minutes, less with PART=live, recorded or menu; needs ffmpeg
 const { chromium } = require('playwright');
 const { spawn, spawnSync, execFileSync } = require('child_process');
 const fs = require('fs'), http = require('http'), os = require('os'), path = require('path'), zlib = require('zlib');
 const BIN = process.env.GAZE_BIN || path.join(__dirname, '..', '..', 'target', 'debug', process.platform === 'win32' ? 'nvr.exe' : 'nvr');
 const PORT = +(process.env.GAZE_PORT || 18240), CAMERA = PORT + 1, BASE = `http://127.0.0.1:${PORT}`;
-const PART = process.env.PART; // (live or recorded: only that half)
+const PART = process.env.PART, part = (p) => !PART || PART === p; // (only that part: live, recorded or menu)
 const problems = [], must = (ok, what) => { if (!ok) problems.push(what); }, sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (ms, f) => { for (const t = Date.now(); Date.now() - t < ms; await sleep(150)) if (await f()) return true; return false; };
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gaze-switch-')), rec = path.join(dir, 'footage');
@@ -110,7 +111,7 @@ function footage() {
 
   await page.goto(`${BASE}/#live/red`);
   const ids = Object.keys(CAMS);
-  if (PART !== 'recorded') {
+  if (part('live')) {
   // ---- another page in between ----
   await shows('opened', 'red'); await plays('opened');
   for (const [away, stay] of [['#settings/overview', 300], ['#recordings', 3500], ['#system', 6500]]) {
@@ -123,7 +124,7 @@ function footage() {
   await go('#settings/overview'); await sleep(600); await go('#live/blue');
   await shows('a recording played, another page, another camera', 'blue'); await plays('after a recording');
   }
-  if (PART !== 'live') {
+  if (part('recorded')) {
   // ---- Recordings in Live, another page, and back ----
   await go('#recordings'); await page.waitForSelector('#tl-videos .surface[data-cam=red]'); await sleep(800);
   await page.evaluate(() => tlGoLive());
@@ -133,7 +134,7 @@ function footage() {
   must(await page.evaluate(() => !document.querySelector('.park-still')), 'a still is left on a picture');
   step('recordings live');
   }
-  if (PART !== 'recorded') {
+  if (part('live')) {
   // ---- from camera to camera ----
   await go('#live/red'); await plays('before going round');
   for (const [name, f, gap] of [['fast', () => 'ok', 120], ['a little slower', () => 'ok', 900], ['late', () => 'late', 700]]) {
@@ -149,7 +150,7 @@ function footage() {
   line = () => 'ok';
   step('silent');
   }
-  if (PART !== 'live') {
+  if (part('recorded')) {
   // ---- timelines ----
   let slow = 0;
   await page.route(/\/(scrub|scrub-ov|frame\.jpg|api\/scrub)/, async (r) => { if (slow) await sleep(slow); r.continue().catch(() => {}); });
@@ -190,6 +191,52 @@ function footage() {
   must(await page.evaluate(() => tl.data.map((c) => c.camera).join()) === 'blue', 'Recordings: a late answer brought back the camera before');
   await shows('Recordings, a late answer', 'blue', '#tl-videos .surface');
   step('recordings');
+  }
+  if (part('menu')) {
+  // ---- a right-click on a live picture ----
+  const menu = async (sel, pick) => {
+    await page.locator(sel).click({ button: 'right', position: { x: 60, y: 90 } });
+    const list = await page.locator('.tl-ctx button').allTextContents();
+    const on = await page.locator('.tl-ctx [aria-checked=true]').allTextContents();
+    if (pick) await page.locator('.tl-ctx button', { hasText: pick }).click(); else await page.keyboard.press('Escape');
+    return { list: list.join('|'), on: on.join('|') };
+  };
+  const wide = (sel, w) => until(9000, () => page.evaluate(([q, n]) => { const v = document.querySelector(q + ' > video.live-v'); return !!v && v.videoWidth === n && v.currentTime > 0; }, [sel, w]));
+  const TILE = '#dash .tile[data-id=green]', FOCUS = '#focus-surface';
+  const HD = 1280, SD = 320; // (their pictures' width)
+  await go('#live'); await page.waitForSelector(TILE);
+  must(await wide(TILE, SD), 'among the others: not in standard quality at first');
+  let m = await menu(TILE, 'HD quality');
+  must(m.on === 'Standard quality' && /Snapshot|snapshot/.test(m.list) && /Camera settings/.test(m.list), `the menu of a tile: ${JSON.stringify(m)}`);
+  must(await wide(TILE, HD), 'HD chosen on a tile: not shown');
+  must(await wide('#dash .tile[data-id=blue]', SD), 'HD chosen on a tile: another one changed too');
+  if (process.env.SHOTS) for (const theme of ['dark', 'light']) {
+    await page.evaluate((t) => { document.documentElement.dataset.theme = t; }, theme);
+    await page.locator(TILE).click({ button: 'right', position: { x: 60, y: 90 } });
+    await page.screenshot({ path: path.join(process.env.SHOTS, `menu-${theme}.png`) }); await page.keyboard.press('Escape');
+  }
+  m = await menu(TILE, 'Standard quality'); must(m.on === 'HD quality', `HD isn't ticked: ${m.on}`);
+  must(await wide(TILE, SD), 'back to standard on a tile: not shown');
+  const got = page.waitForEvent('download', { timeout: 8000 }).then((d) => d.suggestedFilename(), () => '');
+  await menu(TILE, 'snapshot'); must(/^green_.*\.jpg$/.test(await got), `no snapshot of green: ${await got}`);
+  await menu(TILE, 'No notifications'); must(await until(5000, async () => /on again/.test((await menu(TILE)).list)), 'notifications not paused');
+  await menu(TILE, 'on again'); must(await until(5000, async () => /No notifications/.test((await menu(TILE)).list)), 'notifications not on again');
+  await menu(TILE, 'Open this camera'); await shows('opened from the menu', 'green');
+  must(await wide(FOCUS, HD), 'opened: not in HD');
+  m = await menu(FOCUS, 'Standard quality'); must(m.on === 'HD quality' && await wide(FOCUS, SD), `opened: standard chosen, not shown (${JSON.stringify(m)})`);
+  await menu(FOCUS, 'HD quality'); must(await wide(FOCUS, HD), 'opened: HD chosen, not shown');
+  // In full screen the menu is there too, and its clicks are not the picture's.
+  await menu(FOCUS, 'Full screen'); must(await until(4000, () => page.evaluate(() => document.fullscreenElement === $('focus-surface'))), 'opened: no full screen');
+  m = await menu(FOCUS, 'All cameras'); must(/Exit full screen/.test(m.list), `full screen: ${m.list}`);
+  must(await until(5000, () => page.evaluate(() => wall && document.fullscreenElement === $('live-grid'))), 'full screen: not back to all cameras');
+  await page.waitForSelector(TILE); await menu(TILE, 'Only this camera');
+  must(await until(4000, () => page.evaluate(() => wallSolo === 'green')), 'full screen: not only that camera');
+  await menu(TILE, 'Recordings');
+  must(await until(5000, () => page.evaluate(() => page === 'recordings' && !document.fullscreenElement && !wall)), 'Recordings from full screen: not there');
+  // Someone who may only watch is offered nothing that they can't do.
+  await go('#live'); await page.waitForSelector(TILE); await page.evaluate(() => { me = { ...me, role: 'viewer' }; });
+  m = await menu(TILE); must(/HD quality/.test(m.list) && !/otifications|settings/.test(m.list), `offered to a viewer: ${m.list}`);
+  step('menu');
   }
 
   for (const p of problems) console.error('FAIL: ' + p);

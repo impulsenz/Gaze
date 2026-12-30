@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+* **First start without internet.** GAZE still downloads the video software it needs (ffmpeg) by itself; there is nothing to install. If the download fails, it now tries again until it works. The page says what is wrong, with **Try again now** and what to do on a computer without internet: copy two files into a folder, and GAZE starts using them by itself.
+* **🚨 Siren sounds at once**, without asking first. Press it again to stop.
+* **Right-click a live picture** (or hold a finger on it) for a menu: standard or HD for that camera, sound, snapshot, full screen, its own window, its recordings, no notifications for an hour, camera settings. It works on Live, in full screen, in pop-out windows and on an opened camera. The browser remembers the quality you choose for each camera; **Stream 1 / Stream 2** above the pictures still sets them all.
+* **Fixed: the small picture over the timeline could turn blue** when you dragged along it, as if it was selected text. Pictures and timelines can't be selected any more.
 * **Fixed: a frozen picture of another camera, until the page was refreshed.** Leaving an opened camera for another page (Settings, Recordings …) left its last picture on the page; every camera opened after that had it on top, live or recorded, while its own video played unseen underneath. Live video is now let go of when you leave, and nothing of the camera before stays.
 * **Fixed: other things that arrived too late and landed on the wrong camera.** A time-lapse picture still loading when you let go of the timeline could cover the video for good, or show up on the next camera. On Recordings and Alerts, a slow answer about the cameras chosen before could replace the ones chosen now. Going quickly through alerts could open the one before.
 * **Fixed: video that stopped and never started again.** On Recordings, “Couldn’t load this footage — trying again…” didn’t try again while paused. A live connection that hangs is now made again by itself, and a short network failure no longer leaves a camera on still pictures.

@@ -2,11 +2,13 @@
 //! anyway and downloads it (a build with NVIDIA, Intel, AMD and DirectX
 //! video support: github.com/BtbN/FFmpeg-Builds, GPL), puts it next to
 //! itself, and restarts with it. An ffmpeg already there is used at once.
+//! A download that fails is tried again until it works, and the page says so.
 
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 #[cfg_attr(not(windows), allow(dead_code))]
 const BUILD: &str = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip";
@@ -145,29 +147,92 @@ async fn verify_download(zip: &Path) -> Result<()> {
     anyhow::bail!("the downloaded ffmpeg does not match its published checksum (it was damaged or changed); it was deleted and not used")
 }
 
-/// Started when ffmpeg is missing: fetch it, use it, restart.
+/// Why the last download failed, until one works (the page says it, with what to do).
+static FAILED: Mutex<Option<String>> = Mutex::new(None);
+
+/// For the page while ffmpeg is missing: why it couldn't be downloaded (nothing while the first try is on its way),
+/// and the folder an ffmpeg.exe can be put in by hand.
+pub fn trouble(data_dir: &Path) -> Option<serde_json::Value> {
+    let why = FAILED.lock().unwrap().clone()?;
+    Some(serde_json::json!({"why": why, "folder": own_dir(data_dir)}))
+}
+
+/// How long to wait after each failed download (the last one again and again).
+#[cfg_attr(not(windows), allow(dead_code))]
+const WAITS: [Duration; 3] = [Duration::from_secs(60), Duration::from_secs(300), Duration::from_secs(900)];
+
+/// Get an ffmpeg, however long it takes (nothing records without it): `fetch` it again and again, and meanwhile take one
+/// that somebody put in GAZE's folder (`by_hand`, looked at every `look`).
+#[cfg_attr(not(windows), allow(dead_code))]
+async fn get<F, G>(fetch: impl Fn() -> F, by_hand: impl Fn() -> G, waits: &[Duration], look: Duration) -> PathBuf
+where
+    F: Future<Output = Result<PathBuf>>,
+    G: Future<Output = Option<PathBuf>>,
+{
+    let mut n = 0;
+    loop {
+        match fetch().await {
+            Ok(p) => return p,
+            Err(e) => {
+                tracing::error!("couldn't download ffmpeg: {e:#} (nothing is recorded without it; trying again)");
+                *FAILED.lock().unwrap() = Some(format!("{e:#}"));
+            }
+        }
+        let again = Instant::now() + waits[n.min(waits.len() - 1)];
+        n += 1;
+        while Instant::now() < again {
+            if let Some(p) = by_hand().await {
+                tracing::info!("ffmpeg: found one in {}", p.display());
+                return p;
+            }
+            tokio::time::sleep(look).await;
+        }
+    }
+}
+
+/// Started when ffmpeg is missing: get it, use it, restart.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub async fn fetch_and_use(m: Arc<crate::manager::Manager>) {
     tracing::warn!("ffmpeg is missing: downloading it (about 200 MB)");
-    match fetch(&m.data_dir).await {
-        Ok(p) => {
-            let p = std::path::absolute(&p).unwrap_or(p);
-            tracing::info!("ffmpeg downloaded to {}: restarting to use it", p.display());
-            if let Err(e) = m.set_ffmpeg_path(&p.to_string_lossy()) {
-                tracing::warn!("couldn't save the ffmpeg path: {e:#}");
-                return;
-            }
-            MISSING.store(false, Ordering::SeqCst);
-            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-            crate::update::restart_now();
-        }
-        Err(e) => tracing::error!("couldn't download ffmpeg: {e:#} — install it from ffmpeg.org and set its path in Settings → System"),
+    let dir = m.data_dir.clone();
+    // (One that runs: it may still be being copied.)
+    let by_hand = || async {
+        let p = own_ffmpeg(&dir)?;
+        let out = crate::load::cmd(&p).arg("-version").output();
+        matches!(tokio::time::timeout(Duration::from_secs(20), out).await, Ok(Ok(o)) if o.status.success()).then_some(p)
+    };
+    let p = get(|| fetch(&dir), by_hand, &WAITS, Duration::from_secs(10)).await;
+    let p = std::path::absolute(&p).unwrap_or(p);
+    tracing::info!("ffmpeg is in {}: restarting to use it", p.display());
+    if let Err(e) = m.set_ffmpeg_path(&p.to_string_lossy()) {
+        tracing::warn!("couldn't save the ffmpeg path: {e:#}");
+        return;
     }
+    MISSING.store(false, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    crate::update::restart_now();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    #[tokio::test]
+    async fn a_failed_download_is_tried_again_and_one_put_there_is_taken() {
+        let ms = Duration::from_millis;
+        let tries = AtomicUsize::new(0);
+        let fetch = || async { if tries.fetch_add(1, Ordering::SeqCst) < 3 { bail!("no internet") } else { Ok(PathBuf::from("downloaded")) } };
+        assert_eq!(get(fetch, || async { None }, &[ms(5), ms(10)], ms(2)).await, Path::new("downloaded"));
+        assert_eq!(tries.load(Ordering::SeqCst), 4);
+        assert_eq!(trouble(Path::new("data")).unwrap()["why"], "no internet");
+        // Without internet: the one that somebody copied into the folder, without waiting for the next try.
+        let looks = AtomicUsize::new(0);
+        let by_hand = || async { (looks.fetch_add(1, Ordering::SeqCst) == 2).then(|| PathBuf::from("copied")) };
+        let waits = [Duration::from_secs(600)];
+        let got = get(|| async { bail!("no internet") }, by_hand, &waits, ms(2));
+        assert_eq!(tokio::time::timeout(Duration::from_secs(20), got).await.unwrap(), Path::new("copied"));
+    }
 
     #[test]
     fn the_published_list_is_read_exactly() {

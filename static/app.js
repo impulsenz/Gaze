@@ -1395,7 +1395,7 @@ function switchStream(surface) {
   }
   paintStreamBtns(c);
   updateSubscriptions();
-  toast(`${c.name}: ${q === 'main' ? 'stream 1 (main, full quality)' : 'stream 2 (sub-stream)'}`);
+  toast(`${c.name}: ${q === 'main' ? 'HD (stream 1)' : 'standard quality (stream 2)'}`);
 }
 // Every Stream 1 / Stream 2 button of a camera shows what's on screen.
 function paintStreamBtns(c) {
@@ -2512,7 +2512,17 @@ async function refreshStatus(pushed) {
     }
   } else if (status.ffmpeg_missing) {
     gb.hidden = false; delete gb.dataset.safe;
-    gb.innerHTML = `<b>⏳ Getting ffmpeg ready</b> — GAZE needs it to record and play video. It's downloading by itself (progress under <a href="#system">System → Tasks</a>) and GAZE restarts with it when it's done.`;
+    const t = status.ffmpeg_trouble;
+    // (Written only when it says something else: its button must stay under the pointer.)
+    const text = !t ? `<b>⏳ Getting ffmpeg ready</b> — GAZE needs it to record and play video. It's downloading by itself (progress under <a href="#system">System → Tasks</a>) and GAZE restarts with it when it's done.`
+      : `<b>⚠ Nothing is recorded yet: the video software (ffmpeg) couldn't be downloaded.</b> GAZE keeps trying by itself. Check that this computer has internet and that no firewall or antivirus blocks github.com.
+          <button type="button" class="small primary" id="ff-again">Try again now</button>
+          <details class="small" style="margin-top:4px"><summary>No internet on that computer?</summary>On another one, download <a href="https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip" target="_blank" rel="noopener">ffmpeg for Windows</a>, open the zip, and copy <b>ffmpeg.exe</b> and <b>ffprobe.exe</b> (in its <b>bin</b> folder) into <code>${esc(t.folder)}</code> on the GAZE computer. GAZE finds them within a few seconds and starts recording.</details>
+          <div class="muted small" style="margin-top:4px">${esc(t.why)}</div>`;
+    if (gb._ff !== text || !gb.firstChild) {
+      gb._ff = text; gb.innerHTML = text;
+      if ($('ff-again')) $('ff-again').onclick = async (e) => { e.target.disabled = true; try { await api('api/restart', {method: 'POST'}); toast('GAZE is starting again and downloads it'); } catch (err) { e.target.disabled = false; toast(err.message, true); } };
+    }
   } else if ((status.storage_unreachable || []).length) {
     // The recordings folder (often a NAS) can't be reached.
     gb.hidden = false; delete gb.dataset.safe;
@@ -4762,6 +4772,65 @@ setInterval(() => {
 // ---------- single camera ----------
 let focusUnbind = null, focusPlayer = null;
 
+// Save a live picture. Instant: the one on screen (the live full-quality picture this browser already has); the
+// server's snapshot only if there isn't one yet.
+function saveSnapshot(c) {
+  const url = Live.urls.get(Live.key(c.id, 'main')) || Live.urls.get(Live.key(c.id, 'sub'));
+  const d = new Date(), p2 = (n) => String(n).padStart(2, '0');
+  const a = document.createElement('a');
+  a.href = url || 'snapshot/' + enc(c.id);
+  a.download = `${c.id}_${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}_${p2(d.getHours())}-${p2(d.getMinutes())}-${p2(d.getSeconds())}.jpg`;
+  document.body.appendChild(a); a.click(); a.remove();
+  if (url) toast('Snapshot saved');
+}
+// Pause a camera's notifications for so many minutes (0: on again; -1: until tomorrow morning).
+async function snooze(c, m) {
+  try {
+    const r = await api(`api/cameras/${enc(c.id)}/snooze`, {method: 'POST', json: {minutes: m}});
+    toast(m ? `🔕 ${c.name}: no notifications until ${fmtTime(r.until)}` : `🔔 ${c.name}: notifications on again`);
+    await refreshStatus(); if (focusId === c.id) paintSnooze(cam(c.id));
+  } catch (e) { toast(e.message, true); }
+}
+// Right-click (or a long press) on a live picture, on Live, in full screen and in a pop-out window: its stream, and what
+// else can be done with that camera there.
+document.addEventListener('contextmenu', (e) => {
+  const s = e.target.closest && e.target.closest('#dash .tile, #focus-surface');
+  if (!s || e.defaultPrevented || editing || e.target.closest('.ptz-ov, .fspov, .pov, #cam-tray, .tl-ctx, input, select')) return;
+  const focus = s.id === 'focus-surface', c = cam(focus ? focusId : s.dataset.id);
+  if (!c || !c.enabled) return;
+  e.preventDefault(); cancelSingleClicks();
+  const items = [], q = feedQ(c, focus ? 'focus' : tileCtx(c.id)), played = focus && focusPlayback, can = me && me.role !== 'viewer';
+  const paused = c.snoozed_until && new Date(c.snoozed_until) > new Date(), only = viewCams().length < 2, full = wall || document.fullscreenElement === s;
+  if (played) items.push(['now', '● Back to live']);
+  else if (c.has_sub) items.push(['sub', 'Standard quality', q === 'sub'], ['main', 'HD quality', q === 'main']);
+  if (c.sound !== false && !played) items.push(['sound', soundOn(c.id) ? '🔇 Sound off' : '🔊 Sound on']);
+  items.push(null);
+  if (focus) { if (status.cameras.length > 1) items.push(['all', '▦ All cameras']); } else if (!wall && !POP) items.push(['open', '▣ Open this camera']);
+  else if (!only) items.push(['solo', wallSolo ? '▦ All cameras' : '▣ Only this camera']);
+  items.push(['full', full ? '✕ Exit full screen' : '⛶ Full screen']);
+  if (!POP && !isPhone()) items.push(['pop', '⧉ Open in its own window']);
+  items.push(null);
+  if (!played) items.push(['snap', '📷 Save a snapshot']);
+  if (!POP) items.push(['recs', '🎞️ Recordings']);
+  if (can && !c.there) items.push(paused ? ['notify', '🔔 Notifications on again'] : ['quiet', '🔕 No notifications for 1 hour']);
+  if (!POP && me && me.role === 'admin') items.push(['edit', '⚙ Camera settings']);
+  // (The tiles may have been made again while the menu was open.)
+  const stream = (to) => { const now = focus ? s : document.querySelector(`#dash .tile[data-id="${CSS.escape(c.id)}"]`); if (now && to !== q) switchStream(now); };
+  const away = async (f) => { await leaveFullscreen(); leaveWall(); f(); };
+  popMenu(e, c.name, items, (k) => ({
+    now: () => stopFocusPlayback(), sound: () => toggleSound(c.id), snap: () => saveSnapshot(c),
+    sub: () => stream('sub'), main: () => stream('main'),
+    all: () => { if (document.fullscreenElement === s) fsOverview(); else location.hash = '#live'; },
+    open: () => { location.hash = '#live/' + enc(c.id); },
+    solo: () => { wallSolo = wallSolo ? null : c.id; renderDash(); updateSubscriptions(); },
+    full: () => { if (full) { if (wall) exitWall(); else leaveFullscreen(); } else if (POP) enterWall(); else if (focus) goFullscreen(s); else fsCamera(c.id); },
+    pop: () => newPopWindow(PICK, [c.id]),
+    recs: () => away(() => { location.hash = '#recordings/' + enc(c.id) + '/timeline'; }),
+    quiet: () => snooze(c, 60), notify: () => snooze(c, 0),
+    edit: () => away(() => openCameraDialog(c.id)),
+  })[k]());
+});
+
 function showLive(id) {
   if (!status) return;
   if (!id && status.cameras.length === 1 && !editing && !location.hash.includes('grid')) {
@@ -4776,19 +4845,7 @@ function showLive(id) {
   const surf = $('focus-surface');
   bindFocusImage(c);
   $('focus-snap').href = 'snapshot/' + enc(c.id);
-  // Instant: save the picture on screen (the live full-quality picture this
-  // browser already has); the server snapshot only if there isn't one yet.
-  $('focus-snap').onclick = (e) => {
-    const url = Live.urls.get(Live.key(c.id, 'main')) || Live.urls.get(Live.key(c.id, 'sub'));
-    if (!url) return; // server snapshot (the link)
-    e.preventDefault();
-    const d = new Date(), p2 = (n) => String(n).padStart(2, '0');
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${c.id}_${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}_${p2(d.getHours())}-${p2(d.getMinutes())}-${p2(d.getSeconds())}.jpg`;
-    document.body.appendChild(a); a.click(); a.remove();
-    toast('Snapshot saved');
-  };
+  $('focus-snap').onclick = (e) => { e.preventDefault(); saveSnapshot(c); };
   if (talk && talk.cam !== c.id) stopTalk();
   setupTalkButton(c);
   setupSayButton(c);
@@ -4798,12 +4855,7 @@ function showLive(id) {
   $('focus-edit').onclick = () => openCameraDialog(c.id);
   setupFocusRestart(c);
   paintSnooze(c);
-  $('focus-snooze').onchange = async () => {
-    const m = +val('focus-snooze');
-    try { const r = await api(`api/cameras/${enc(c.id)}/snooze`, {method: 'POST', json: {minutes: m}});
-      toast(m ? `🔕 ${c.name}: no notifications until ${fmtTime(r.until)}` : `🔔 ${c.name}: notifications on again`); await refreshStatus(); paintSnooze(cam(c.id)); }
-    catch (e) { toast(e.message, true); }
-  };
+  $('focus-snooze').onchange = () => snooze(c, +val('focus-snooze'));
   $('focus-title').textContent = c.name;
   // (Other cameras' sound that is on stays on.)
   warmSound(c.id);
@@ -5872,7 +5924,6 @@ function setupSirenButton(c, b = $('focus-siren')) {
       await api(`api/cameras/${enc(c.id)}/siren/stop`, {method: 'POST'}).catch(() => {});
       return refreshStatus();
     }
-    if (!await askOk(`Sound the siren on ${c.name}? It's loud, with spoken warnings, until you stop it or the set time is up.`, 'Sound the siren')) return;
     b.disabled = true;
     try {
       const r = await api(`api/cameras/${enc(c.id)}/siren`, {method: 'POST'});
@@ -9084,9 +9135,9 @@ const CONTROLS = {
     ['Click, drag', 'Play from that moment; drag to run through the time-lapse'], ['Click an alert', 'Watch it'], ['Click a ◆', 'Watch a learned state change'], ['Right-click', 'Clip, download']]],
   recPictures: ['Pictures', [['Click', 'Just that camera (← Back returns)'], ['Double-click', 'Full screen (again: back)'],
     [`${CTRL} + wheel`, 'Zoom into the picture (or pinch)'], ['Drag, wheel', 'Move around a zoomed-in picture'], ['Double-click', 'Zoomed in: the whole picture again']]],
-  livePictures: ['Pictures', [['Click', 'Open that camera (in full screen: it fills the screen)'], ['Double-click', 'Open it in full screen'],
+  livePictures: ['Pictures', [['Click', 'Open that camera (in full screen: it fills the screen)'], ['Double-click', 'Open it in full screen'], ['Right-click', 'Standard or HD, sound, snapshot and more'],
     [`${CTRL} + wheel`, 'Zoom into the picture (or pinch)'], ['Drag, wheel', 'Move around a zoomed-in picture'], ['Double-click', 'Zoomed in: the whole picture again']]],
-  camPicture: ['Picture', [['Double-click', 'Full screen (again: back)'], [`${CTRL} + wheel`, 'Zoom into the picture (or pinch)'],
+  camPicture: ['Picture', [['Double-click', 'Full screen (again: back)'], ['Right-click', 'Standard or HD, sound, snapshot and more'], [`${CTRL} + wheel`, 'Zoom into the picture (or pinch)'],
     ['Drag, wheel', 'Move around a zoomed-in picture'], ['Double-click', 'Zoomed in: the whole picture again']]],
   ptz: ['Pan / tilt / zoom camera', [['Wheel', 'Zoom the camera (zoomed into the picture: moves around it)'], ['Drag on the picture', 'Turn the camera'], ['← ↑ → ↓ + −', 'Turn, zoom'], ['1 … 9, 0', 'Go to a preset']]],
   recKeys: ['Keys', [['Space', 'Play / pause'], ['← →', 'Ten seconds back / forward'], [', .', 'One frame back / forward'], ['+ −', 'Zoom the timeline'], ['Esc', 'Leave full screen']]],
@@ -10206,13 +10257,15 @@ const recMenuTarget = () => ({
   cams: () => (tl.data || []).map(c => ({id: c.camera, name: c.name})),
   play: (t) => { tlLeaveLive(); tl.T = t; drawTimeline(); tlSync(true); tlPlay(true); },
 });
-// A small menu at the pointer (the timeline's right-click menu, the camera to open on a double-click):
-// items [key, label]; pick(key) when one is chosen. Esc, a click elsewhere or leaving the window closes it.
+// A small menu at the pointer (a timeline's or a live picture's right-click menu, the camera to open on a double-click):
+// items [key, label, chosen?] (`chosen` given: one of a choice, ticked if true), null for a line between; pick(key) when one is chosen. Esc, a click elsewhere or leaving the window closes it.
 function popMenu(e, title, items, pick) {
   document.querySelectorAll('.tl-ctx').forEach(x => x.remove());
   const m = document.createElement('div');
   m.className = 'tl-ctx'; m.setAttribute('role', 'menu');
-  m.innerHTML = `<div class="t">${esc(title)}</div>` + items.map(([k, l]) => `<button type="button" role="menuitem" data-k="${esc(k)}">${esc(l)}</button>`).join('');
+  m.innerHTML = `<div class="t">${esc(title)}</div>` + items.map((i, n) => !i ? (n && items[n - 1] ? '<hr>' : '') : `<button type="button" role="${i.length > 2 ? 'menuitemradio' : 'menuitem'}"${i.length > 2 ? ` aria-checked="${!!i[2]}"` : ''} data-k="${esc(i[0])}">${esc(i[1])}</button>`).join('');
+  // (In full screen it is inside the picture, which must not take its clicks as its own.)
+  for (const ev of ['click', 'dblclick', 'pointerdown', 'wheel', 'contextmenu']) m.addEventListener(ev, (x) => { x.stopPropagation(); if (ev === 'contextmenu') x.preventDefault(); });
   (document.fullscreenElement || document.body).appendChild(m);
   const r = m.getBoundingClientRect();
   m.style.left = Math.max(8, Math.min(innerWidth - r.width - 8, e.clientX)) + 'px';

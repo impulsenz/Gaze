@@ -504,6 +504,12 @@ function footage() {
     await ph.tap('#focus-live'); await sleep(300); }
   await ph.tap('#focus-dock [data-ptz="1,0,0"]'); await sleep(200);
   must(sent.some((x) => /^POST \/api\/cameras\/front\/ptz\/move/.test(x)) && sent.some((x) => /^POST \/api\/cameras\/front\/ptz\/stop/.test(x)), 'the arrows under the picture do not turn the camera');
+  // The siren sounds at one press, without a question, and stops at the next.
+  const siren = []; await ph.route(/\/siren(\/stop)?$/, (r) => { siren.push(r.request().url().split('/').slice(5).join('/')); r.fulfill({ json: { seconds: 30 } }); });
+  await ph.evaluate(() => { location.hash = '#live/front'; }); await ph.locator('#focus-dock .p-siren').click();
+  await ph.waitForFunction(() => /Stop Siren/.test(document.querySelector('#focus-dock .p-siren').textContent), null, { timeout: 4000 }).catch(() => problems.push('the siren does not sound at one press'));
+  await ph.locator('#focus-dock .p-siren').click(); await ph.waitForTimeout(300);
+  must(siren.join() === 'front/siren,front/siren/stop', `the siren button asked GAZE for: ${siren}`); await ph.unroute(/\/siren(\/stop)?$/);
   // An alert plays: turning goes away, talking and the way back stay. Turned sideways and in full screen they are on the picture.
   await until('the notice that the camera does not answer goes away', 15000, () => ph.evaluate(() => $('toast').hidden));
   await ph.evaluate(() => document.querySelector('#focus-activity .act').click()); await sleep(500);

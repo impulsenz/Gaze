@@ -464,7 +464,8 @@ process.on('exit', stop);
     const all = [`yard/${YARD}/yard-person.mp4`, `shed/${PERSON}/shed-person.mp4`, `shed/${CAT}/shed-cat.mp4`];
     const arrived = async (what, root) => {
       await until(`all of it ${what}`, 60, () => all.every((n) => fs.existsSync(path.join(root, n))));
-      for (const n of all.filter((x) => !/yard-person.mp4/.test(x))) must(fs.readFileSync(path.join(rec, n.replace(/[\d-]{10}/, 'events'))).equals(fs.readFileSync(path.join(root, n))), `${what}: ${n} arrived differently`);
+      // (A file is there from its first byte: the last one may still be on its way.)
+      for (const n of all.filter((x) => !/yard-person.mp4/.test(x))) await until(`${n} ${what}, the same as here`, 15, () => fs.readFileSync(path.join(rec, n.replace(/[\d-]{10}/, 'events'))).equals(fs.readFileSync(path.join(root, n))));
       say(`${what}: arrived`);
     };
     await open();

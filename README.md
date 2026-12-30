@@ -56,7 +56,7 @@ other GAZE servers with your own (live, recordings and alerts, site by site), se
 
 ## Requirements
 
-- A 64-bit Windows 10 or 11 PC. Nothing else: ffmpeg and the AI parts download themselves on first run.
+- A 64-bit Windows 10 or 11 PC. Nothing else: ffmpeg and the AI parts download themselves on first run (without internet, GAZE's page says which two files to copy where).
 - IP cameras with RTSP. A sub-stream is strongly recommended (grid, motion and AI use it).
 
 ## Installing
