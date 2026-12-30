@@ -15,7 +15,7 @@
 //!
 //! Copying a long clip takes a while, so an item is listed (and protects
 //! its footage) at once, marked `copying`; the copy is made in the
-//! background (`web.rs` `case_copy`, a System → Tasks job) and
+//! background (`web/cases.rs` `case_copy`, a System → Tasks job) and
 //! [`finish_copy`] fills in its files, or the reason it failed.
 
 use crate::clock::{DateTime, Local};

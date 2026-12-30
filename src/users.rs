@@ -428,7 +428,7 @@ impl Users {
     }
 
     /// Told at every change to an account, a sign-in, an API token or a private link: what is still open
-    /// (live video, the page's status) then looks again whether it may be (`Access` in web.rs).
+    /// (live video, the page's status) then looks again whether it may be (`Access` in web/access.rs).
     pub fn changes(&self) -> tokio::sync::watch::Receiver<u64> {
         self.changed.subscribe()
     }

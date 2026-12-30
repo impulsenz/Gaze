@@ -5,7 +5,7 @@ the page. Findings and history: `AUDIT-2026-11.md` (section E).
 
 ## Every new or changed route
 
-- [ ] Which roles may call it? Add it to `allowed()` in `web.rs` (admin-only
+- [ ] Which roles may call it? Add it to `allowed()` in `web/access.rs` (admin-only
       is the default for anything that isn't a read). A read (GET) is
       admin-only too until its address is listed in `READS`: list it only
       once it shows a restricted account nothing of other cameras
@@ -26,7 +26,7 @@ the page. Findings and history: `AUDIT-2026-11.md` (section E).
 - [ ] Anything shown back to the page goes through `esc()` in the page, or
       `textContent`; never raw into `innerHTML`.
 - [ ] No inline event handlers (`onclick="…"`, `onerror="…"`) or
-      `javascript:` links: the Content-Security-Policy (`web.rs` `CSP`)
+      `javascript:` links: the Content-Security-Policy (`web/access.rs` `CSP`)
       blocks them. Bind handlers in `app.js`; for `<img>` failures use
       `data-err="hide"` / `"drop"`. A new outside host the page talks to
       (fetch, WebSocket) must be added to `connect-src`.

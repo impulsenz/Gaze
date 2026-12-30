@@ -1216,7 +1216,7 @@ mod tod_tests {
     #[test]
     fn an_alert_going_on_during_an_hour_is_part_of_that_hour() {
         let t = |h, m, sec| Local.with_ymd_and_hms(2026, 11, 20, h, m, sec).unwrap();
-        // "17:00 to 17:59" (the end counts to the end of that minute: web.rs adds 59 s).
+        // "17:00 to 17:59" (the end counts to the end of that minute: the web layer adds 59 s).
         let tod = Some((NaiveTime::from_hms_opt(17, 0, 0).unwrap(), NaiveTime::from_hms_opt(17, 59, 59).unwrap()));
         assert!(event_in_tod(t(17, 10, 0), t(17, 11, 0), tod), "inside it");
         assert!(event_in_tod(t(17, 59, 30), t(18, 0, 30), tod), "starts in its last minute");

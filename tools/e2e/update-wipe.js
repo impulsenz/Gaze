@@ -1,5 +1,5 @@
 // After an update the page wipes what this browser kept for GAZE and signs it out (`wipeAfterUpdate` in app.js,
-// `auth_wipe` in web.rs): a browser that never ran GAZE only records the build; one that last ran another build
+// `auth_wipe` in web/accounts.rs): a browser that never ran GAZE only records the build; one that last ran another build
 // loses its storage, cookies and sign-in, keeps its address, and still learns which version it came from (What's
 // new); a reload afterwards doesn't wipe again; the endpoint refuses a call without the page's header.
 // Needs Node and Playwright; `cargo build` first.
