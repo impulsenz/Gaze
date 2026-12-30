@@ -214,14 +214,14 @@ jobs:
       - name: GAZE goes on recording (its port taken, started twice, ended by force, as a service, after a bad update)
         env:
           GAZE_BIN: target/release/nvr.exe
-          UNINSTALL_SHOT: ${{ runner.temp }}\uninstall.png
+          UNINSTALL_SHOT: ${{ runner.temp }}\uninstall.jpg
         run: node tools/e2e/program.js
       - name: A picture of the uninstall window
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: uninstall-window
-          path: ${{ runner.temp }}\uninstall.png
+          path: ${{ runner.temp }}\uninstall.jpg
           if-no-files-found: ignore
           retention-days: 3
       # The step that every installation takes, with the program that people have now.

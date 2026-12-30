@@ -234,23 +234,24 @@ async function asAProgram() {
 
 const ENDED = "GAZE wasn't closed the last time";
 
-/** Does what a person does in the "Uninstall GAZE" window that is there now, by the names on its controls. */
+/** Does what a person does in the "Uninstall GAZE" window that is there now: clicks its buttons and boxes, by their names. */
 function press(controls, shot) {
   const r = powershell(`Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
-    $a = [System.Windows.Automation.AutomationElement]; $named = { param($n) New-Object System.Windows.Automation.PropertyCondition($a::NameProperty, $n) }
+    $a = [System.Windows.Automation.AutomationElement]; $named = New-Object System.Windows.Automation.PropertyCondition($a::NameProperty, 'Uninstall GAZE')
+    Add-Type -Namespace Gaze -Name Click -MemberDefinition '[DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);'
     $picture = {
       $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $m = New-Object System.Drawing.Bitmap($b.Width, $b.Height)
-      [System.Drawing.Graphics]::FromImage($m).CopyFromScreen(0, 0, 0, 0, $m.Size); $m.Save('${shot || ''}')
+      [System.Drawing.Graphics]::FromImage($m).CopyFromScreen(0, 0, 0, 0, $m.Size); $m.Save('${shot || ''}', [System.Drawing.Imaging.ImageFormat]::Jpeg)
     }
-    $todo = @(${controls.map(([n, how]) => `,@('${n}', '${how}')`).join(' + ')}); $first = $true
-    foreach ($c in $todo) {
+    $first = $true
+    foreach ($c in ${controls.map((n) => `'${n}'`).join(', ')}) {
       $e = $null
       for ($i = 0; $i -lt 90 -and -not $e; $i++) {
-        foreach ($w in $a::RootElement.FindAll('Children', (& $named 'Uninstall GAZE'))) { foreach ($x in $w.FindAll('Descendants', (& $named $c[0]))) { if ($x.Current.ControlType.ProgrammaticName -match 'Button|CheckBox') { $e = $x } } }
+        foreach ($w in $a::RootElement.FindAll('Children', $named)) { foreach ($x in $w.FindAll('Descendants', [System.Windows.Automation.Condition]::TrueCondition)) { if ($x.Current.ClassName -match 'button' -and ($x.Current.Name -replace '&') -eq $c) { $e = $x } } }
         if (-not $e) { Start-Sleep -Milliseconds 500 }
       }
       if (-not $e) {
-        "no '$($c[0])' (a desktop: $([Environment]::UserInteractive)). The windows there are:"
+        "no '$c' (a desktop: $([Environment]::UserInteractive)). The windows there are:"
         foreach ($w in $a::RootElement.FindAll('Children', [System.Windows.Automation.Condition]::TrueCondition)) {
           "  '$($w.Current.Name)' $($w.Current.ClassName)"
           if ($w.Current.Name -match 'GAZE') { foreach ($x in $w.FindAll('Descendants', [System.Windows.Automation.Condition]::TrueCondition)) { "    $($x.Current.ControlType.ProgrammaticName) '$($x.Current.Name)'" } }
@@ -258,10 +259,9 @@ function press(controls, shot) {
         if ('${shot || ''}') { & $picture }
         exit 1
       }
-      if ($c[1] -eq 'toggle') { $e.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle() }
+      [void][Gaze.Click]::PostMessage([IntPtr]$e.Current.NativeWindowHandle, 0xF5, [IntPtr]0, [IntPtr]0) # BM_CLICK
       if ($first -and '${shot || ''}') { Start-Sleep -Seconds 1; & $picture }
       $first = $false
-      if ($c[1] -eq 'press') { $e.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }
     }`);
   must(r.code === 0, `the uninstall window: ${r.out}`);
 }
@@ -294,13 +294,14 @@ async function uninstalls() {
   await go('with everything ticked', async () => {
     const p = spawn(EXE, ['--uninstall', '--dir', dir, config], { stdio: 'ignore' });
     const ended = new Promise((r) => p.on('exit', r));
-    press([['Delete everything, to start again fresh', 'toggle'], ['Uninstall', 'press']], process.env.UNINSTALL_SHOT);
-    press([['Yes', 'press']]);
+    press(['Delete everything, to start again fresh', 'Uninstall'], process.env.UNINSTALL_SHOT);
+    if (process.env.UNINSTALL_SHOT) say(`PICTURE ${fs.readFileSync(process.env.UNINSTALL_SHOT).toString('base64')}`);
+    press(['Yes']);
     must((await ended) === 0, 'the uninstall window: not done');
   });
   await until('everything of GAZE being gone', 60, () => fs.readdirSync(dir).join() === path.basename(footage) && fs.readdirSync(footage).join() === 'mine.txt')
     .catch((e) => { throw new Error(`${e.message}: ${fs.readdirSync(dir)} / ${fs.readdirSync(footage)}`); });
-  press([['OK', 'press']]);
+  press(['OK']);
 }
 
 /** Windows shuts down, as far as GAZE can tell: its window is asked (WM_QUERYENDSESSION) and told (WM_ENDSESSION). */
