@@ -59,6 +59,11 @@ test('live video streams', { toml, files: (dir) => {
   }
   const at = shown.map((a) => a.replace(/\/\/[^/]+/, `//127.0.0.1:${OUT}`));
 
+  // (Live: when the camera has just been connected, the seconds that waited for that come all at once, the sound ahead of
+  // the picture. 4 s of it says nothing about the frames then.)
+  const recorder = async () => (await (await ctx.request.get(`${base}/api/status`)).json()).cameras[0].recorder;
+  await until('the camera isn\'t recorded', 30000, async () => (await recorder())?.state === 'recording');
+  await sleep(3000);
   const got = await Promise.all(at.map(look));
   // (4 s at 15 a second; what the program already had when it began to count can be missing.)
   for (const [i, width] of [[0, 1280], [1, 320]]) must(got[i] && got[i].width === width && got[i].frames >= 45 && got[i].sound, `stream ${i}: ${JSON.stringify(got[i])}`);
@@ -88,6 +93,6 @@ test('live video streams', { toml, files: (dir) => {
   // Another port.
   await page.fill('#q-share-port', String(OUT + 1)); await page.click('#sb-save');
   await until('the old port stays open', 15000, async () => !await opens());
-  const rec = (await (await ctx.request.get(`${base}/api/status`)).json()).cameras[0].recorder;
+  const rec = await recorder();
   must(rec && rec.state === 'recording', `the camera isn't recorded: ${JSON.stringify(rec)}`);
 });
