@@ -112,6 +112,16 @@ async fn moments_between(
     out
 }
 
+/// The part of a picture in which a person's face is: the top part of the person.
+pub(crate) fn head(frame: &Frame, x: f32, y: f32, w: f32, h: f32) -> Frame {
+    crate::recog::crop(frame, x - w * 0.15, y - h * 0.05, w * 1.3, h * 0.6)
+}
+
+/// Is a face sure and big enough to recognise?
+pub(crate) fn usable(face: &crate::recog::Face) -> bool {
+    face.score >= 0.75 && face.w >= 32.0
+}
+
 /// Faces of the people (boxes) in one picture, added to the alert.
 /// Returns how many new faces were found. A better look at a face already
 /// found takes its place; the old picture's file goes in `replaced`, to be
@@ -124,12 +134,11 @@ async fn faces_in(mgr: &Manager, store: &EventStore, e: &mut Event, frame: &Fram
     let mut found = 0;
     for (bi, b) in boxes.iter().enumerate().filter(|(_, b)| b.label == "person") {
         let (x, y, w, h) = (b.x * fw, b.y * fh, b.w * fw, b.h * fh);
-        // Faces are in the top part of a person.
         let (cx, cy) = ((x - w * 0.15).max(0.0).floor(), (y - h * 0.05).max(0.0).floor());
-        let c = crate::recog::crop(frame, x - w * 0.15, y - h * 0.05, w * 1.3, h * 0.6);
+        let c = head(frame, x, y, w, h);
         for face in mgr.recog.faces(&c).await? {
-            if face.score < 0.75 || face.w < 32.0 {
-                continue; // too unsure or too small to recognise
+            if !usable(&face) {
+                continue;
             }
             let r = [face.x + cx, face.y + cy, face.w, face.h];
             if taken.iter().any(|t| crate::ai::iou(t, &r) > 0.3) {
@@ -168,7 +177,7 @@ async fn faces_in(mgr: &Manager, store: &EventStore, e: &mut Event, frame: &Fram
 }
 
 /// Two faceprints this similar are the same person (looser than naming).
-const SAME_PERSON: f32 = 0.5;
+pub(crate) const SAME_PERSON: f32 = 0.5;
 
 /// The alert's notes after its faces were named: who was recognised, and
 /// whether a face is still unknown.
@@ -471,8 +480,8 @@ pub async fn sharpen(ffmpeg: &str, rt: &CameraRuntime, e: &mut Event) -> bool {
     let name = format!("{}-hd.jpg", e.id);
     let dir = rt.events.dir();
     let tmp = dir.join(format!("{name}.tmp"));
-    // A sound alert keeps what was heard written on its picture.
-    let frame = match crate::detect::caption_for(e) {
+    // An alert with nothing to see keeps what was heard, or told by Home Assistant, written on its picture.
+    let frame = match crate::detect::caption_for(e).filter(|_| e.boxes.is_empty()) {
         Some(t) => crate::detect::captioned(&frame.fit(1280), &t),
         None => frame,
     };

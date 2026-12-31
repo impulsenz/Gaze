@@ -11,6 +11,8 @@
 //! follows the box, and is gone when the vehicle is, or once it can't be read
 //! for `UNREAD` pictures. Of several readings the most frequent is shown.
 //!
+//! The same pictures are looked at for the faces of the people there (inface.rs).
+//!
 //! Nothing here is saved, and recording and alerts don't use it.
 
 use crate::ai::Detection;
@@ -211,19 +213,20 @@ pub async fn run(mgr: Arc<Manager>) {
     loop {
         tokio::time::sleep(Duration::from_millis(500)).await;
         let cfg = mgr.config();
-        let mqtt = crate::mqtt::plates();
         for rt in mgr.cameras() {
             let Some(d) = rt.detector() else { continue };
-            let count = vehicles(&d);
-            if count == 0 || !(mqtt || d.watched()) || !reads(&cfg, &rt.cfg) {
-                let mut p = d.plates.locked();
-                if !p.reading && p.looked.is_some() {
-                    *p = Plates::default();
+            let want = Want::now(&cfg, &rt.cfg, &d);
+            if !d.plates.locked().reading {
+                if want.vehicles == 0 && d.plates.locked().looked.is_some() {
+                    *d.plates.locked() = Plates::default();
                 }
-                continue;
+                if want.people == 0 {
+                    d.faces.locked().gone();
+                }
             }
-            let motion = d.status().motion;
-            if d.plates.locked().reading || !d.plates.locked().due(Instant::now(), count, motion) {
+            let (now, motion) = (Instant::now(), d.status().motion);
+            let due = (want.vehicles > 0 && d.plates.locked().due(now, want.vehicles, motion)) || (want.people > 0 && d.faces.locked().due(now, want.people, motion));
+            if !due || d.plates.locked().reading {
                 continue;
             }
             let Ok(turn) = turns.clone().try_acquire_owned() else { break };
@@ -234,7 +237,8 @@ pub async fn run(mgr: Arc<Manager>) {
                     tracing::debug!("[{}] number plates now: {e:#}", rt.cfg.name);
                     // (Not again at once.)
                     let mut p = d.plates.locked();
-                    (p.looked, p.changed, p.count) = (Some(Instant::now()), None, vehicles(&d));
+                    (p.looked, p.changed, p.count) = (Some(Instant::now()), None, there(&d, "vehicle"));
+                    d.faces.locked().failed(Instant::now(), there(&d, "person"));
                 }
                 d.plates.locked().reading = false;
                 drop(turn);
@@ -243,31 +247,56 @@ pub async fn run(mgr: Arc<Manager>) {
     }
 }
 
-fn vehicles(d: &Detector) -> usize {
-    d.status().in_view.get("vehicle").copied().unwrap_or(0)
+fn there(d: &Detector, what: &str) -> usize {
+    d.status().in_view.get(what).copied().unwrap_or(0)
 }
 
-/// Reads pictures until the vehicles stand still, or are gone.
+/// How many vehicles and people there are to look at (0 when nobody wants to know).
+struct Want {
+    vehicles: usize,
+    people: usize,
+}
+
+impl Want {
+    fn now(cfg: &crate::config::Config, cam: &crate::config::CameraConfig, d: &Detector) -> Self {
+        let vehicles = if (crate::mqtt::plates() || d.watched()) && reads(cfg, cam) { there(d, "vehicle") } else { 0 };
+        let people = if crate::mqtt::faces() && crate::inface::reads(cfg, cam) { there(d, "person") } else { 0 };
+        Self { vehicles, people }
+    }
+}
+
+/// Reads pictures until the vehicles stand still, or are gone, and the people were looked at long enough.
 async fn read(mgr: &Manager, rt: &CameraRuntime, d: &Detector) -> anyhow::Result<()> {
     let mut video = crate::relay::Pictures::start(&rt.relay_main, &mgr.config().server.ffmpeg_path, A_SECOND, WIDEST).await?;
     loop {
         let mut f = video.next().await?;
         rt.cfg.paint_privacy(&mut Arc::make_mut(&mut f.rgb)[..], f.width, f.height);
-        let found = look(mgr, &rt.cfg, &f).await?;
-        let count = vehicles(d);
-        let mut p = d.plates.locked();
-        p.saw(Instant::now(), count, found);
-        if count == 0 || !p.moving(Instant::now()) {
+        let mask = crate::detect::ignore_mask(&rt.cfg.detect);
+        let mut all = crate::ai::best_per_object(mgr.ai.get().detect(&f).await.map_err(|e| anyhow::anyhow!("{e}"))?);
+        all.retain(|v| crate::zones::counts(&rt.cfg.zones, v) && mask.as_ref().is_none_or(|m| crate::detect::masked_share(m, v) <= 0.5));
+        let want = Want::now(&mgr.config(), &rt.cfg, d);
+        let mut more = false;
+        if want.people > 0 {
+            let seen = crate::inface::look(mgr, &all, &f).await?;
+            let mut faces = d.faces.locked();
+            faces.saw(Instant::now(), want.people, seen);
+            more |= faces.looking(Instant::now());
+        }
+        if want.vehicles > 0 || d.plates.locked().looked.is_some() {
+            let found = look(mgr, all, &f).await?;
+            let mut p = d.plates.locked();
+            p.saw(Instant::now(), want.vehicles, found);
+            more |= want.vehicles > 0 && p.moving(Instant::now());
+        }
+        if !more {
             return Ok(());
         }
     }
 }
 
-/// The vehicles in a picture and their plates.
-async fn look(mgr: &Manager, cam: &crate::config::CameraConfig, f: &Frame) -> anyhow::Result<Vec<Found>> {
-    let mask = crate::detect::ignore_mask(&cam.detect);
-    let mut all = crate::ai::best_per_object(mgr.ai.get().detect(f).await.map_err(|e| anyhow::anyhow!("{e}"))?);
-    all.retain(|v| crate::ai::canon(&v.label) == "vehicle" && crate::zones::counts(&cam.zones, v) && mask.as_ref().is_none_or(|m| crate::detect::masked_share(m, v) <= 0.5));
+/// The vehicles among what a picture shows, and their plates.
+async fn look(mgr: &Manager, mut all: Vec<Detection>, f: &Frame) -> anyhow::Result<Vec<Found>> {
+    all.retain(|v| crate::ai::canon(&v.label) == "vehicle");
     all.sort_by(|a, b| (b.w * b.h).total_cmp(&(a.w * a.h)));
     all.truncate(VEHICLES);
     let (fw, fh) = (f.width as f32, f.height as f32);

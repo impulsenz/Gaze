@@ -484,7 +484,7 @@ impl Manager {
             cam.sound.enabled = false;
             cam.onvif_events = false;
         }
-        let does = cam.use_in(&mode).to_string();
+        let does = cfg.use_now(&cam, &mode).to_string();
         cam.enabled &= does != "private";
         CameraRuntime::start(cam, dir, Arc::new(RuntimeEnv::from(&cfg)), cfg.live.clone(), self.ai.clone(), store, &does)
     }
@@ -708,6 +708,8 @@ impl Manager {
         crate::removed::note(&mut cfg, &cam, dir.clone(), delete_recordings);
         cfg.dashboard.remove_camera(id);
         cfg.notify.per_camera.remove(id);
+        cfg.private.remove(id);
+        cfg.mqtt.events.iter_mut().for_each(|e| e.cameras.retain(|c| c != id));
         // One of another GAZE server: not brought in again by itself.
         if let Some((server, there)) = crate::remote::from_where(&cfg, &cam).map(|(s, there)| (s.id.clone(), there))
             && let Some(r) = cfg.remotes.iter_mut().find(|r| r.id == server)
@@ -832,23 +834,27 @@ impl Manager {
             }
             let cfg = self.config();
             let mode = cfg.mode_now().to_string();
-            let differs = |c: &CameraConfig| self.camera(&c.id).is_some_and(|rt| c.privacy_on_in(&mode) != !rt.cfg.privacy.is_empty() || c.use_in(&mode) != rt.mode_use);
-            if !cfg.cameras.iter().any(&differs) {
+            let differs =
+                |cfg: &Config, c: &CameraConfig| self.camera(&c.id).is_some_and(|rt| c.privacy_on_in(&mode) != !rt.cfg.privacy.is_empty() || cfg.use_now(c, &mode) != rt.mode_use);
+            if !cfg.cameras.iter().any(|c| differs(&cfg, c)) {
                 continue;
             }
             // (As they are saved now: a camera may have been changed or deleted while the lock was waited for.)
             let _g = self.edit.lock().await;
             let cfg = self.config();
-            let mut todo: Vec<&CameraConfig> = cfg.cameras.iter().filter(|c| differs(c)).collect();
+            let mut todo: Vec<&CameraConfig> = cfg.cameras.iter().filter(|c| differs(&cfg, c)).collect();
             // Cameras that go private first.
-            todo.sort_by_key(|c| c.use_in(&mode) != "private");
+            todo.sort_by_key(|c| cfg.use_now(c, &mode) != "private");
             for cam in &todo {
-                let does = match cam.use_in(&mode) {
+                let does = match cfg.use_now(cam, &mode) {
                     "private" => "private: not shown and not recorded",
                     "norecord" => "not recorded",
                     _ => "as always",
                 };
-                info!("[{}] {mode} mode: {does}{}", cam.name, if cam.privacy_on_in(&mode) { ", privacy areas on" } else { "" });
+                // (Switched by hand: said when it was, `set_private`.)
+                if !cfg.private.contains_key(&cam.id) {
+                    info!("[{}] {mode} mode: {does}{}", cam.name, if cam.privacy_on_in(&mode) { ", privacy areas on" } else { "" });
+                }
             }
             futures_util::future::join_all(todo.into_iter().map(|cam| self.restart_camera(cam))).await;
         }
@@ -863,6 +869,30 @@ impl Manager {
         let mut cfg = self.config();
         cfg.modes.current = mode.to_string();
         self.commit(cfg)?;
+        self.mode_changed.notify_one();
+        Ok(())
+    }
+
+    /// Switch a camera to private (GAZE neither shows nor records it, in every mode) or back to what the mode says.
+    /// Kept over a restart of GAZE. `by`: who asked, shown where the picture was.
+    pub async fn set_private(&self, id: &str, on: bool, by: &str) -> Result<()> {
+        let _g = self.edit.lock().await;
+        let mut cfg = self.config();
+        let Some(cam) = cfg.cameras.iter().find(|c| c.id == id) else { bail!("camera not found") };
+        let name = cam.name.clone();
+        // (Already so: who switched it, and since when, stays.)
+        if on == cfg.private.contains_key(id) {
+            return Ok(());
+        }
+        if on {
+            cfg.private.insert(id.to_string(), crate::config::PrivateBy { by: by.to_string(), at: crate::clock::Local::now() });
+        } else {
+            cfg.private.remove(id);
+        }
+        self.commit(cfg)?;
+        let what = if on { "switched to private: not shown and not recorded" } else { "no longer switched to private" };
+        info!("[{name}] {what} ({by})");
+        crate::camlog::add(id, "camera", None, &format!("{} ({by})", crate::notify::cap(what)));
         self.mode_changed.notify_one();
         Ok(())
     }
@@ -1029,6 +1059,10 @@ impl Manager {
             if q.password.is_empty() {
                 q.password = old.mqtt.password.clone();
             }
+            for e in &mut q.events {
+                e.name = e.name.trim().to_string();
+            }
+            q.check_events()?;
             cfg.mqtt = q;
         }
         if let Some(s) = up.share {

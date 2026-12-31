@@ -86,6 +86,20 @@ pub(super) async fn pause(State(m): App, Path(id): Path<String>) -> Response {
     StatusCode::NO_CONTENT.into_response()
 }
 
+#[derive(Deserialize)]
+pub(super) struct PrivateReq {
+    on: bool,
+}
+
+/// Neither show nor record this camera, in every mode, until it is switched off again.
+pub(super) async fn private(State(m): App, user: Viewer, Path(id): Path<String>, Json(r): Json<PrivateReq>) -> Response {
+    let who = who(&user).0;
+    match m.set_private(&id, r.on, if who.is_empty() { "GAZE" } else { &who }).await {
+        Ok(()) => done(),
+        Err(e) => bad(e),
+    }
+}
+
 pub(super) async fn resume(State(m): App, Path(id): Path<String>) -> Response {
     let c = camera!(m, id);
     c.resume();

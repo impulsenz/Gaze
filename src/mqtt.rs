@@ -17,6 +17,18 @@
 //!   gaze/notify                     JSON of each phone notification: title,
 //!                                   message, url, tag, urgent, camera (the
 //!                                   `gaze` attribute of its alert picture)
+//!   gaze/event/set                  something happened (`mqtt.events`): its name, "Garage
+//!                                   door opened". The cameras chosen for it make an alert
+//!   gaze/<camera>/who               who is in the picture now, by face (inface.rs): "Anna",
+//!                                   "Unknown person", "Someone" (no face seen) or "Nobody"
+//!   gaze/<camera>/who/attributes    JSON: people [names], count
+//!   gaze/<camera>/unknown           ON / OFF: somebody is there whose face GAZE doesn't know
+//!   gaze/<camera>/parcel            ON / OFF: a parcel is on the package spot
+//!   gaze/<camera>/parcel/attributes JSON: since
+//!   gaze/<camera>/sound/<kind>      ON / OFF: this sound is heard (glass, alarm … `sound::KINDS`)
+//!   gaze/<camera>/siren, …/set      ON / OFF (cameras with two-way audio)
+//!   gaze/<camera>/private, …/set    ON / OFF: neither shown nor recorded. It is ON too while
+//!                                   the mode makes the camera private; OFF doesn't undo that
 //!   gaze/<camera>/live              the picture now (JPEG)
 //!   gaze/<camera>/motion            ON / OFF
 //!   gaze/<camera>/<object>          ON / OFF (person, car, …)
@@ -82,14 +94,20 @@ pub fn tells() -> bool {
 pub fn plates() -> bool {
     PLATES.load(Relaxed)
 }
+/// Are faces to be read while the person is there (inface.rs)?
+pub fn faces() -> bool {
+    FACES.load(Relaxed)
+}
 static ON: AtomicBool = AtomicBool::new(false);
 static PLATES: AtomicBool = AtomicBool::new(false);
+static FACES: AtomicBool = AtomicBool::new(false);
 static TELLS: AtomicBool = AtomicBool::new(false);
 fn set_wanted(cfg: &crate::config::MqttConfig) -> bool {
     let on = cfg.enabled && !cfg.host.trim().is_empty();
     ON.store(on, Relaxed);
     TELLS.store(on && cfg.notify, Relaxed);
     PLATES.store(on && cfg.plates, Relaxed);
+    FACES.store(on && cfg.faces, Relaxed);
     on
 }
 
@@ -190,6 +208,75 @@ fn move_camera(mgr: &Arc<Manager>, p: &str, topic: &str, text: &str) {
     });
 }
 
+/// A switch's message.
+fn on_off(text: &str) -> Option<bool> {
+    match text.trim().to_ascii_lowercase().as_str() {
+        "on" | "true" | "1" => Some(true),
+        "off" | "false" | "0" => Some(false),
+        _ => None,
+    }
+}
+
+/// Home Assistant starts or stops a camera's siren (`siren::sound`: for the time set on the Voice page).
+fn siren(mgr: &Arc<Manager>, p: &str, topic: &str, text: &str) {
+    let cfg = mgr.config();
+    let Some(cam) = camera_of(&cfg.cameras, p, topic, "/siren/set").filter(|c| c.talk).cloned() else {
+        return warn!("MQTT: {topic}: there is no such camera, or its two-way audio is off");
+    };
+    match on_off(text) {
+        // (Asked for again while it sounds: it goes on.)
+        Some(true) if crate::siren::is_running(&cam.id) => {}
+        Some(true) => {
+            let mgr = mgr.clone();
+            tokio::spawn(async move {
+                let name = cam.name.clone();
+                if let Err(e) = crate::siren::sound(mgr, cam, "Home Assistant (MQTT)".into()).await {
+                    warn!("[{name}] MQTT: the siren couldn't be sounded: {e:#}");
+                }
+            });
+        }
+        Some(false) => {
+            if crate::siren::is_running(&cam.id) {
+                info!("[{}] siren stopped by Home Assistant (MQTT)", cam.name);
+            }
+            crate::siren::stop(&cam.id);
+        }
+        None => warn!("[{}] MQTT: the siren is switched with ON or OFF", cam.name),
+    }
+}
+
+/// Home Assistant switches a camera to private, or back.
+async fn private(mgr: &Arc<Manager>, p: &str, topic: &str, text: &str) {
+    let cfg = mgr.config();
+    let Some(cam) = camera_of(&cfg.cameras, p, topic, "/private/set") else {
+        return warn!("MQTT: {topic}: there is no such camera");
+    };
+    let Some(on) = on_off(text) else {
+        return warn!("[{}] MQTT: private is switched with ON or OFF", cam.name);
+    };
+    if let Err(e) = mgr.set_private(&cam.id, on, "Home Assistant").await {
+        return warn!("[{}] MQTT: private couldn't be switched: {e:#}", cam.name);
+    }
+    if !on && cam.use_in(cfg.mode_now()) == "private" {
+        info!("[{}] MQTT: it stays private: that is what it does in the mode {} (camera window → Recording)", cam.name, cfg.mode_now());
+    }
+}
+
+/// Home Assistant tells that something happened: an alert on each camera chosen for it.
+fn happened(mgr: &Arc<Manager>, text: &str) {
+    let cfg = mgr.config();
+    let Some(e) = cfg.mqtt.event(text) else {
+        return warn!("MQTT: “{}” is none of the events under Settings → Smart home → Home Assistant events", text.chars().take(100).collect::<String>());
+    };
+    info!("Home Assistant: {}", e.name);
+    for cam in cfg.cameras.iter().filter(|c| e.cameras.contains(&c.id)) {
+        match mgr.camera(&cam.id).and_then(|rt| rt.detector()).filter(|d| d.sees()) {
+            Some(d) => d.external("event", &format!("{}{}", crate::events::TOLD_EVENT, e.name), false),
+            None => warn!("[{}] no alert for “{}”: the camera is off, private or offline, or motion and AI detection are both off", cam.name, e.name),
+        }
+    }
+}
+
 /// A camera's presets as Home Assistant's list has them (each name once), and the one it was last sent to.
 fn presets(k: &crate::ptz_auto::Known) -> (Vec<String>, String) {
     let name = |p: &crate::onvif::Preset| if p.name.trim().is_empty() { p.token.clone() } else { p.name.trim().to_string() };
@@ -239,6 +326,9 @@ fn say(mgr: &Arc<Manager>, p: &str, topic: &str, text: &str) {
         });
     });
 }
+
+/// The ends of the topics on which GAZE is told to do something (all but `/event/set`: after a camera's name).
+const DOES: [&str; 5] = ["/say", "/ptz/set", "/siren/set", "/private/set", "/event/set"];
 
 /// How often the computer's readings go out.
 const SYSTEM_EVERY: Duration = Duration::from_secs(30);
@@ -297,6 +387,11 @@ fn readings(v: &serde_json::Value) -> Vec<Reading> {
     out
 }
 
+/// The sounds a camera listens for (ids of `sound::KINDS`).
+fn sounds(cam: &CameraConfig) -> impl Iterator<Item = &'static str> {
+    crate::sound::KINDS.iter().map(|k| k.0).filter(move |k| cam.sound.enabled && cam.sound.kinds.iter().any(|w| w == k))
+}
+
 /// The ready phrases as Home Assistant's list has them: each once.
 fn phrases(cfg: &crate::config::Config) -> Vec<&str> {
     let mut out: Vec<&str> = Vec::new();
@@ -308,12 +403,27 @@ fn phrases(cfg: &crate::config::Config) -> Vec<&str> {
     out
 }
 
+/// An event's name as Home Assistant's identifiers can hold it, in any alphabet: "Garage door" → "garage_door", "Tür" → "txfcr".
+pub fn event_key(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.trim().to_lowercase().chars() {
+        match c {
+            _ if c.is_ascii_alphanumeric() => out.push(c),
+            _ if c.is_ascii() => out.push('_'),
+            _ => out += &format!("x{:x}", c as u32),
+        }
+    }
+    out
+}
+
 fn slug(s: &str) -> String {
     s.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' }).collect()
 }
 
 /// Runs for as long as GAZE does; (re)connects when the settings change.
 pub async fn run(mgr: Arc<Manager>) {
+    // Discovery topics last announced: what is gone since is taken out, also when the settings changed.
+    let mut announced: HashSet<String> = HashSet::new();
     loop {
         let cfg = mgr.config().mqtt;
         if !set_wanted(&cfg) {
@@ -321,12 +431,12 @@ pub async fn run(mgr: Arc<Manager>) {
             tokio::time::sleep(Duration::from_secs(5)).await;
             continue;
         }
-        session(&mgr, &cfg).await;
+        session(&mgr, &cfg, &mut announced).await;
         tokio::time::sleep(Duration::from_secs(5)).await;
     }
 }
 
-async fn session(mgr: &Arc<Manager>, cfg: &crate::config::MqttConfig) {
+async fn session(mgr: &Arc<Manager>, cfg: &crate::config::MqttConfig, announced: &mut HashSet<String>) {
     let p = cfg.prefix.trim().trim_matches('/').to_string();
     let p = if p.is_empty() { "gaze".to_string() } else { p };
     let mut o = MqttOptions::new(format!("gaze-{}", std::process::id()), cfg.host.trim(), cfg.port);
@@ -356,9 +466,9 @@ async fn session(mgr: &Arc<Manager>, cfg: &crate::config::MqttConfig) {
                 Ok(Event::Incoming(Packet::Publish(m))) if m.topic == set_topic => {
                     let _ = tx.send(Ok(String::from_utf8_lossy(&m.payload).trim().to_lowercase())).await;
                 }
-                // Something to say or a camera to move, passed on as "do:<topic>" and the text on the next lines. (Not one the
+                // Something to do (say this, move, sound the siren …), passed on as "do:<topic>" and the text on the next lines. (Not one the
                 // broker had kept: that would be done again at every connection.)
-                Ok(Event::Incoming(Packet::Publish(m))) if m.topic.starts_with(&pfx) && (m.topic.ends_with("/say") || m.topic.ends_with("/ptz/set")) => {
+                Ok(Event::Incoming(Packet::Publish(m))) if m.topic.starts_with(&pfx) && DOES.iter().any(|t| m.topic.ends_with(t)) => {
                     if m.retain {
                         warn!("MQTT: {}: a kept (retained) message isn't acted on; send it without \"retain\"", m.topic);
                     } else {
@@ -390,8 +500,7 @@ async fn session(mgr: &Arc<Manager>, cfg: &crate::config::MqttConfig) {
     let mut live: HashMap<String, usize> = HashMap::new();
     // Counted once a minute.
     let mut stats_at: Option<Instant> = None;
-    // Discovery topics last announced, and what the learned states were then.
-    let mut announced: HashSet<String> = HashSet::new();
+    // What the learned states and the rest were when discovery was last sent.
     let mut states_sig = String::new();
     let mut system_at: Option<Instant> = None;
     let mut tick = tokio::time::interval(Duration::from_secs(1));
@@ -408,10 +517,12 @@ async fn session(mgr: &Arc<Manager>, cfg: &crate::config::MqttConfig) {
                     let _ = client.subscribe(format!("{p}/mode/set"), QoS::AtLeastOnce).await;
                     let _ = client.subscribe(format!("{p}/presence/set"), QoS::AtLeastOnce).await;
                     let _ = client.subscribe(format!("{p}/+/state/+/check"), QoS::AtLeastOnce).await;
-                    let _ = client.subscribe(format!("{p}/+/say"), QoS::AtLeastOnce).await;
-                    let _ = client.subscribe(format!("{p}/+/ptz/set"), QoS::AtLeastOnce).await;
+                    for t in DOES {
+                        let camera = if t == "/event/set" { "" } else { "/+" };
+                        let _ = client.subscribe(format!("{p}{camera}{t}"), QoS::AtLeastOnce).await;
+                    }
                     if started.discovery {
-                        announced = discovery(mgr, &client, &p, &HashSet::new()).await;
+                        *announced = discovery(mgr, &client, &p, announced).await;
                         states_sig = states_signature(mgr);
                     }
                 }
@@ -424,6 +535,9 @@ async fn session(mgr: &Arc<Manager>, cfg: &crate::config::MqttConfig) {
                 }
                 Some(Ok(cmd)) if cmd.starts_with("do:") => match cmd["do:".len()..].split_once('\n') {
                     Some((topic, text)) if topic.ends_with("/say") => say(mgr, &p, topic, text),
+                    Some((topic, text)) if topic.ends_with("/siren/set") => siren(mgr, &p, topic, text),
+                    Some((topic, text)) if topic.ends_with("/private/set") => private(mgr, &p, topic, text).await,
+                    Some((topic, text)) if topic.ends_with("/event/set") => happened(mgr, text),
                     Some((topic, text)) => move_camera(mgr, &p, topic, text),
                     None => {}
                 },
@@ -459,7 +573,7 @@ async fn session(mgr: &Arc<Manager>, cfg: &crate::config::MqttConfig) {
                 if started.discovery {
                     let sig = states_signature(mgr);
                     if sig != states_sig {
-                        announced = discovery(mgr, &client, &p, &announced).await;
+                        *announced = discovery(mgr, &client, &p, announced).await;
                         states_sig = sig;
                     }
                 }
@@ -545,6 +659,32 @@ async fn publish_state(mgr: &Arc<Manager>, client: &AsyncClient, p: &str, sent: 
             put(client, sent, format!("{p}/{id}/plate/attributes"), json!({"count": now.len(), "plates": named}).to_string()).await;
             put(client, sent, format!("{p}/{id}/plate"), if now.is_empty() { "No plate".into() } else { now.join(", ") }).await;
         }
+        if cfg.mqtt.faces && crate::inface::reads(&cfg, &rt.cfg) {
+            let count = st.as_ref().and_then(|s| s.in_view.get("person").copied()).unwrap_or(0);
+            // (Without a detector, as while the camera is private, nobody is seen.)
+            let (who, names, unknown) = rt.detector().map_or_else(
+                || ("Nobody".to_string(), Vec::new(), false),
+                |d| {
+                    let f = d.faces.locked();
+                    (f.who(count), f.names(), count > 0 && f.unknown())
+                },
+            );
+            put(client, sent, format!("{p}/{id}/who/attributes"), json!({"people": if count > 0 { names } else { Vec::new() }, "count": count}).to_string()).await;
+            put(client, sent, format!("{p}/{id}/who"), who.chars().take(255).collect()).await;
+            put(client, sent, format!("{p}/{id}/unknown"), onoff(unknown)).await;
+        }
+        if let Some(d) = rt.detector().filter(|_| rt.cfg.detect.packages) {
+            let since = d.package_watch().present_since;
+            put(client, sent, format!("{p}/{id}/parcel/attributes"), json!({"since": since.map(|t| t.to_rfc3339())}).to_string()).await;
+            put(client, sent, format!("{p}/{id}/parcel"), onoff(since.is_some())).await;
+        }
+        for k in sounds(&rt.cfg) {
+            put(client, sent, format!("{p}/{id}/sound/{k}"), onoff(crate::sound::hears(&rt.cfg.id, k))).await;
+        }
+        if rt.cfg.talk {
+            put(client, sent, format!("{p}/{id}/siren"), onoff(crate::siren::is_running(&rt.cfg.id))).await;
+        }
+        put(client, sent, format!("{p}/{id}/private"), onoff(rt.mode_use == "private")).await;
         put(client, sent, format!("{p}/{id}/snapshot/attributes"), json!({"gaze": format!("{p}/{id}")}).to_string()).await;
         if rt.cfg.talk {
             let s = saying(&rt.cfg.id, |s| s.clone());
@@ -608,10 +748,13 @@ async fn publish_state(mgr: &Arc<Manager>, client: &AsyncClient, p: &str, sent: 
 
 /// Home Assistant discovery: every sensor, the alert pictures and the mode
 /// switch appear in Home Assistant by themselves, grouped per camera.
-/// What the discovery messages of learned states, number plates, what cameras can say and the computer depend on.
+/// What the discovery messages depend on, apart from the MQTT settings themselves.
 fn states_signature(mgr: &Arc<Manager>) -> String {
     let cfg = mgr.config();
-    let mut plates = if cfg.ai.plates { "plates;" } else { "" }.to_string();
+    let mut plates = format!("{}{};", cfg.ai.plates, cfg.ai.faces);
+    for c in &cfg.cameras {
+        plates += &format!("{}:{}:{}:{}:{};", c.id, c.enabled, c.detect.packages, crate::inface::reads(&cfg, c), sounds(c).collect::<Vec<_>>().join(","));
+    }
     let talk: Vec<&str> = cfg.cameras.iter().filter(|c| c.enabled && c.talk).map(|c| c.id.as_str()).collect();
     if !talk.is_empty() {
         plates += &format!("{};{};", talk.join(","), phrases(&cfg).join("|"));
@@ -664,6 +807,14 @@ async fn discovery(mgr: &Arc<Manager>, client: &AsyncClient, p: &str, before: &H
             }
         }
         out.push(msg(format!("homeassistant/sensor/{p}_system_{k}/config"), v));
+    }
+    for e in &cfg.mqtt.events {
+        let k = format!("{p}_event_{}", event_key(&e.name));
+        out.push(msg(
+            format!("homeassistant/button/{k}/config"),
+            json!({"name": format!("Event: {}", e.name), "unique_id": k, "command_topic": format!("{p}/event/set"), "payload_press": e.name,
+                   "icon": "mdi:bell-plus", "availability": avail, "device": gaze_dev}),
+        ));
     }
     // Switched off: taken out, also when announced before GAZE started.
     let mut gone = Vec::new();
@@ -721,6 +872,45 @@ async fn discovery(mgr: &Arc<Manager>, client: &AsyncClient, p: &str, before: &H
             ));
         } else {
             gone.push(list);
+        }
+        // Who is there, a parcel, sounds, the siren and the private switch: each only on a camera that has it.
+        let on = |x: bool, v: serde_json::Value| (x && c.enabled).then_some(v);
+        let state = |k: &str| format!("{p}/{id}/{k}");
+        let faces = cfg.mqtt.faces && crate::inface::reads(&cfg, c);
+        let mut parts = vec![
+            ("sensor", "who".to_string(), on(faces, json!({"name": "Who is here", "json_attributes_topic": state("who/attributes"), "icon": "mdi:account-question"}))),
+            ("binary_sensor", "unknown".to_string(), on(faces, json!({"name": "Unknown person", "icon": "mdi:account-alert"}))),
+            (
+                "binary_sensor",
+                "parcel".to_string(),
+                on(c.detect.packages, json!({"name": "Parcel waiting", "json_attributes_topic": state("parcel/attributes"), "icon": "mdi:package-variant-closed"})),
+            ),
+            // (The template: only the word, not JSON.)
+            (
+                "siren",
+                "siren".to_string(),
+                on(
+                    c.talk,
+                    json!({"name": "Siren", "command_topic": state("siren/set"), "command_template": "{{ value }}",
+                "support_duration": false, "support_volume_set": false}),
+                ),
+            ),
+            ("switch", "private".to_string(), on(true, json!({"name": "Private", "command_topic": state("private/set"), "icon": "mdi:cctv-off"}))),
+        ];
+        for (k, name, _) in crate::sound::KINDS {
+            let class = if *k == "alarm" { "smoke" } else { "sound" };
+            parts.push(("binary_sensor", format!("sound/{k}"), on(sounds(c).any(|s| s == *k), json!({"name": name, "device_class": class}))));
+        }
+        for (kind, k, v) in parts {
+            let u = uid(&k.replace('/', "_"));
+            let topic = format!("homeassistant/{kind}/{u}/config");
+            match v {
+                Some(mut v) => {
+                    (v["unique_id"], v["state_topic"], v["availability"], v["device"]) = (json!(u), json!(state(&k)), avail.clone(), dev.clone());
+                    out.push(msg(topic, v));
+                }
+                None => gone.push(topic),
+            }
         }
         // What Insights counts for it.
         for (k, name, at, attributes, icon, number) in crate::camstats::SENSORS {
@@ -840,6 +1030,22 @@ mod tests {
         for t in ["gaze/yard/say", "gaze/gate/say", "gaze/nobody/say", "gazette/front_door/say", "gaze/front_door/x/say", "gaze/say"] {
             assert_eq!(id(t), None, "{t}");
         }
+    }
+
+    #[test]
+    fn a_switch_and_the_events_of_home_assistant() {
+        assert_eq!([on_off("ON"), on_off(" off "), on_off("true"), on_off("press")], [Some(true), Some(false), Some(true), None]);
+        let e = |name: &str| crate::config::HomeEvent { name: name.into(), cameras: vec!["yard".into()] };
+        let mut q = crate::config::MqttConfig { events: vec![e("Garage door opened"), e("Alarm")], ..Default::default() };
+        assert!(q.check_events().is_ok());
+        assert_eq!(q.event("garage_door_opened").map(|e| e.name.as_str()), Some("Garage door opened"));
+        assert!(q.event("Front door").is_none() && q.event("").is_none());
+        let other = crate::config::MqttConfig { events: vec![e("Дверь"), e("Гараж")], ..Default::default() };
+        assert!(other.check_events().is_ok() && other.event("гараж").is_some_and(|e| e.name == "Гараж"), "names in another alphabet");
+        q.events.push(e("alarm"));
+        assert!(q.check_events().is_err(), "the same name twice");
+        q.events = vec![e(" ")];
+        assert!(q.check_events().is_err(), "no name");
     }
 
     #[test]

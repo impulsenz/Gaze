@@ -1,0 +1,116 @@
+// GAZE and Home Assistant over MQTT, with a stand-in broker: what GAZE announces; an event told by Home Assistant is an
+// alert on the cameras chosen for it under Settings → Smart home, and on no other; a camera switched to private from there
+// is neither shown nor recorded, says who did it, and comes back with the button on its picture; commands kept by the
+// broker aren't carried out. A viewer can't switch a camera to private.
+//
+//   cargo build && node tools/e2e/home-assistant.js          # half a minute; needs ffmpeg too
+const { LOGIN, PORT, SHOTS, cam, cameras, must, sleep, test, until } = require('./common');
+const net = require('net'), path = require('path');
+const [CAMERA, BROKER] = [PORT + 1, PORT + 2];
+
+// ---- the broker: just enough of MQTT 3.1.1 for one client ----
+const topics = new Map(), orders = []; let gaze = null;
+const len = (n) => { const b = []; do { b.push((n % 128) | (n > 127 ? 128 : 0)); n = Math.floor(n / 128); } while (n); return Buffer.from(b); };
+const str = (s) => { const b = Buffer.from(s); return Buffer.concat([Buffer.from([b.length >> 8, b.length & 255]), b]); };
+/** Sends GAZE a message. `kept`: as the broker sends one it had kept. */
+const tell = (topic, text, kept = false) => { const b = Buffer.concat([str(topic), Buffer.from(text)]); gaze.write(Buffer.concat([Buffer.from([0x30 | (kept ? 1 : 0)]), len(b.length), b])); };
+net.createServer((s) => {
+  let d = Buffer.alloc(0);
+  s.on('error', () => {}).on('data', (x) => {
+    d = Buffer.concat([d, x]);
+    for (;;) {
+      let n = 0, i = 1;
+      for (; ; i++) { if (i >= d.length) return; n += (d[i] & 127) * 128 ** (i - 1); if (!(d[i] & 128)) break; }
+      if (d.length < i + 1 + n) return;
+      const kind = d[0] >> 4, qos = (d[0] >> 1) & 3, b = d.subarray(i + 1, i + 1 + n);
+      d = d.subarray(i + 1 + n);
+      if (kind === 1) { gaze = s; s.write(Buffer.from([0x20, 2, 0, 0])); }
+      if (kind === 3) {
+        const t = b.readUInt16BE(0), topic = b.toString('utf8', 2, 2 + t), at = 2 + t + (qos ? 2 : 0);
+        topics.set(topic, b.toString('utf8', at));
+        if (qos) s.write(Buffer.from([0x40, 2, b[2 + t], b[3 + t]]));
+      }
+      if (kind === 8) { orders.push(b.toString('utf8', 4, 4 + b.readUInt16BE(2))); s.write(Buffer.from([0x90, 3, b[0], b[1], 1])); }
+      if (kind === 12) s.write(Buffer.from([0xd0, 0]));
+    }
+  });
+}).listen(BROKER, '127.0.0.1');
+
+const detect = '\n[cameras.detect]\nmotion = true\n', url = (n) => `http://127.0.0.1:${CAMERA}/${n}/main`;
+const toml = `[mqtt]\nenabled = true\nhost = "127.0.0.1"\nport = ${BROKER}\n`
+  + cam('yard', `record_mode = "continuous"\ntalk = true\n${detect}`, { name: 'Yard', url: url('yard') })
+  + cam('drive', `record_mode = "continuous"\n${detect}`, { name: 'Drive', url: url('drive') })
+  + cam('shed', `record_mode = "continuous"\n${detect.replace('true', 'false')}`, { name: 'Shed', url: url('shed') });
+
+test('home assistant', { toml, files: (dir) => cameras(dir, CAMERA, { yard: 'green', drive: 'blue', shed: 'gray' }) }, async ({ base, browser, ctx, page }) => {
+  const status = async (id) => (await (await ctx.request.get(`${base}/api/status`)).json()).cameras.find((c) => c.id === id);
+  const records = async (id) => ((await status(id)).recorder || {}).state === 'recording';
+  const alerts = async () => { const j = await (await ctx.request.get(`${base}/api/recordings?types=event&limit=50&from=${new Date(Date.now() - 36e5).toISOString()}&to=${new Date(Date.now() + 36e5).toISOString()}`)).json(); return j.items || j; };
+  const shot = async (name, what) => { if (SHOTS) for (const th of ['dark', 'light']) { await page.evaluate((t) => { document.documentElement.dataset.theme = t; }, th); await sleep(400); await what.screenshot({ path: path.join(SHOTS, `${name}-${th}.png`) }); } };
+
+  // Announced: what each camera has, and nothing it doesn't.
+  await until('GAZE on the broker', 20000, () => topics.get('gaze/yard/private') === 'OFF' && orders.includes('gaze/event/set'));
+  const said = (t) => topics.get(`homeassistant/${t}/config`);
+  must(said('switch/gaze_yard_private') && said('siren/gaze_yard_siren'), 'the private switch or the siren isn’t announced');
+  must(!said('siren/gaze_shed_siren') && !said('binary_sensor/gaze_yard_parcel') && !said('sensor/gaze_yard_who'), 'something the camera doesn’t have is announced');
+
+  // An event set up on the page. The camera without detection can't be ticked.
+  await page.goto(`${base}/#settings/smarthome`);
+  await page.locator('#ha-add').click();
+  await page.locator('.ha-name').fill('Garage door opened');
+  must(await page.locator('.ha-cam[value=shed]').isDisabled(), 'a camera that makes no alerts can be ticked');
+  await page.locator('#f-haevents label', { hasText: 'Yard' }).click();
+  await shot('events', page.locator('#f-haevents'));
+  await page.locator('#save-bar button', { hasText: 'Save' }).click();
+  await until('the event as a button', 15000, () => (said('button/gaze_event_garage_door_opened') || '').includes('Garage door opened'));
+  await page.reload();
+  must(await until('', 10000, async () => await page.locator('.ha-name').inputValue() === 'Garage door opened') && await page.locator('.ha-cam[value=yard]').isChecked(), 'the event isn’t there after a reload');
+  must(await page.locator('#q-host').inputValue() === '127.0.0.1', 'saving events changed the broker');
+
+  // It happens: an alert on that camera alone, that says so.
+  await until('subscribed again', 15000, () => orders.filter((t) => t === 'gaze/event/set').length > 1);
+  await until('video', 20000, () => records('yard'));
+  await sleep(3000);
+  tell('gaze/event/set', 'Garage door opened', true); // (kept by the broker: happened some time ago)
+  tell('gaze/event/set', 'Something else');
+  await sleep(2000);
+  must((await alerts()).length === 0, 'an alert for an old or unknown event');
+  tell('gaze/event/set', 'Garage door opened');
+  await until('the alert', 15000, async () => (await alerts()).length > 0);
+  const got = await alerts();
+  must(got.length === 1 && got[0].camera === 'yard' && JSON.stringify(got[0].event).includes('Home Assistant: Garage door opened'), `the alerts: ${JSON.stringify(got).slice(0, 400)}`);
+
+  // Its card says what happened, and it can be chosen to be told about.
+  await page.goto(`${base}/#recordings`);
+  await page.goto(`${base}/#alerts`);
+  must(await until('', 15000, async () => /Garage door opened/.test(await page.locator('body').innerText())), 'the alert’s card doesn’t say what happened');
+  await shot('alert', page);
+  await page.goto(`${base}/#settings/notify`);
+  must(await until('', 10000, () => page.locator('th', { hasText: 'Home Assistant events' }).count()), 'no column for the events under Notifications');
+
+  // Private from Home Assistant: not shown, not recorded, and by whom. Back with the button on the picture.
+  await page.goto(`${base}/#live`); await page.reload();
+  tell('gaze/yard/private/set', 'ON', true);
+  await sleep(1500);
+  must(topics.get('gaze/yard/private') === 'OFF', 'a kept message made the camera private');
+  tell('gaze/yard/private/set', 'ON');
+  await until('private', 10000, () => topics.get('gaze/yard/private') === 'ON');
+  const msg = page.locator('#dash .tile[data-id=yard] .msg');
+  await until('the picture says who', 10000, async () => /Private since .*switched by Home Assistant/.test(await msg.innerText()));
+  must(!await records('yard') && await records('drive'), 'the private camera records, or another doesn’t');
+  await shot('private', page);
+  await msg.locator('.unprivate').click();
+  await until('back', 10000, async () => topics.get('gaze/yard/private') === 'OFF' && await records('yard'));
+
+  // By hand, from the camera's menu.
+  await page.locator('#dash .tile[data-id=drive]').click({ button: 'right' });
+  await page.getByText('Private: not shown, not recorded').click();
+  await page.getByRole('button', { name: 'Make private' }).click();
+  await until('private by hand', 10000, async () => ((await status('drive')).private_by || {}).by === LOGIN.username);
+
+  // Not for a viewer.
+  await ctx.request.post(`${base}/api/users`, { data: { your_password: LOGIN.password, username: 'vera', password: 'viewer-password-1', role: 'viewer', cameras: [] } });
+  const other = await browser.newContext();
+  must((await other.request.post(`${base}/api/auth/login`, { data: { username: 'vera', password: 'viewer-password-1', remember: false } })).ok(), 'the viewer can’t sign in');
+  must((await other.request.post(`${base}/api/cameras/yard/private`, { data: { on: true } })).status() === 403, 'a viewer can make a camera private');
+});

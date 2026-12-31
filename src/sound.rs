@@ -163,6 +163,19 @@ pub struct Status {
     pub kinds: Vec<(String, f32)>,
     pub last_heard: Option<String>,
     pub last_at: Option<crate::clock::DateTime<crate::clock::Local>>,
+    /// When each kind was last heard (`hears`).
+    #[serde(skip)]
+    heard: HashMap<&'static str, Instant>,
+}
+
+/// A sound that goes on is heard again only after this long,
+const AGAIN: Duration = Duration::from_secs(30);
+/// and counts as going on for this long after it was heard.
+const GOES_ON: Duration = Duration::from_secs(40);
+
+/// Is this kind of sound (an id from [`KINDS`]) heard on this camera now?
+pub fn hears(camera: &str, kind: &str) -> bool {
+    STATUS.locked().get(camera).is_some_and(|s| s.heard.get(kind).is_some_and(|t| t.elapsed() < GOES_ON))
 }
 
 pub static STATUS: LazyLock<Mutex<HashMap<String, Status>>> = LazyLock::new(Default::default);
@@ -252,7 +265,7 @@ async fn listen(mgr: Arc<Manager>, cam: CameraConfig) -> Result<()> {
                 s.kinds = want.iter().map(|&i| (KINDS[i].0.to_string(), ks[i])).collect();
             });
             for &i in &want {
-                if ks[i] < thr || last_alert.get(&i).is_some_and(|t| t.elapsed() < Duration::from_secs(30)) {
+                if ks[i] < thr || last_alert.get(&i).is_some_and(|t| t.elapsed() < AGAIN) {
                     continue;
                 }
                 last_alert.insert(i, Instant::now());
@@ -263,6 +276,7 @@ async fn listen(mgr: Arc<Manager>, cam: CameraConfig) -> Result<()> {
                 set(&cam.id, |s| {
                     s.last_heard = Some(what.to_string());
                     s.last_at = Some(crate::clock::Local::now());
+                    s.heard.insert(KINDS[i].0, Instant::now());
                 });
                 if let Some(d) = rt.detector() {
                     d.external("sound", &note, false);

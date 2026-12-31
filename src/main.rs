@@ -44,6 +44,7 @@ mod hooks;
 mod identify;
 mod imgutil;
 mod inbox;
+mod inface;
 mod infer;
 mod inplate;
 mod inview;
@@ -486,7 +487,7 @@ fn start_jobs(mgr: &std::sync::Arc<manager::Manager>) {
     job(mgr, "health warnings", health::run);
     job(mgr, "time-lapses", longlapse::run);
     job(mgr, "MQTT", mqtt::run);
-    job(mgr, "number plates now", inplate::run);
+    job(mgr, "number plates and faces now", inplate::run);
     job(mgr, "learned states", states::run);
     job(mgr, "drive health", smart::run);
     job(mgr, "daily summary", digest::run);

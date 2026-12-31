@@ -164,6 +164,8 @@ pub(super) async fn status_value(m: &Arc<Manager>, user: &Viewer, device: &str) 
                 // What the mode has it do now ("private", "norecord", ""), and in each mode.
                 "mode_use": c.mode_use,
                 "mode_uses": cur.mode_use,
+                // Switched to private: by whom, and since when.
+                "private_by": cfg.private.get(&c.cfg.id),
                 "record_mode": c.cfg.record_mode,
                 "has_sub": c.cfg.has_sub(),
                 // Whether it sends sound (null until its streams are known): the page gets sound ready only where there is some.
@@ -175,7 +177,7 @@ pub(super) async fn status_value(m: &Arc<Manager>, user: &Viewer, device: &str) 
                 "snoozed_until": crate::notify::snoozed_until(&c.cfg.id),
                 "camera_events": crate::onvif_events::status(&c.cfg.id),
                 "streaming": crate::rtmp::status(&c.cfg.id),
-                "alerts_on": alert_kinds(cur, &cfg.ai),
+                "alerts_on": alert_kinds(cur, &cfg),
                 "talk": c.cfg.talk,
                 "talk_chime": c.cfg.talk_chime,
                 "sound": c.cfg.live_sound,
@@ -258,8 +260,8 @@ pub(super) async fn status_value(m: &Arc<Manager>, user: &Viewer, device: &str) 
 }
 
 /// The kinds of alert a camera can raise, for the Alerts page's filter.
-fn alert_kinds(c: &CameraConfig, ai: &crate::config::AiConfig) -> Vec<&'static str> {
-    let d = &c.detect;
+fn alert_kinds(c: &CameraConfig, cfg: &crate::config::Config) -> Vec<&'static str> {
+    let (d, ai) = (&c.detect, &cfg.ai);
     let mut k = Vec::new();
     if !c.enabled {
         return k;
@@ -281,6 +283,9 @@ fn alert_kinds(c: &CameraConfig, ai: &crate::config::AiConfig) -> Vec<&'static s
     }
     if c.sound.enabled && !c.sound.kinds.is_empty() {
         k.push("sound");
+    }
+    if cfg.mqtt.enabled && cfg.mqtt.events.iter().any(|e| e.cameras.contains(&c.id)) {
+        k.push("event");
     }
     k
 }

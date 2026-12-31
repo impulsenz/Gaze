@@ -35,6 +35,8 @@ const ANALYSIS_DELAY: Duration = Duration::from_millis(700);
 /// keep up with people walking. A damage report later than this is missed for those frames; the colour-cast
 /// check (`tint`) still catches most broken frames at once. Recording is not affected either way.
 const ANALYSIS_DELAY_WATCHED: Duration = Duration::from_millis(300);
+/// What was heard or told (`Detector::external`) makes an alert only if the camera's video comes within this time.
+const EXTERNAL_WITHIN: Duration = Duration::from_secs(30);
 /// How long the detector waits for an alert's picture to be written before it goes on without it.
 const PICTURE_WAIT: Duration = Duration::from_secs(5);
 
@@ -346,6 +348,7 @@ pub struct Detector {
     status: Mutex<DetectStatus>,
     package: Mutex<PackageWatch>,
     latest: Mutex<Option<Frame>>,
+    latest_at: Mutex<Option<Instant>>,
     /// Analysed frames, also used for the live grid (saves a second decode).
     frames: tokio::sync::watch::Sender<Option<Frame>>,
     /// (width, height) of the sub-stream, if known.
@@ -365,6 +368,8 @@ pub struct Detector {
     in_view: Mutex<crate::inview::InView>,
     /// The number plates there now (inplate.rs).
     pub plates: Mutex<crate::inplate::Plates>,
+    /// Who is there now, by face (inface.rs).
+    pub faces: Mutex<crate::inface::Faces>,
     /// Parked vehicles (no alerts until they move).
     parked: Mutex<crate::stationary::Stationary>,
     /// The full-quality stream, for checking what the AI found (none when
@@ -373,7 +378,7 @@ pub struct Detector {
     /// What the camera itself reported (ONVIF events), or a sound heard:
     /// (label, note, reported by the camera), to start or extend an alert on
     /// the next analysed frame.
-    external: Mutex<Vec<(String, String, bool)>>,
+    external: Mutex<Vec<(String, String, bool, Instant)>>,
     /// When someone last looked at the live boxes (`live_boxes`): while they
     /// do, the AI also looks when nothing moves, so the boxes stay on people
     /// standing still.
@@ -399,9 +404,13 @@ enum Look {
     Quiet,
 }
 
-/// What set off an alert that has nothing to see (a sound), to write on
-/// its picture: "Heard: smoke or fire alarm".
+/// What set off an alert that has nothing to see (a sound, or something Home Assistant told of), to write on
+/// its picture: "Heard: smoke or fire alarm", "Garage door opened".
 pub fn caption_for(e: &Event) -> Option<String> {
+    let told = e.told_events();
+    if !told.is_empty() {
+        return Some(told.join(" - "));
+    }
     if !e.labels.iter().any(|l| l.label == "sound") {
         return None;
     }
@@ -493,6 +502,7 @@ impl Detector {
             status: Mutex::new(DetectStatus::default()),
             package: Mutex::new(PackageWatch::default()),
             latest: Mutex::new(None),
+            latest_at: Mutex::new(None),
             frames: tokio::sync::watch::Sender::new(None),
             relay,
             zones: Mutex::new(crate::zones::ZoneWatch::default()),
@@ -508,6 +518,7 @@ impl Detector {
             live: Mutex::new(Vec::new()),
             in_view: Mutex::new(crate::inview::InView::default()),
             plates: Mutex::new(crate::inplate::Plates::default()),
+            faces: Mutex::new(crate::inface::Faces::default()),
         })
     }
 
@@ -517,8 +528,13 @@ impl Detector {
     pub fn external(&self, label: &str, note: &str, by_camera: bool) {
         let mut q = self.external.locked();
         if q.len() < 20 {
-            q.push((label.to_string(), note.to_string(), by_camera));
+            q.push((label.to_string(), note.to_string(), by_camera, Instant::now()));
         }
+    }
+
+    /// Is there video to make an alert of now?
+    pub fn sees(&self) -> bool {
+        self.latest_at.locked().is_some_and(|t| t.elapsed() < Duration::from_secs(10))
     }
 
     /// What the AI sees on the picture right now (the boxes of its last look,
@@ -756,6 +772,7 @@ impl Detector {
             let frame = Frame { width: w, height: h, rgb: Arc::new(buf) };
             // The live grid gets every frame right away.
             *self.latest.locked() = Some(frame.clone());
+            *self.latest_at.locked() = Some(Instant::now());
             self.frames.send_replace(Some(frame.clone()));
             // A sudden colour cast (typically green) is a broken frame even
             // when the decoder said nothing.
@@ -844,8 +861,13 @@ impl Detector {
                 self.parcel_step(&frame, near, settling, active);
 
                 // What the camera itself reported.
-                let ext: Vec<(String, String, bool)> = std::mem::take(&mut *self.external.locked());
-                for (label, note, by_camera) in ext {
+                let ext = std::mem::take(&mut *self.external.locked());
+                for (label, note, by_camera, at) in ext {
+                    // (Its video was gone meanwhile: an alert now would say the wrong time.)
+                    if at.elapsed() > EXTERNAL_WITHIN {
+                        warn!("[{}] no alert for “{note}”: the camera sent no video when it happened", self.cam.name);
+                        continue;
+                    }
                     // (Only the camera's own motion detection counts as
                     // motion; a sound or a doorbell press doesn't.)
                     if label == "motion" && (active.is_none() || active.as_ref().is_some_and(|a| a.thumb_score < 0.0)) {
@@ -868,7 +890,7 @@ impl Detector {
                     // sound (replacing a plain motion picture; something the
                     // AI recognized stays the picture), or anything else
                     // the camera reported when there's no picture yet.
-                    if a.thumb_score < 0.0 || (label == "sound" && a.thumb_score < 0.01) {
+                    if a.thumb_score < 0.0 || (matches!(label.as_str(), "sound" | "event") && a.thumb_score < 0.01) {
                         let text = caption_for(&a.event).unwrap_or_else(|| if note.is_empty() { label.clone() } else { note.clone() });
                         let pic = captioned(&frame.fit(1280), &text);
                         self.save_thumb(a, &pic, (0.0, 0.0, 1.0, 1.0), 0.0, vec![]).await;

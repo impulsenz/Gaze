@@ -122,7 +122,25 @@ pub struct MqttConfig {
     /// Send every phone notification to `<prefix>/notify` too, for an
     /// automation that passes it to the Home Assistant app.
     pub notify: bool,
+    /// Read faces while the person is in the picture (with `ai.faces`),
+    /// not only after an alert, and send who it is.
+    pub faces: bool,
+    /// What Home Assistant can tell GAZE about (a door opened, the alarm went off): each makes an alert.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<HomeEvent>,
 }
+
+/// Something Home Assistant tells GAZE has happened (`<prefix>/event/set`), and the cameras that then make an alert of it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct HomeEvent {
+    /// "Garage door opened": its name in Home Assistant, and what the alert says.
+    pub name: String,
+    pub cameras: Vec<String>,
+}
+
+/// The longest name an event may have.
+pub const HOME_EVENT_NAME: usize = 60;
 
 impl Default for MqttConfig {
     fn default() -> Self {
@@ -138,7 +156,31 @@ impl Default for MqttConfig {
             live: true,
             plates: true,
             notify: false,
+            faces: true,
+            events: Vec::new(),
         }
+    }
+}
+
+impl MqttConfig {
+    /// The event a message names, however it is written ("garage door opened", "garage_door_opened").
+    pub fn event(&self, name: &str) -> Option<&HomeEvent> {
+        self.events.iter().find(|e| crate::mqtt::event_key(&e.name) == crate::mqtt::event_key(name))
+    }
+
+    pub fn check_events(&self) -> Result<()> {
+        for (i, e) in self.events.iter().enumerate() {
+            if e.name.trim().is_empty() {
+                bail!("give each Home Assistant event a name");
+            }
+            if e.name.chars().count() > HOME_EVENT_NAME || e.name.chars().any(char::is_control) {
+                bail!("the event name \"{}\" is too long (at most {HOME_EVENT_NAME} characters)", e.name);
+            }
+            if self.events[..i].iter().any(|o| crate::mqtt::event_key(&o.name) == crate::mqtt::event_key(&e.name)) {
+                bail!("two Home Assistant events are called \"{}\": give each its own name", e.name);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -405,9 +447,20 @@ pub struct Config {
     /// Long-term time-lapse (longlapse.rs): one picture a day per entry.
     pub longlapse: Vec<LongLapse>,
     pub cameras: Vec<CameraConfig>,
+    /// Cameras switched to private by hand or by Home Assistant (`Manager::set_private`), by camera id: in every mode,
+    /// until it is switched off again. Not in `CameraConfig`, so that no form saved later puts it back.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub private: std::collections::BTreeMap<String, PrivateBy>,
     /// Cameras taken out of the settings whose footage is still on a disk (removed.rs; kept by GAZE itself).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub removed: Vec<RemovedCamera>,
+}
+
+/// Who switched a camera to private, and when.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PrivateBy {
+    pub by: String,
+    pub at: crate::clock::DateTime<crate::clock::Local>,
 }
 
 /// What is remembered of a camera that was removed, for as long as footage of it is still on a disk (removed.rs).
@@ -2158,6 +2211,11 @@ impl Config {
         self.modes.effective(crate::notify::is_night(&self.notify, crate::clock::Local::now()))
     }
 
+    /// What a camera does now ("" = as always, "norecord", "private"): switched to private, else as the mode says.
+    pub fn use_now<'a>(&self, cam: &'a CameraConfig, mode: &str) -> &'a str {
+        if self.private.contains_key(&cam.id) { "private" } else { cam.use_in(mode) }
+    }
+
     /// Load the config, creating a default one if missing. Returns whether
     /// the file was created or migrated (and so should be saved).
     pub fn load_or_create(path: &Path) -> Result<(Self, bool)> {
@@ -2784,6 +2842,17 @@ impl Config {
 mod tests {
     use super::*;
     use crate::clock::NaiveDate;
+
+    #[test]
+    fn switched_to_private_counts_in_every_mode() {
+        let mut c: Config = serde_json::from_str(r#"{"cameras":[{"id":"yard","name":"Yard"}]}"#).unwrap();
+        assert!(c.private.is_empty() && c.mqtt.faces && c.mqtt.events.is_empty(), "an older settings file");
+        assert_eq!(c.use_now(&c.cameras[0], "away"), "");
+        c.private.insert("yard".into(), PrivateBy { by: "Home Assistant".into(), at: crate::clock::Local::now() });
+        assert_eq!(c.use_now(&c.cameras[0], "away"), "private");
+        let back: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!(back.private["yard"].by, "Home Assistant");
+    }
 
     #[test]
     fn windows_notifications_start_off_but_old_files_keep_them() {

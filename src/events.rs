@@ -27,6 +27,9 @@ pub struct Label {
     pub last: Option<DateTime<Local>>,
 }
 
+/// Begins the note of an alert of something Home Assistant told of (`MqttConfig::events`); its label is "event".
+pub const TOLD_EVENT: &str = "Home Assistant: ";
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Event {
     pub id: String,
@@ -227,9 +230,14 @@ impl Event {
     /// Reported by the camera itself (ONVIF). Alerts saved before this was
     /// marked: what the camera reports is given a score of exactly 1, which
     /// GAZE's own AI never gives (sounds and
-    /// packages, GAZE's own, also get 1).
+    /// packages, GAZE's own, also get 1, and what Home Assistant told of).
     pub fn by_camera(&self) -> bool {
-        self.from_camera || self.labels.iter().any(|l| l.score >= 1.0 && !matches!(l.label.as_str(), "sound" | "package"))
+        self.from_camera || self.labels.iter().any(|l| l.score >= 1.0 && !matches!(l.label.as_str(), "sound" | "package" | "event"))
+    }
+
+    /// What Home Assistant told of in it ("Garage door opened").
+    pub fn told_events(&self) -> Vec<&str> {
+        self.notes.iter().filter_map(|n| n.strip_prefix(TOLD_EVENT)).collect()
     }
 
     /// When the first of these kinds was seen in it: maybe minutes after it began, with a car or with motion only.

@@ -354,6 +354,7 @@ pub async fn test_kind(mgr: &Manager, n: &NotifyConfig, kind: &str) -> Result<St
             "known" => chosen_names(&mgr.known, n).first().map_or_else(|| "Recognised someone you know".into(), |k| format!("Recognised {k}")),
             "unknown" => "Unknown person".into(),
             "sound" => "Sound heard".into(),
+            "event" => cfg.mqtt.events.first().map_or_else(|| "Home Assistant event".into(), |e| cap(&e.name)),
             k => format!("{} detected", cap(k)),
         };
         (ph.is_some(), em.is_some(), wi.is_some(), cam, title)
@@ -499,7 +500,8 @@ pub(crate) fn zone_alarm(e: &Event) -> Option<&str> {
 }
 
 fn what(e: &Event) -> String {
-    let mut v: Vec<String> = e.labels.iter().filter(|l| l.label != "motion").map(|l| cap(&l.label)).collect();
+    let mut v: Vec<String> = e.labels.iter().filter(|l| l.label != "motion" && l.label != "event").map(|l| cap(&l.label)).collect();
+    v.extend(e.told_events().iter().map(|t| cap(t)));
     v.dedup();
     if v.is_empty() { "Motion".into() } else { v.join(", ") }
 }

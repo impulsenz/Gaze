@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 
 /// Objects with their own button in the Alerts filter; "Other objects"
 /// is everything else.
-pub const FILTER_LABELS: &[&str] = &["sound", "vehicle", "person", "car", "truck", "motorcycle", "bicycle", "dog", "cat", "package"];
+pub const FILTER_LABELS: &[&str] = &["sound", "event", "vehicle", "person", "car", "truck", "motorcycle", "bicycle", "dog", "cat", "package"];
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Play {

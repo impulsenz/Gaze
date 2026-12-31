@@ -147,6 +147,9 @@ fn operators_may_make_a_day_summary_but_viewers_only_watch_it() {
     // Making several at once (all cameras) is the same: operators yes, viewers no.
     assert!(allowed(Operator, &post, "/api/summaries/make") && !allowed(Viewer, &post, "/api/summaries/make"));
     assert!(allowed(Viewer, &get, "/api/summaries"));
+    // Making a camera private stops its recording: not for viewers.
+    let p = "/api/cameras/front/private";
+    assert!(allowed(Operator, &post, p) && !allowed(Viewer, &post, p));
     // Another camera route is not opened by this.
     assert!(!allowed(Operator, &post, "/api/cameras/front/something"));
 }

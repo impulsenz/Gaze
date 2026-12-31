@@ -215,6 +215,7 @@ pub fn router(mgr: Arc<Manager>) -> Router {
         .route("/api/cameras/{id}", put(update_camera).delete(delete_camera))
         .route("/api/cameras/{id}/copy", post(copy_camera))
         .route("/api/cameras/{id}/pause", post(pause))
+        .route("/api/cameras/{id}/private", post(private))
         .route("/api/cameras/{id}/ptz/move", post(ptz_move))
         .route("/api/cameras/{id}/package-status", get(package_status))
         .route("/api/cameras/{id}/parcel-history", get(parcel_history))

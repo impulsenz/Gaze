@@ -404,6 +404,7 @@ pub(super) fn allowed(role: crate::users::Role, method: &Method, path: &str) -> 
             || path.ends_with("/synopsis")
             || path == "/api/summaries/make"
             || path.ends_with("/pause")
+            || path.ends_with("/private")
             || path.ends_with("/resume"))
 }
 

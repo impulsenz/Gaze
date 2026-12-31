@@ -43,6 +43,12 @@ X-1 in `TECH-DEBT.md`.
       computer, while the streams are on, and nothing else (it crosses the
       network unencrypted, so it isn't the key of the camera's private link).
       Keys stay out of the log (`Job::secret_names`).
+- [ ] Whoever may publish on the MQTT broker can make a camera private (it then
+      doesn't record), sound its siren, move it and speak through it: the
+      broker needs a login of its own. The camera's picture, its log and the
+      log say that Home Assistant did it. Nothing over MQTT deletes footage or
+      changes a recording setting. On the page it is for operators
+      (`/api/cameras/{id}/private`), for their own cameras.
 - [ ] Other GAZE servers (`/api/remotes/**`) are for administrators only, and no answer has their token. Their cameras are cameras here, so the camera check covers them; `status` names a site only to who may see a camera of it, and layouts leave out cameras the account may not see.
 - [ ] A camera's own address may also be a camera of another GAZE (`config::camera_url_ok`: `gaze(s)://`, host and camera id checked). ffmpeg gets it translated (`ffmpeg::input_args`), go2rtc never.
 - [ ] Certificates: a camera's is taken as it is (`ffmpeg::input_args`, `go2rtc::source_for`), because cameras make their own and nobody vouches for them. For another GAZE the owner decides (*trust its own certificate*, `remote::way`). Everything else (updates, models, cloud, notifications) needs a certificate that an authority vouches for.
