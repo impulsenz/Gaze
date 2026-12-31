@@ -145,8 +145,8 @@ pub fn removal(cfg: &Config, data_dir: &Path, exe: &Path, what: What) -> Removal
             let stays = |n: &str| n == "cases" || (!what.footage && FROM_FOOTAGE.contains(&n));
             r.remove.extend(within(data_dir).into_iter().filter(|p| !stays(&name(p))));
         }
-        // GAZE's own files beside the program: settings (and their backups) and ffmpeg.
-        r.remove.extend(within(&program).into_iter().filter(|p| name(p).starts_with("nvr.toml") || name(p) == "ffmpeg"));
+        // GAZE's own files beside the program: settings (and their backups), ffmpeg and go2rtc.
+        r.remove.extend(within(&program).into_iter().filter(|p| name(p).starts_with("nvr.toml") || ["ffmpeg", "go2rtc"].contains(&name(p).as_str())));
     }
     if what.any() {
         r.if_empty.push(data_dir.to_path_buf());
@@ -428,6 +428,7 @@ mod tests {
         std::fs::create_dir_all(data.join("faces")).unwrap();
         std::fs::create_dir_all(data.join("downloads")).unwrap();
         std::fs::create_dir_all(videos.join("front")).unwrap();
+        std::fs::create_dir_all(program.join("go2rtc")).unwrap();
         std::fs::write(videos.join("holiday.mp4"), b"not GAZE's").unwrap();
         std::fs::write(program.join("nvr.toml"), b"").unwrap();
         let exe = program.join("GAZE.exe");
@@ -447,11 +448,12 @@ mod tests {
         assert!(all.if_empty.contains(&videos), "it goes only if empty");
         assert!(all.remove.contains(&data.join("faces")) && !all.remove.iter().any(|p| p.starts_with(data.join("cases"))), "Evidence Locker kept unless asked");
         assert!(all.remove.contains(&program.join("nvr.toml")));
+        assert!(all.remove.contains(&program.join("go2rtc")), "a program that GAZE fetched");
 
         let footage = removal(&cfg, &data, &exe, What { footage: true, ..What::default() });
         assert_eq!(footage.remove, vec![exe.clone(), data.join("downloads"), videos.join("front")], "only the footage and what was made from it");
         let settings = removal(&cfg, &data, &exe, What { settings: true, ..What::default() });
-        assert_eq!(settings.remove, vec![exe.clone(), data.join("faces"), program.join("nvr.toml")], "no footage, no evidence");
+        assert_eq!(settings.remove, vec![exe.clone(), program.join("go2rtc"), data.join("faces"), program.join("nvr.toml")], "no footage, no evidence");
         let evidence = removal(&cfg, &data, &exe, What { evidence: true, ..What::default() });
         assert_eq!(evidence.remove, vec![exe.clone(), data.join("cases")]);
 
