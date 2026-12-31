@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## Unreleased
+## 1.0.73 — December 2026
 
 * **Full-speed live video in Home Assistant.** GAZE can now offer each camera as a real video stream (RTSP) with sound, instead of only a picture a second. Switch it on under Settings → Smart home → **Live video streams**, copy a camera's address, and add it in Home Assistant as a **Generic Camera**. It plays in any other program on your home network that takes RTSP, too. Your cameras get no further connection, the video isn't converted, and recording doesn't depend on it. A camera that is off or private sends nothing. Each address has its own key and opens only that camera; the stream isn't encrypted, so use it on your home network only. Off until you switch it on.
 * **Home Assistant knows who is at the door while they are there.** Each camera that looks for people gets **Who is here** (the names you gave under People & vehicles, “Unknown person”, “Someone”, “Nobody”) and **Unknown person** (on or off): let a familiar face turn on the hall light, and a stranger at night all of them. GAZE reads the faces itself, in the camera's full quality, within a few seconds. A photo of a face can pass for the person, so don't let it unlock a door.
