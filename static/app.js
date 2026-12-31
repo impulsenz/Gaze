@@ -17760,10 +17760,11 @@ function renderSmartHome(body) {
   };
   // Each camera's video for other programs.
   const share = settings.share || {};
-  body.insertAdjacentHTML('beforeend', `<form class="card" id="f-share"><h2>Live video streams${tip('Each camera as an RTSP stream: full, fast video with sound, for any program on your home network that plays RTSP (VLC, a TV box). Home Assistant finds them by itself with the GAZE integration. GAZE passes on the video it already receives: the cameras get no further connection, nothing is converted, and recording is not affected. A camera that is off or private sends nothing.')}</h2>
-    <p class="muted" style="margin-top:0">Full-speed video of each camera, for Home Assistant and other programs on your home network.</p>
+  body.insertAdjacentHTML('beforeend', `<form class="card" id="f-share"><h2>Live video streams${tip('Each camera as an RTSP stream: full, fast video with sound. Home Assistant finds them by itself with the GAZE integration. GAZE passes on the video it already receives: the cameras get no further connection, nothing is converted, and recording is not affected. A camera that is off or private sends nothing.')}</h2>
+    <p class="muted" style="margin-top:0">Full-speed video of each camera, for Home Assistant. Unless you tick the box below, only the computer where it is signed in to GAZE with its key can watch; everyone else is turned away.</p>
     <div class="form">
       <label for="q-share-port">Port${tip('8554 is the usual one. Choose another if a program on this computer already uses it.')}</label><div><input type="number" id="q-share-port" min="1024" max="65535" value="${+share.port || 8554}" style="width:100px"></div>
+      <span></span><label class="check"><input type="checkbox" id="q-share-anyone" ${share.anyone ? 'checked' : ''}> Let other programs watch too, without signing in${tip('For a program on your home network that plays RTSP but can\u2019t sign in (VLC, a TV box). Each camera then has an address with a secret key in it: whoever has the address can watch that camera.')}</label>
     </div>
     <div id="share-cams"></div>
     <div class="actions"><button class="primary">Save</button></div></form>`);
@@ -17773,13 +17774,13 @@ function renderSmartHome(body) {
     if (!r.enabled) { box.innerHTML = ''; return; }
     const host = /^(localhost|127\.|\[)/.test(location.hostname) ? r.host || location.hostname : location.hostname;
     const line = (c, path, what) => path ? `<div class="row" style="margin-top:6px"><span class="muted small" style="width:110px">${what}</span><input type="text" readonly data-nosave value="${esc(`rtsp://${host}:${r.port}/${path}`)}" aria-label="${esc(c.name)}: ${what}" style="flex:1"><button type="button" class="share-copy">📋 Copy</button></div>` : '';
-    box.innerHTML = `<p>${r.works ? '<span class="okc">● Ready</span>' : `<span class="muted">● ${esc(r.status || 'Starting…')}</span>`}</p>
+    box.innerHTML = `<p>${r.works ? '<span class="okc">● Ready</span>' : `<span class="muted">● ${esc(r.status || 'Starting…')}</span>`}</p>${!r.anyone ? '' : `
       ${r.cameras.map(c => `<div style="margin-bottom:14px"><b>${esc(c.name)}</b>${line(c, c.main, 'Full quality')}${line(c, c.sub, 'Low resolution')}</div>`).join('') || '<p class="muted">No cameras are on.</p>'}
       <details class="q-states"><summary>Add a camera to Home Assistant without the integration</summary><ol class="steps">
         <li>Copy a camera's address above. On a dashboard with several cameras, the low resolution is the one that starts quickly and plays everywhere.</li>
         <li>In Home Assistant: Settings → Devices &amp; services → Add integration → <b>Generic Camera</b>.</li>
         <li>Paste it as the <b>Stream source URL</b>, leave the rest as it is, and submit.</li></ol></details>
-      <div class="hint">Keep these addresses to yourself: each opens its camera's video without signing in, unencrypted, so use them on your home network only. “New link” under Camera links replaces them too.</div>`;
+      <div class="hint">Keep these addresses to yourself: each opens its camera's video without signing in, unencrypted, so use them on your home network only. “New link” under Camera links replaces them too.</div>`}`;
     box.querySelectorAll('.share-copy').forEach(b => { b.onclick = () => copyText(b.previousElementSibling.value, 'Address copied'); });
     // (It fetches its program the first time.)
     if (!r.works) setTimeout(() => { if (box.isConnected && !box.contains(document.activeElement)) shareCams(); }, 3000);
@@ -17787,7 +17788,7 @@ function renderSmartHome(body) {
   shareCams();
   $('f-share').onsubmit = async (e) => {
     e.preventDefault();
-    await saveSettings({share: {port: Math.round(num('q-share-port')) || 8554}});
+    await saveSettings({share: {port: Math.round(num('q-share-port')) || 8554, anyone: $('q-share-anyone').checked}});
     shareCams();
   };
   // The overview: every camera in one picture, with a private link.

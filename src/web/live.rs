@@ -181,7 +181,11 @@ pub(super) async fn live_stream_ts(State(m): App, Path(id): Path<String>, Query(
 }
 
 /// The addresses of the cameras' streams for other programs, without `rtsp://<this computer>:<port>/`.
-pub(super) async fn streams_get(State(m): App) -> Response {
+/// Asked for with an API token, as Home Assistant does, they may be watched from there (`share::signed_in`).
+pub(super) async fn streams_get(State(m): App, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, access: Extension<Access>) -> Response {
+    if let Some(t) = access.token() {
+        crate::share::signed_in(client_ip(addr, &headers), t);
+    }
     let share = m.config().share;
     let (works, says) = crate::share::status();
     let cams: Vec<serde_json::Value> = m
@@ -193,7 +197,7 @@ pub(super) async fn streams_get(State(m): App) -> Response {
             json!({ "id": c.cfg.id, "name": c.cfg.name, "main": at(false), "sub": c.cfg.has_sub().then(|| at(true)) })
         })
         .collect();
-    Json(json!({ "enabled": share.port != 0, "port": share.port, "works": works, "status": says, "host": crate::notify::lan_ip().map(|i| i.to_string()), "cameras": cams }))
+    Json(json!({ "enabled": share.port != 0, "port": share.port, "anyone": share.anyone, "works": works, "status": says, "host": crate::notify::lan_ip().map(|i| i.to_string()), "cameras": cams }))
         .into_response()
 }
 

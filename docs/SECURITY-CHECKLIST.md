@@ -42,7 +42,10 @@ X-1 in `TECH-DEBT.md`.
       A stream's key opens `/live/{id}/stream.ts` of its camera, from this
       computer, and nothing else (it crosses the
       network unencrypted, so it isn't the key of the camera's private link).
-      Keys stay out of the log (`Job::secret_names`).
+      Keys stay out of the log (`Job::secret_names`). Unless
+      `share.anyone` is ticked, an address isn't enough: the port lets in
+      only the computer that asks for the addresses with a good API token
+      (`share::may_watch`), and what is open ends with that token.
 - [ ] Home Assistant's web socket (`/api/home/ws`) shows every camera and
       carries out commands, so it is for administrators only, and closes when
       their access ends. No template or code goes over it, only values.

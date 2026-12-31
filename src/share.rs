@@ -10,12 +10,18 @@
 //! An address holds the camera's own key, `rtsp://<this computer>:8554/<camera>/<key>`, and `…/sub` for the sub-stream: it
 //! opens that camera's video and nothing else. The keys come from the overview's (`overview.rs`), so that "New link" in
 //! Settings → Smart home replaces these too. RTSP isn't encrypted: it is for the home network.
+//!
+//! And an address alone is not enough: unless `share.anyone` is ticked, the port lets in only the computer whose Home
+//! Assistant asks GAZE for the addresses with its API token, every few seconds (`signed_in`), for as long as that token
+//! is good (`may_watch`).
 
 use crate::manager::Manager;
 use crate::sync::MutexExt;
+use std::collections::HashMap;
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
@@ -24,6 +30,12 @@ const RTSP_PORT: u16 = 18555;
 const API_PORT: u16 = 11985;
 /// Connections at a time: far more than a home needs, and an end to a program that opens ever more.
 const MOST: usize = 100;
+
+/// How long a computer may watch after Home Assistant there last asked for the addresses (every 15 s): time enough for it to
+/// start again.
+const SIGNED_IN: Duration = Duration::from_secs(300);
+/// Where Home Assistant is: when it last asked, and its API token.
+static HOMES: Mutex<Option<HashMap<IpAddr, (Instant, String)>>> = Mutex::new(None);
 
 static HEALTHY: AtomicBool = AtomicBool::new(false);
 static STATUS: Mutex<String> = Mutex::new(String::new());
@@ -60,6 +72,23 @@ pub fn status() -> (bool, String) {
         Some(why) => (false, why),
         None => (HEALTHY.load(Ordering::Relaxed), STATUS.locked().clone()),
     }
+}
+
+/// Somebody at this address asked for the streams' addresses with an API token (which was good for that).
+pub fn signed_in(ip: IpAddr, token: &str) {
+    let mut homes = HOMES.locked();
+    let homes = homes.get_or_insert_with(HashMap::new);
+    homes.retain(|_, (at, _)| at.elapsed() < SIGNED_IN);
+    homes.insert(ip.to_canonical(), (Instant::now(), token.to_string()));
+}
+
+/// Whether a computer may watch now. (An API token that was removed, or whose account ended, counts no more.)
+fn may_watch(mgr: &Manager, ip: IpAddr) -> bool {
+    if mgr.config().share.anyone {
+        return true;
+    }
+    let token = HOMES.locked().as_ref().and_then(|h| h.get(&ip.to_canonical())).filter(|(at, _)| at.elapsed() < SIGNED_IN).map(|(_, t)| t.clone());
+    token.and_then(|t| mgr.users.token_user(&t)).is_some_and(|u| u.role == crate::users::Role::Admin)
 }
 
 fn yaml(m: &Manager) -> String {
@@ -101,7 +130,7 @@ async fn door(mgr: Arc<Manager>) {
                     };
                     tokio::select! {
                         () = changed => info!("live video streams: port {} closed", want.port),
-                        () = let_in(l, open) => {}
+                        () = let_in(&mgr, l, open) => {}
                     }
                     continue;
                 }
@@ -119,7 +148,7 @@ async fn door(mgr: Arc<Manager>) {
     }
 }
 
-async fn let_in(l: TcpListener, open: CancellationToken) {
+async fn let_in(mgr: &Arc<Manager>, l: TcpListener, open: CancellationToken) {
     let places = Arc::new(tokio::sync::Semaphore::new(MOST));
     loop {
         let (mut from, addr) = match l.accept().await {
@@ -130,11 +159,15 @@ async fn let_in(l: TcpListener, open: CancellationToken) {
                 continue;
             }
         };
+        if !may_watch(mgr, addr.ip()) {
+            debug!("live video streams: {addr} turned away: only Home Assistant may watch, where it is signed in to GAZE");
+            continue;
+        }
         let Ok(place) = places.clone().try_acquire_owned() else {
             debug!("live video streams: {addr} turned away, {MOST} connections are open");
             continue;
         };
-        let open = open.clone();
+        let (open, mgr) = (open.clone(), mgr.clone());
         tokio::spawn(async move {
             let _place = place;
             let Ok(mut to) = TcpStream::connect(("127.0.0.1", RTSP_PORT)).await else { return };
@@ -143,6 +176,11 @@ async fn let_in(l: TcpListener, open: CancellationToken) {
             tokio::select! {
                 _ = tokio::io::copy_bidirectional(&mut from, &mut to) => {}
                 () = open.cancelled() => {}
+                () = async {
+                    while may_watch(&mgr, addr.ip()) {
+                        tokio::time::sleep(Duration::from_secs(3)).await;
+                    }
+                } => debug!("live video streams: {addr}: Home Assistant there is no longer signed in"),
             }
             debug!("live video streams: {addr} gone");
         });

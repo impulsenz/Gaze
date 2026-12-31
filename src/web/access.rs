@@ -489,6 +489,14 @@ pub(super) struct Access {
 }
 
 impl Access {
+    /// The API token it came with, if it did.
+    pub(super) fn token(&self) -> Option<&str> {
+        match &self.way {
+            Way::Token(t) => Some(t),
+            _ => None,
+        }
+    }
+
     /// Would it be let in now, with the same rights?
     fn holds(&self) -> bool {
         still_holds(&self.m.users, &self.m.data_dir, &self.way, &self.method, &self.path, self.user.as_deref())

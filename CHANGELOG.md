@@ -1,5 +1,9 @@
 # What's new in GAZE
 
+## Unreleased
+
+* **Live video streams are locked.** Until now anyone on your network who had a camera's stream address could watch it. Now only the computer where Home Assistant is signed in to GAZE with its key can: everyone else is turned away, and removing the key ends what is playing. Nothing to set up. If you use the addresses in another program (VLC, a TV box), tick **Let other programs watch too** under Settings → Smart home → Live video streams.
+
 ## 1.0.74 — December 2026
 
 * **Everything for Home Assistant now goes through the GAZE integration.** Motion, people, vehicles, faces, parcels, sounds, learned states, statistics, the mode, siren, private, speaking and moving cameras: all of it is there without MQTT. Update **GAZE** in HACS, restart Home Assistant, and it appears. Settings → Smart home shows whether Home Assistant is connected, with the steps to set it up.

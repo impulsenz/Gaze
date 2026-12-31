@@ -190,11 +190,14 @@ impl MqttConfig {
 #[serde(default)]
 pub struct ShareConfig {
     pub port: u16,
+    /// Any program that has a camera's address may watch, without signing in. Off: only Home Assistant, from the computer
+    /// where its integration is signed in to GAZE.
+    pub anyone: bool,
 }
 
 impl Default for ShareConfig {
     fn default() -> Self {
-        Self { port: 8554 }
+        Self { port: 8554, anyone: false }
     }
 }
 
@@ -2860,6 +2863,7 @@ mod tests {
         assert_eq!(Config::from_toml("[share]\nenabled = false\n").unwrap().0.share.port, 8554);
         assert_eq!(Config::from_toml("[share]\nenabled = true\nport = 9000\n").unwrap().0.share.port, 9000);
         assert_eq!(Config::from_toml("[share]\nport = 0\n").unwrap().0.share.port, 0);
+        assert!(!Config::from_toml("[share]\nenabled = true\n").unwrap().0.share.anyone, "open only when that is asked for");
     }
 
     #[test]
