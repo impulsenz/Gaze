@@ -33,7 +33,8 @@ pub(super) async fn get_settings(State(m): App) -> Response {
     v["mqtt"]["has_password"] = json!(has_mqtt_password);
     v["mqtt"]["status"] = json!(crate::mqtt::status());
     // Home Assistant, by the integration (home.rs).
-    v["home"] = json!({ "connected": crate::home::linked(), "phones": crate::home::link_tells(), "tells": crate::home::tells() });
+    v["home"] = json!({ "connected": crate::home::linked(), "phones": crate::home::link_tells(), "tells": crate::home::tells(),
+        "limited": crate::home::limited(&m).map(|(account, cameras)| json!({ "account": account, "cameras": cameras })) });
     v.as_object_mut().unwrap().remove("cameras");
     Json(v).into_response()
 }

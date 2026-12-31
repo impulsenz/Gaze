@@ -3,6 +3,7 @@
 ## Unreleased
 
 * **Live video streams are locked.** Until now anyone on your network who had a camera's stream address could watch it. Now only the computer where Home Assistant is signed in to GAZE with its key can: everyone else is turned away, and removing the key ends what is playing. Nothing to set up. If you use the addresses in another program (VLC, a TV box), tick **Let other programs watch too** under Settings → Smart home → Live video streams.
+* **Home Assistant: cameras missing because of the account.** A key made with an account that is limited to certain cameras gave Home Assistant only those cameras' video, but every camera's sensors, without a word. Now it gets the cameras of that account and nothing of the others, and Settings → Smart home, GAZE's log and Home Assistant's Repairs say why some are missing and what to do: untick all cameras of that account under Settings → Users.
 
 ## 1.0.74 — December 2026
 

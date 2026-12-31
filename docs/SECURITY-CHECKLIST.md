@@ -46,9 +46,10 @@ X-1 in `TECH-DEBT.md`.
       `share.anyone` is ticked, an address isn't enough: the port lets in
       only the computer that asks for the addresses with a good API token
       (`share::may_watch`), and what is open ends with that token.
-- [ ] Home Assistant's web socket (`/api/home/ws`) shows every camera and
-      carries out commands, so it is for administrators only, and closes when
-      their access ends. No template or code goes over it, only values.
+- [ ] Home Assistant's web socket (`/api/home/ws`) carries out commands, so
+      it is for administrators only, and closes when their access ends or
+      changes. An administrator can be limited to some cameras too: nothing
+      of the others goes over it, either way (`home::unseen`). No template or code goes over it, only values.
 - [ ] API tokens are made by administrators only. One made for Home Assistant
       (`only_home`) opens just `access::HOME`: reading, never a setting, an
       account, or a deletion. A new address the integration needs goes on that

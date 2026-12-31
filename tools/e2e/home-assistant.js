@@ -169,4 +169,23 @@ test('home assistant', { toml, files: (dir) => cameras(dir, CAMERA, { yard: 'gre
   const [t] = (await (await ctx.request.get(`${base}/api/auth/tokens`)).json()).filter((x) => x.home);
   await ctx.request.delete(`${base}/api/auth/tokens/${t.id}`);
   await until('the web socket ends with its token', 10000, () => ws.readyState === 3);
+
+  // An administrator limited to one camera gets that one everywhere, not the other's sensors; and it is said why.
+  const lim = 'limited-password-1', limited = await ctx.browser().newContext({ ignoreHTTPSErrors: true });
+  must((await ctx.request.post(`${base}/api/users`, { data: { username: 'one-camera', password: lim, role: 'admin', cameras: ['drive'], your_password: LOGIN.password } })).ok(), 'the account isn’t made');
+  await limited.request.post(`${base}/api/auth/login`, { data: { username: 'one-camera', password: lim } });
+  const key = (await (await limited.request.post(`${base}/api/auth/tokens`, { data: { name: 'HA', password: lim, home: true } })).json()).token, auth = { headers: { Authorization: `Bearer ${key}` } };
+  const st = await (await fetch(`${base}/api/streams`, auth)).json();
+  must(st.cameras.every((c) => c.id === 'drive') && st.limited.account === 'one-camera' && st.limited.cameras >= 1, 'the streams aren’t those of its account');
+  const only = [], ws2 = new WebSocket(`${base.replace('http', 'ws')}/api/home/ws`, auth); ws2.onmessage = (m) => only.push(m.data);
+  await until('its camera', 10000, () => only.some((m) => m.includes('"entities"')) && only.some((m) => m.includes('gaze/drive/private')));
+  ws2.send(JSON.stringify({ topic: 'gaze/yard/private/set', value: 'ON' }));
+  await page.reload(); await page.waitForSelector('#f-ha .warnc'); await shot('limited', page.locator('#f-ha'));
+  await sleep(2500);
+  must(!only.some((m) => /yard/i.test(m)), 'it is told of a camera that its account doesn’t see');
+  must(!(await (await ctx.request.get(`${base}/api/status`)).json()).cameras.find((c) => c.id === 'yard').private_by, 'it makes a camera private that its account doesn’t see');
+  await ctx.request.put(`${base}/api/users/one-camera`, { data: { cameras: [], your_password: LOGIN.password } });
+  await until('the web socket starts anew with the new rights', 10000, () => ws2.readyState === 3);
+  must(!(await (await fetch(`${base}/api/streams`, auth)).json()).limited, 'still limited');
+  await limited.close();
 });

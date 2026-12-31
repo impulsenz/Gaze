@@ -489,6 +489,10 @@ pub(super) struct Access {
 }
 
 impl Access {
+    pub(super) fn account(&self) -> Option<Arc<crate::users::User>> {
+        self.user.clone()
+    }
+
     /// The API token it came with, if it did.
     pub(super) fn token(&self) -> Option<&str> {
         match &self.way {

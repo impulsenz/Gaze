@@ -182,7 +182,7 @@ pub(super) async fn live_stream_ts(State(m): App, Path(id): Path<String>, Query(
 
 /// The addresses of the cameras' streams for other programs, without `rtsp://<this computer>:<port>/`.
 /// Asked for with an API token, as Home Assistant does, they may be watched from there (`share::signed_in`).
-pub(super) async fn streams_get(State(m): App, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, access: Extension<Access>) -> Response {
+pub(super) async fn streams_get(State(m): App, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, access: Extension<Access>, user: Viewer) -> Response {
     if let Some(t) = access.token() {
         crate::share::signed_in(client_ip(addr, &headers), t);
     }
@@ -191,13 +191,15 @@ pub(super) async fn streams_get(State(m): App, ConnectInfo(addr): ConnectInfo<So
     let cams: Vec<serde_json::Value> = m
         .cameras()
         .iter()
-        .filter(|c| c.cfg.enabled)
+        .filter(|c| c.cfg.enabled && sees(&visible(&user), &c.cfg.id))
         .map(|c| {
             let at = |sub| crate::share::path(&m.data_dir, &c.cfg.id, sub);
             json!({ "id": c.cfg.id, "name": c.cfg.name, "main": at(false), "sub": c.cfg.has_sub().then(|| at(true)) })
         })
         .collect();
-    Json(json!({ "enabled": share.port != 0, "port": share.port, "anyone": share.anyone, "works": works, "status": says, "host": crate::notify::lan_ip().map(|i| i.to_string()), "cameras": cams }))
+    // (Cameras left out because the account is limited: Home Assistant says so.)
+    let limited = user.as_ref().map(|u| (u, crate::home::hidden(&m, &u.cameras))).filter(|(_, n)| *n > 0).map(|(u, n)| json!({ "account": u.username, "cameras": n }));
+    Json(json!({ "limited": limited, "enabled": share.port != 0, "port": share.port, "anyone": share.anyone, "works": works, "status": says, "host": crate::notify::lan_ip().map(|i| i.to_string()), "cameras": cams }))
         .into_response()
 }
 
@@ -422,9 +424,10 @@ pub(super) async fn home_ws(State(m): App, access: Extension<Access>, ws: WebSoc
 }
 
 async fn home_socket(mut socket: WebSocket, access: Access, m: Arc<Manager>) {
+    let Some(user) = access.account() else { return };
     let mut ended = std::pin::pin!(access.ended());
     let (tx, mut out) = tokio::sync::mpsc::channel(256);
-    let feed = tokio::spawn(crate::home::link(m.clone(), tx));
+    let feed = tokio::spawn(crate::home::link(m.clone(), tx, user.clone()));
     // (Home Assistant's computer gone without a word is noticed by this.)
     let mut ping = tokio::time::interval(Duration::from_secs(20));
     let mut heard = Instant::now();
@@ -448,7 +451,7 @@ async fn home_socket(mut socket: WebSocket, access: Access, m: Arc<Manager>) {
                 if let Message::Text(text) = msg
                     && let Ok(v) = serde_json::from_str(&text)
                 {
-                    crate::home::heard(&m, &v).await;
+                    crate::home::heard(&m, &v, &user.cameras).await;
                 }
             }
         }

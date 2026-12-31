@@ -82,12 +82,25 @@ struct Links {
     open: usize,
     phones: bool,
     left: Option<Instant>,
+    /// The account of the last one's API token, if that sees only some cameras, and which.
+    limited: Option<(String, Vec<String>)>,
 }
-static LINKS: Mutex<Links> = Mutex::new(Links { open: 0, phones: false, left: None });
+static LINKS: Mutex<Links> = Mutex::new(Links { open: 0, phones: false, left: None, limited: None });
 
 /// Is the integration connected?
 pub fn linked() -> bool {
     LINKS.locked().open > 0
+}
+/// The account Home Assistant is connected with, if it doesn't get every camera, and how many it is without.
+pub fn limited(mgr: &Manager) -> Option<(String, usize)> {
+    let l = LINKS.locked();
+    let (account, sees) = l.limited.as_ref().filter(|_| l.open > 0)?;
+    let without = hidden(mgr, sees);
+    (without > 0).then(|| (account.clone(), without))
+}
+/// How many cameras an account doesn't see that sees these (none: all).
+pub fn hidden(mgr: &Manager, sees: &[String]) -> usize {
+    if sees.is_empty() { 0 } else { mgr.cameras().iter().filter(|c| !sees.contains(&c.cfg.id)).count() }
 }
 /// Does anything get this at all? (The detector then keeps an eye on still pictures too.)
 pub fn on() -> bool {
@@ -648,17 +661,33 @@ fn plain(mut config: serde_json::Value) -> serde_json::Value {
     config
 }
 
-/// The integration's web socket, as the messages to send.
-struct Socket(tokio::sync::mpsc::Sender<serde_json::Value>);
+/// The integration's web socket, as the messages to send. Nothing of a camera that its account doesn't see.
+struct Socket {
+    out: tokio::sync::mpsc::Sender<serde_json::Value>,
+    mgr: Arc<Manager>,
+    sees: Vec<String>,
+}
+
+/// Is this topic of a camera that isn't among these (none: every camera is)?
+fn unseen(mgr: &Manager, sees: &[String], topic: &str) -> bool {
+    let of = topic.strip_prefix(LINK).and_then(|t| t.strip_prefix('/')).and_then(|t| t.split_once('/')).map(|(camera, _)| camera);
+    !sees.is_empty() && of.is_some_and(|of| mgr.cameras().iter().any(|c| slug(&c.cfg.id) == of && !sees.contains(&c.cfg.id)))
+}
 
 impl Way for Socket {
     async fn send(&self, topic: &str, value: String, _: bool) -> bool {
-        self.0.send(json!({"topic": topic, "value": value})).await.is_ok()
+        if unseen(&self.mgr, &self.sees, topic) {
+            return true;
+        }
+        self.out.send(json!({"topic": topic, "value": value})).await.is_ok()
     }
 
     async fn picture(&self, topic: &str, rt: &CameraRuntime, name: &str) {
+        if unseen(&self.mgr, &self.sees, topic) {
+            return;
+        }
         let at = rt.events.recent().into_iter().find(|e| e.thumb.as_deref() == Some(name)).map(|e| e.start.to_rfc3339());
-        let _ = self.0.send(json!({"topic": topic, "value": name, "at": at})).await;
+        let _ = self.out.send(json!({"topic": topic, "value": name, "at": at})).await;
     }
 }
 
@@ -666,8 +695,10 @@ impl Way for Socket {
 struct Linked;
 
 impl Linked {
-    fn new() -> Self {
-        LINKS.locked().open += 1;
+    fn new(user: &crate::users::User) -> Self {
+        let mut l = LINKS.locked();
+        l.open += 1;
+        l.limited = (!user.cameras.is_empty()).then(|| (user.username.clone(), user.cameras.clone()));
         Self
     }
 }
@@ -680,11 +711,14 @@ impl Drop for Linked {
     }
 }
 
-/// Tells the integration everything, for as long as it listens (`web/live.rs` holds the web socket).
-pub async fn link(mgr: Arc<Manager>, out: tokio::sync::mpsc::Sender<serde_json::Value>) {
-    let _linked = Linked::new();
+/// Tells the integration everything its account may see, for as long as it listens (`web/live.rs` holds the web socket).
+pub async fn link(mgr: Arc<Manager>, out: tokio::sync::mpsc::Sender<serde_json::Value>, user: Arc<crate::users::User>) {
+    let _linked = Linked::new(&user);
     info!("Home Assistant: connected (the GAZE integration)");
-    let way = Socket(out);
+    if let Some((account, n)) = limited(&mgr) {
+        warn!("Home Assistant: its API token is {account:?}'s, an account that doesn't see {n} of the cameras (Settings → Users): it doesn't get those");
+    }
+    let way = Socket { out, mgr: mgr.clone(), sees: user.cameras.clone() };
     let mut feed = Feed::new(&mgr, LINK);
     // (Home Assistant forgot the last alerts' pictures when it started.)
     for rt in mgr.cameras() {
@@ -694,20 +728,24 @@ pub async fn link(mgr: Arc<Manager>, out: tokio::sync::mpsc::Sender<serde_json::
     }
     let (mut announced, mut looked) = (serde_json::Value::Null, None::<Instant>);
     let mut tick = tokio::time::interval(Duration::from_secs(1));
-    while !way.0.is_closed() {
+    while !way.out.is_closed() {
         tick.tick().await;
         if looked.is_none_or(|t| t.elapsed() >= LOOK_EVERY) {
             looked = Some(Instant::now());
             // (Its live video is the streams, not the picture a second of MQTT.)
-            let now = json!(entities(&mgr, LINK).0.iter().filter(|e| e.kind() != "camera").map(Entity::json).collect::<Vec<_>>());
+            let now =
+                json!(entities(&mgr, LINK).0.iter().filter(|e| e.kind() != "camera" && (e.camera.is_empty() || user.can_see(&e.camera))).map(Entity::json).collect::<Vec<_>>());
             if now != announced {
-                let _ = way.0.send(json!({"entities": now})).await;
+                let _ = way.out.send(json!({"entities": now})).await;
                 announced = now;
             }
         }
         feed.round(&mgr, &way).await;
         for (at, v) in take(&TO_TELL) {
-            if way.0.send(json!({"notice": v})).await.is_err() {
+            if v["camera"].as_str().is_some_and(|c| !c.is_empty() && !user.can_see(c)) {
+                continue;
+            }
+            if way.out.send(json!({"notice": v})).await.is_err() {
                 TO_TELL.locked().push((at, v));
             }
         }
@@ -716,11 +754,13 @@ pub async fn link(mgr: Arc<Manager>, out: tokio::sync::mpsc::Sender<serde_json::
 }
 
 /// What the integration says: that it has phones to tell, or something to do.
-pub async fn heard(mgr: &Arc<Manager>, v: &serde_json::Value) {
+pub async fn heard(mgr: &Arc<Manager>, v: &serde_json::Value, sees: &[String]) {
     if let Some(phones) = v["phones"].as_bool() {
         LINKS.locked().phones = phones;
     }
-    if let (Some(topic), Some(value)) = (v["topic"].as_str(), v["value"].as_str()) {
+    if let (Some(topic), Some(value)) = (v["topic"].as_str(), v["value"].as_str())
+        && !unseen(mgr, sees, topic)
+    {
         obey(mgr, LINK, topic, value).await;
     }
 }
