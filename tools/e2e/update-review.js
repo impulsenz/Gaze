@@ -18,7 +18,12 @@ test('update review', { toml: '' }, async ({ base, page }) => {
 
   // From the bar: both versions since, not the later one or this one; it scrolls, and the buttons stay in view.
   await page.goto(`${base}/#live`);
-  const open = async () => { await page.locator('#upd-btn').click(); await page.locator('#ub-go').click(); };  // (GAZE itself knows of no update: its next status takes the bar away)
+  // (GAZE itself knows of no update, so its next status takes the bar away: pressed as soon as it is there.)
+  const open = async () => {
+    await page.locator('#upd-btn').click();
+    await page.waitForFunction(() => { const b = document.querySelector('#ub-go'); if (!b || b.closest('[hidden]')) return false; b.click(); return true; });
+    await box.waitFor();
+  };
   await open();
   await until('what’s new', 5000, async () => /Change 25/.test(await body.innerText()));
   const text = await body.innerText();
