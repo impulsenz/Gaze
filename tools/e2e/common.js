@@ -90,9 +90,10 @@ function folder(name, { port = PORT, toml = '', storage = '' }) {
   fs.mkdirSync(path.join(dir, 'nvr-data'));
   // Not offered the watchdog (as if its "Don't ask me again" was ticked): its box would cover the page.
   fs.writeFileSync(path.join(dir, 'nvr-data', 'watchdog-dont-ask'), '');
+  // (The video streams have one port: off, but for the test that is about them.)
   // (https is always on, and has a port of its own too. Nothing kept free: on a drive that is nearly full GAZE would delete
   // the older recordings. The encoder chosen: finding the best one, after a first start, starts the cameras again.)
-  fs.writeFileSync(path.join(dir, 'nvr.toml'), `[server]\nlisten = "127.0.0.1:${port}"\nhttps_port = ${port + 1000}\n[storage]\nmin_free_gb = 0.0\n${storage}[hardware]\nauto = false\nencoder = "libx264"\nhwaccel = "none"\n${toml}`);
+  fs.writeFileSync(path.join(dir, 'nvr.toml'), `[server]\nlisten = "127.0.0.1:${port}"\nhttps_port = ${port + 1000}\n[storage]\nmin_free_gb = 0.0\n${storage}[hardware]\nauto = false\nencoder = "libx264"\nhwaccel = "none"\n${toml.includes('[share]') ? '' : '[share]\nport = 0\n'}${toml}`);
   return dir;
 }
 

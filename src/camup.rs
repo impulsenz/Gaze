@@ -92,11 +92,10 @@ async fn watch(mgr: Arc<Manager>, cam: CameraConfig) -> Result<()> {
 }
 
 pub async fn run(mgr: Arc<Manager>) {
-    let m = mgr.clone();
     crate::manager::each_camera(
         mgr,
         300,
-        |_| m.config().mqtt.enabled,
+        |_| crate::home::on(),
         watch,
         |_, _, _| {},
         |id| {

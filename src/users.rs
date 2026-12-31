@@ -75,6 +75,9 @@ pub struct User {
     /// moved or cleared to let it back in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires: Option<DateTime<Utc>>,
+    /// Signed in by a token made for Home Assistant (`ApiToken::home`): never saved.
+    #[serde(skip)]
+    pub only_home: bool,
 }
 
 fn yes() -> bool {
@@ -88,6 +91,9 @@ pub struct ApiToken {
     hash: String,
     #[serde(default)]
     pub created: Option<DateTime<Utc>>,
+    /// Made for Home Assistant: good for what the GAZE integration uses, not for all that its account may.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub home: bool,
 }
 
 impl User {
@@ -545,6 +551,7 @@ impl Users {
                 tokens: Vec::new(),
                 faces: true,
                 expires: None,
+                only_home: false,
             });
             let _ = self.save();
             tracing::info!("the login from the settings is now the admin account \"{}\"", username.trim());
@@ -613,6 +620,7 @@ impl Users {
                 tokens: Vec::new(),
                 faces: true,
                 expires: None,
+                only_home: false,
             });
         }
         self.save()?;
@@ -899,11 +907,18 @@ impl Users {
     /// The user an API token belongs to ("Authorization: Bearer …").
     pub fn token_user(&self, token: &str) -> Option<User> {
         let h = digest(token.trim());
-        self.users.reader().iter().find(|u| u.tokens.iter().any(|t| t.hash == h)).filter(|u| !u.expired()).cloned()
+        let users = self.users.reader();
+        let (user, token) = users.iter().find_map(|u| Some((u, u.tokens.iter().find(|t| t.hash == h)?)))?;
+        (!user.expired()).then(|| User { only_home: token.home, ..user.clone() })
     }
 
     /// A new API token for this user: shown once, only its hash is kept.
     pub fn new_token(&self, user: &str, name: &str) -> Result<(String, String)> {
+        self.make_token(user, name, false)
+    }
+
+    /// The same; `home`: for Home Assistant (`ApiToken::home`).
+    pub fn make_token(&self, user: &str, name: &str, home: bool) -> Result<(String, String)> {
         let name = name.trim();
         if name.is_empty() || name.len() > 60 {
             bail!("give the token a name (what it's for), up to 60 characters");
@@ -914,7 +929,7 @@ impl Users {
             if u.tokens.len() >= 20 {
                 bail!("at most 20 tokens per user — remove one first");
             }
-            u.tokens.push(ApiToken { id: id.clone(), name: name.to_string(), hash: digest(&t), created: Some(Utc::now()) });
+            u.tokens.push(ApiToken { id: id.clone(), name: name.to_string(), hash: digest(&t), created: Some(Utc::now()), home });
             Ok(())
         })?;
         Ok((id, t))
@@ -925,7 +940,7 @@ impl Users {
             .reader()
             .iter()
             .find(|u| u.username == user)
-            .map(|u| u.tokens.iter().map(|t| serde_json::json!({"id": t.id, "name": t.name, "created": t.created})).collect())
+            .map(|u| u.tokens.iter().map(|t| serde_json::json!({"id": t.id, "name": t.name, "created": t.created, "home": t.home})).collect())
             .unwrap_or_default()
     }
 

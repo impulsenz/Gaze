@@ -165,7 +165,7 @@ impl Default for MqttConfig {
 impl MqttConfig {
     /// The event a message names, however it is written ("garage door opened", "garage_door_opened").
     pub fn event(&self, name: &str) -> Option<&HomeEvent> {
-        self.events.iter().find(|e| crate::mqtt::event_key(&e.name) == crate::mqtt::event_key(name))
+        self.events.iter().find(|e| crate::home::event_key(&e.name) == crate::home::event_key(name))
     }
 
     pub fn check_events(&self) -> Result<()> {
@@ -176,7 +176,7 @@ impl MqttConfig {
             if e.name.chars().count() > HOME_EVENT_NAME || e.name.chars().any(char::is_control) {
                 bail!("the event name \"{}\" is too long (at most {HOME_EVENT_NAME} characters)", e.name);
             }
-            if self.events[..i].iter().any(|o| crate::mqtt::event_key(&o.name) == crate::mqtt::event_key(&e.name)) {
+            if self.events[..i].iter().any(|o| crate::home::event_key(&o.name) == crate::home::event_key(&e.name)) {
                 bail!("two Home Assistant events are called \"{}\": give each its own name", e.name);
             }
         }
@@ -184,17 +184,17 @@ impl MqttConfig {
     }
 }
 
-/// Each camera as an RTSP stream for other programs on the network (`share.rs`).
+/// Each camera as an RTSP stream for other programs on the network (`share.rs`). Always on (a switch, `enabled`, went after
+/// 1.0.73 and is passed over in older files); port 0, only in the file, turns it off.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct ShareConfig {
-    pub enabled: bool,
     pub port: u16,
 }
 
 impl Default for ShareConfig {
     fn default() -> Self {
-        Self { enabled: false, port: 8554 }
+        Self { port: 8554 }
     }
 }
 
@@ -2852,6 +2852,14 @@ mod tests {
         assert_eq!(c.use_now(&c.cameras[0], "away"), "private");
         let back: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
         assert_eq!(back.private["yard"].by, "Home Assistant");
+    }
+
+    /// The switch that was off by default is gone: an old file that says "off" doesn't keep the streams from Home Assistant.
+    #[test]
+    fn video_streams_are_on_whatever_an_old_file_says() {
+        assert_eq!(Config::from_toml("[share]\nenabled = false\n").unwrap().0.share.port, 8554);
+        assert_eq!(Config::from_toml("[share]\nenabled = true\nport = 9000\n").unwrap().0.share.port, 9000);
+        assert_eq!(Config::from_toml("[share]\nport = 0\n").unwrap().0.share.port, 0);
     }
 
     #[test]

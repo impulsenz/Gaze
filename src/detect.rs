@@ -188,7 +188,7 @@ pub struct DetectStatus {
     /// while it is on screen). Filled by `Detector::status`.
     pub on_screen: Vec<String>,
     pub event_active: bool,
-    /// What is in the picture now, moving or not, and how many (inview.rs; for MQTT). Filled by `Detector::status`.
+    /// What is in the picture now, moving or not, and how many (inview.rs; for home.rs). Filled by `Detector::status`.
     pub in_view: std::collections::BTreeMap<String, usize>,
     pub last_event: Option<DateTime<Local>>,
     /// What the AI found in its latest look (for PTZ follow), and when.
@@ -925,8 +925,8 @@ impl Detector {
                 let every = if boxes_only && !seen_recently { every.max(1.0) } else { every };
                 let wanted = (!boxes_only || watched) && last_ai.elapsed().as_secs_f64() >= every * crate::load::ai_slowdown();
                 // Nothing moving and nobody watching: a quiet look now and then, so Home Assistant
-                // knows of a parked car or someone standing still (inview.rs). Only with MQTT on.
-                let quiet = !wanted && boxes_only && !settling && crate::mqtt::on() && {
+                // knows of a parked car or someone standing still (inview.rs). Only while Home Assistant is told.
+                let quiet = !wanted && boxes_only && !settling && crate::home::on() && {
                     let due = self.in_view.locked().due(&d.parked_objects).as_secs_f64().max(1.0);
                     last_ai.elapsed().min(last_quiet.elapsed()).as_secs_f64() >= due * crate::load::ai_slowdown()
                 };

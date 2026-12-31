@@ -79,8 +79,19 @@ fn check_url(port: u16) -> String {
     format!("http://127.0.0.1:{port}/api/auth/state")
 }
 
-/// Keep the address the watchdog checks up to date (it is another program's port when GAZE couldn't have its usual one).
-pub fn keep_url(mgr: &Manager) {
+/// Is `saved` no longer where GAZE is? It was moved or installed anew in another folder: the watchdog looked for a program that
+/// isn't there, said that GAZE isn't running, and couldn't have started it. (A program of another name that is there was
+/// chosen by hand.)
+fn moved(saved: &str, now: &Path) -> bool {
+    let old = Path::new(saved);
+    let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_lowercase());
+    // (After an update the running program is called GAZE.old.exe until it starts again.)
+    !now.to_string_lossy().contains(".old") && !saved.eq_ignore_ascii_case(&now.to_string_lossy()) && (!old.exists() || name(old) == name(now))
+}
+
+/// Keep what the watchdog goes by up to date: the address it checks (it is another program's port when GAZE couldn't have its
+/// usual one), and where GAZE's program is.
+pub fn keep_settings(mgr: &Manager) {
     let data = &mgr.data_dir;
     if !installed(data) {
         return;
@@ -89,6 +100,13 @@ pub fn keep_url(mgr: &Manager) {
     let url = json!(check_url(crate::launch::own_port(&mgr.config().server.listen)));
     if m["auto_url"] == json!(true) && m["check_url"] != url {
         m.insert("check_url".into(), url);
+        let _ = write_settings(data, &m);
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && moved(m["gaze_exe"].as_str().unwrap_or_default(), &exe)
+    {
+        tracing::info!("watchdog: GAZE is at {} now (it looked for it at {})", exe.display(), m["gaze_exe"].as_str().unwrap_or_default());
+        m.insert("gaze_exe".into(), json!(exe.to_string_lossy()));
         let _ = write_settings(data, &m);
     }
 }
@@ -453,7 +471,7 @@ pub async fn run(mgr: Arc<Manager>) {
             continue;
         }
         let _ = std::fs::remove_file(dir(data).join("GAZE-Watchdog.old.exe"));
-        keep_url(&mgr);
+        keep_settings(&mgr);
     }
 }
 
@@ -467,6 +485,19 @@ mod tests {
         assert_eq!(url("0.0.0.0:8080"), "http://127.0.0.1:8080/api/auth/state");
         assert_eq!(url("[::]:9000"), "http://127.0.0.1:9000/api/auth/state");
         assert_eq!(url("nonsense"), "http://127.0.0.1:8080/api/auth/state");
+    }
+
+    #[test]
+    fn the_watchdog_learns_that_gaze_moved() {
+        let d = std::env::temp_dir().join(format!("gaze-moved-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("new")).unwrap();
+        let (old, new, mine) = (d.join("GAZE.exe"), d.join("new").join("GAZE.exe"), d.join("start-gaze.cmd"));
+        [&old, &new, &mine].iter().for_each(|f| std::fs::write(f, b"x").unwrap());
+        assert!(moved(&old.to_string_lossy(), &new) && moved("", &new) && moved(&d.join("gone.exe").to_string_lossy(), &new));
+        assert!(!moved(&new.to_string_lossy(), &new) && !moved(&new.to_string_lossy().to_uppercase(), &new));
+        assert!(!moved(&mine.to_string_lossy(), &new), "one chosen by hand");
+        assert!(!moved(&new.to_string_lossy(), &d.join("new").join("GAZE.old.exe")), "just updated");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

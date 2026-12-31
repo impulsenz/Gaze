@@ -40,9 +40,16 @@ X-1 in `TECH-DEBT.md`.
 - [ ] Live video streams (`share.rs`): the addresses (`/api/streams`) are for
       administrators only, as an address goes on working when an account ends.
       A stream's key opens `/live/{id}/stream.ts` of its camera, from this
-      computer, while the streams are on, and nothing else (it crosses the
+      computer, and nothing else (it crosses the
       network unencrypted, so it isn't the key of the camera's private link).
       Keys stay out of the log (`Job::secret_names`).
+- [ ] Home Assistant's web socket (`/api/home/ws`) shows every camera and
+      carries out commands, so it is for administrators only, and closes when
+      their access ends. No template or code goes over it, only values.
+- [ ] API tokens are made by administrators only. One made for Home Assistant
+      (`only_home`) opens just `access::HOME`: reading, never a setting, an
+      account, or a deletion. A new address the integration needs goes on that
+      list; a test checks that everything else is refused.
 - [ ] Whoever may publish on the MQTT broker can make a camera private (it then
       doesn't record), sound its siren, move it and speak through it: the
       broker needs a login of its own. The camera's picture, its log and the

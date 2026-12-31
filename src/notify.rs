@@ -187,9 +187,9 @@ pub async fn send_some(cfg: &NotifyConfig, m: Message<'_>, phone: bool, mail: bo
     send_to(cfg, m, phone, mail, None, Some(String::new())).await.all()
 }
 
-/// Phone notifications have a way out: ntfy, or Home Assistant's own app (mqtt.rs).
+/// Phone notifications have a way out: ntfy, or Home Assistant's own app (home.rs).
 pub fn to_phone(cfg: &NotifyConfig) -> bool {
-    cfg.phone() || crate::mqtt::tells()
+    cfg.phone() || crate::home::tells()
 }
 
 /// Is any channel set up and switched on: the phone or email? Every channel that is gets every notification.
@@ -250,9 +250,9 @@ async fn send_to(cfg: &NotifyConfig, m: Message<'_>, phone: bool, mail: bool, al
     }
     if phone && to_phone(cfg) {
         let mut r = Ok(());
-        if crate::mqtt::tells() {
-            crate::mqtt::tell(&m, &a);
-            info!(target: "notify", alert = %a, "passed to Home Assistant (MQTT): {}", m.title);
+        if crate::home::tells() {
+            crate::home::tell(&m, &a);
+            info!(target: "notify", alert = %a, "passed to Home Assistant: {}", m.title);
             out.to.push("Home Assistant");
         }
         if cfg.phone() {

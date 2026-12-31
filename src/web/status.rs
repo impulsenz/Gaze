@@ -284,7 +284,7 @@ fn alert_kinds(c: &CameraConfig, cfg: &crate::config::Config) -> Vec<&'static st
     if c.sound.enabled && !c.sound.kinds.is_empty() {
         k.push("sound");
     }
-    if cfg.mqtt.enabled && cfg.mqtt.events.iter().any(|e| e.cameras.contains(&c.id)) {
+    if cfg.mqtt.events.iter().any(|e| e.cameras.contains(&c.id)) {
         k.push("event");
     }
     k

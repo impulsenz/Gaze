@@ -1,7 +1,8 @@
-// GAZE and Home Assistant over MQTT, with a stand-in broker: what GAZE announces; an event told by Home Assistant is an
+// GAZE and Home Assistant: over the web socket of the GAZE integration, and over MQTT with a stand-in broker. What GAZE announces; an event told by Home Assistant is an
 // alert on the cameras chosen for it under Settings → Smart home, and on no other; a camera switched to private from there
 // is neither shown nor recorded, says who did it, and comes back with the button on its picture; commands kept by the
-// broker aren't carried out. A viewer can't switch a camera to private. A camera that says when it last started is told of.
+// broker aren't carried out. A viewer can't switch a camera to private, make
+// a token or open the web socket; a token for Home Assistant is good for nothing else. A camera that says when it last started is told of.
 //
 //   cargo build && node tools/e2e/home-assistant.js          # half a minute; needs ffmpeg too
 const { LOGIN, PORT, SHOTS, cam, cameras, must, sleep, test, until } = require('./common');
@@ -136,4 +137,36 @@ test('home assistant', { toml, files: (dir) => cameras(dir, CAMERA, { yard: 'gre
   const other = await browser.newContext();
   must((await other.request.post(`${base}/api/auth/login`, { data: { username: 'vera', password: 'viewer-password-1', remember: false } })).ok(), 'the viewer can’t sign in');
   must((await other.request.post(`${base}/api/cameras/yard/private`, { data: { on: true } })).status() === 403, 'a viewer can make a camera private');
+  must((await other.request.post(`${base}/api/auth/tokens`, { data: { name: 'x', password: 'viewer-password-1' } })).status() === 403, 'a viewer can make a token');
+  await other.close();
+
+  // The integration's own way: a token that opens only what it needs, and everything over one web socket.
+  await page.goto(`${base}/#settings/smarthome`);
+  await page.waitForSelector('#f-ha'); must(await page.locator('#f-ha >> text=Not connected').count(), 'connected before it is');
+  const { token } = await (await ctx.request.post(`${base}/api/auth/tokens`, { data: { name: 'Home Assistant', password: LOGIN.password, home: true } })).json();
+  const as = (p, method = 'GET') => fetch(`${base}${p}`, { method, headers: { Authorization: `Bearer ${token}` } }).then((r) => { r.body && r.body.cancel(); return r.status; });
+  must(await as('/api/status') === 200 && await as('/api/streams') === 200, 'the token isn’t good for what it is for');
+  for (const [p, m] of [['/api/settings'], ['/api/users'], ['/api/cameras/yard', 'DELETE'], ['/api/recordings', 'DELETE'], ['/api/auth/tokens', 'POST'], ['/api/logs']]) must(await as(p, m) === 403, `${m || 'GET'} ${p} is open to Home Assistant's token`);
+  const got2 = { entities: [], values: new Map(), notices: [] };
+  const ws = new WebSocket(`${base.replace('http', 'ws')}/api/home/ws`, { headers: { Authorization: `Bearer ${token}` } });
+  ws.onmessage = (m) => { const v = JSON.parse(m.data); if (v.entities) got2.entities = v.entities; if (v.topic) got2.values.set(v.topic, v.value); if (v.notice) got2.notices.push(v.notice); };
+  await until('the entities', 10000, () => got2.entities.length > 20 && got2.values.get('gaze/yard/private') === 'OFF');
+  const e = (camera, key) => got2.entities.find((x) => x.camera === camera && x.key === key);
+  must(e('yard', 'private').kind === 'switch' && e('', 'mode').kind === 'select' && e('yard', 'alerts_today').config.at === 'today.alerts', 'an entity isn’t as it should be');
+  must(!JSON.stringify(got2.entities).includes('{{'), 'a template is sent to Home Assistant');
+  ws.send(JSON.stringify({ phones: true }));
+  ws.send(JSON.stringify({ topic: 'gaze/yard/private/set', value: 'ON' }));
+  await until('private by the web socket', 10000, () => got2.values.get('gaze/yard/private') === 'ON');
+  ws.send(JSON.stringify({ topic: 'gaze/yard/private/set', value: 'OFF' }));
+  await until('back by the web socket', 10000, () => got2.values.get('gaze/yard/private') === 'OFF');
+  await page.reload();
+  await until('the page says that it is connected', 10000, () => page.locator('#f-ha >> text=● Connected').count());
+  await shot('integration', page.locator('#f-ha')); await shot('mqtt', page.locator('#f-mqtt'));
+  const { notify } = await (await ctx.request.get(`${base}/api/settings`)).json();
+  must((await ctx.request.post(`${base}/api/notify/test`, { data: notify })).ok(), 'the test notification doesn’t go');
+  await until('the notification', 10000, () => got2.notices.some((n) => n.picture && n.camera && n.message));
+  // Without its token it ends.
+  const [t] = (await (await ctx.request.get(`${base}/api/auth/tokens`)).json()).filter((x) => x.home);
+  await ctx.request.delete(`${base}/api/auth/tokens/${t.id}`);
+  await until('the web socket ends with its token', 10000, () => ws.readyState === 3);
 });

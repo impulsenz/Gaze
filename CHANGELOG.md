@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+* **Everything for Home Assistant now goes through the GAZE integration.** Motion, people, vehicles, faces, parcels, sounds, learned states, statistics, the mode, siren, private, speaking and moving cameras: all of it is there without MQTT. Update **GAZE** in HACS, restart Home Assistant, and it appears. Settings → Smart home shows whether Home Assistant is connected, with the steps to set it up.
+* **A GAZE page in Home Assistant's sidebar,** made for you: your cameras live, their states, alerts with video, statistics, and GAZE's computer. Change it like any dashboard.
+* **Your camera groups in Home Assistant,** each as one feed. Click a camera in it to open just that one. Choose standard or HD for each.
+* **Alerts in the Home Assistant app,** with a picture, and that camera live when you tap it. Choose the phones in Home Assistant under the GAZE integration → **Configure**, and which alerts under Settings → Notifications, in the *Phone* columns.
+* **MQTT is only needed for other systems.** It stays under Settings → Smart home, at the bottom, off until you switch it on. If you use it, it goes on as before. Once the integration works, switch it off, or Home Assistant has everything twice.
+* **Live video streams are always on.** There is no longer a box to tick. Each address still has its own key. Only the port can be changed.
+* **Only administrators can make API tokens.** Tokens others made before keep working, and can be removed under Users. A token made **For Home Assistant** can only be used for that: it opens no settings and no accounts, and deletes nothing.
+* **Fixed: the Watchdog page said GAZE is “not running” while it was.** That happened when GAZE had been moved or installed again in another folder: the watchdog went on looking for it in the old one, so it no longer checked it and couldn't have started it. It now also asks GAZE itself, and learns where GAZE is whenever GAZE starts.
 * **Read what's new before you update.** **Update now** first opens a window with the changelog to scroll through: every version since yours, newest first. Nothing is installed until you press **Update now** there; **Not now** leaves everything as it is. Choosing another version under Settings → About shows that version's changes too. (Automatic updates, if you turned them on, still install by themselves.)
 * **Home Assistant: Time online for each camera.** Since when the camera itself has been on, as the camera says over ONVIF: a restart or a power cut of the camera sets it back, a restart of GAZE doesn't. Cameras that don't tell this show "Unknown".
 * **Home Assistant: Animals today and Packages today are gone** from each camera. They disappear by themselves. (The numbers are still among the attributes of **Alerts today**.)

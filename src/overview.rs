@@ -10,7 +10,7 @@ use std::sync::Arc;
 /// motion or an alert right now (all of them when everything is quiet).
 /// `allowed`: the cameras the viewer may see (None = all).
 pub fn picture(mgr: &Manager, allowed: Option<&[String]>, active_only: bool, w: u32, h: u32) -> Option<Vec<u8>> {
-    let cams: Vec<(Arc<CameraRuntime>, crate::imgutil::Frame, bool)> = mgr
+    let mut cams: Vec<(Arc<CameraRuntime>, crate::imgutil::Frame, bool)> = mgr
         .cameras()
         .into_iter()
         .filter(|c| c.cfg.enabled && crate::users::sees(&allowed, &c.cfg.id))
@@ -22,6 +22,10 @@ pub fn picture(mgr: &Manager, allowed: Option<&[String]>, active_only: bool, w: 
             Some((c, f, busy))
         })
         .collect();
+    // (A group: as it is ordered.)
+    if let Some(all) = allowed {
+        cams.sort_by_key(|c| all.iter().position(|id| *id == c.0.cfg.id));
+    }
     if cams.is_empty() {
         return None;
     }

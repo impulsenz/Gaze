@@ -216,6 +216,11 @@ pub(super) fn faces_path(method: &Method, path: &str) -> bool {
     method == Method::POST && ((path.starts_with("/api/known/") && path.ends_with("/learn") && path.matches('/').count() == 4) || path == "/api/known")
 }
 
+/// All that a token made for Home Assistant is good for: what the GAZE integration asks for. Nothing here changes a setting
+/// or deletes anything, so somebody who gets hold of Home Assistant's copy can't either. (`/api/home/ws` takes what an
+/// automation may do: the siren, speaking, moving a camera, private, Home / Away / Night.)
+pub(super) const HOME: [&str; 8] = ["/api/home/ws", "/api/status", "/api/streams", "/api/recordings", "/overview.jpg", "/overview.mjpeg", "/live/*/frame.jpg", "/media/**"];
+
 /// Whether `path` is one of the addresses a `READS` entry stands for.
 pub(super) fn route_matches(pattern: &str, path: &str) -> bool {
     let (pattern, below) = match pattern.strip_suffix("/**") {
@@ -251,6 +256,7 @@ pub(super) fn admin_path(path: &str) -> bool {
         "/api/ai/",
         "/api/cloud/",
         "/api/watchdog",
+        "/api/home/",
         "/api/uninstall",
         "/api/ptz/test",
         "/api/maintenance",
@@ -370,6 +376,10 @@ pub(super) fn allowed(role: crate::users::Role, method: &Method, path: &str) -> 
     // Talking through a camera's speaker: not for viewers.
     if path.ends_with("/talk") || path.ends_with("/say") || path.ends_with("/say/ready") || path.ends_with("/siren") || path.ends_with("/siren/stop") {
         return role != Viewer;
+    }
+    // Keys for other programs, such as Home Assistant: administrators make them.
+    if path == "/api/auth/tokens" && !read {
+        return false;
     }
     if read {
         return READS.iter().any(|r| route_matches(r, path));
@@ -574,6 +584,9 @@ fn link_opens(data_dir: &std::path::Path, path: &str, key: &str) -> bool {
 
 /// Whether an account may ask for this: what its role allows, on a camera it can see.
 fn may(user: &crate::users::User, method: &Method, path: &str) -> Result<(), &'static str> {
+    if user.only_home && !(method == Method::GET && HOME.iter().any(|r| route_matches(r, path))) {
+        return Err("this token was made for Home Assistant only");
+    }
     if !allowed(user.role, method, path) && !(user.may_confirm_faces() && faces_path(method, path)) {
         return Err("your account isn't allowed to do this — ask the admin");
     }

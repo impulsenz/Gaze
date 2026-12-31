@@ -295,15 +295,18 @@ pub(super) struct TokenReq {
     /// The account's password, asked again (`password_again`).
     #[serde(default)]
     password: String,
+    /// Only for what Home Assistant needs.
+    #[serde(default)]
+    home: bool,
 }
 
 pub(super) async fn tokens_new(State(m): App, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap, user: Extension<CurrentUser>, Json(r): Json<TokenReq>) -> Response {
     if let Err(res) = password_again(&m, addr, &headers, &user.username, &r.password, "the password is wrong").await {
         return res;
     }
-    match m.users.new_token(&user.username, &r.name) {
+    match m.users.make_token(&user.username, &r.name, r.home) {
         Ok((id, token)) => {
-            tracing::info!(target: "access", "{:?} made an API token \"{}\"", user.username, r.name.trim());
+            tracing::info!(target: "access", "{:?} made an API token \"{}\"{}", user.username, r.name.trim(), if r.home { " for Home Assistant" } else { "" });
             Json(json!({ "id": id, "token": token })).into_response()
         }
         Err(e) => bad(e),

@@ -35,7 +35,7 @@ use std::time::{Duration, Instant};
 /// watchdog itself is changed on purpose (raise it then, and only then), so
 /// a GAZE release doesn't make every watchdog "update". Releases publish it
 /// as `GAZE-Watchdog.version` next to the program.
-const VERSION: &str = "1.7.3";
+const VERSION: &str = "1.7.4";
 /// Release file holding the version of the watchdog in that release.
 const VERSION_ASSET: &str = "GAZE-Watchdog.version";
 const TASK_NAME: &str = "GazeWatchdog";
@@ -495,6 +495,13 @@ pub async fn check(url: &str, timeout: Duration) -> Result<u64, String> {
     }
 }
 
+/// Is what answers there GAZE, and not another program that has its port now?
+async fn is_gaze(url: &str) -> bool {
+    let Ok(c) = reqwest::Client::builder().timeout(Duration::from_secs(5)).redirect(reqwest::redirect::Policy::none()).build() else { return false };
+    let Ok(r) = c.get(url).send().await else { return false };
+    r.text().await.is_ok_and(|t| t.contains("\"setup_needed\""))
+}
+
 // -------------------------------------------------------------- start-up
 
 const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
@@ -805,6 +812,8 @@ async fn run(data: PathBuf, wait_pid: Option<u32>) {
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     let mut force: Option<String> = None;
     let mut recheck_update = true;
+    // Was its program found at the last look?
+    let mut seen = false;
     loop {
         tick.tick().await;
         if STOP.load(Ordering::SeqCst) {
@@ -886,10 +895,27 @@ async fn run(data: PathBuf, wait_pid: Option<u32>) {
         if due {
             last_check = Instant::now();
             let pids = find_gaze(&settings.gaze_exe);
-            let running = !pids.is_empty() || (use_service(&settings) && service_running(&settings.service_name));
+            let found = !pids.is_empty() || (use_service(&settings) && service_running(&settings.service_name));
+            // (Asked also when its program isn't found: a GAZE that answers runs, wherever it was opened from.)
+            let asked = check(&settings.check_url, Duration::from_secs(settings.timeout_s)).await;
+            let running = found || (asked.is_ok() && is_gaze(&settings.check_url).await);
+            if running != st.gaze_running || found != seen {
+                log(
+                    &data,
+                    &format!(
+                        "GAZE {}",
+                        match (running, found) {
+                            (true, true) => "is running",
+                            (true, false) => "answers, but its program isn't found: it was opened from somewhere else than these settings say",
+                            _ => "isn't running",
+                        }
+                    ),
+                );
+            }
+            (st.gaze_running, seen) = (running, found);
             let mut answered = false;
             if running {
-                match check(&settings.check_url, Duration::from_secs(settings.timeout_s)).await {
+                match asked {
                     Ok(ms) => {
                         answered = true;
                         st.last_check_ms = Some(ms);
@@ -953,7 +979,6 @@ async fn run(data: PathBuf, wait_pid: Option<u32>) {
             st.updated = now_ms();
             st.state = if mon.state.is_empty() { "watching".into() } else { mon.state.clone() };
             st.message = mon.message.clone();
-            st.gaze_running = !pids.is_empty();
             st.gaze_pid = pids.first().map(|p| p.as_u32());
             st.consecutive_failures = mon.fails;
             st.restarts_recent = mon.recent(&settings, Instant::now());

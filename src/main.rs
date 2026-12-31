@@ -41,6 +41,7 @@ mod health;
 mod heatmap;
 mod hide;
 mod hls;
+mod home;
 mod hooks;
 mod identify;
 mod imgutil;
@@ -611,7 +612,7 @@ async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
     }
     let port = page.local_addr()?.port();
     launch::set_address(&mgr.data_dir, |a| a.port = port);
-    watchdog_ctl::keep_url(&mgr);
+    watchdog_ctl::keep_settings(&mgr);
     if usual_port {
         info!("web interface on http://{listen} for this computer; other devices are sent to https");
     } else {
@@ -626,7 +627,7 @@ async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
             };
             info!("the web interface has its usual port again ({listen})");
             launch::set_address(&m.data_dir, |a| a.port = page.local_addr().map_or(a.port, |a| a.port()));
-            watchdog_ctl::keep_url(&m);
+            watchdog_ctl::keep_settings(&m);
             serve_page(page, m).await;
         });
     }

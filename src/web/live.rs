@@ -163,10 +163,10 @@ pub(super) struct LiveVideoQuery {
 }
 
 /// A camera's video as GAZE has it from the camera, for the program on this computer that offers it to others
-/// (`share.rs`): for nobody else, and only while that is switched on.
+/// (`share.rs`): for nobody else.
 pub(super) async fn live_stream_ts(State(m): App, Path(id): Path<String>, Query(q): Query<QualityQuery>, ConnectInfo(addr): ConnectInfo<SocketAddr>) -> Response {
     let c = camera!(m, id);
-    if !m.config().share.enabled || !addr.ip().is_loopback() {
+    if m.config().share.port == 0 || !addr.ip().is_loopback() {
         return err(StatusCode::FORBIDDEN, "live video streams are switched off, or this isn't the way to them");
     }
     let relay = if matches!(q.q, Quality::Sub) && c.cfg.has_sub() { c.relay_sub.clone() } else { c.relay_main.clone() };
@@ -193,7 +193,7 @@ pub(super) async fn streams_get(State(m): App) -> Response {
             json!({ "id": c.cfg.id, "name": c.cfg.name, "main": at(false), "sub": c.cfg.has_sub().then(|| at(true)) })
         })
         .collect();
-    Json(json!({ "enabled": share.enabled, "port": share.port, "works": works, "status": says, "host": crate::notify::lan_ip().map(|i| i.to_string()), "cameras": cams }))
+    Json(json!({ "enabled": share.port != 0, "port": share.port, "works": works, "status": says, "host": crate::notify::lan_ip().map(|i| i.to_string()), "cameras": cams }))
         .into_response()
 }
 
@@ -336,6 +336,9 @@ pub(super) async fn live_video_ws(
 
 #[derive(Deserialize)]
 pub(super) struct OverviewQuery {
+    /// Only these cameras (their ids, separated by commas), in this order: a group.
+    #[serde(default)]
+    cams: Option<String>,
     /// Only cameras with something going on.
     #[serde(default)]
     active: bool,
@@ -345,6 +348,14 @@ pub(super) struct OverviewQuery {
     fps: Option<f32>,
 }
 
+/// The cameras to show: those asked for, as far as this account sees them.
+fn overview_cameras(q: &OverviewQuery, vis: Option<Vec<String>>) -> Option<Vec<String>> {
+    match &q.cams {
+        None => vis,
+        Some(c) => Some(c.split(',').filter(|c| sees(&vis, c)).map(String::from).collect()),
+    }
+}
+
 fn overview_size(q: &OverviewQuery) -> (u32, u32) {
     let w = q.w.unwrap_or(1280).clamp(320, 3840) & !1;
     (w, (w * 9 / 16) & !1)
@@ -352,7 +363,7 @@ fn overview_size(q: &OverviewQuery) -> (u32, u32) {
 
 /// Every camera in one picture.
 pub(super) async fn overview_jpg(State(m): App, user: Viewer, Query(q): Query<OverviewQuery>) -> Response {
-    let vis = visible(&user);
+    let vis = overview_cameras(&q, visible(&user));
     let (w, h) = overview_size(&q);
     let m2 = m.clone();
     match tokio::task::spawn_blocking(move || crate::overview::picture(&m2, vis.as_deref(), q.active, w, h)).await.ok().flatten() {
@@ -364,7 +375,7 @@ pub(super) async fn overview_jpg(State(m): App, user: Viewer, Query(q): Query<Ov
 /// Every camera in one moving picture (MJPEG: plays in any browser, in
 /// Home Assistant's generic camera, in VLC).
 pub(super) async fn overview_mjpeg(State(m): App, user: Viewer, Query(q): Query<OverviewQuery>) -> Response {
-    let vis = visible(&user);
+    let vis = overview_cameras(&q, visible(&user));
     let (w, h) = overview_size(&q);
     let every = Duration::from_secs_f32(1.0 / q.fps.unwrap_or(2.0).clamp(0.2, 10.0));
     let (tx, mut out) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(2);
@@ -396,6 +407,50 @@ pub(super) async fn overview_key_renew(State(m): App) -> Response {
     // (What is open with the old one ends.)
     m.users.look_again();
     overview_key(State(m)).await
+}
+
+// ---------- the GAZE integration for Home Assistant ----------
+
+/// Everything Home Assistant gets of GAZE, and what it asks for (home.rs). For administrators' tokens: it sounds sirens, makes
+/// cameras private and switches Home / Away / Night.
+pub(super) async fn home_ws(State(m): App, access: Extension<Access>, ws: WebSocketUpgrade) -> Response {
+    ws.on_upgrade(move |socket| home_socket(socket, access.0, m))
+}
+
+async fn home_socket(mut socket: WebSocket, access: Access, m: Arc<Manager>) {
+    let mut ended = std::pin::pin!(access.ended());
+    let (tx, mut out) = tokio::sync::mpsc::channel(256);
+    let feed = tokio::spawn(crate::home::link(m.clone(), tx));
+    // (Home Assistant's computer gone without a word is noticed by this.)
+    let mut ping = tokio::time::interval(Duration::from_secs(20));
+    let mut heard = Instant::now();
+    loop {
+        tokio::select! {
+            _ = &mut ended => break,
+            v = out.recv() => {
+                let Some(v) = v else { break };
+                if socket.send(Message::Text(v.to_string().into())).await.is_err() {
+                    break;
+                }
+            }
+            _ = ping.tick() => {
+                if heard.elapsed() > Duration::from_secs(60) || socket.send(Message::Ping(Bytes::new())).await.is_err() {
+                    break;
+                }
+            }
+            msg = socket.recv() => {
+                let Some(Ok(msg)) = msg else { break };
+                heard = Instant::now();
+                if let Message::Text(text) = msg
+                    && let Ok(v) = serde_json::from_str(&text)
+                {
+                    crate::home::heard(&m, &v).await;
+                }
+            }
+        }
+    }
+    drop(out);
+    feed.abort();
 }
 
 // ---------- the page's web socket ----------

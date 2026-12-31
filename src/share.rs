@@ -1,5 +1,5 @@
 //! Live video for other programs on the network, such as Home Assistant (Settings → Smart home → Live video streams):
-//! each camera as an RTSP stream, off until it is switched on.
+//! each camera as an RTSP stream.
 //!
 //! The way of the video: camera → GAZE's one connection to it (`relay.rs`) → `/live/{id}/stream.ts`, which answers only
 //! this computer → a go2rtc of its own (`go2rtc::Job`), which speaks RTSP, on this computer only → the port opened here.
@@ -35,7 +35,7 @@ static JOB: crate::go2rtc::Job = crate::go2rtc::Job {
     file: "go2rtc-streams.yaml",
     rtsp_port: RTSP_PORT,
     api_port: API_PORT,
-    wanted: |c| c.share.enabled,
+    wanted: |c| c.share.port != 0 && c.cameras.iter().any(|c| c.enabled),
     yaml,
     healthy: &HEALTHY,
     status: &STATUS,
@@ -78,7 +78,7 @@ fn yaml(m: &Manager) -> String {
     out
 }
 
-/// For the life of GAZE: does nothing until it is switched on.
+/// For the life of GAZE.
 pub async fn run(mgr: Arc<Manager>) {
     tokio::join!(crate::go2rtc::keep(mgr.clone(), &JOB), door(mgr));
 }
@@ -87,7 +87,7 @@ pub async fn run(mgr: Arc<Manager>) {
 async fn door(mgr: Arc<Manager>) {
     loop {
         let want = mgr.config().share;
-        if want.enabled {
+        if want.port != 0 {
             match TcpListener::bind(("0.0.0.0", want.port)).await {
                 Ok(l) => {
                     *NO_PORT.locked() = None;

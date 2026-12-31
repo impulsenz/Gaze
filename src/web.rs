@@ -317,6 +317,7 @@ pub fn router(mgr: Arc<Manager>) -> Router {
         .route("/api/cloud/connect", get(cloud_connect_state).post(cloud_connect))
         .route("/api/cloud/disconnect", post(cloud_disconnect))
         .route("/api/live/ws", get(live_ws))
+        .route("/api/home/ws", get(home_ws))
         .route("/api/hls/{id}/{stream}", get(hls_playlist))
         .route("/api/hls-file/{id}/{kind}/{name}", get(hls_file_playlist))
         .route("/media/{id}/rec/{name}", get(serve_recording))

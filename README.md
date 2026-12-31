@@ -47,8 +47,11 @@ kept, where and for how long, in graphs, with an easy way to delete what you no 
 **Evidence Locker** — cases that keep copies of important clips and pictures safe from clean-up, with notes,
 and an export that opens in any browser.
 
-**Smart home** — Home Assistant: full-speed live video (RTSP), and over MQTT (sensors, live and alert pictures, alerts in its phone app, mode switch, learned states, speaking through and moving cameras, who is there by face, parcels, sounds, the siren, making a camera private, its own events as alerts, each camera's statistics, how busy the computer is) and
-webhooks.
+**Smart home** — a [GAZE integration for Home Assistant](https://github.com/impulsenz/gaze-home-assistant): a page
+with your cameras in its sidebar, full-speed live video, camera groups, alerts on your phone with live video a tap
+away, and sensors and controls for automations (motion, who is there by face, parcels, sounds, learned states,
+statistics, the mode, the siren, private, speaking through and moving cameras, its own events as alerts). MQTT for
+other systems, and webhooks.
 
 **System** — processor, graphics card, memory and disk history, drive health, how many days fit, logs,
 background tasks, users with per-camera access and two-step sign-in, API tokens, the cameras of

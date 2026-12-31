@@ -1,9 +1,9 @@
 //! The number plates in a camera's picture now: read while the vehicle is
-//! there, for the AI boxes on Live and for Home Assistant (`mqtt.rs`).
+//! there, for the AI boxes on Live and for Home Assistant (`home.rs`).
 //! (`identify.rs` reads an alert's plates once the alert is over.)
 //!
 //! The picture detection works on is too small to read a plate in, so while a
-//! vehicle is in it (and someone looks at the boxes, or MQTT is on) pictures
+//! vehicle is in it (and someone looks at the boxes, or Home Assistant is told) pictures
 //! of the full-quality stream are read: `A_SECOND` while the vehicles change
 //! or move, one now and then (`due`) while they stand still. The AI finds the
 //! vehicles in each, and `recog.rs` the plate on each vehicle. A plate stays
@@ -259,8 +259,8 @@ struct Want {
 
 impl Want {
     fn now(cfg: &crate::config::Config, cam: &crate::config::CameraConfig, d: &Detector) -> Self {
-        let vehicles = if (crate::mqtt::plates() || d.watched()) && reads(cfg, cam) { there(d, "vehicle") } else { 0 };
-        let people = if crate::mqtt::faces() && crate::inface::reads(cfg, cam) { there(d, "person") } else { 0 };
+        let vehicles = if (crate::home::plates(cfg) || d.watched()) && reads(cfg, cam) { there(d, "vehicle") } else { 0 };
+        let people = if crate::home::faces(cfg) && crate::inface::reads(cfg, cam) { there(d, "person") } else { 0 };
         Self { vehicles, people }
     }
 }

@@ -179,7 +179,7 @@ jobs:
       - name: Live video streams for Home Assistant (RTSP; GAZE fetches go2rtc)
         if: ${{ !cancelled() && steps.smoke.outcome != 'skipped' }}
         run: node tools/e2e/streams.js
-      - name: Home Assistant over MQTT (its events become alerts; a camera switched to private)
+      - name: Home Assistant (its web socket and MQTT; its events become alerts; a camera switched to private)
         if: ${{ !cancelled() && steps.smoke.outcome != 'skipped' }}
         run: node tools/e2e/home-assistant.js
       - name: Live's layouts fill the screen

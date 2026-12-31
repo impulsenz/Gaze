@@ -1,10 +1,10 @@
 // Live video streams for Home Assistant and other programs (Settings → Smart home): each camera over RTSP.
 //
-// - Off at first: the port is closed. Switched on, the page shows each camera's addresses, and they play: the whole
-//   picture, every frame, the sound.
+// - On without being asked for: the page shows each camera's addresses, and they play: the whole picture, every frame,
+//   the sound.
 // - They cost the camera no further connection.
 // - Only with the camera's own key, which opens nothing else; "New link" ends the old addresses.
-// - A private camera sends nothing. Switched off, what was open ends.
+// - A private camera sends nothing. With another port, the old one closes.
 //
 //   cargo build && node tools/e2e/streams.js          # about 45 s; needs ffmpeg
 //
@@ -14,7 +14,7 @@ const { spawn } = require('child_process'), http = require('http'), net = requir
 const CAMS = PORT + 1, OUT = PORT + 2, G2R = process.env.GAZE_GO2RTC || '';
 if (!WIN && !G2R) { console.error('GAZE_GO2RTC=<go2rtc> is needed here'); process.exit(1); }
 const url = (q) => `http://127.0.0.1:${CAMS}/front/${q}`;
-const toml = `[streaming]\ngo2rtc_path = '${G2R}'\n` + cam('front', `live_url = "${url('sub')}"\nrecord_mode = "continuous"\n`, { name: 'Front door', url: url('main') });
+const toml = `[share]\nport = ${OUT}\n[streaming]\ngo2rtc_path = '${G2R}'\n` + cam('front', `live_url = "${url('sub')}"\nrecord_mode = "continuous"\n`, { name: 'Front door', url: url('main') });
 
 /** Runs a program for at most `ms`: what it printed, and how it ended. */
 const run = (prog, args, ms) => new Promise((done) => {
@@ -46,11 +46,8 @@ test('live video streams', { toml, files: (dir) => {
   cameras.dir = dir;
 } }, async ({ base, ctx, page }) => {
   const streams = async () => (await ctx.request.get(`${base}/api/streams`)).json();
-  must(!(await streams()).enabled && !await opens(), 'the streams are on without being asked for');
   await page.goto(`${base}/#settings/smarthome`);
   await page.waitForSelector('#f-share');
-  await page.check('#q-share'); await page.fill('#q-share-port', String(OUT));
-  await page.click('#sb-save');
   await until('the streams don\'t get ready', 60000, async () => (await streams()).works);
   await page.waitForSelector('#share-cams >> text=Ready');
   const shown = await page.locator('#share-cams input').evaluateAll((l) => l.map((i) => i.value));
@@ -88,9 +85,9 @@ test('live video streams', { toml, files: (dir) => {
   const now = (await streams()).cameras[0];
   await until('the new address doesn\'t play', 30000, () => look(`rtsp://127.0.0.1:${OUT}/${now.sub}`));
 
-  // Off again.
-  await page.uncheck('#q-share'); await page.click('#sb-save');
-  await until('the port stays open', 15000, async () => !await opens());
+  // Another port.
+  await page.fill('#q-share-port', String(OUT + 1)); await page.click('#sb-save');
+  await until('the old port stays open', 15000, async () => !await opens());
   const rec = (await (await ctx.request.get(`${base}/api/status`)).json()).cameras[0].recorder;
   must(rec && rec.state === 'recording', `the camera isn't recorded: ${JSON.stringify(rec)}`);
 });

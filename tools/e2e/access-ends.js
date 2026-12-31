@@ -53,9 +53,11 @@ test('access ends', { toml: cam('front') + cam('back'), view: { width: 1280, hei
   /** An account with two sign-ins and a token, all it can open open; `how` takes something away; `ends(way, url)`: what must end by that. */
   async function away(what, how, ends, within = 3000) {
     const name = `vera${away.n = (away.n || 0) + 1}`;
-    await good('POST', 'api/users', admin, { your_password: PW, username: name, password: PW, role: 'operator', cameras: [] });
+    await good('POST', 'api/users', admin, { your_password: PW, username: name, password: PW, role: 'admin', cameras: [] });
+    // (Only administrators make tokens. One made before goes on, with what the account may now.)
+    const { id, token } = (await good('POST', 'api/auth/tokens', await signIn(name), { name: 'another GAZE', password: PW })).json;
+    await good('PUT', `api/users/${name}`, admin, { your_password: PW, role: 'operator' });
     const [one, two] = [await signIn(name), await signIn(name)];
-    const { id, token } = (await good('POST', 'api/auth/tokens', one, { name: 'another GAZE', password: PW })).json;
     const all = (await Promise.all([['one', one], ['two', two], ['token', { token }]].map(async ([way, as]) => (await Promise.all(live(as))).map((x) => Object.assign(x, { way }))))).flat();
     must(all.every((x) => x.open), `${what}: not everything opened`);
     await sleep(300);

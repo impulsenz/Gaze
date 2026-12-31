@@ -1,5 +1,5 @@
 //! Who is in a camera's picture now, by face: for Home Assistant, which wants to know while they are there
-//! (`mqtt.rs`: "Who is here", "Unknown person"). (`identify.rs` names the faces of an alert once the alert is over.)
+//! (`home.rs`: "Who is here", "Unknown person"). (`identify.rs` names the faces of an alert once the alert is over.)
 //!
 //! `inplate.rs` takes the full-quality pictures and finds the people in them; the faces are looked for here, as in an
 //! alert. Each face seen is kept as a person for as long as anyone is there, so somebody who turns away keeps their

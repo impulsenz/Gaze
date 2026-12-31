@@ -14692,7 +14692,7 @@ function paintWd(w) {
       ${w.computer_up_seconds != null ? `<div><span>This computer has been up for</span><b>${fmtUptime(w.computer_up_seconds)}</b><small>since ${fmtDate(new Date(Date.now() - w.computer_up_seconds * 1000))}</small></div>` : ''}
       <div><span>GAZE has been running for</span><b>${fmtUptime(w.gaze_up_seconds)}</b><small>since ${fmtDate(new Date(Date.now() - w.gaze_up_seconds * 1000))}</small></div></div>` : ''}
     ${w.installed && run ? `<div class="wd-grid">
-      <div><span>GAZE</span><b>${st.gaze_running ? '● running' : '○ not running'}</b><small>${st.gaze_pid ? 'process ' + st.gaze_pid : ''} · opened as a ${esc(st.launch || '')}</small></div>
+      <div><span>GAZE</span><b>● running</b><small>${st.gaze_pid ? 'process ' + st.gaze_pid : 'the watchdog doesn’t see its process'} · opened as a ${esc(st.launch || '')}</small></div>
       <div><span>Last check</span><b class="${st.last_check_ok === false ? 'errc' : ''}">${st.last_check_ok == null ? '–' : st.last_check_ok ? '✓ answered' + (st.last_check_ms != null ? ' in ' + st.last_check_ms + ' ms' : '') : '✗ no answer'}</b><small>${wdAgo(st.last_check_at)}${st.consecutive_failures ? ' · ' + st.consecutive_failures + ' in a row failed' : ''}</small></div>
       <div><span>Restarts</span><b>${st.restarts_total || 0}</b><small>${st.restarts_recent || 0} recently${st.last_restart_at ? ' · last ' + wdAgo(st.last_restart_at) : ''}</small></div>
       <div><span>Starts with Windows</span><b>${esc(startup.split(' (')[0])}</b><small>${startup.includes('(') ? esc(startup.slice(startup.indexOf('(') + 1, -1)) : ''}</small></div></div>
@@ -15916,15 +15916,16 @@ $('um-tokens').onclick = () => {
   const draw = async (fresh) => {
     let list = []; try { list = await api('api/auth/tokens'); } catch (e) { toast(e.message, true); }
     if (!dlg.isConnected) return;  // (closed meanwhile)
-    body.innerHTML = `<p class="muted" style="margin-top:0">A token lets a script, Home Assistant or another GAZE use GAZE as you (with your access), sent as <code>Authorization: Bearer …</code>. Remove one to stop it working.</p>
+    body.innerHTML = `<p class="muted" style="margin-top:0">A token is a key for another program. One for Home Assistant opens only what its GAZE integration needs: it can’t change settings or delete footage. One for anything else lets a script or another GAZE use GAZE as you, sent as <code>Authorization: Bearer …</code>. Remove one to stop it working.</p>
       ${fresh ? `<div class="tok-new"><b>Copy this token now — it won't be shown again:</b><div class="row" style="margin-top:6px"><input type="text" readonly value="${esc(fresh)}" id="tok-val" style="flex:1"><button type="button" id="tok-copy">📋 Copy</button></div></div>` : ''}
-      ${list.length ? `<table><tbody>${list.map(t => `<tr><td><b>${esc(t.name)}</b></td><td class="muted small">${t.created ? fmtDate(t.created) : ''}</td><td style="text-align:right"><button type="button" class="small danger" data-del="${esc(t.id)}">Remove</button></td></tr>`).join('')}</tbody></table>` : '<p class="muted">No tokens yet.</p>'}
-      <div class="row" style="margin-top:10px"><input type="text" id="tok-name" placeholder="What it's for, e.g. Home Assistant" style="flex:1"><button type="button" class="primary" id="tok-make">Make a token</button></div>`;
+      ${list.length ? `<table><tbody>${list.map(t => `<tr><td><b>${esc(t.name)}</b></td><td class="muted small">${t.home ? 'Home Assistant only' : 'Everything you may do'}</td><td class="muted small">${t.created ? fmtDate(t.created) : ''}</td><td style="text-align:right"><button type="button" class="small danger" data-del="${esc(t.id)}">Remove</button></td></tr>`).join('')}</tbody></table>` : '<p class="muted">No tokens yet.</p>'}
+      <div class="row" style="margin-top:10px"><select id="tok-for" data-nosave title="What it is for"><option value="home">For Home Assistant</option><option value="">For something else</option></select><input type="text" id="tok-name" value="Home Assistant" placeholder="What it's for, e.g. a script" style="flex:1"><button type="button" class="primary" id="tok-make">Make a token</button></div>`;
     if ($('tok-copy')) $('tok-copy').onclick = () => copyText(val('tok-val'));
+    $('tok-for').onchange = () => { const n = $('tok-name'), h = val('tok-for') === 'home'; if (h || n.value === 'Home Assistant') n.value = h ? 'Home Assistant' : ''; };
     $('tok-make').onclick = async () => {
       const name = val('tok-name').trim(); if (!name) return toast('Give the token a name: what it’s for.', true);
       const pw = await askPassword('to make a token', 'Make a token'); if (pw == null) return;
-      try { const r = await api('api/auth/tokens', {method: 'POST', json: {name, password: pw}}); draw(r.token); } catch (e) { toast(e.message, true); }
+      try { const r = await api('api/auth/tokens', {method: 'POST', json: {name, password: pw, home: val('tok-for') === 'home'}}); draw(r.token); } catch (e) { toast(e.message, true); }
     };
     dlg.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => { if (!await askOk('Remove this token? Whatever uses it stops working.')) return; try { await api('api/auth/tokens/' + enc(b.dataset.del), {method: 'DELETE'}); draw(); } catch (e) { toast(e.message, true); } });
   };
@@ -16410,7 +16411,7 @@ async function renderStates(body) {
     </div>`;
   };
   body.innerHTML = `<div class="card"><h2>Learned states${tip('Show GAZE a few pictures of each state and it tells them apart by itself. It uses the same picture model as search by description (420 MB, downloaded once), runs on this computer and never affects recording.')}</h2>
-    <p class="muted" style="margin-top:0">Teach GAZE what a camera is looking at: <b>garage door</b> open or closed, <b>bin</b> out or in, <b>gate</b>, a <b>light</b> on or off. Make one, then press <b>Add example</b> while the scene is in each state — three or four examples per state is plenty, taken in different light. The answer shows here, goes to Home Assistant (MQTT) and can notify you when it changes.</p>
+    <p class="muted" style="margin-top:0">Teach GAZE what a camera is looking at: <b>garage door</b> open or closed, <b>bin</b> out or in, <b>gate</b>, a <b>light</b> on or off. Make one, then press <b>Add example</b> while the scene is in each state — three or four examples per state is plenty, taken in different light. The answer shows here, goes to Home Assistant and can notify you when it changes.</p>
     ${admin ? `<p class="hint st-model">Picture model: <b>${esc(settings.ai.states_model || 'CLIP ViT-B/32 (OpenAI) (recommended)')}</b> — change it in <a href="#settings/ai">AI &amp; models</a>.</p>` : ''}
     ${admin ? `<div class="form">
       <label for="st-cam">Camera</label><div><select id="st-cam">${cams.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}</select></div>
@@ -17494,7 +17495,7 @@ const ntRow = (n, cam) => {
 function parcelNotifyCard() {
   const n = settings.notify, p = n.parcels || {left: true, taken: true, unsure: true, phone: true, email: true, windows: true};
   const on = n.objects.includes('package');
-  const ch = [['phone', 'Phone', (n.enabled && !!n.topic) || !!(settings.mqtt && settings.mqtt.enabled && settings.mqtt.notify), 'phone notifications aren\u2019t switched on'],
+  const ch = [['phone', 'Phone', (n.enabled && !!n.topic) || !!(settings.home || {}).tells, 'phone notifications aren\u2019t switched on'],
     ['email', 'Email', !!(n.email && n.email.enabled && n.email.host && n.email.to), 'email isn\u2019t set up'],
     ['windows', 'Windows, on this computer', n.desktop !== false, 'Windows notifications are off']];
   return `<div class="card pkg-notify"><h2>🔔 Parcel notifications${tip('Sent once GAZE has decided, after the visit and the wait set above — with the picture of the spot after. The cameras chosen, Home / Away / Night and snoozing on the Notifications page apply; the \u201chow often\u201d limit doesn\u2019t (parcels are few).')}</h2>
@@ -17664,54 +17665,49 @@ actions:
 };
 // Settings → Smart home: Home Assistant (MQTT), broadcasts and webhooks.
 function renderSmartHome(body) {
-  const q = settings.mqtt || {}, st = q.status || {};
+  const q = settings.mqtt || {}, st = q.status || {}, home = settings.home || {};
+  const pre = esc((q.prefix || 'gaze').replace(/^\/+|\/+$/g, '') || 'gaze');
   const talkers = cameraCfgs.filter(c => c.enabled && c.talk);
   const hooks = JSON.parse(JSON.stringify(settings.webhooks || []));
   const objs = [...new Set(['person', 'vehicle', 'bicycle', 'dog', 'cat', 'package', ...((q.events || []).length ? ['event'] : []), ...status.cameras.flatMap(c => c.watch || [])]), 'motion'];
   body.innerHTML = `<div class="sh-nav">
-      <a href="#" data-to="f-mqtt"><b>🏠 Home Assistant</b><span class="muted small">${st.connected ? '<span class="okc">● Connected</span>' : q.enabled ? '<span class="errc">● Not connected</span>' : 'MQTT · off'}</span></a>
+      <a href="#" data-to="f-ha"><b>🏠 Home Assistant</b><span class="muted small">${home.connected ? '<span class="okc">● Connected</span>' : 'Not connected'}</span></a>
       <a href="#" data-to="f-haevents"><b>🔔 Home Assistant events</b><span class="muted small">${(q.events || []).length || 'none'}</span></a>
-      <a href="#" data-to="f-share"><b>📺 Live video streams</b><span class="muted small">${(settings.share || {}).enabled ? 'on' : 'off'}</span></a>
+      <a href="#" data-to="f-share"><b>📺 Live video streams</b><span class="muted small">RTSP</span></a>
       <a href="#" data-to="sh-links"><b>🔗 Camera links</b><span class="muted small">Tablets, dashboards</span></a>
-      <a href="#" data-to="sh-hooks"><b>📡 Webhooks</b><span class="muted small">${hooks.filter(h => h.enabled).length ? hooks.filter(h => h.enabled).length + ' on' : 'none on'}</span></a></div>
-    <form class="card" id="f-mqtt"><h2>Home Assistant (MQTT)${tip('MQTT is how home automation systems talk to each other. Home Assistant gets, for every camera, a sensor for motion (something is moving now) and one for each object (on while it is in the picture, also when parked or standing still) with how many there are, a live picture, the last alert picture, an \u201calert\u201d event, whether each camera is online, and a Home / Away / Night switch. Example automation: turn the porch light on when Front Door sees a person after dark.')}</h2>
-    <p class="muted" style="margin-top:0">${st.connected ? '<span class="okc">● Connected</span>' : q.enabled ? `<span class="errc">● Not connected${st.error ? ': ' + esc(st.error) : ''}</span>` : 'Off.'} In Home Assistant, install the <b>Mosquitto broker</b> add-on and the MQTT integration, then enter its address here.</p>
-    <div class="form">
-      <span></span><label class="check"><input type="checkbox" id="q-on" ${q.enabled ? 'checked' : ''}> Connect to an MQTT broker</label>
-      <label for="q-host">Broker address${tip('The computer running the MQTT broker \u2014 usually your Home Assistant box. Example: 192.168.1.20 or homeassistant.local. Port 1883 is the usual one.')}</label><div class="row"><input type="text" id="q-host" value="${esc(q.host || '')}" placeholder="e.g. homeassistant.local" style="flex:3"><input type="number" id="q-port" value="${q.port || 1883}" min="1" max="65535" style="flex:1" title="Port (1883)"></div>
-      <label for="q-user">Login</label><div class="row"><input type="text" id="q-user" value="${esc(q.username || '')}" placeholder="user name" style="flex:1" autocomplete="off"><input type="password" id="q-pass" placeholder="${q.has_password ? 'Saved – leave empty to keep' : 'password'}" style="flex:1" autocomplete="new-password"></div>
-      <label for="q-prefix">Topic prefix${tip('Every message GAZE sends starts with this, e.g. gaze/front_door/person. Only change it if you run more than one GAZE.')}</label><div><input type="text" id="q-prefix" value="${esc(q.prefix || 'gaze')}" style="width:160px"></div>
-      <span></span><label class="check"><input type="checkbox" id="q-disc" ${q.discovery !== false ? 'checked' : ''}> Add everything to Home Assistant automatically${tip('Home Assistant \u201cdiscovery\u201d: each camera appears as a device with its sensors, without writing any YAML.')}</label>
-      <span></span><label class="check"><input type="checkbox" id="q-states" ${q.states !== false ? 'checked' : ''}> Send learned states${tip('Each learned state (Settings \u2192 Learned states: garage door open / closed \u2026) becomes a sensor on its camera, with the score and when it was last checked as attributes, and a \u201ccheck now\u201d button. Example automation: close the garage door at 22:00 if it is open.')}</label>
-      <span></span><label class="check"><input type="checkbox" id="q-live" ${q.live !== false ? 'checked' : ''}> Send a live picture of each camera${tip('A \u201cLive picture\u201d camera appears on each camera in Home Assistant by itself, with a new picture about every second. For smooth video, add the camera\u2019s own link from \u201cCamera links\u201d below to Home Assistant instead (MJPEG IP Camera).')}</label>
-      <span></span><label class="check"><input type="checkbox" id="q-plates" ${q.plates !== false ? 'checked' : ''}> Send the number plates in the picture${tip('A \u201cNumber plate\u201d sensor on each camera that looks for vehicles: the plate GAZE can read now, or \u201cNo plate\u201d. With more than one they are separated by commas; whose vehicle it is (Settings \u2192 People & vehicles) is in its attributes. While a vehicle moves, GAZE reads the camera\u2019s full-quality picture twice a second, which takes some processor time.')}${settings.ai && settings.ai.plates === false ? ' <span class="muted small">Reading number plates is off (Settings \u2192 People &amp; vehicles)</span>' : ''}</label>
-      <span></span><label class="check"><input type="checkbox" id="q-faces" ${q.faces !== false ? 'checked' : ''}> Send who is in the picture${tip('Two more sensors on each camera that looks for people. \u201cWho is here\u201d: the names of the people you have added (Settings \u2192 People & vehicles), \u201cUnknown person\u201d, \u201cSomeone\u201d while no face has been seen clearly, or \u201cNobody\u201d. \u201cUnknown person\u201d: on once GAZE has had several clear looks at a face it doesn\u2019t know. When somebody comes, GAZE reads the camera\u2019s full-quality picture twice a second for up to 20 seconds, which takes some processor time.')}${settings.ai && settings.ai.faces === false ? ' <span class="muted small">Recognising faces is off (Settings \u2192 People &amp; vehicles)</span>' : ''}</label>
-      <span></span><div><label class="check"><input type="checkbox" id="q-notify" ${q.notify ? 'checked' : ''}> Send alerts to the Home Assistant app${tip('Everything ticked for the phone under Settings \u2192 Notifications (and Parcels, Learned states) also goes to Home Assistant, which passes it to its app on your phone, with the picture. How often, Home / Away / Night and snoozing apply as they do there. It works with or without ntfy; with both you are told twice.')}</label>
-        <details class="q-states" id="q-ha" ${q.notify ? '' : 'hidden'}><summary>Set it up in Home Assistant (once)</summary>
-          <ol class="steps">
-            <li>In Home Assistant, open Developer tools → Actions and type <code>notify.mobile_app</code>: your phone is in the list. Enter its name here: <input type="text" id="q-ha-phone" placeholder="mobile_app_my_phone" autocapitalize="off" spellcheck="false" style="width:220px"></li>
-            <li><button type="button" class="small" id="q-ha-copy">📋 Copy the automation</button></li>
-            <li>In Home Assistant: Settings → Automations &amp; scenes → Create automation → Create new automation → ⋮ → Edit in YAML. Replace what is there with it, and save.</li>
-            <li><button type="button" class="small" id="q-ha-test">Send a test</button> after saving this page. (It goes to every phone and email channel that is on.)</li></ol></details></div>
-      <span></span><details class="q-states"><summary>What automations can use</summary>
+      <a href="#" data-to="sh-hooks"><b>📡 Webhooks</b><span class="muted small">${hooks.filter(h => h.enabled).length ? hooks.filter(h => h.enabled).length + ' on' : 'none on'}</span></a>
+      <a href="#" data-to="f-mqtt"><b>🔌 MQTT</b><span class="muted small">${st.connected ? '<span class="okc">● Connected</span>' : q.enabled ? '<span class="errc">● Not connected</span>' : 'off'}</span></a></div>
+    <form class="card" id="f-ha"><h2>Home Assistant${tip('Everything GAZE knows appears in Home Assistant by itself: each camera with live video, motion, what is in the picture, who is there, the last alert, its siren, private switch and movement; the computer\u2019s load and drives; and Home / Away / Night. Your groups of cameras are there too.')}</h2>
+    <p class="muted" style="margin-top:0">${home.connected ? '<span class="okc">● Connected</span>' : 'Not connected.'} By the <b>GAZE integration</b> for Home Assistant: no broker or other program is needed.</p>
+    <details class="q-states" ${home.connected ? '' : 'open'}><summary>Set it up in Home Assistant</summary><ol class="steps">
+      <li>In Home Assistant, open HACS → ⋮ → Custom repositories, add <code>https://github.com/impulsenz/gaze-home-assistant</code> as an Integration, and download <b>GAZE</b>. Restart Home Assistant.</li>
+      <li>Here, make a key for it: \u{1F464} menu → API tokens, “For Home Assistant” (administrators only).</li>
+      <li>In Home Assistant: Settings → Devices &amp; services → Add integration → <b>GAZE</b>. Enter this computer\u2019s address, port 8443, and the key.</li></ol></details>
+    <details class="q-states"><summary>Alerts on your phone, with live video</summary>
+      <p>${home.phones ? '<span class="okc">● Home Assistant passes them on.</span> ' : ''}The Home Assistant app shows GAZE\u2019s alerts with their picture; a tap opens that camera live. In Home Assistant: Settings → Devices &amp; services → GAZE → <b>Configure</b>, and tick your phones.</p>
+      <p>Which cameras and what for is chosen here, in the <b>Phone</b> columns of <a href="#settings/notifications">Settings → Notifications</a>. How often, Home / Away / Night and snoozing apply as they do there. With ntfy on as well you are told twice.</p></details>
+    <details class="q-states"><summary>What automations can use</summary>
           <p>Everything is on the camera's own device in Home Assistant, or on GAZE's, ready for automations:</p>
           <ul><li><b>Who is here</b> and <b>Unknown person</b>: by face, while they are there. Useful for a light or a message; don't unlock a door with it, as a photo of a face can pass for the person.</li>
             <li><b>Parcel waiting</b>, on cameras that watch for parcels: on until it is taken; since when is in its attributes.</li>
             <li><b>Sounds</b>: one sensor for each sound the camera listens for (camera window → Audio), on while it is heard and for 40 seconds after.</li>
             <li><b>Siren</b>, on cameras with two-way audio: it sounds for the time set under Settings → Voice, siren &amp; talking, or until it is switched off.</li>
             <li><b>Private</b>: the camera is neither shown nor recorded until it is switched off again, there or here. The camera's picture says who switched it, and when.</li>
-            <li><b>Moving a camera</b> (pan / tilt / zoom turned on): buttons to turn, zoom and go to the home position, a <b>Preset</b> list, and switches for <b>Roam between presets</b> and <b>Follow people</b>. For a longer or slower move, publish for example <code>{"pan": 0.5, "seconds": 2}</code> to <code>${esc(q.prefix || 'gaze')}/&lt;camera&gt;/ptz/set</code> (pan, tilt and zoom from -1 to 1).</li>
-            <li><b>Each camera's statistics</b>: alerts, people, vehicles, animals, packages and motion today, known people and number plates today, and the last of each. The seven-day figures are on “Alerts in 7 days”; the details are its attributes. Counted once a minute.</li>
+            <li><b>Moving a camera</b> (pan / tilt / zoom turned on): buttons to turn, zoom and go to the home position, a <b>Preset</b> list, and switches for <b>Roam between presets</b> and <b>Follow people</b>. </li>
+            <li><b>Each camera's statistics</b>: alerts, people, vehicles and motion today, time online, known people and number plates today, and the last of each. The seven-day figures are on “Alerts in 7 days”; the details are its attributes. Counted once a minute.</li>
             <li><b>The computer</b>: CPU, GPU and memory in use (the average of 30 seconds), and each drive's free space, health and temperature.</li>
             <li><b>Home, Away and Night</b>: the <b>Mode</b> list switches GAZE, and with it the cameras that are private in a mode.</li></ul></details>
-      <span></span><details class="q-states"><summary>Speak through a camera from Home Assistant</summary>${talkers.length ? `
+    <details class="q-states"><summary>Speak through a camera from Home Assistant</summary>${talkers.length ? `
           <p>Each camera with two-way audio (${talkers.map(c => esc(c.name)).join(', ')}) has two more controls in Home Assistant, on its device:</p>
           <ul><li><b>Say</b>: a box for any text (up to 255 characters). The camera says it when you press Enter, and the box is empty again when it is done.</li>
             <li><b>Say a sentence</b>: a list of your ready phrases (<a href="#settings/voice">Settings → Voice, siren &amp; talking</a>). Choosing one says it.</li></ul>
-          <p>In an automation, add the action <b>Text: Set value</b> or <b>Select: Select option</b> and choose the camera's <b>Say</b> or <b>Say a sentence</b>. Or start from this example, which speaks when a person is seen:</p>
-          <div class="row"><select id="q-say-cam" data-nosave title="Camera">${talkers.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}</select><button type="button" class="small" id="q-say-copy">📋 Copy the example automation</button></div>`
+          <p>In an automation, add the action <b>Text: Set value</b> or <b>Select: Select option</b> and choose the camera's <b>Say</b> or <b>Say a sentence</b>.</p>`
         : '<p>No camera has two-way audio on. Turn it on in the camera\u2019s settings; the camera then gets a \u201cSay\u201d text box and a list of your ready phrases in Home Assistant.</p>'}</details>
-    </div><div id="q-st-list"></div><div class="actions"><button class="primary">Save</button></div></form>`;
+    <div class="form">
+      <span></span><label class="check"><input type="checkbox" id="q-states" ${q.states !== false ? 'checked' : ''}> Send learned states${tip('Each learned state (Settings \u2192 Learned states: garage door open / closed \u2026) becomes a sensor on its camera, with the score and when it was last checked as attributes, and a \u201ccheck now\u201d button. Example automation: close the garage door at 22:00 if it is open.')}</label>
+      <span></span><label class="check"><input type="checkbox" id="q-plates" ${q.plates !== false ? 'checked' : ''}> Send the number plates in the picture${tip('A \u201cNumber plate\u201d sensor on each camera that looks for vehicles: the plate GAZE can read now, or \u201cNo plate\u201d. With more than one they are separated by commas; whose vehicle it is (Settings \u2192 People & vehicles) is in its attributes. While a vehicle moves, GAZE reads the camera\u2019s full-quality picture twice a second, which takes some processor time.')}${settings.ai && settings.ai.plates === false ? ' <span class="muted small">Reading number plates is off (Settings \u2192 People &amp; vehicles)</span>' : ''}</label>
+      <span></span><label class="check"><input type="checkbox" id="q-faces" ${q.faces !== false ? 'checked' : ''}> Send who is in the picture${tip('Two more sensors on each camera that looks for people. \u201cWho is here\u201d: the names of the people you have added (Settings \u2192 People & vehicles), \u201cUnknown person\u201d, \u201cSomeone\u201d while no face has been seen clearly, or \u201cNobody\u201d. \u201cUnknown person\u201d: on once GAZE has had several clear looks at a face it doesn\u2019t know. When somebody comes, GAZE reads the camera\u2019s full-quality picture twice a second for up to 20 seconds, which takes some processor time.')}${settings.ai && settings.ai.faces === false ? ' <span class="muted small">Recognising faces is off (Settings \u2192 People &amp; vehicles)</span>' : ''}</label>
+    </div><div class="actions"><button class="primary">Save</button></div></form>`;
   const draw = () => {
     $('wh-list').innerHTML = hooks.length ? hooks.map((h, i) => `<div class="wh card" data-i="${i}" style="margin:0 0 10px;padding:12px">
       <div class="row"><label class="check" style="margin:0"><input type="checkbox" class="wh-on" ${h.enabled ? 'checked' : ''}></label><input type="text" class="wh-name" value="${esc(h.name)}" placeholder="Name, e.g. Porch light" style="width:200px"><input type="text" class="wh-url" inputmode="url" value="${esc(h.url)}" placeholder="https://…" style="flex:1"><button type="button" class="small wh-test">Test</button><button type="button" class="small danger wh-del">Delete</button></div>
@@ -17734,14 +17730,13 @@ function renderSmartHome(body) {
   const events = JSON.parse(JSON.stringify(q.events || []));
   // (An alert is made by a camera's detection: one without any can't.)
   const alerts = (c) => c.enabled && !c.remote && !!(c.detect.motion || c.detect.ai || c.onvif_events || (c.sound.enabled && c.sound.kinds.length));
-  body.querySelector('#f-mqtt').insertAdjacentHTML('afterend', `<form class="card" id="f-haevents"><h2>Home Assistant events${tip('Something a camera can\u2019t recognise by itself, a door that opens or the house alarm, becomes an alert in GAZE with the cameras\u2019 picture and video. Each event below appears in Home Assistant as a button; an automation there presses it.')}</h2>
+  body.querySelector('#f-ha').insertAdjacentHTML('afterend', `<form class="card" id="f-haevents"><h2>Home Assistant events${tip('Something a camera can\u2019t recognise by itself, a door that opens or the house alarm, becomes an alert in GAZE with the cameras\u2019 picture and video. Each event below appears in Home Assistant as a button; an automation there presses it.')}</h2>
     <p class="muted" style="margin-top:0">A door that opens, the doorbell, the house alarm: Home Assistant tells GAZE, and the cameras you tick make an alert of it, with video.</p>
     <div id="ha-list"></div>
     <details class="q-states"><summary>Set it up in Home Assistant</summary><ol class="steps">
-      <li>Add an event here, tick its cameras and save. ${st.connected ? '' : '(“Connect to an MQTT broker” above has to be on, and connected.) '}Home Assistant then has a button for it on GAZE's device, for example <b>Event: Garage door opened</b>.</li>
+      <li>Add an event here, tick its cameras and save. Home Assistant then has a button for it on GAZE's device, for example <b>Event: Garage door opened</b>.</li>
       <li>In Home Assistant: Settings → Automations &amp; scenes → Create automation. Under <b>When</b>, choose what happens: your garage door opens.</li>
-      <li>Under <b>Then do</b>, add the action <b>Button: Press</b> and choose the event's button. Save.</li></ol>
-      <p>An automation can also publish the event's name to <code>${esc((q.prefix || 'gaze').replace(/^\/+|\/+$/g, '') || 'gaze')}/event/set</code>.</p></details>
+      <li>Under <b>Then do</b>, add the action <b>Button: Press</b> and choose the event's button. Save.</li></ol></details>
     <div class="actions"><button type="button" id="ha-add">＋ Add an event</button><span class="spacer"></span><button class="primary">Save</button></div></form>`);
   const drawEvents = () => {
     const box = $('ha-list');
@@ -17765,10 +17760,9 @@ function renderSmartHome(body) {
   };
   // Each camera's video for other programs.
   const share = settings.share || {};
-  body.insertAdjacentHTML('beforeend', `<form class="card" id="f-share"><h2>Live video streams (Home Assistant)${tip('Each camera as an RTSP stream: full, fast video with sound, for Home Assistant or any program on your home network that plays RTSP (VLC, a TV box). GAZE passes on the video it already receives: the cameras get no further connection, nothing is converted, and recording is not affected. A camera that is off or private sends nothing.')}</h2>
+  body.insertAdjacentHTML('beforeend', `<form class="card" id="f-share"><h2>Live video streams${tip('Each camera as an RTSP stream: full, fast video with sound, for any program on your home network that plays RTSP (VLC, a TV box). Home Assistant finds them by itself with the GAZE integration. GAZE passes on the video it already receives: the cameras get no further connection, nothing is converted, and recording is not affected. A camera that is off or private sends nothing.')}</h2>
     <p class="muted" style="margin-top:0">Full-speed video of each camera, for Home Assistant and other programs on your home network.</p>
     <div class="form">
-      <span></span><label class="check"><input type="checkbox" id="q-share" ${share.enabled ? 'checked' : ''}> Offer live video streams</label>
       <label for="q-share-port">Port${tip('8554 is the usual one. Choose another if a program on this computer already uses it.')}</label><div><input type="number" id="q-share-port" min="1024" max="65535" value="${+share.port || 8554}" style="width:100px"></div>
     </div>
     <div id="share-cams"></div>
@@ -17781,7 +17775,7 @@ function renderSmartHome(body) {
     const line = (c, path, what) => path ? `<div class="row" style="margin-top:6px"><span class="muted small" style="width:110px">${what}</span><input type="text" readonly data-nosave value="${esc(`rtsp://${host}:${r.port}/${path}`)}" aria-label="${esc(c.name)}: ${what}" style="flex:1"><button type="button" class="share-copy">📋 Copy</button></div>` : '';
     box.innerHTML = `<p>${r.works ? '<span class="okc">● Ready</span>' : `<span class="muted">● ${esc(r.status || 'Starting…')}</span>`}</p>
       ${r.cameras.map(c => `<div style="margin-bottom:14px"><b>${esc(c.name)}</b>${line(c, c.main, 'Full quality')}${line(c, c.sub, 'Low resolution')}</div>`).join('') || '<p class="muted">No cameras are on.</p>'}
-      <details class="q-states"><summary>Add a camera to Home Assistant</summary><ol class="steps">
+      <details class="q-states"><summary>Add a camera to Home Assistant without the integration</summary><ol class="steps">
         <li>Copy a camera's address above. On a dashboard with several cameras, the low resolution is the one that starts quickly and plays everywhere.</li>
         <li>In Home Assistant: Settings → Devices &amp; services → Add integration → <b>Generic Camera</b>.</li>
         <li>Paste it as the <b>Stream source URL</b>, leave the rest as it is, and submit.</li></ol></details>
@@ -17793,7 +17787,7 @@ function renderSmartHome(body) {
   shareCams();
   $('f-share').onsubmit = async (e) => {
     e.preventDefault();
-    await saveSettings({share: {enabled: chk('q-share'), port: Math.round(num('q-share-port')) || 8554}});
+    await saveSettings({share: {port: Math.round(num('q-share-port')) || 8554}});
     shareCams();
   };
   // The overview: every camera in one picture, with a private link.
@@ -17810,6 +17804,27 @@ function renderSmartHome(body) {
     <p class="muted" style="margin-top:0">Each new alert is sent to these addresses (POST, JSON: camera, what was seen, time, notes, plates, names).</p>
     <div id="wh-list"></div>
     <div class="actions"><button type="button" id="wh-add">＋ Add a webhook</button><span class="spacer"></span><button type="button" class="primary" id="wh-save">Save webhooks</button></div></div>`);
+  body.insertAdjacentHTML('beforeend', `<form class="card" id="f-mqtt"><h2>MQTT${tip('Only needed for other home automation, or for a Home Assistant without the GAZE integration: with both, everything is there twice. MQTT is how home automation systems talk to each other. GAZE sends, for every camera, a sensor for motion (something is moving now) and one for each object (on while it is in the picture, also when parked or standing still) with how many there are, a live picture, the last alert picture, an \u201calert\u201d event, whether each camera is online, and a Home / Away / Night switch. Example automation: turn the porch light on when Front Door sees a person after dark.')}</h2>
+    <p class="muted" style="margin-top:0">${st.connected ? '<span class="okc">● Connected</span>' : q.enabled ? `<span class="errc">● Not connected${st.error ? ': ' + esc(st.error) : ''}</span>` : 'Off.'} Home Assistant doesn\u2019t need this: it has the GAZE integration above. This is for other home automation.</p>
+    <div class="form">
+      <span></span><label class="check"><input type="checkbox" id="q-on" ${q.enabled ? 'checked' : ''}> Connect to an MQTT broker</label>
+      <label for="q-host">Broker address${tip('The computer running the MQTT broker \u2014 usually your Home Assistant box. Example: 192.168.1.20 or homeassistant.local. Port 1883 is the usual one.')}</label><div class="row"><input type="text" id="q-host" value="${esc(q.host || '')}" placeholder="e.g. homeassistant.local" style="flex:3"><input type="number" id="q-port" value="${q.port || 1883}" min="1" max="65535" style="flex:1" title="Port (1883)"></div>
+      <label for="q-user">Login</label><div class="row"><input type="text" id="q-user" value="${esc(q.username || '')}" placeholder="user name" style="flex:1" autocomplete="off"><input type="password" id="q-pass" placeholder="${q.has_password ? 'Saved – leave empty to keep' : 'password'}" style="flex:1" autocomplete="new-password"></div>
+      <label for="q-prefix">Topic prefix${tip('Every message GAZE sends starts with this, e.g. gaze/front_door/person. Only change it if you run more than one GAZE.')}</label><div><input type="text" id="q-prefix" value="${esc(q.prefix || 'gaze')}" style="width:160px"></div>
+      <span></span><label class="check"><input type="checkbox" id="q-disc" ${q.discovery !== false ? 'checked' : ''}> Add everything to Home Assistant automatically${tip('Home Assistant \u201cdiscovery\u201d: each camera appears as a device with its sensors, without writing any YAML.')}</label>
+      <span></span><label class="check"><input type="checkbox" id="q-live" ${q.live !== false ? 'checked' : ''}> Send a live picture of each camera${tip('A \u201cLive picture\u201d camera appears on each camera in Home Assistant by itself, with a new picture about every second. For smooth video use the live video streams.')}</label>
+      <span></span><div><label class="check"><input type="checkbox" id="q-notify" ${q.notify ? 'checked' : ''}> Send phone notifications by MQTT${tip('Everything ticked for the phone under Settings \u2192 Notifications (and Parcels, Learned states) also goes to Home Assistant, which passes it to its app on your phone, with the picture. How often, Home / Away / Night and snoozing apply as they do there. It works with or without ntfy; with both you are told twice.')}</label>
+        <details class="q-states" id="q-ha" ${q.notify ? '' : 'hidden'}><summary>Set it up in Home Assistant (once)</summary>
+          <ol class="steps">
+            <li>In Home Assistant, open Developer tools → Actions and type <code>notify.mobile_app</code>: your phone is in the list. Enter its name here: <input type="text" id="q-ha-phone" placeholder="mobile_app_my_phone" autocapitalize="off" spellcheck="false" style="width:220px"></li>
+            <li><button type="button" class="small" id="q-ha-copy">📋 Copy the automation</button></li>
+            <li>In Home Assistant: Settings → Automations &amp; scenes → Create automation → Create new automation → ⋮ → Edit in YAML. Replace what is there with it, and save.</li>
+            <li><button type="button" class="small" id="q-ha-test">Send a test</button> after saving this page. (It goes to every phone and email channel that is on.)</li></ol></details></div>
+      <span></span><details class="q-states"><summary>Commands</summary>
+          <p>GAZE does what is published on these topics: <code>${pre}/mode/set</code> (home, away, night), <code>${pre}/&lt;camera&gt;/siren/set</code> and <code>…/private/set</code> (ON, OFF), <code>…/say</code> (any text), <code>…/ptz/set</code> (left, right, up, down, zoom_in, zoom_out, home, or for example <code>{"pan": 0.5, "seconds": 2}</code>, from -1 to 1) and <code>${pre}/event/set</code> (the name of an event above).</p>
+          ${talkers.length ? `<p>An example for Home Assistant, a camera that speaks when it sees a person:</p>
+          <div class="row"><select id="q-say-cam" data-nosave title="Camera">${talkers.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}</select><button type="button" class="small" id="q-say-copy">📋 Copy the example automation</button></div>` : ''}</details>
+    </div><div id="q-st-list"></div><div class="actions"><button class="primary">Save</button></div></form>`);
   draw();
   body.querySelectorAll('.sh-nav a').forEach(a => a.onclick = (e) => { e.preventDefault(); $(a.dataset.to).scrollIntoView({behavior: 'smooth', block: 'start'}); });
   let ovKey = '', ovCamKeys = {};
@@ -17881,9 +17896,13 @@ function renderSmartHome(body) {
     if (!(settings.mqtt || {}).notify) return toast('Tick it and save first', true);
     try { await api('api/notify/test', {method: 'POST', json: settings.notify}); toast('Sent — check your phone'); } catch (e) { toast(e.message, true); }
   };
+  $('f-ha').onsubmit = (e) => {
+    e.preventDefault();
+    saveSettings({mqtt: {...settings.mqtt, password: '', states: chk('q-states'), plates: chk('q-plates'), faces: chk('q-faces')}}, 'Saved');
+  };
   $('f-mqtt').onsubmit = async (e) => {
     e.preventDefault();
-    await saveSettings({mqtt: {...settings.mqtt, enabled: chk('q-on'), host: val('q-host').trim(), port: Math.round(num('q-port')) || 1883, username: val('q-user').trim(), password: val('q-pass'), prefix: val('q-prefix').trim() || 'gaze', discovery: chk('q-disc'), states: chk('q-states'), live: chk('q-live'), plates: chk('q-plates'), faces: chk('q-faces'), notify: chk('q-notify')}}, 'Saved — connecting');
+    await saveSettings({mqtt: {...settings.mqtt, enabled: chk('q-on'), host: val('q-host').trim(), port: Math.round(num('q-port')) || 1883, username: val('q-user').trim(), password: val('q-pass'), prefix: val('q-prefix').trim() || 'gaze', discovery: chk('q-disc'), live: chk('q-live'), notify: chk('q-notify')}}, 'Saved — connecting');
     setTimeout(async () => { await loadSettings().catch(() => {}); if (drawnHere(body, 'smarthome') && settingsIdle()) drawSection(body); }, 2500);
   };
 }
@@ -17897,7 +17916,7 @@ function renderOverview(body) {
   const on = cams.filter(c => c.enabled), off = on.filter(c => camState(c).cls === 'retrying'), conn = on.filter(c => camState(c).cls === 'connecting');
   const rec = on.filter(c => ['recording', 'armed'].includes(camState(c).cls));
   const ai = settings.ai && settings.ai.provider !== 'none', aiCams = on.filter(c => c.ai).length;
-  const hass = !!(settings.mqtt && settings.mqtt.enabled && settings.mqtt.notify), phone = (n.enabled && !!n.topic) || hass, mail = !!(n.email && n.email.enabled && n.email.host && n.email.to);
+  const hass = !!(settings.home || {}).tells, phone = (n.enabled && !!n.topic) || hass, mail = !!(n.email && n.email.enabled && n.email.host && n.email.to);
   const mode = (settings.modes && settings.modes.current) || 'home';
   const disk = status && status.disk, freePct = disk && disk.total ? Math.round(disk.free / disk.total * 100) : null;
   const errs = (status && status.problems && status.problems.errors) || 0;
@@ -17951,7 +17970,7 @@ function renderModes(body) {
     <label>Away after nobody is seen for <input type="number" id="pr-min" min="1" max="240" value="${(md.presence || {}).away_minutes || 15}" style="width:70px"> minutes</label>
     <div id="pr-st" class="muted small"></div>
     <details style="margin-top:8px"><summary>Home Assistant or another system</summary>
-      <p class="small">With <b>Home Assistant (MQTT)</b> connected (Settings \u2192 Smart home), publish <code>home</code> or <code>not_home</code> to <code>${mqPre}/presence/set</code>. Example automation:</p>
+      <p class="small">With <b>MQTT</b> connected (Settings \u2192 Smart home), publish <code>home</code> or <code>not_home</code> to <code>${mqPre}/presence/set</code>. Example automation:</p>
       <pre class="small">trigger:
   - platform: state
     entity_id: zone.home

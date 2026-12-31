@@ -226,6 +226,7 @@ fn parameterised_routes_are_covered_or_reviewed() {
 fn new_ways_into_an_account_need_the_password_again() {
     let src = source();
     let makes = [
+        "make_token",
         "users.new_token",
         "users.finish_two_step",
         "users.stop_two_step",
@@ -598,7 +599,7 @@ fn everything_that_stays_open_watches_its_access() {
     }
     sockets.sort_unstable();
     pictures.sort_unstable();
-    assert_eq!(sockets, ["live_video_ws", "live_ws", "talk_ws"]);
+    assert_eq!(sockets, ["home_ws", "live_video_ws", "live_ws", "talk_ws"]);
     assert_eq!(pictures, ["live_mjpeg", "overview_mjpeg", "preview_stream"]);
     for (path, on) in [
         (route_of("live_mjpeg"), true),
@@ -719,4 +720,52 @@ fn viewers_can_load_previews_but_not_settings() {
     assert!(!allowed(Operator, &del, "/api/cameras/front/recordings/a.mp4"));
     assert!(allowed(Admin, &del, "/api/cameras/front/events/ev-1"));
     assert!(allowed(Operator, &post, "/api/cameras/front/ptz/stop"));
+}
+
+/// Keys for other programs: made by administrators, and one for Home Assistant opens only what it needs.
+#[test]
+fn a_token_for_home_assistant_is_good_for_nothing_else() {
+    use crate::users::{Role::*, Users};
+    let (get, post, delete) = (Method::GET, Method::POST, Method::DELETE);
+    assert!(allowed(Admin, &post, "/api/auth/tokens") && !allowed(Operator, &post, "/api/auth/tokens") && !allowed(Viewer, &post, "/api/auth/tokens"));
+    assert!(allowed(Viewer, &delete, "/api/auth/tokens/x") && allowed(Viewer, &post, "/api/auth/notifier"), "their own ones are theirs to remove");
+    assert!(allowed(Admin, &get, "/api/home/ws") && !allowed(Operator, &get, "/api/home/ws") && !allowed(Viewer, &get, "/api/home/ws"));
+    let dir = std::env::temp_dir().join(format!("nvr-home-token-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let u = Users::open(&dir);
+    u.setup("home-admin", "a good password").unwrap();
+    let (_, home) = u.make_token("home-admin", "Home Assistant", true).unwrap();
+    let (_, full) = u.make_token("home-admin", "script", false).unwrap();
+    let u = Users::open(&dir); // (Kept across a restart.)
+    let may = |t: &str, m: &Method, p: &str| {
+        let user = u.token_user(t).unwrap();
+        still_holds(&u, &dir, &Way::Token(t.to_string()), m, p, Some(&user))
+    };
+    for p in [
+        "/api/home/ws",
+        "/api/status",
+        "/api/streams",
+        "/api/recordings",
+        "/overview.jpg",
+        "/overview.mjpeg",
+        "/live/front/frame.jpg",
+        "/media/front/events/a.jpg",
+        "/media/front/play/rec/a.mp4",
+    ] {
+        assert!(may(&home, &get, p), "{p}");
+    }
+    for (m, p) in [
+        (&get, "/api/settings"),
+        (&get, "/api/users"),
+        (&get, "/api/logs"),
+        (&post, "/api/auth/tokens"),
+        (&delete, "/api/recordings"),
+        (&post, "/api/status"),
+        (&delete, "/media/front/events/a.jpg"),
+        (&get, "/live/front/audio.mp3"),
+    ] {
+        assert!(!may(&home, m, p) && may(&full, m, p), "{p}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
