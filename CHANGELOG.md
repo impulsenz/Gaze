@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## Unreleased
+## 1.0.74 — December 2026
 
 * **Everything for Home Assistant now goes through the GAZE integration.** Motion, people, vehicles, faces, parcels, sounds, learned states, statistics, the mode, siren, private, speaking and moving cameras: all of it is there without MQTT. Update **GAZE** in HACS, restart Home Assistant, and it appears. Settings → Smart home shows whether Home Assistant is connected, with the steps to set it up.
 * **A GAZE page in Home Assistant's sidebar,** made for you: your cameras live, their states, alerts with video, statistics, and GAZE's computer. Change it like any dashboard.
