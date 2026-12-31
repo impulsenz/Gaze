@@ -13,6 +13,7 @@ mod camcheck;
 mod camclock;
 mod camlog;
 mod camstats;
+mod camup;
 mod cases;
 mod clip;
 mod clock;
@@ -498,6 +499,7 @@ fn start_jobs(mgr: &std::sync::Arc<manager::Manager>) {
     job(mgr, "webhooks", hooks::run);
     job(mgr, "cameras' own alerts", onvif_events::run);
     job(mgr, "cameras' clocks", camclock::run);
+    job(mgr, "cameras' time online", camup::run);
     piper::init(&mgr.data_dir);
     library::init(&mgr.data_dir);
     hls::init(&mgr.data_dir);

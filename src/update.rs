@@ -526,7 +526,7 @@ pub fn swap_in(new: &Path, exe: &Path) -> Result<PathBuf> {
     }
 }
 
-/// One release on GitHub, for "Other versions" (Settings → About).
+/// One release on GitHub, for "Other versions" (Settings → About) and what's new before an update.
 #[derive(Debug, Clone, Serialize)]
 pub struct Release {
     pub version: String,
@@ -537,6 +537,8 @@ pub struct Release {
     pub current: bool,
     /// It has the program for this computer, with its checksum.
     pub ready: bool,
+    /// What's new in it (its section of the changelog).
+    pub notes: String,
 }
 
 /// A release tag that is safe to put in a download address ("v1.0.32").
@@ -546,7 +548,7 @@ fn tag_ok(tag: &str) -> bool {
 
 /// The releases on GitHub, newest first (drafts and test releases left
 /// out). Asks GitHub's API once (it allows 60 an hour without signing in),
-/// so only when someone opens "Other versions".
+/// so only when someone opens "Other versions" or is about to update (what's new).
 pub async fn releases(repo: &str) -> Result<Vec<Release>> {
     let resp =
         client()?.get(format!("{}/repos/{repo}/releases?per_page=40", api_base())).header("Accept", "application/vnd.github+json").send().await.context("cannot reach GitHub")?;
@@ -569,7 +571,14 @@ fn release_list(list: &[Value], wanted: &[&str]) -> Vec<Release> {
             let assets: Vec<&str> = r["assets"].as_array().map(|a| a.iter().filter_map(|x| x["name"].as_str()).collect()).unwrap_or_default();
             let ready = wanted.iter().any(|n| assets.contains(n) && assets.contains(&format!("{n}.sha256").as_str()));
             let version = tag.trim_start_matches(['v', 'V']).to_string();
-            Some(Release { current: parse_version(&version) == parse_version(VERSION), version, tag, published: r["published_at"].as_str().map(String::from), ready })
+            Some(Release {
+                current: parse_version(&version) == parse_version(VERSION),
+                version,
+                tag,
+                published: r["published_at"].as_str().map(String::from),
+                ready,
+                notes: r["body"].as_str().unwrap_or("").to_string(),
+            })
         })
         .collect();
     out.sort_by_key(|r| std::cmp::Reverse(parse_version(&r.tag)));
@@ -841,7 +850,7 @@ mod tests {
         let list: Vec<Value> = serde_json::from_str(
             r#"[
             {"tag_name":"v1.0.2","published_at":"2026-12-01T10:00:00Z","assets":[{"name":"GAZE.exe"},{"name":"GAZE.exe.sha256"}]},
-            {"tag_name":"v1.0.10","published_at":"2026-12-09T10:00:00Z","assets":[{"name":"GAZE.exe"},{"name":"GAZE.exe.sha256"}]},
+            {"tag_name":"v1.0.10","published_at":"2026-12-09T10:00:00Z","body":"* New","assets":[{"name":"GAZE.exe"},{"name":"GAZE.exe.sha256"}]},
             {"tag_name":"v1.0.3","assets":[{"name":"GAZE.exe"}]},
             {"tag_name":"v2.0.0","draft":true,"assets":[]},
             {"tag_name":"v1.1.0-beta","prerelease":true,"assets":[]},
@@ -853,6 +862,7 @@ mod tests {
         let v: Vec<(&str, bool)> = r.iter().map(|r| (r.version.as_str(), r.ready)).collect();
         assert_eq!(v, [("1.0.10", true), ("1.0.3", false), ("1.0.2", true)], "newest first; drafts, test releases and odd tags left out; no checksum, not ready");
         assert_eq!(r[0].published.as_deref(), Some("2026-12-09T10:00:00Z"));
+        assert_eq!((r[0].notes.as_str(), r[1].notes.as_str()), ("* New", ""));
         assert!(release_list(&list, &[]).iter().all(|r| !r.ready), "nothing ready-made for this computer");
         assert!(!tag_ok("v1.0.4/../x") && !tag_ok("latest") && tag_ok("v1.0.32"));
     }

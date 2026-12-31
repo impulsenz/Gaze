@@ -152,6 +152,9 @@ jobs:
       - name: Faces to check (buttons stay in place, every fast answer is saved)
         if: ${{ !cancelled() && steps.smoke.outcome != 'skipped' }}
         run: node tools/e2e/faces.js
+      - name: What is new, before an update
+        if: ${{ !cancelled() && steps.smoke.outcome != 'skipped' }}
+        run: node tools/e2e/update-review.js
       - name: One camera, opened
         if: ${{ !cancelled() && steps.smoke.outcome != 'skipped' }}
         run: node tools/e2e/camera-view.js

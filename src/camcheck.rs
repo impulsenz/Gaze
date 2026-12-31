@@ -994,7 +994,11 @@ pub mod tests {
             } else if body.contains("GetCapabilities") {
                 // (An address only the camera itself knows.)
                 let ptz = if self.moves { "<tt:PTZ><tt:XAddr>http://10.9.8.7/onvif/ptz</tt:XAddr></tt:PTZ>" } else { "" };
-                format!("<tt:Media><tt:XAddr>http://10.9.8.7/onvif/media</tt:XAddr></tt:Media>{ptz}")
+                format!("<tt:Media><tt:XAddr>http://10.9.8.7/onvif/media</tt:XAddr></tt:Media><tt:Events><tt:XAddr>http://10.9.8.7/onvif/events</tt:XAddr></tt:Events>{ptz}")
+            } else if body.contains("CreatePullPointSubscription") {
+                "<wsa5:Address>http://10.9.8.7/onvif/pull</wsa5:Address>".into()
+            } else if body.contains("PullMessages") {
+                r#"<wsnt:NotificationMessage><wsnt:Topic>tns1:Monitoring/OperatingTime/LastReboot</wsnt:Topic><wsnt:Message><tt:Message PropertyOperation="Initialized"><tt:Data><tt:SimpleItem Name="Status" Value="2026-11-05T06:07:08Z"/></tt:Data></tt:Message></wsnt:Message></wsnt:NotificationMessage>"#.into()
             } else if body.contains("GetProfiles") {
                 let of = |n: usize| {
                     let ptz =

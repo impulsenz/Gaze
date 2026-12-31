@@ -75,7 +75,20 @@ pub fn parse_messages(xml: &str) -> Vec<(String, bool)> {
     out
 }
 
-struct Client {
+/// When the camera last started, by its own clock, if a PullMessages answer says so.
+pub(crate) fn last_start(xml: &str) -> Option<crate::clock::DateTime<crate::clock::Utc>> {
+    let said = elements(xml, "NotificationMessage").into_iter().filter(|(_, part)| text(part, "Topic").to_lowercase().ends_with("operatingtime/lastreboot"));
+    said.filter_map(|(_, part)| {
+        let data = elements(part, "Data").first().map_or(part, |(_, inner)| *inner);
+        // (Without a zone it is UTC, as all times in ONVIF.)
+        let time = |v: String| [v.clone(), format!("{v}Z")].iter().find_map(|v| crate::clock::DateTime::parse_from_rfc3339(v).ok());
+        attr_values(data, "SimpleItem", "Value").into_iter().find_map(time).map(|t| t.with_timezone(&crate::clock::Utc))
+    })
+    .next_back()
+}
+
+/// Asks a camera for its events.
+pub(crate) struct Client {
     http: reqwest::Client,
     t: Target,
 }
@@ -87,36 +100,54 @@ impl Client {
         let ns = r#" xmlns:wsa="http://www.w3.org/2005/08/addressing" xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2" xmlns:tev="http://www.onvif.org/ver10/events/wsdl""#;
         soap(&self.http, &self.t, url, Message { action, body, head: &head, ns }).await
     }
+
+    pub(crate) fn new(t: Target) -> Result<Self> {
+        Ok(Self { http: reqwest::Client::builder().timeout(Duration::from_secs(25)).build()?, t })
+    }
+
+    /// Begin to listen: the address to ask for events at.
+    pub(crate) async fn subscribe(&self) -> Result<String> {
+        let caps = self
+            .call(
+                &self.t.device_url(),
+                "http://www.onvif.org/ver10/device/wsdl/GetCapabilities",
+                r#"<GetCapabilities xmlns="http://www.onvif.org/ver10/device/wsdl"><Category>Events</Category></GetCapabilities>"#,
+            )
+            .await?;
+        let events = capability_xaddr(&caps, "Events").ok_or_else(|| {
+            unusual(&self.t, "there are no events among its services", &caps);
+            anyhow::anyhow!("this camera doesn't offer ONVIF events")
+        })?;
+        let events = self.t.service(&events);
+        let sub = self
+            .call(
+                &events,
+                "http://www.onvif.org/ver10/events/wsdl/EventPortType/CreatePullPointSubscriptionRequest",
+                "<tev:CreatePullPointSubscription><tev:InitialTerminationTime>PT120S</tev:InitialTerminationTime></tev:CreatePullPointSubscription>",
+            )
+            .await?;
+        tag_text(&sub, "Address").map(|a| self.t.service(&a)).ok_or_else(|| {
+            unusual(&self.t, "no address in its answer to the subscription", &sub);
+            anyhow::anyhow!("the camera didn't give a subscription address")
+        })
+    }
+
+    /// What happened since the last time, or within `secs` seconds.
+    pub(crate) async fn pull(&self, addr: &str, secs: u32) -> Result<String> {
+        let body = format!("<tev:PullMessages><tev:Timeout>PT{secs}S</tev:Timeout><tev:MessageLimit>32</tev:MessageLimit></tev:PullMessages>");
+        self.call(addr, "http://www.onvif.org/ver10/events/wsdl/PullPointSubscription/PullMessagesRequest", &body).await
+    }
+
+    pub(crate) async fn unsubscribe(&self, addr: &str) {
+        let _ = self.call(addr, "http://docs.oasis-open.org/wsn/bw-2/SubscriptionManager/UnsubscribeRequest", "<wsnt:Unsubscribe/>").await;
+    }
 }
 
 /// One camera: subscribe, then keep pulling events until it fails or the
 /// settings change.
 async fn watch(mgr: Arc<Manager>, cam: CameraConfig) -> Result<()> {
-    let t = Target::from(&cam, &cam.ptz)?;
-    let c = Client { http: reqwest::Client::builder().timeout(Duration::from_secs(25)).build()?, t };
-    let caps = c
-        .call(
-            &c.t.device_url(),
-            "http://www.onvif.org/ver10/device/wsdl/GetCapabilities",
-            r#"<GetCapabilities xmlns="http://www.onvif.org/ver10/device/wsdl"><Category>Events</Category></GetCapabilities>"#,
-        )
-        .await?;
-    let events = capability_xaddr(&caps, "Events").ok_or_else(|| {
-        unusual(&c.t, "there are no events among its services", &caps);
-        anyhow::anyhow!("this camera doesn't offer ONVIF events")
-    })?;
-    let events = c.t.service(&events);
-    let sub = c
-        .call(
-            &events,
-            "http://www.onvif.org/ver10/events/wsdl/EventPortType/CreatePullPointSubscriptionRequest",
-            "<tev:CreatePullPointSubscription><tev:InitialTerminationTime>PT120S</tev:InitialTerminationTime></tev:CreatePullPointSubscription>",
-        )
-        .await?;
-    let addr = tag_text(&sub, "Address").map(|a| c.t.service(&a)).ok_or_else(|| {
-        unusual(&c.t, "no address in its answer to the subscription", &sub);
-        anyhow::anyhow!("the camera didn't give a subscription address")
-    })?;
+    let c = Client::new(Target::from(&cam, &cam.ptz)?)?;
+    let addr = c.subscribe().await?;
     set(&cam.id, |s| {
         s.connected = true;
         s.error = None;
@@ -130,7 +161,7 @@ async fn watch(mgr: Arc<Manager>, cam: CameraConfig) -> Result<()> {
     let mut unused: HashMap<String, std::time::Instant> = HashMap::new();
     loop {
         if mgr.config().cameras.iter().find(|x| x.id == cam.id) != Some(&cam) {
-            let _ = c.call(&addr, "http://docs.oasis-open.org/wsn/bw-2/SubscriptionManager/UnsubscribeRequest", "<wsnt:Unsubscribe/>").await;
+            c.unsubscribe(&addr).await;
             return Ok(());
         }
         if renewed.elapsed() > Duration::from_secs(60) {
@@ -138,13 +169,10 @@ async fn watch(mgr: Arc<Manager>, cam: CameraConfig) -> Result<()> {
                 .await?;
             renewed = std::time::Instant::now();
         }
-        let xml = c
-            .call(
-                &addr,
-                "http://www.onvif.org/ver10/events/wsdl/PullPointSubscription/PullMessagesRequest",
-                "<tev:PullMessages><tev:Timeout>PT10S</tev:Timeout><tev:MessageLimit>32</tev:MessageLimit></tev:PullMessages>",
-            )
-            .await?;
+        let xml = c.pull(&addr, 10).await?;
+        if let Some(at) = last_start(&xml) {
+            crate::camup::told(&cam, at, crate::onvif::Onvif::default().clock(&c.t).await.map_or(0.0, |k| k.ahead));
+        }
         let messages = parse_messages(&xml);
         if messages.is_empty() && xml.contains("NotificationMessage") {
             unusual(&c.t, "events that GAZE can't read", &xml);
@@ -210,6 +238,11 @@ mod tests {
     fn reads_camera_events() {
         let xml = r#"<s:Body><tev:PullMessagesResponse><wsnt:NotificationMessage><wsnt:Topic Dialect="x">tns1:RuleEngine/PeopleDetector/People</wsnt:Topic><wsnt:Message><tt:Message UtcTime="t"><tt:Source><tt:SimpleItem Name="VideoSourceConfigurationToken" Value="vsconf"/></tt:Source><tt:Data><tt:SimpleItem Name="IsPeople" Value="true"/></tt:Data></tt:Message></wsnt:Message></wsnt:NotificationMessage><wsnt:NotificationMessage><wsnt:Topic Dialect="x">tns1:RuleEngine/CellMotionDetector/Motion</wsnt:Topic><wsnt:Message><tt:Message><tt:Data><tt:SimpleItem Name="IsMotion" Value="false"/></tt:Data></tt:Message></wsnt:Message></wsnt:NotificationMessage></tev:PullMessagesResponse></s:Body>"#;
         let m = parse_messages(xml);
+        assert_eq!(last_start(xml), None);
+        let start = |v: &str| {
+            last_start(&format!(r#"<wsnt:NotificationMessage><wsnt:Topic>tns1:Monitoring/OperatingTime/LastReboot</wsnt:Topic><wsnt:Message><tt:Message UtcTime="2026-12-01T00:00:00Z"><tt:Source/><tt:Data><tt:SimpleItem Name="Status" Value="{v}"/></tt:Data></tt:Message></wsnt:Message></wsnt:NotificationMessage>"#)).map(|t| t.timestamp())
+        };
+        assert!(start("2026-11-05T06:07:08Z").is_some() && start("2026-11-05T06:07:08") == start("2026-11-05T06:07:08Z") && start("true").is_none());
         assert_eq!(m, vec![("tns1:RuleEngine/PeopleDetector/People".to_string(), true), ("tns1:RuleEngine/CellMotionDetector/Motion".to_string(), false)]);
         assert_eq!(meaning(&m[0].0, false).unwrap().0, "person");
         assert!(meaning(&m[1].0, false).is_none());

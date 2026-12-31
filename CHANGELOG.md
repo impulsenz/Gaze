@@ -1,5 +1,12 @@
 # What's new in GAZE
 
+## Unreleased
+
+* **Read what's new before you update.** **Update now** first opens a window with the changelog to scroll through: every version since yours, newest first. Nothing is installed until you press **Update now** there; **Not now** leaves everything as it is. Choosing another version under Settings → About shows that version's changes too. (Automatic updates, if you turned them on, still install by themselves.)
+* **Home Assistant: Time online for each camera.** Since when the camera itself has been on, as the camera says over ONVIF: a restart or a power cut of the camera sets it back, a restart of GAZE doesn't. Cameras that don't tell this show "Unknown".
+* **Home Assistant: Animals today and Packages today are gone** from each camera. They disappear by themselves. (The numbers are still among the attributes of **Alerts today**.)
+* What's new, after an update, shows its points as a list again.
+
 ## 1.0.73 — December 2026
 
 * **Full-speed live video in Home Assistant.** GAZE can now offer each camera as a real video stream (RTSP) with sound, instead of only a picture a second. Switch it on under Settings → Smart home → **Live video streams**, copy a camera's address, and add it in Home Assistant as a **Generic Camera**. It plays in any other program on your home network that takes RTSP, too. Your cameras get no further connection, the video isn't converted, and recording doesn't depend on it. A camera that is off or private sends nothing. Each address has its own key and opens only that camera; the stream isn't encrypted, so use it on your home network only. Off until you switch it on.

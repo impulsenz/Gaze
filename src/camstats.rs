@@ -98,19 +98,20 @@ fn names(list: &[Named], name: impl Fn(&str) -> Option<String>) -> String {
 
 /// A sensor made of the figures: (key, name, its value, the attributes, icon, whether it is a number).
 pub type Sensor = (&'static str, &'static str, &'static str, &'static str, &'static str, bool);
-pub const SENSORS: [Sensor; 11] = [
+pub const SENSORS: [Sensor; 9] = [
     ("alerts_today", "Alerts today", "today.alerts", "today", "mdi:bell", true),
     ("alerts_week", "Alerts in 7 days", "week.alerts", "week", "mdi:bell-outline", true),
     ("people_today", "People today", "today.person", "", "mdi:walk", true),
     ("vehicles_today", "Vehicles today", "today.vehicle", "", "mdi:car", true),
-    ("animals_today", "Animals today", "today.animal", "", "mdi:paw", true),
-    ("packages_today", "Packages today", "today.package", "", "mdi:package-variant", true),
     ("motion_today", "Motion only today", "today.motion", "", "mdi:motion-sensor", true),
     ("known_people_today", "Known people today", "people_today", "", "mdi:account-group", false),
     ("plates_today", "Number plates today", "plates_today", "", "mdi:car-multiple", false),
     ("last_person", "Last known person", "last_person.what", "last_person", "mdi:account-clock", false),
     ("last_plate", "Last number plate", "last_plate.what", "last_plate", "mdi:car-clock", false),
 ];
+
+/// Sensors there were until 1.0.73: taken out of Home Assistant.
+pub const FORMER: [&str; 2] = ["animals_today", "packages_today"];
 
 #[cfg(test)]
 mod tests {

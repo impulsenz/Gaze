@@ -1,7 +1,7 @@
 // GAZE and Home Assistant over MQTT, with a stand-in broker: what GAZE announces; an event told by Home Assistant is an
 // alert on the cameras chosen for it under Settings → Smart home, and on no other; a camera switched to private from there
 // is neither shown nor recorded, says who did it, and comes back with the button on its picture; commands kept by the
-// broker aren't carried out. A viewer can't switch a camera to private.
+// broker aren't carried out. A viewer can't switch a camera to private. A camera that says when it last started is told of.
 //
 //   cargo build && node tools/e2e/home-assistant.js          # half a minute; needs ffmpeg too
 const { LOGIN, PORT, SHOTS, cam, cameras, must, sleep, test, until } = require('./common');
@@ -36,13 +36,30 @@ net.createServer((s) => {
   });
 }).listen(BROKER, '127.0.0.1');
 
+// ---- a camera's ONVIF side: it tells when it last started, to whoever begins to listen ----
+const STARTED = `${new Date(Date.now() - 3 * 864e5).toISOString().slice(0, 19)}Z`; let listeners = 0;
+function onvif(q, r) {
+  if (!q.url.startsWith('/onvif/')) return false;
+  let body = '';
+  q.on('data', (d) => { body += d; }).on('end', () => {
+    const now = new Date(), at = `http://127.0.0.1:${CAMERA}/onvif/events`;
+    if (/<\w*:?CreatePull/.test(body)) listeners++;
+    if (/<\w*:?Unsubscribe/.test(body)) listeners--;
+    r.writeHead(200, { 'Content-Type': 'application/soap+xml' });
+    r.end(`<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body>${/GetSystemDateAndTime/.test(body) ? `<tt:UTCDateTime><tt:Time><tt:Hour>${now.getUTCHours()}</tt:Hour><tt:Minute>${now.getUTCMinutes()}</tt:Minute><tt:Second>${now.getUTCSeconds()}</tt:Second></tt:Time><tt:Date><tt:Year>${now.getUTCFullYear()}</tt:Year><tt:Month>${now.getUTCMonth() + 1}</tt:Month><tt:Day>${now.getUTCDate()}</tt:Day></tt:Date></tt:UTCDateTime>`
+      : /GetCapabilities/.test(body) ? `<tt:Events><tt:XAddr>${at}</tt:XAddr></tt:Events>` : /CreatePull/.test(body) ? `<wsa5:Address>${at}</wsa5:Address>`
+        : /PullMessages/.test(body) ? `<wsnt:NotificationMessage><wsnt:Topic>tns1:Monitoring/OperatingTime/LastReboot</wsnt:Topic><wsnt:Message><tt:Message PropertyOperation="Initialized"><tt:Data><tt:SimpleItem Name="Status" Value="${STARTED}"/></tt:Data></tt:Message></wsnt:Message></wsnt:NotificationMessage>` : ''}</s:Body></s:Envelope>`);
+  });
+  return true;
+}
+
 const detect = '\n[cameras.detect]\nmotion = true\n', url = (n) => `http://127.0.0.1:${CAMERA}/${n}/main`;
 const toml = `[mqtt]\nenabled = true\nhost = "127.0.0.1"\nport = ${BROKER}\n`
   + cam('yard', `record_mode = "continuous"\ntalk = true\n${detect}`, { name: 'Yard', url: url('yard') })
-  + cam('drive', `record_mode = "continuous"\n${detect}`, { name: 'Drive', url: url('drive') })
+  + cam('drive', `record_mode = "continuous"\n${detect}[cameras.ptz]\nenabled = false\nhost = "127.0.0.1"\nport = ${CAMERA}\nusername = "a"\npassword = "b"\n`, { name: 'Drive', url: url('drive') })
   + cam('shed', `record_mode = "continuous"\n${detect.replace('true', 'false')}`, { name: 'Shed', url: url('shed') });
 
-test('home assistant', { toml, files: (dir) => cameras(dir, CAMERA, { yard: 'green', drive: 'blue', shed: 'gray' }) }, async ({ base, browser, ctx, page }) => {
+test('home assistant', { toml, files: (dir) => cameras(dir, CAMERA, { yard: 'green', drive: 'blue', shed: 'gray' }, onvif) }, async ({ base, browser, ctx, page }) => {
   const status = async (id) => (await (await ctx.request.get(`${base}/api/status`)).json()).cameras.find((c) => c.id === id);
   const records = async (id) => ((await status(id)).recorder || {}).state === 'recording';
   const alerts = async () => { const j = await (await ctx.request.get(`${base}/api/recordings?types=event&limit=50&from=${new Date(Date.now() - 36e5).toISOString()}&to=${new Date(Date.now() + 36e5).toISOString()}`)).json(); return j.items || j; };
@@ -53,6 +70,12 @@ test('home assistant', { toml, files: (dir) => cameras(dir, CAMERA, { yard: 'gre
   const said = (t) => topics.get(`homeassistant/${t}/config`);
   must(said('switch/gaze_yard_private') && said('siren/gaze_yard_siren'), 'the private switch or the siren isn’t announced');
   must(!said('siren/gaze_shed_siren') && !said('binary_sensor/gaze_yard_parcel') && !said('sensor/gaze_yard_who'), 'something the camera doesn’t have is announced');
+
+  // Since when a camera itself is on, from the camera; the sensors there were before are taken out.
+  await until('the camera’s last start', 20000, () => new Date(topics.get('gaze/drive/up_since')).getTime() === new Date(STARTED).getTime());
+  must(topics.get('gaze/yard/up_since') === 'None' && JSON.parse(said('sensor/gaze_drive_up_since')).device_class === 'timestamp', 'a start is told for a camera that doesn’t say');
+  await until('GAZE stopped listening', 5000, () => listeners === 0);
+  must(said('sensor/gaze_drive_alerts_today') && !said('sensor/gaze_drive_animals_today'), 'the sensors of what was counted');
 
   // An event set up on the page. The camera without detection can't be ticked.
   await page.goto(`${base}/#settings/smarthome`);

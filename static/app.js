@@ -11420,10 +11420,36 @@ function showUpdateBar(u) {
   bar.hidden = false; requestAnimationFrame(() => bar.classList.add('show'));
   $('ub-x').onclick = () => { store.set('upd-dismissed', u.latest); hide(); };
   $('ub-go').onclick = async () => {
-    const go = $('ub-go'); go.disabled = true; go.textContent = 'Starting…';
+    if (!await reviewUpdate({version: u.latest, notes: u.notes})) return;
+    const go = $('ub-go') || {};  // (the bar may be gone by now)
+    go.disabled = true; go.textContent = 'Starting…';
     try { await api('api/update/install', {method: 'POST'}); const busy = {...u, state: 'downloading', done: 0, total: 0, error: null}; showUpdateBar(busy); paintUpdBtn(busy); }
     catch (e) { toast(e.message, true); go.disabled = false; go.textContent = 'Update now'; }
   };
+}
+// Before a version is installed: what's new, to read through first; true once Update is pressed. An update shows every
+// version since the one running, newest first; going back to an older one shows that one. `u`: {version, notes}, `list`:
+// the releases, when they are known already.
+async function reviewUpdate(u, list) {
+  const now = status.version || '', older = cmpVersion(u.version, now) < 0;
+  let gone = false, answer;
+  const said = new Promise((r) => { answer = r; });
+  const {dlg, close} = openDialog('wn-dlg upd-dlg', `<div class="head"><h2>${older ? 'Go back to' : 'Update to'} GAZE ${esc(u.version)}</h2><span class="spacer"></span><button type="button" class="small" data-x aria-label="Close">✕</button></div>
+    <div class="body" tabindex="0"><p class="muted">Loading what's new…</p></div>
+    <div class="foot"><span class="muted small">${older ? 'Settings added after that version are forgotten if you change settings in it. ' : ''}GAZE restarts: a few seconds without recording.</span>
+      <div class="actions"><button type="button" data-x>Not now</button><button type="button" class="primary" data-k="yes">${older ? 'Go back' : 'Update now'}</button></div></div>`, () => { gone = true; answer(false); });
+  dlg.querySelector('[data-k=yes]').onclick = () => { answer(true); close(); };
+  const body = dlg.querySelector('.body');
+  body.focus();
+  if (!list) list = await api('api/update/releases').then(r => r.releases || [], () => []);
+  if (gone) return said;
+  let show = list.filter(v => older ? v.version === u.version : cmpVersion(v.version, now) > 0 && cmpVersion(v.version, u.version) <= 0);
+  // (GitHub couldn't be asked for the list: what the check found.)
+  if (!show.some(v => v.notes)) show = [{version: u.version, notes: u.notes}];
+  body.innerHTML = `<p class="muted">${older ? `You have GAZE ${esc(now)}, which is newer.` : `You have GAZE ${esc(now)}. ${show.length > 1 ? `What's new in the ${show.length} versions since:` : 'What\u2019s new:'}`}</p>`
+    + show.map(v => `<section><h3>GAZE ${esc(v.version)}${v.published ? ` <span class="muted small">${esc(fmtDate(v.published, 'D MMM YYYY'))}</span>` : ''}</h3>
+      ${v.notes ? mdLite(v.notes) : '<p class="muted">What\u2019s new in it couldn\u2019t be fetched from GitHub right now.</p>'}</section>`).join('');
+  return said;
 }
 let restartWait = null;
 function waitForGazeRestart() {
@@ -11474,7 +11500,7 @@ $('upd-btn').onclick = async () => {
   const tick = b.querySelector('.upd-tick'); if (tick) tick.remove();
   try {
     const u = await api('api/update/check', {method: 'POST'});
-    if (u.available) { store.set('upd-dismissed', ''); showUpdateBar({...(status.update || {}), available: true, latest: u.latest, state: u.state, published: u.published, error: null}); }
+    if (u.available) { store.set('upd-dismissed', ''); showUpdateBar({...(status.update || {}), available: true, latest: u.latest, state: u.state, published: u.published, notes: u.notes, error: null}); }
     else {
       toast(u.latest ? `GAZE is up to date (${u.current}).` : 'No releases found yet.');
       // A green tick after the button: checked, nothing new.
@@ -15599,7 +15625,7 @@ async function renderInfo(body) {
     box.innerHTML = `${u.error && checkedNow ? `<div class="errc small">${esc(u.error)}</div>` : ''}
       ${u.state === 'restarting' ? '<div class="okc">Installed — GAZE is restarting; this page reloads in a moment…</div>'
         : busy ? `<div>${u.state === 'downloading' ? 'Downloading' : 'Installing'} GAZE ${esc(u.latest || '')}… ${pct != null ? pct + '%' : ''}</div>${pct != null ? `<div class="bar"><div style="width:${pct}%"></div></div>` : ''}`
-        : u.available ? `<div class="row" style="gap:8px"><b class="okc">GAZE ${esc(u.latest)} is available</b><button type="button" class="primary" id="upd-go">Update now</button></div>${u.notes ? `<details style="margin-top:6px"><summary>What's new in ${esc(u.latest)}</summary><div class="muted">${mdLite(u.notes)}</div></details>` : ''}`
+        : u.available ? `<div class="row" style="gap:8px"><b class="okc">GAZE ${esc(u.latest)} is available</b><button type="button" class="primary" id="upd-go">Update now</button></div>`
         : `<div class="row" style="gap:8px"><button type="button" id="upd-check">Check for updates</button>${!checkedNow || u.error ? ''
             : !u.latest ? '<span class="muted">No releases found yet.</span>' : `<span class="upd-ok fresh">✓ Up to date (${esc(u.current)})</span>`}</div>`}`;
     if ($('upd-check')) $('upd-check').onclick = async () => {
@@ -15608,7 +15634,7 @@ async function renderInfo(body) {
       catch (e) { toast(e.message, true); show(await api('api/update')); }
     };
     if ($('upd-go')) $('upd-go').onclick = async () => {
-      if (!await askOk(`Update to GAZE ${u.latest} now? GAZE restarts (a few seconds without recording).`)) return;
+      if (!await reviewUpdate({version: u.latest, notes: u.notes})) return;
       try { await api('api/update/install', {method: 'POST'}); poll(); } catch (e) { toast(e.message, true); }
     };
     if (u.state === 'restarting') waitForRestart();
@@ -15633,11 +15659,7 @@ async function renderInfo(body) {
     if (first) pick.value = first.tag; else $('upd-pick-go').disabled = true;
     $('upd-pick-go').onclick = async () => {
       const v = list.find(x => x.tag === pick.value); if (!v || v.current || !v.ready) return;
-      const older = cmpVersion(v.version, r.current) < 0;
-      const msg = older
-        ? `Go back to GAZE ${v.version} (released ${day(v.published)})? Settings added after that version are forgotten if you change settings in it. GAZE restarts (a few seconds without recording).`
-        : `Install GAZE ${v.version} (released ${day(v.published)})? GAZE restarts (a few seconds without recording).`;
-      if (!await askOk(msg)) return;
+      if (!await reviewUpdate(v, list)) return;
       try { await api('api/update/install', {method: 'POST', json: {tag: v.tag}}); poll(); } catch (e) { toast(e.message, true); }
     };
   };
@@ -15663,7 +15685,7 @@ function mdLite(md) {
   let out = '', open = 0;  // (the lists that are open, each with its last point)
   const close = (keep) => { for (; open > keep; open--) out += '</li></ul>'; };
   for (const line of md.split('\n')) {
-    const li = line.match(/^(\s*)-\s+(.*)/), h = line.match(/^(#{1,3})\s+(.*)/);
+    const li = line.match(/^(\s*)[-*]\s+(.*)/), h = line.match(/^(#{1,3})\s+(.*)/);
     if (li) {
       const level = open && li[1].length > 1 ? 2 : 1;
       close(level);

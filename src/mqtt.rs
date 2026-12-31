@@ -50,6 +50,8 @@
 //!                                   {"pan": 0.5, "seconds": 2} … (`ptz_auto::parse`)
 //!   gaze/<camera>/ptz/preset        the preset it was last sent to, or "None"
 //!   gaze/<camera>/ptz/roam, …/follow  ON / OFF
+//!   gaze/<camera>/up_since          when the camera itself last started, if it
+//!                                   says so over ONVIF, else "None" (camup.rs)
 //!   gaze/<camera>/stats             JSON: what Insights counts for it, today
 //!                                   and over 7 days (camstats.rs)
 //!   gaze/<camera>/state/<name>      a learned state's label (open, closed …)
@@ -638,6 +640,8 @@ async fn publish_state(mgr: &Arc<Manager>, client: &AsyncClient, p: &str, sent: 
         let onoff = |b: bool| if b { "ON" } else { "OFF" }.to_string();
         let online = rt.relay_main.status().state == crate::relay::RelayState::Connected;
         put(client, sent, format!("{p}/{id}/online"), onoff(online)).await;
+        // (Home Assistant takes "None" as not known.)
+        put(client, sent, format!("{p}/{id}/up_since"), crate::camup::since(&rt.cfg.id).map_or("None".into(), |t| t.to_rfc3339())).await;
         let st = rt.detector().map(|d| d.status());
         let (motion, labels): (bool, Vec<String>) = match &st {
             Some(s) => (s.motion || s.event_active, s.active_labels.iter().map(|l| l.label.clone()).collect()),
@@ -912,6 +916,14 @@ async fn discovery(mgr: &Arc<Manager>, client: &AsyncClient, p: &str, before: &H
                 None => gone.push(topic),
             }
         }
+        // Since when the camera itself has been on: Home Assistant shows a time as "3 days ago". (Not known while it is away.)
+        let connected = json!([{"topic": format!("{p}/available")}, {"topic": format!("{p}/{id}/online"), "payload_available": "ON", "payload_not_available": "OFF"}]);
+        out.push(msg(
+            format!("homeassistant/sensor/{}/config", uid("up_since")),
+            json!({"name": "Time online", "unique_id": uid("up_since"), "state_topic": state("up_since"), "device_class": "timestamp", "entity_category": "diagnostic",
+                   "icon": "mdi:timer-outline", "availability": connected, "availability_mode": "all", "device": dev}),
+        ));
+        gone.extend(crate::camstats::FORMER.map(|k| format!("homeassistant/sensor/{}/config", uid(k))));
         // What Insights counts for it.
         for (k, name, at, attributes, icon, number) in crate::camstats::SENSORS {
             // (Nobody yet: "None", and no attributes.)
