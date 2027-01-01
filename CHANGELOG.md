@@ -1,5 +1,9 @@
 # What's new in GAZE
 
+## Unreleased
+
+* **The desktop shortcut is for the computer you're using.** Settings → About → **Create a desktop shortcut** always put it on the computer GAZE runs on. Used from another one, you now get a shortcut file in your downloads: drag it to your desktop.
+
 ## 1.0.78 — January 2027
 
 * **The watchdog tells you when it had to step in.** When GAZE stopped or hung and was opened again, you get one notification with when and why, wherever you get GAZE's other warnings. Home Assistant gets it too: *Last restart by the watchdog*, and why.

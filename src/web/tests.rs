@@ -772,3 +772,10 @@ fn a_token_for_home_assistant_is_good_for_nothing_else() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_desktop_shortcut_is_made_here_for_this_computer_only() {
+    let own = if_addrs::get_if_addrs().unwrap().into_iter().map(|i| i.ip()).chain(["127.0.0.1".parse().unwrap(), "::ffff:127.0.0.1".parse().unwrap()]);
+    assert!(own.into_iter().all(this_computer));
+    assert!(!this_computer("203.0.113.9".parse().unwrap()));
+}

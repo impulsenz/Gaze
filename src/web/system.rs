@@ -603,11 +603,21 @@ pub(super) async fn watchdog_command(State(m): App, Json(r): Json<WatchdogComman
     }
 }
 
-/// Settings → About → Create a desktop shortcut, on the computer GAZE runs on.
-pub(super) async fn desktop_shortcut(State(m): App) -> Response {
+/// Is this address the computer GAZE runs on? (Also by its address on the network.)
+pub(super) fn this_computer(ip: std::net::IpAddr) -> bool {
+    let ip = ip.to_canonical();
+    ip.is_loopback() || if_addrs::get_if_addrs().is_ok_and(|all| all.iter().any(|i| i.ip() == ip))
+}
+
+/// Settings → About → Create a desktop shortcut, for who sits at the computer GAZE runs on. On another one only the browser
+/// can save it: nothing is made here (`here` false), and the page gives a file with GAZE's address.
+pub(super) async fn desktop_shortcut(State(m): App, ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: HeaderMap) -> Response {
+    if !this_computer(client_ip(addr, &headers)) {
+        return Json(serde_json::json!({"here": false})).into_response();
+    }
     let data = m.data_dir.clone();
     match tokio::task::spawn_blocking(move || crate::launch::desktop_shortcut(&data)).await {
-        Ok(Ok(())) => done(),
+        Ok(Ok(())) => Json(serde_json::json!({"here": true})).into_response(),
         Ok(Err(e)) => err(StatusCode::CONFLICT, format!("{e:#}")),
         Err(e) => failed(e),
     }
