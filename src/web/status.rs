@@ -154,6 +154,8 @@ pub(super) async fn status_value(m: &Arc<Manager>, user: &Viewer, device: &str) 
             json!({
                 "osd": cur.osd,
                 "view": cur.view,
+                // (By how much its picture is turned, clockwise. `info` has its sizes as the camera sends them.)
+                "rotate": c.cfg.rotate,
                 "ptz": cur.ptz.enabled,
                 "id": c.cfg.id,
                 "name": c.cfg.name,

@@ -16,7 +16,7 @@ camera addresses or recordings to an outside service without the owner's say.
 | `curl`, `ps` | — | system | Running-server baseline (page weight, memory) | local |
 | `tools/audit/config_usage.py` | — | this repository | Fails for a setting that nothing uses, and for a text that sends people to a settings page by a name the menu doesn't have (in CI) | local |
 | `tools/audit/css_duplicates.py` | — | this repository | Fails for a rule that is written twice, a variable that is set nowhere or never used, an animation nobody uses (in CI) | local |
-| `tools/icons/make_icons.py` | — | this repository | Makes the GAZE icons from the eye picture `assets/gaze-eye.png` (rendered from `assets/gaze-eye.svg`) (or, with `--drawn`, the eye drawn from code) and writes `assets/gaze.ico`, the Watchdog's tray lights (`assets/watchdog-tray-*.png`) and the `static/` icons (Pillow, numpy) | local |
+| `tools/icons/make_icons.py` | — | this repository | Makes the GAZE icons from the cat's head `assets/gaze-cat.png` (transparent background) and writes `assets/gaze.ico`, the Watchdog's tray lights (`assets/watchdog-tray-*.png`) and the `static/` icons (Pillow) | local |
 | `tools/bench/` | — | this repository (1.0 audit) | Simulated cameras, CPU/memory/process counts (needs MediaMTX, Node, Playwright) | local |
 
 ## Page tests (`tools/e2e/`)

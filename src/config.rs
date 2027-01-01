@@ -2173,6 +2173,11 @@ impl CameraConfig {
         (!f.is_empty()).then(|| f.join(","))
     }
 
+    /// Is the picture shown another one than the camera's own: turned, with privacy areas, or without the lens's bend?
+    pub fn changes_picture(&self) -> bool {
+        !self.rotate.is_multiple_of(360) || self.view_filter().is_some()
+    }
+
     /// The ffmpeg filter that blacks out the privacy areas (None = none).
     pub fn privacy_filter(&self) -> Option<String> {
         let boxes: Vec<String> = self

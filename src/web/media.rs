@@ -332,6 +332,23 @@ pub(super) struct PlayQuery {
 /// Videos being converted for the browser at once.
 pub(super) static CONVERSIONS: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> = std::sync::LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(6)));
 
+/// An alert's video, small enough for the notification on a phone (the Home Assistant integration asks for it). "Too early"
+/// while the alert goes on or its recording isn't finished: to be asked for again.
+pub(super) async fn phone_video(State(m): App, Path((id, event)): Path<(String, String)>) -> Response {
+    let c = camera!(m, id);
+    let Some(e) = c.events.get(&event) else { return err(StatusCode::NOT_FOUND, "no such alert") };
+    let early = || err(StatusCode::TOO_EARLY, "the alert's video isn't finished yet");
+    if c.in_progress(&e) {
+        return early();
+    }
+    let Ok(_permit) = CONVERSIONS.clone().try_acquire_owned() else { return early() };
+    match crate::notify::phone_clip(&c, &m.config(), &m.data_dir.join("tmp"), &e).await {
+        Ok(Some(video)) => ([(header::CONTENT_TYPE, "video/mp4"), (header::CACHE_CONTROL, "no-store")], video).into_response(),
+        Ok(None) => early(),
+        Err(why) => err(StatusCode::NOT_FOUND, format!("{why:#}")),
+    }
+}
+
 /// Play a recording converted to H.264 on the fly, for browsers that cannot
 /// play the camera's own format (usually H.265). Starts at `t` seconds; the
 /// player asks again with a new `t` when seeking.

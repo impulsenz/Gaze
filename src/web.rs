@@ -322,6 +322,7 @@ pub fn router(mgr: Arc<Manager>) -> Router {
         .route("/api/hls-file/{id}/{kind}/{name}", get(hls_file_playlist))
         .route("/media/{id}/rec/{name}", get(serve_recording))
         .route("/media/{id}/events/{name}", get(serve_event_file))
+        .route("/media/{id}/alert/{event}", get(phone_video))
         .route("/media/{id}/tl/{name}", get(serve_timeline_file))
         .route("/media/{id}/thumb/{name}", get(recording_thumb))
         .route("/media/{id}/play/{kind}/{name}", get(play_converted))

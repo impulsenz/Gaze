@@ -3,7 +3,8 @@
 //!
 //! The way of the video: camera → GAZE's one connection to it (`relay.rs`) → `/live/{id}/stream.ts`, which answers only
 //! this computer → a go2rtc of its own (`go2rtc::Job`), which speaks RTSP, on this computer only → the port opened here.
-//! So a viewer costs the camera no further connection and nothing is converted; a camera that is off or private sends
+//! So a viewer costs the camera no further connection, and nothing is converted unless the camera's picture is turned, has
+//! privacy areas or its lens put right in GAZE (`as_shown`: others are to see it that way too); a camera that is off or private sends
 //! nothing; and recording doesn't notice whether any of this runs. (GAZE opens the port itself, not go2rtc: Windows'
 //! firewall then goes by what it allows GAZE.)
 //!
@@ -15,14 +16,21 @@
 //! Assistant asks GAZE for the addresses with its API token, every few seconds (`signed_in`), for as long as that token
 //! is good (`may_watch`).
 
-use crate::manager::Manager;
+use crate::config::Config;
+use crate::manager::{CameraRuntime, Manager};
+use crate::relay::Relay;
 use crate::sync::MutexExt;
+use anyhow::Context;
+use bytes::{Bytes, BytesMut};
 use std::collections::HashMap;
 use std::net::IpAddr;
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
@@ -105,6 +113,75 @@ fn yaml(m: &Manager) -> String {
         }
     }
     out
+}
+
+/// A camera's live video as GAZE shows it: turned, with its privacy areas black and its lens put right. Converted by the
+/// graphics card if it can, and only while someone watches: it ends when the receiver is dropped.
+pub fn as_shown(cfg: Config, rt: Arc<CameraRuntime>, relay: Arc<Relay>, sub: bool) -> mpsc::Receiver<Bytes> {
+    let (tx, rx) = mpsc::channel(64);
+    tokio::spawn(async move {
+        let gpu = crate::rtmp::gpu_for(&rt.cfg.id, &cfg).await;
+        let name = &rt.cfg.name;
+        match convert(&cfg, &rt, &relay, sub, gpu.as_deref(), &tx).await {
+            // (Nothing came out at all: the card's driver is busy or missing, say.)
+            Err(why) if gpu.is_some() => {
+                warn!("[{name}] live video for other programs: the graphics card couldn't convert it ({why}): using the processor");
+                crate::rtmp::gpu_failed(&rt.cfg.id);
+                if let Err(why) = convert(&cfg, &rt, &relay, sub, None, &tx).await {
+                    warn!("[{name}] live video for other programs couldn't be converted: {why}");
+                }
+            }
+            Err(why) => warn!("[{name}] live video for other programs couldn't be converted: {why}"),
+            Ok(()) => {}
+        }
+    });
+    rx
+}
+
+/// Until nobody watches, or the camera's video ends. `Err`: no video came out.
+async fn convert(cfg: &Config, rt: &CameraRuntime, relay: &Relay, sub: bool, gpu: Option<&str>, tx: &mpsc::Sender<Bytes>) -> anyhow::Result<()> {
+    // (No wider than 1920: more is a lot of work for a picture that is a part of a page.)
+    let filter = rt.cfg.view_filter().into_iter().chain(["scale='min(1920,iw)':-2".to_string()]).collect::<Vec<_>>().join(",");
+    let mut cmd = crate::load::cmd(&cfg.server.ffmpeg_path);
+    cmd.args(["-hide_banner", "-loglevel", "error"]);
+    if gpu.is_some() {
+        cmd.args(crate::ffmpeg::decode_args(&cfg.hardware, false));
+    }
+    cmd.args(relay.decode_input_args())
+        .args(["-map", "0:v:0", "-map", "0:a:0?"])
+        .args(crate::rtmp::stream_encoder(gpu.unwrap_or("libx264"), if sub { 1500 } else { 6000 }, Some(filter)))
+        // (A keyframe every 2 s at 15 pictures a second: a new viewer waits for one.)
+        .args(["-g", "30", "-fps_mode", "passthrough", "-c:a", "copy", "-muxdelay", "0", "-muxpreload", "0", "-flush_packets", "1", "-f", "mpegts", "pipe:1"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let (mut child, said) = crate::ran::start(&mut cmd, &format!("[{}] live video for other programs", rt.cfg.name))?;
+    said.listen(child.stderr.take());
+    let mut out = child.stdout.take().context("no stdout")?;
+    let stop = CancellationToken::new();
+    let _feed = crate::relay::feed(relay.subscribe(), child.stdin.take().context("no stdin")?, stop.clone(), &said);
+    let _stop = stop.drop_guard();
+    let (mut buf, mut came) = (BytesMut::new(), false);
+    loop {
+        buf.reserve(64 * 1024);
+        let n = tokio::select! {
+            n = out.read_buf(&mut buf) => n?,
+            () = tx.closed() => return Ok(()),
+        };
+        if n == 0 {
+            break;
+        }
+        if !came {
+            debug!("[{}] live video for other programs: converted ({})", rt.cfg.name, gpu.unwrap_or("processor"));
+        }
+        came = true;
+        if tx.send(buf.split().freeze()).await.is_err() {
+            return Ok(());
+        }
+    }
+    let why = said.over(&mut child).await;
+    if came { Ok(()) } else { Err(anyhow::anyhow!("{}", why.unwrap_or_else(|| "ffmpeg made no video".into()))) }
 }
 
 /// For the life of GAZE.

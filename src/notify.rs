@@ -663,20 +663,43 @@ pub(crate) fn chosen_names(known: &crate::known::KnownStore, n: &NotifyConfig) -
 /// and attachments grow by a third when sent).
 pub(crate) const CLIP_MAX_BYTES: u64 = 17 * 1024 * 1024;
 
-/// The alert as a short video for email, from when what it is about came
-/// into view (`at`): HD if it was recorded, else the sub-stream. `Err` with a
-/// reason when there is none to send; `Ok(None)` when the recording isn't
-/// finished yet (try again later).
-async fn alert_clip(rt: &Arc<CameraRuntime>, cfg: &Config, tmp: &std::path::Path, e: &Event, at: DateTime<Local>) -> Result<Option<Vec<u8>>> {
+/// A video that goes with a message: how large at most, how long, and whether for a phone's notification (small first, and
+/// H.264, which every phone plays).
+#[derive(Clone, Copy)]
+struct ClipFor {
+    max_bytes: u64,
+    secs: i64,
+    phone: bool,
+}
+
+const EMAIL: ClipFor = ClipFor { max_bytes: CLIP_MAX_BYTES, secs: 60, phone: false };
+/// (A phone fetches it while the notification is made, perhaps over the mobile network.)
+const PHONE: ClipFor = ClipFor { max_bytes: 6 * 1024 * 1024, secs: 30, phone: true };
+
+/// An alert's video for a phone's notification (`web/media.rs`): as `alert_clip` says.
+pub(crate) async fn phone_clip(rt: &Arc<CameraRuntime>, cfg: &Config, tmp: &std::path::Path, e: &Event) -> Result<Option<Vec<u8>>> {
+    let at = e.labels.iter().map(|l| e.since(l)).min().unwrap_or(e.start);
+    alert_clip(rt, cfg, tmp, e, at, PHONE).await
+}
+
+/// The alert as a short video, from when what it is about came into view
+/// (`at`): for email HD if it was recorded, else the sub-stream; for a phone
+/// the other way round. `Err` with a reason when there is none to send;
+/// `Ok(None)` when the recording isn't finished yet (try again later).
+async fn alert_clip(rt: &Arc<CameraRuntime>, cfg: &Config, tmp: &std::path::Path, e: &Event, at: DateTime<Local>, to_be: ClipFor) -> Result<Option<Vec<u8>>> {
+    use crate::library::ExportQuality::{Main, Sub};
+    // (Each its own files: the same alert may be wanted twice at a time.)
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nr = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let ffmpeg = cfg.server.ffmpeg_path.as_str();
     let from = at - CDuration::seconds(2);
-    let to = (e.end + CDuration::seconds(2)).min(from + CDuration::seconds(60));
+    let to = (e.end + CDuration::seconds(2)).min(from + CDuration::seconds(to_be.secs));
     let want = (to - from).num_milliseconds() as f64 / 1000.0;
     std::fs::create_dir_all(tmp)?;
-    // Too large in HD: the sub-stream; still too large: made smaller.
+    // Too large (in HD: the sub-stream; still too large), or not for every phone: made smaller.
     let mut too_big: Option<std::path::PathBuf> = None;
     let mut last_err = None;
-    for quality in [crate::library::ExportQuality::Main, crate::library::ExportQuality::Sub] {
+    for quality in if to_be.phone { [Sub, Main] } else { [Main, Sub] } {
         let rt2 = rt.clone();
         let plan = tokio::task::spawn_blocking(move || crate::library::export_plan(&rt2, from, to, quality)).await?;
         let have: f64 = plan.parts.iter().map(|p| (p.2 - p.1).max(0.0)).sum();
@@ -690,7 +713,7 @@ async fn alert_clip(rt: &Arc<CameraRuntime>, cfg: &Config, tmp: &std::path::Path
             // The recording of the end isn't in a finished file yet.
             return Ok(None);
         }
-        let out = tmp.join(format!("alert-{}-{}-{quality:?}.mp4", rt.cfg.id, e.id));
+        let out = tmp.join(format!("alert-{}-{}-{nr}-{quality:?}.mp4", rt.cfg.id, e.id));
         let osd = cfg.display.osd_videos.then(|| crate::osd::Osd::new(&cfg.display, &rt.cfg, plan.starts.clone())).flatten();
         let gpu = if osd.is_some() { crate::ffmpeg::gpu_encoder(ffmpeg, &cfg.hardware).await } else { None };
         if let Err(err) = crate::ffmpeg::export_progress(ffmpeg, &plan.parts, &out, None, gpu.as_deref().map(|g| (&cfg.hardware, g)), osd.as_ref(), |_| {}).await {
@@ -698,7 +721,7 @@ async fn alert_clip(rt: &Arc<CameraRuntime>, cfg: &Config, tmp: &std::path::Path
             last_err = Some(err);
             continue;
         }
-        if std::fs::metadata(&out)?.len() <= CLIP_MAX_BYTES {
+        if std::fs::metadata(&out)?.len() <= to_be.max_bytes && (!to_be.phone || crate::ffmpeg::codecs(ffmpeg, &out).await.0 == "h264") {
             let bytes = std::fs::read(&out);
             let _ = std::fs::remove_file(&out);
             if let Some(b) = too_big.take() {
@@ -722,12 +745,12 @@ async fn alert_clip(rt: &Arc<CameraRuntime>, cfg: &Config, tmp: &std::path::Path
         return Err(last_err.unwrap_or_else(|| anyhow::anyhow!("no recording of the alert")));
     };
     let small = big.with_extension("small.mp4");
-    let r = crate::ffmpeg::shrink_to(ffmpeg, &big, &small, CLIP_MAX_BYTES, want).await;
+    let r = crate::ffmpeg::shrink_to(ffmpeg, &big, &small, to_be.max_bytes, want).await;
     let _ = std::fs::remove_file(&big);
     let bytes = r.and_then(|()| {
         let len = std::fs::metadata(&small)?.len();
-        if len > CLIP_MAX_BYTES {
-            bail!("the video is too large to email ({} MB, even made smaller)", len / 1024 / 1024);
+        if len > to_be.max_bytes {
+            bail!("the video is too large to send ({} MB, even made smaller)", len / 1024 / 1024);
         }
         Ok(std::fs::read(&small)?)
     });
@@ -925,7 +948,7 @@ impl Notifier {
         if self.channel == Channel::Email && n.email.hd_clip && self.video.as_ref().is_none_or(|(of, _)| *of != key) {
             // (The video is of a minute at most: rather of who came minutes later than of the car before them.)
             let at = if w.newest - w.first > CDuration::seconds(50) { w.newest } else { w.first };
-            self.video = match alert_clip(rt, cfg, &mgr.data_dir.join("tmp"), e, at).await {
+            self.video = match alert_clip(rt, cfg, &mgr.data_dir.join("tmp"), e, at, EMAIL).await {
                 Ok(Some(v)) => Some((key.clone(), v)),
                 // The recording isn't in a finished file yet.
                 Ok(None) if s.over.is_some_and(|t| Local::now() - t < CDuration::minutes(8)) => return 0,

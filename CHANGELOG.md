@@ -1,5 +1,11 @@
 # What's new in GAZE
 
+## Unreleased
+
+* **A new icon.** GAZE's eye is now a cat's head: on the page, the browser tab, the installed app, Windows' taskbar and tray, the Watchdog and the evidence pages. Its background is clear, so it stands on white in day mode and on dark in night mode.
+* **Home Assistant shows each camera as GAZE does.** A camera with "Rotate picture" was upside down there, and its privacy areas weren't covered. Now the live video that GAZE hands on is turned, has its privacy areas black and its lens put right, for Home Assistant and every other program. Only those cameras are converted, on the graphics card if it can, and only while someone watches.
+* **An alert's video for phones.** GAZE makes a short, small video of an alert (30 seconds at most) that the Home Assistant integration puts in the phone's notification. Needs the integration 0.2.5.
+
 ## 1.0.75 — January 2027
 
 * **Live video streams are locked.** Until now anyone on your network who had a camera's stream address could watch it. Now only the computer where Home Assistant is signed in to GAZE with its key can: everyone else is turned away, and removing the key ends what is playing. Nothing to set up. If you use the addresses in another program (VLC, a TV box), tick **Let other programs watch too** under Settings → Smart home → Live video streams.

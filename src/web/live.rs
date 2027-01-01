@@ -162,22 +162,28 @@ pub(super) struct LiveVideoQuery {
     q: Option<Quality>,
 }
 
-/// A camera's video as GAZE has it from the camera, for the program on this computer that offers it to others
-/// (`share.rs`): for nobody else.
+/// A camera's video as GAZE has it from the camera (turned, and with its privacy areas, if it has such settings), for the
+/// program on this computer that offers it to others (`share.rs`): for nobody else.
 pub(super) async fn live_stream_ts(State(m): App, Path(id): Path<String>, Query(q): Query<QualityQuery>, ConnectInfo(addr): ConnectInfo<SocketAddr>) -> Response {
     let c = camera!(m, id);
     if m.config().share.port == 0 || !addr.ip().is_loopback() {
         return err(StatusCode::FORBIDDEN, "live video streams are switched off, or this isn't the way to them");
     }
-    let relay = if matches!(q.q, Quality::Sub) && c.cfg.has_sub() { c.relay_sub.clone() } else { c.relay_main.clone() };
+    let sub = matches!(q.q, Quality::Sub) && c.cfg.has_sub();
+    let relay = if sub { c.relay_sub.clone() } else { c.relay_main.clone() };
     // (go2rtc gives up after a few seconds, and says so to whoever asked.)
     let Ok(Some(connected)) = tokio::time::timeout(Duration::from_secs(4), relay.video()).await else {
         return err(StatusCode::SERVICE_UNAVAILABLE, "the camera sends no video just now");
     };
-    let video = relay.subscribe();
-    drop(connected);
-    let stream = futures_util::stream::unfold(video, |mut v| async move { v.recv().await.map(|b| (Ok::<_, std::io::Error>(b), v)) });
-    ([(header::CONTENT_TYPE, "video/mp2t"), (header::CACHE_CONTROL, "no-store")], Body::from_stream(stream)).into_response()
+    let body = if c.cfg.changes_picture() {
+        let video = crate::share::as_shown(m.config(), c.clone(), relay, sub);
+        Body::from_stream(futures_util::stream::unfold((video, connected), |(mut v, c)| async move { v.recv().await.map(|b| (Ok::<_, std::io::Error>(b), (v, c))) }))
+    } else {
+        let video = relay.subscribe();
+        drop(connected);
+        Body::from_stream(futures_util::stream::unfold(video, |mut v| async move { v.recv().await.map(|b| (Ok::<_, std::io::Error>(b), v)) }))
+    };
+    ([(header::CONTENT_TYPE, "video/mp2t"), (header::CACHE_CONTROL, "no-store")], body).into_response()
 }
 
 /// The addresses of the cameras' streams for other programs, without `rtsp://<this computer>:<port>/`.
@@ -296,7 +302,7 @@ pub(super) async fn live_video_ws(
     let from = client_ip(addr, &headers);
     let main = !matches!(lq.q, Some(Quality::Sub)) || !c.cfg.has_sub();
     let mux = if main { c.mux_main.clone() } else { c.mux_sub.clone() };
-    let rotated = c.cfg.rotate % 360 != 0 || !c.cfg.privacy.is_empty() || c.cfg.dewarp.enabled;
+    let rotated = c.cfg.changes_picture();
     ws.on_upgrade(move |mut socket| async move {
         // Rotation and privacy areas are applied while decoding: those
         // cameras keep the picture stream.

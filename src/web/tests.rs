@@ -752,6 +752,7 @@ fn a_token_for_home_assistant_is_good_for_nothing_else() {
         "/live/front/frame.jpg",
         "/media/front/events/a.jpg",
         "/media/front/play/rec/a.mp4",
+        "/media/front/alert/a1",
     ] {
         assert!(may(&home, &get, p), "{p}");
     }

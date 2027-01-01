@@ -30,12 +30,24 @@ pub fn status(camera: &str) -> Option<Status> {
 /// they are converted on the processor from then on (until GAZE restarts).
 static GPU_FAILED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
 
-/// Video options for converting the stream with `encoder` at a steady
-/// bitrate (what live services want), keyframes every 2 s at 25 fps (after
-/// the input). `filter`: the privacy areas, if any.
-fn stream_encoder(encoder: &str, filter: Option<String>) -> Vec<String> {
+/// The graphics card's encoder for a camera's live video, unless the card has failed at that (None: the processor).
+pub(crate) async fn gpu_for(cam: &str, cfg: &crate::config::Config) -> Option<String> {
+    if GPU_FAILED.locked().contains(cam) { None } else { crate::ffmpeg::gpu_encoder(&cfg.server.ffmpeg_path, &cfg.hardware).await }
+}
+
+/// The graphics card couldn't convert this camera's live video: the processor does from now on.
+pub(crate) fn gpu_failed(cam: &str) {
+    GPU_FAILED.locked().insert(cam.to_string());
+}
+
+/// Video options for converting live video with `encoder` at a steady
+/// bitrate of `kbps` (what live services want), keyframes every 2 s at 25 fps
+/// (after the input). `filter`: the privacy areas, if any.
+pub(crate) fn stream_encoder(encoder: &str, kbps: u32, filter: Option<String>) -> Vec<String> {
     let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-    let rate = s(&["-b:v", "3000k", "-maxrate", "3500k", "-bufsize", "6000k", "-g", "50"]);
+    let (rate, most, room) = (format!("{kbps}k"), format!("{}k", kbps * 7 / 6), format!("{}k", kbps * 2));
+    // (No B-frames: what is live would come later for them, and browsers don't take them in live video.)
+    let rate = s(&["-b:v", &rate, "-maxrate", &most, "-bufsize", &room, "-g", "50", "-bf", "0"]);
     let mut out = match encoder {
         "h264_nvenc" => s(&["-c:v", "h264_nvenc", "-preset", "p4", "-tune", "ll", "-rc", "cbr"]),
         "h264_qsv" => s(&["-pix_fmt", "nv12", "-c:v", "h264_qsv", "-preset", "veryfast"]),
@@ -71,9 +83,9 @@ async fn stream(mgr: Arc<Manager>, cam: CameraConfig) -> anyhow::Result<()> {
     let ffmpeg = cfg.server.ffmpeg_path.clone();
     // Not every service takes H.265 (and none an old camera's MPEG-4), and privacy areas must be painted in.
     let convert = other || !rt.cfg.privacy.is_empty();
-    let gpu = if convert && !GPU_FAILED.locked().contains(&cam.id) { crate::ffmpeg::gpu_encoder(&ffmpeg, &cfg.hardware).await } else { None };
+    let gpu = if convert { gpu_for(&cam.id, &cfg).await } else { None };
     let encoder = gpu.clone().unwrap_or_else(|| "libx264".into());
-    let video = stream_encoder(&encoder, rt.cfg.privacy_filter());
+    let video = stream_encoder(&encoder, 3000, rt.cfg.privacy_filter());
     let mut cmd = crate::load::cmd(&ffmpeg);
     cmd.args(["-hide_banner", "-loglevel", "error", "-fflags", "+genpts"]);
     if gpu.is_some() {
@@ -146,7 +158,7 @@ async fn stream(mgr: Arc<Manager>, cam: CameraConfig) -> anyhow::Result<()> {
         ["nvenc", "qsv", "amf", "h264_mf", "cuda", "hwaccel", "hwupload", "device", "Cannot load", "encoder"].iter().any(|w| err.to_lowercase().contains(&w.to_lowercase()));
     if gpu.is_some() && card_error && started.elapsed() < Duration::from_secs(30) {
         warn!("[{}] live stream: the graphics card couldn't convert it ({last}): using the processor", cam.name);
-        GPU_FAILED.locked().insert(cam.id.clone());
+        gpu_failed(&cam.id);
     }
     anyhow::bail!("{}", last.replace(cam.stream_url.trim(), &safe(&cam.stream_url)))
 }
@@ -172,10 +184,10 @@ pub async fn run(mgr: Arc<Manager>) {
 mod tests {
     #[test]
     fn converting_on_the_graphics_card_keeps_a_steady_rate_and_the_privacy_areas() {
-        let o = super::stream_encoder("h264_nvenc", Some("drawbox=x=0".into())).join(" ");
+        let o = super::stream_encoder("h264_nvenc", 3000, Some("drawbox=x=0".into())).join(" ");
         assert!(o.contains("-c:v h264_nvenc") && o.contains("-b:v 3000k") && o.contains("-g 50") && o.contains("-vf drawbox=x=0"), "{o}");
-        let o = super::stream_encoder("h264_qsv", None).join(" ");
+        let o = super::stream_encoder("h264_qsv", 3000, None).join(" ");
         assert!(o.contains("-pix_fmt nv12 -c:v h264_qsv") && !o.contains("-vf"), "{o}");
-        assert!(super::stream_encoder("libx264", None).join(" ").contains("libx264"));
+        assert!(super::stream_encoder("libx264", 3000, None).join(" ").contains("libx264"));
     }
 }
