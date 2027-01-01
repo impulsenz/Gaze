@@ -192,6 +192,7 @@ pub fn router(mgr: Arc<Manager>) -> Router {
         .route("/api/watchdog/settings", put(watchdog_settings))
         .route("/api/watchdog/install", post(watchdog_install))
         .route("/api/watchdog/uninstall", post(watchdog_uninstall))
+        .route("/api/desktop-shortcut", post(desktop_shortcut))
         .route("/api/uninstall", get(uninstall_plan).post(uninstall_start))
         .route("/api/share/email", post(share_email).layer(DefaultBodyLimit::max(SHARE_EMAIL_MAX)))
         .route("/api/share/cloud", post(share_cloud).layer(DefaultBodyLimit::disable()))

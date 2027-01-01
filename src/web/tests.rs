@@ -729,6 +729,7 @@ fn a_token_for_home_assistant_is_good_for_nothing_else() {
     let (get, post, delete) = (Method::GET, Method::POST, Method::DELETE);
     assert!(allowed(Admin, &post, "/api/auth/tokens") && !allowed(Operator, &post, "/api/auth/tokens") && !allowed(Viewer, &post, "/api/auth/tokens"));
     assert!(allowed(Viewer, &delete, "/api/auth/tokens/x") && allowed(Viewer, &post, "/api/auth/notifier"), "their own ones are theirs to remove");
+    assert!(allowed(Admin, &post, "/api/desktop-shortcut") && !allowed(Operator, &post, "/api/desktop-shortcut"));
     assert!(allowed(Admin, &get, "/api/home/ws") && !allowed(Operator, &get, "/api/home/ws") && !allowed(Viewer, &get, "/api/home/ws"));
     let dir = std::env::temp_dir().join(format!("nvr-home-token-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -744,6 +745,7 @@ fn a_token_for_home_assistant_is_good_for_nothing_else() {
     };
     for p in [
         "/api/home/ws",
+        "/api/live/boxes",
         "/api/status",
         "/api/streams",
         "/api/recordings",

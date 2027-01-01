@@ -174,6 +174,9 @@ pub struct DetectStatus {
     pub running: bool,
     /// Motion right now.
     pub motion: bool,
+    /// When something last moved, as GAZE or the camera itself saw it.
+    #[serde(skip)]
+    pub moved_at: Option<Instant>,
     /// Share of the picture that changed, 0..1.
     pub motion_level: f32,
     /// Moving objects at least the minimum size, right now.
@@ -839,6 +842,9 @@ impl Detector {
                 {
                     let mut s = self.status.locked();
                     s.motion = moving;
+                    if moving {
+                        s.moved_at = Some(Instant::now());
+                    }
                     s.motion_level = m.as_ref().map_or(0.0, |m| m.fraction);
                     s.objects = m.as_ref().map(|m| m.objects.clone()).unwrap_or_default();
                     s.biggest_px = m.as_ref().map_or(0, |m| m.biggest);
@@ -872,6 +878,9 @@ impl Detector {
                     // motion; a sound or a doorbell press doesn't.)
                     if label == "motion" && (active.is_none() || active.as_ref().is_some_and(|a| a.thumb_score < 0.0)) {
                         self.on_motion(active, now, &frame, (0.0, 0.0, 1.0, 1.0), 0.0).await;
+                    }
+                    if label == "motion" {
+                        self.status.locked().moved_at = Some(Instant::now());
                     }
                     let a = active.get_or_insert_with(|| self.new_event(now));
                     a.last_activity = now;

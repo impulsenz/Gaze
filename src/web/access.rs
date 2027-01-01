@@ -219,7 +219,8 @@ pub(super) fn faces_path(method: &Method, path: &str) -> bool {
 /// All that a token made for Home Assistant is good for: what the GAZE integration asks for. Nothing here changes a setting
 /// or deletes anything, so somebody who gets hold of Home Assistant's copy can't either. (`/api/home/ws` takes what an
 /// automation may do: the siren, speaking, moving a camera, private, Home / Away / Night.)
-pub(super) const HOME: [&str; 8] = ["/api/home/ws", "/api/status", "/api/streams", "/api/recordings", "/overview.jpg", "/overview.mjpeg", "/live/*/frame.jpg", "/media/**"];
+pub(super) const HOME: [&str; 9] =
+    ["/api/home/ws", "/api/live/boxes", "/api/status", "/api/streams", "/api/recordings", "/overview.jpg", "/overview.mjpeg", "/live/*/frame.jpg", "/media/**"];
 
 /// Whether `path` is one of the addresses a `READS` entry stands for.
 pub(super) fn route_matches(pattern: &str, path: &str) -> bool {

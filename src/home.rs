@@ -65,6 +65,7 @@
 //!   gaze/<camera>/state/<name>/attributes  JSON: score, since, checked
 //!   gaze/<camera>/state/<name>/check       anything: look now
 
+use crate::clock::{DateTime, Local};
 use crate::config::{CameraConfig, Config};
 use crate::events::Told;
 use crate::manager::{CameraRuntime, Manager};
@@ -493,14 +494,12 @@ impl Feed {
             // (Home Assistant takes "None" as not known.)
             self.put(way, format!("{p}/{id}/up_since"), crate::camup::since(&rt.cfg.id).map_or("None".into(), |t| t.to_rfc3339())).await;
             let st = rt.detector().map(|d| d.status());
-            let (motion, labels): (bool, Vec<String>) = match &st {
-                Some(s) => (s.motion || s.event_active, s.active_labels.iter().map(|l| l.label.clone()).collect()),
-                None => (false, Vec::new()),
-            };
+            let motion = st.as_ref().is_some_and(|s| s.moved_at.is_some_and(|t| t.elapsed() < still_on(rt.cfg.detect.motion, MOVED)));
             self.put(way, format!("{p}/{id}/motion"), onoff(motion)).await;
+            let seen = still_on(rt.cfg.detect.ai, SEEN);
             for o in &rt.cfg.detect.objects {
-                // In an alert going on (also what only the camera reported), or in the picture, moving or not.
-                let on = st.as_ref().is_some_and(|s| (s.event_active && labels.contains(o)) || s.in_view.contains_key(o));
+                // In the picture, moving or not; or seen a moment ago (also what only the camera reported).
+                let on = st.as_ref().is_some_and(|s| s.in_view.contains_key(o) || seen_lately(&s.active_labels, o, seen, Local::now()));
                 let n = st.as_ref().and_then(|s| s.in_view.get(o).copied()).unwrap_or(0);
                 // (Without the AI only the camera's own report is known: at least one.)
                 let n = if on && !rt.cfg.detect.ai { 1 } else { n };
@@ -1047,9 +1046,33 @@ pub fn entities(mgr: &Arc<Manager>, p: &str) -> (Vec<Entity>, Vec<String>) {
     (out, gone)
 }
 
+/// How long "motion" and an object stay on after the last that was seen. Not as long as the alert: that waits for more
+/// (two minutes, as it comes) so that one visit is one alert.
+const MOVED: Duration = Duration::from_secs(5);
+const SEEN: Duration = Duration::from_secs(10);
+
+/// A camera that only reports by itself says so when it begins, not all the while: longer then.
+fn still_on(looks: bool, after: Duration) -> Duration {
+    if looks { after } else { Duration::from_secs(30) }
+}
+
+fn seen_lately(labels: &[crate::events::Label], what: &str, within: Duration, now: DateTime<Local>) -> bool {
+    labels.iter().any(|l| l.label == what && l.last.is_some_and(|t| (now - t).num_milliseconds() < within.as_millis() as i64))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_state_ends_soon_after_the_last_sighting_not_with_the_alert() {
+        let now = Local::now();
+        let label = |s: i64| crate::events::Label { label: "person".into(), score: 0.9, color: None, first: Some(now), last: Some(now - crate::clock::Duration::seconds(s)) };
+        let on = |s: i64, ai: bool| seen_lately(&[label(s)], "person", still_on(ai, SEEN), now);
+        assert!(on(3, true) && !on(11, true));
+        assert!(on(25, false) && !on(31, false));
+        assert!(!seen_lately(&[label(0)], "vehicle", SEEN, now));
+    }
 
     #[test]
     fn only_a_camera_that_can_talk_is_spoken_through() {

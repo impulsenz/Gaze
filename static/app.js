@@ -15608,10 +15608,17 @@ async function renderInfo(body) {
       <div class="form" style="margin-top:8px"><span></span><div><label class="check"><input type="checkbox" id="upd-auto" ${settings.update && settings.update.auto ? 'checked' : ''}> Install updates automatically${tip('GAZE checks for a new version once a day. Off: a bar at the top tells you, and you choose when (⟳ Updates checks right away). On: it installs as soon as one is found, when no alert is going on, and restarts in a few seconds.')}</label>
         <div class="hint">Off: you're told when there's a new version and choose when to install it.</div></div>
 </div></div>
+    <div class="card admin-only"><h2>Desktop shortcut</h2><p class="muted" style="margin-top:0">Puts GAZE’s icon on the desktop of the computer GAZE runs on. A double-click opens GAZE, and starts it first if it isn’t running.</p>
+      <button type="button" id="desk-make">Create a desktop shortcut</button></div>
     <div class="card admin-only"><h2>Uninstall GAZE</h2><p class="muted" style="margin-top:0">Removes GAZE from this computer: the program, its shortcuts, starting with Windows, its Windows service and watchdog. You choose whether your recordings, settings and evidence go too.</p>
       <button type="button" class="danger" id="un-open">Uninstall GAZE…</button></div>
 `;
   if ($('un-open')) $('un-open').onclick = () => uninstallDialog();
+  if ($('desk-make')) $('desk-make').onclick = async (ev) => {
+    const b = ev.currentTarget; b.disabled = true;
+    try { await api('api/desktop-shortcut', {method: 'POST'}); toast('GAZE is on the desktop now'); } catch (e) { toast(e.message, true); }
+    b.disabled = false;
+  };
   if (!$('upd')) return;
   const saveUpd = (msg) => saveSettings({update: {auto: chk('upd-auto'), repo: (settings.update && settings.update.repo) || ''}}, msg);
   $('upd-auto').onchange = () => saveUpd(chk('upd-auto') ? 'Updates will install automatically' : 'Automatic updates off');

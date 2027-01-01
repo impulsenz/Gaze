@@ -12,7 +12,7 @@
 //   ("The version before" is GAZE under a lower number, its bytes changed; the update is GAZE as it was built.)
 //
 // - It is uninstalled as Windows' Installed apps does: it closes, and the program goes. Keeping the recordings and settings
-//   first; then, put back, with everything ticked in its window, and only a file that isn't GAZE's stays. (UNINSTALL_SHOT: a
+//   (and the desktop shortcut made in Settings is gone) first; then, put back, with everything ticked in its window, and only a file that isn't GAZE's stays. (UNINSTALL_SHOT: a
 //   picture of that window.)
 //
 // With GAZE_RELEASED (the program of the newest release) it tries the step that every installation takes instead: that
@@ -159,7 +159,8 @@ function start() {
   p.done = new Promise((r) => p.on('exit', (code) => r(code)));
   return p;
 }
-const setup = () => ask(PAGE, '/api/auth/setup', { username: 'admin', password: 'program-test-password-1' });
+const LOGIN = { username: 'admin', password: 'program-test-password-1' };
+const setup = () => ask(PAGE, '/api/auth/setup', LOGIN);
 /** An update is found and installed, from GAZE's page. */
 async function update(number, program) {
   Object.assign(offer, { version: number, program });
@@ -266,12 +267,22 @@ function press(controls, shot) {
   must(r.code === 0, `the uninstall window: ${r.out}`);
 }
 
+/** Settings → About → Create a desktop shortcut: it is on that desktop, and opens this GAZE. */
+const onDesktop = (which) => powershell(`$f = Join-Path ([Environment]::GetFolderPath('${which}')) 'GAZE.lnk'; if (Test-Path -LiteralPath $f) { (New-Object -ComObject WScript.Shell).CreateShortcut($f).TargetPath }`).out.trim();
+async function shortcut(which) {
+  await ask(PAGE, '/api/desktop-shortcut', {});
+  must(onDesktop(which).toLowerCase() === EXE.toLowerCase(), `no shortcut on the desktop (${which}): ${onDesktop(which)}`);
+  say(`a shortcut on the desktop (${which})`);
+}
+
 /** Uninstalled the way Windows' Installed apps does it: without the questions first (`--quiet`), then through its window. */
 async function uninstalls() {
   const go = async (what, uninstall) => {
     gaze = start();
     await answers(PAGE, 60);
     await records('before it is uninstalled');
+    await ask(PAGE, '/api/auth/login', LOGIN);
+    await shortcut('Desktop');
     const key = await until('GAZE among the installed apps', 30, () => powershell("(Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\GAZE').QuietUninstallString").out);
     must(key.toLowerCase().startsWith(`"${EXE.toLowerCase()}" --uninstall --dir "`), `Windows would run: ${key}`);
     const t = Date.now();
@@ -287,6 +298,7 @@ async function uninstalls() {
     const r = run(EXE, ['--uninstall', '--dir', dir, config, '--quiet'], 120);
     must(r.code === 0, `--uninstall: ${r.code} ${r.out}`);
   });
+  must(!onDesktop('Desktop') && !onDesktop('CommonDesktopDirectory'), 'its shortcut is still on the desktop');
   must(recorded() >= before && fs.existsSync(config) && fs.existsSync(path.join(data, 'nvr.log')), 'recordings or settings are gone, though they were to be kept');
   logged('GAZE closes: it is being uninstalled');
   fs.writeFileSync(EXE, program);
@@ -337,6 +349,7 @@ async function asAService() {
 
   const here = version();
   await setup();
+  await shortcut('CommonDesktopDirectory');
   // One that can't start.
   const pid = service();
   await update(`9${here.slice(1)}`, Buffer.alloc(2_000_000, 'not a program '));

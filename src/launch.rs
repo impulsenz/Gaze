@@ -256,12 +256,40 @@ fn same_dir(a: &Path, b: &Path) -> bool {
 /// desktop under the same name is kept aside, to open the app with.
 #[cfg(windows)]
 pub fn make_shortcuts(data_dir: &Path) {
-    let Ok(exe) = std::env::current_exe() else { return };
-    let dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
     // The version that last looked at the desktop.
     let flag = data_dir.join("desktop-shortcut");
     let version = env!("CARGO_PKG_VERSION");
     let desktop = std::fs::read_to_string(&flag).map(|v| v.trim() != version).unwrap_or(true);
+    let data = data_dir.to_path_buf();
+    std::thread::spawn(move || {
+        let _ = std::fs::create_dir_all(&data);
+        let ok = shortcuts(&data, if desktop { "1" } else { "0" }).is_ok_and(|o| o.status.success());
+        if ok && desktop {
+            let _ = std::fs::write(&flag, version);
+        }
+    });
+}
+
+/// Settings → About → Create a desktop shortcut: on the desktop of whoever GAZE runs as; on everyone's when it runs as
+/// a service, which has no desktop of its own.
+#[cfg(windows)]
+pub fn desktop_shortcut(data_dir: &Path) -> anyhow::Result<()> {
+    let everyone = crate::winservice::installed();
+    let o = shortcuts(data_dir, if everyone { "everyone" } else { "now" })?;
+    anyhow::ensure!(o.status.success(), "Windows didn't let GAZE put a shortcut on the desktop");
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn desktop_shortcut(_: &Path) -> anyhow::Result<()> {
+    anyhow::bail!("there are desktop shortcuts on Windows only")
+}
+
+/// `desktop`: "0" the Start menu only, "1" the desktop too if it has none, "now" the desktop anyway, "everyone" the
+/// desktop that all accounts share.
+#[cfg(windows)]
+fn shortcuts(data_dir: &Path, desktop: &str) -> anyhow::Result<std::process::Output> {
+    let exe = std::env::current_exe()?;
     let script = r#"
 $ErrorActionPreference = 'Stop'
 $w = New-Object -ComObject WScript.Shell
@@ -270,10 +298,14 @@ function Make($path) {
   $s.TargetPath = $env:GAZE_EXE; $s.Arguments = '--open'; $s.WorkingDirectory = $env:GAZE_DIR
   $s.IconLocation = "$($env:GAZE_EXE),0"; $s.Description = 'GAZE - home cameras'; $s.Save()
 }
+if ($env:GAZE_DESKTOP -eq 'everyone') {
+  Make (Join-Path ([Environment]::GetFolderPath('CommonDesktopDirectory')) 'GAZE.lnk')
+  exit 0
+}
 $menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'GAZE'
 New-Item -ItemType Directory -Force -Path $menu | Out-Null
 Make (Join-Path $menu 'GAZE.lnk')
-if ($env:GAZE_DESKTOP -eq '1') {
+if ($env:GAZE_DESKTOP -ne '0') {
   # Already a shortcut to this program on the desktop (any name)?
   $have = $false
   foreach ($dir in @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('CommonDesktopDirectory'))) {
@@ -282,7 +314,7 @@ if ($env:GAZE_DESKTOP -eq '1') {
       try { if ($w.CreateShortcut($l.FullName).TargetPath -ieq $env:GAZE_EXE) { $have = $true } } catch {}
     }
   }
-  if ($have) { exit 0 }
+  if ($have -and $env:GAZE_DESKTOP -eq '1') { exit 0 }
   $d = Join-Path ([Environment]::GetFolderPath('Desktop')) 'GAZE.lnk'
   if (Test-Path $d) {
     $t = [Text.Encoding]::Unicode.GetString([IO.File]::ReadAllBytes($d))
@@ -291,20 +323,13 @@ if ($env:GAZE_DESKTOP -eq '1') {
   Make $d
 }
 "#;
-    let data = data_dir.to_path_buf();
-    std::thread::spawn(move || {
-        let _ = std::fs::create_dir_all(&data);
-        let mut cmd = crate::load::std_cmd("powershell");
-        cmd.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script])
-            .env("GAZE_EXE", &exe)
-            .env("GAZE_DIR", &dir)
-            .env("GAZE_DATA", &data)
-            .env("GAZE_DESKTOP", if desktop { "1" } else { "0" });
-        let ok = crate::ran::output_blocking(&mut cmd).is_ok_and(|o| o.status.success());
-        if ok && desktop {
-            let _ = std::fs::write(&flag, version);
-        }
-    });
+    let mut cmd = crate::load::std_cmd("powershell");
+    cmd.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script])
+        .env("GAZE_EXE", &exe)
+        .env("GAZE_DIR", exe.parent().unwrap_or(Path::new("")))
+        .env("GAZE_DATA", data_dir)
+        .env("GAZE_DESKTOP", desktop);
+    Ok(crate::ran::output_blocking(&mut cmd)?)
 }
 
 #[cfg(test)]

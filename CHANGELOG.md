@@ -1,5 +1,11 @@
 # What's new in GAZE
 
+## Unreleased
+
+* **A shortcut on the desktop, whenever you want one.** Settings → About → **Create a desktop shortcut** puts GAZE's icon on the desktop of the computer GAZE runs on. (As a Windows service: on the desktop that all accounts share.)
+* **Home Assistant: motion, person and vehicle go off when they are over.** They stayed on as long as the alert was open, which waits two minutes for more. Now motion goes off 5 seconds after the last movement, and a person or vehicle 10 to 15 seconds after it was last in the picture (one that stands still or is parked stays on). Alerts themselves are as before.
+* **AI boxes on the pictures in Home Assistant**, on and off with a button there. Needs the integration 0.2.6.
+
 ## 1.0.76 — January 2027
 
 * **A new icon.** GAZE's eye is now a cat's head: on the page, the browser tab, the installed app, Windows' taskbar and tray, the Watchdog and the evidence pages. Its background is clear, so it stands on white in day mode and on dark in night mode.

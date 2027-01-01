@@ -603,6 +603,16 @@ pub(super) async fn watchdog_command(State(m): App, Json(r): Json<WatchdogComman
     }
 }
 
+/// Settings → About → Create a desktop shortcut, on the computer GAZE runs on.
+pub(super) async fn desktop_shortcut(State(m): App) -> Response {
+    let data = m.data_dir.clone();
+    match tokio::task::spawn_blocking(move || crate::launch::desktop_shortcut(&data)).await {
+        Ok(Ok(())) => done(),
+        Ok(Err(e)) => err(StatusCode::CONFLICT, format!("{e:#}")),
+        Err(e) => failed(e),
+    }
+}
+
 // ---------- uninstalling ----------
 
 /// Settings → About → Uninstall GAZE: what would be removed (it looks on every drive, so in the background).
