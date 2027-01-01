@@ -21,6 +21,8 @@ const EXTRA = [
   ['menu', 'Two-step sign-in', '', '2fa two factor authenticator code totp'],
   ['menu', 'API tokens', '', 'token api home assistant other gaze servers'],
   // Only once the watchdog is installed.
+  ['watchdog', 'Nothing is recorded', '', 'watchdog recording restart'],
+  ['watchdog', 'When GAZE was restarted', '', 'watchdog history restarts log'],
   ['watchdog', 'Restart after', '', 'watchdog crash hang stall restart answer'],
   ['watchdog', 'Start with Windows', '', 'watchdog startup boot service'],
   ['watchdog', 'Checks every', '', 'watchdog interval'],

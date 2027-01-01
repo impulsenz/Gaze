@@ -26,7 +26,7 @@ mod settings;
 #[path = "../signing.rs"]
 mod signing;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use settings::Settings;
 use std::collections::VecDeque;
 use std::future::Future;
@@ -146,13 +146,78 @@ fn now_ms() -> i64 {
     clock::Utc::now().timestamp_millis()
 }
 
-fn write_status(data: &Path, st: &Status) {
+/// (Under another name first: GAZE never reads half of it.)
+fn write_json(data: &Path, name: &str, v: &(impl Serialize + ?Sized)) {
     let dir = dir_of(data);
     let _ = std::fs::create_dir_all(&dir);
-    let tmp = dir.join("status.json.tmp");
-    if std::fs::write(&tmp, serde_json::to_vec_pretty(st).unwrap_or_default()).is_ok() {
-        let _ = std::fs::rename(&tmp, dir.join("status.json"));
+    let tmp = dir.join(format!("{name}.tmp"));
+    if std::fs::write(&tmp, serde_json::to_vec_pretty(v).unwrap_or_default()).is_ok() {
+        let _ = std::fs::rename(&tmp, dir.join(name));
     }
+}
+
+fn write_status(data: &Path, st: &Status) {
+    write_json(data, "status.json", st);
+}
+
+// ----------------------------------------------- what happened, for GAZE
+
+/// A time the watchdog opened GAZE (`history.json`, the newest first): shown on GAZE's page, which also tells you.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+struct Opened {
+    at: i64,
+    why: String,
+    /// When GAZE was last seen well.
+    well_until: Option<i64>,
+    /// When it answered again.
+    back: Option<i64>,
+    /// Nothing went wrong: you asked for it or closed GAZE yourself, or the computer had just started.
+    expected: bool,
+    /// The end of GAZE's log from before.
+    log: Vec<String>,
+}
+
+const HISTORY: usize = 30;
+
+fn read_history(data: &Path) -> Vec<Opened> {
+    std::fs::read(dir_of(data).join("history.json")).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default()
+}
+
+fn write_history(data: &Path, h: &[Opened]) {
+    write_json(data, "history.json", &h[..h.len().min(HISTORY)]);
+}
+
+/// The last lines of GAZE's log.
+fn gaze_log(data: &Path) -> Vec<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut t = Vec::new();
+    if let Ok(mut f) = std::fs::File::open(data.join("nvr.log")) {
+        let from = f.metadata().map_or(0, |m| m.len().saturating_sub(16_384));
+        let _ = f.seek(SeekFrom::Start(from)).and_then(|_| f.read_to_end(&mut t));
+    }
+    let t = String::from_utf8_lossy(&t);
+    let all: Vec<&str> = t.lines().filter(|l| !l.trim().is_empty()).collect();
+    all[all.len().saturating_sub(15)..].iter().map(|l| l.chars().take(400).collect()).collect()
+}
+
+/// What GAZE says of its recording every few seconds (`watchdog_ctl.rs`, `recording.json`).
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct Recording {
+    at: i64,
+    /// A camera is being recorded now.
+    records: bool,
+    /// Seconds without any recording, while a camera is connected and should be recorded.
+    nothing_for: Option<u64>,
+}
+
+const RECORDING: &str = "recording.json";
+
+/// (None: GAZE hasn't said anything lately, as one from before 1.0.78.)
+fn read_recording(data: &Path) -> Option<Recording> {
+    let r: Recording = serde_json::from_slice(&std::fs::read(dir_of(data).join(RECORDING)).ok()?).ok()?;
+    (now_ms() - r.at).abs().lt(&60_000).then_some(r)
 }
 
 // --------------------------------------------------------------------- log
@@ -196,6 +261,9 @@ pub struct Monitor {
     pub cooldown_until: Option<Instant>,
     /// Cooldowns in a row after restarting a GAZE that runs but never answered.
     pub silent_rounds: u32,
+    /// Restarts in a row because nothing was recorded, and until when there is no other.
+    pub idle_rounds: u32,
+    pub idle_until: Option<Instant>,
     pub state: String,
     pub message: String,
 }
@@ -277,6 +345,23 @@ impl Monitor {
             return Action::Nothing;
         }
         self.act(s, now, Action::Start("GAZE was not running".into()))
+    }
+
+    /// GAZE answers (after `look`): does it record, too? `nothing_for`: seconds in which no camera was recorded, though one
+    /// is connected and should be. Restarting loses nothing then, but it doesn't help either if it is a drive or a camera:
+    /// again after 15 minutes, 30, 60 … up to six hours, until something is recorded.
+    fn look_at_recording(&mut self, s: &Settings, records: bool, nothing_for: Option<u64>, now: Instant) -> Action {
+        if records {
+            (self.idle_rounds, self.idle_until) = (0, None);
+        }
+        let Some(minutes) = nothing_for.map(|n| n / 60).filter(|m| s.recording_minutes > 0 && *m >= s.recording_minutes) else { return Action::Nothing };
+        self.message = format!("GAZE answers, but no camera has been recorded for {minutes} minutes");
+        if self.idle_until.is_some_and(|t| now < t) {
+            return Action::Nothing;
+        }
+        self.idle_until = Some(now + Duration::from_secs(((15 << self.idle_rounds.min(8)).min(360)) * 60));
+        self.idle_rounds += 1;
+        Action::Restart(format!("No camera was recorded for {minutes} minutes"))
     }
 
     /// The restart limit: too many in a short time and it waits. A GAZE that runs but doesn't answer may well be recording
@@ -421,6 +506,7 @@ pub fn stop_gaze(data: &Path, s: &Settings) -> Result<(), String> {
     }
     // (Closed because it was asked to: it is opened again.)
     let _ = std::fs::remove_file(quit_marker(data));
+    let _ = std::fs::remove_file(dir_of(data).join(RECORDING));
     if ended { Ok(()) } else { Err("GAZE couldn't be closed: Windows doesn't let the watchdog end it".into()) }
 }
 
@@ -761,6 +847,8 @@ async fn run(data: PathBuf, wait: Duration) -> bool {
     let (mut looking, mut install): (Option<tokio::task::JoinHandle<Found>>, bool) = (None, false);
     // Was its program found at the last look?
     let mut seen = false;
+    // When GAZE last answered.
+    let mut well: Option<i64> = None;
     loop {
         tick.tick().await;
         if STOP.load(Ordering::SeqCst) {
@@ -853,12 +941,29 @@ async fn run(data: PathBuf, wait: Duration) -> bool {
                 // GAZE is back: a quit marker from before no longer counts.
                 let _ = std::fs::remove_file(quit_marker(&data));
             }
+            if answered {
+                well = Some(now_ms());
+                let mut h = read_history(&data);
+                if let Some(o) = h.first_mut().filter(|o| o.back.is_none()) {
+                    o.back = well;
+                    write_history(&data, &h);
+                }
+            }
+            let (asked_for, closed) = (force.is_some(), quit_marker(&data).exists());
             let action = match force.take() {
                 Some(why) if running => Action::Restart(why),
                 Some(why) => Action::Start(why),
-                None => mon.look(&settings, running, answered, quit_marker(&data).exists(), Instant::now()),
+                None => match mon.look(&settings, running, answered, closed, Instant::now()) {
+                    Action::Nothing if answered && settings.enabled => {
+                        let r = read_recording(&data).unwrap_or_default();
+                        mon.look_at_recording(&settings, r.records, r.nothing_for, Instant::now())
+                    }
+                    a => a,
+                },
             };
             if let Action::Start(why) | Action::Restart(why) = action {
+                let opened =
+                    Opened { at: now_ms(), why: why.clone(), well_until: well, expected: asked_for || closed || well.is_none(), log: gaze_log(&data), ..Default::default() };
                 log(&data, &format!("{} GAZE: {why}", if running { "restarting" } else { "starting" }));
                 (mon.state, mon.message) = ("starting".into(), format!("Opening GAZE: {why}"));
                 (st.state, st.message) = (mon.state.clone(), mon.message.clone());
@@ -872,6 +977,9 @@ async fn run(data: PathBuf, wait: Duration) -> bool {
                 match beating(&data, &mut st, done).await.unwrap_or_else(|e| Err(e.to_string())) {
                     Ok(()) => {
                         mon.started(&settings, Instant::now());
+                        let mut h = read_history(&data);
+                        h.insert(0, opened);
+                        write_history(&data, &h);
                         st.restarts_total += 1;
                         st.last_restart_at = Some(now_ms());
                         st.last_restart_reason = why;
@@ -1053,6 +1161,43 @@ mod tests {
         assert_eq!((m.state.as_str(), m.silent_rounds), ("watching", 0));
         m.look(&cfg, true, false, false, t);
         assert_eq!(m.state, "cooldown");
+    }
+
+    #[test]
+    fn a_gaze_that_records_nothing_is_restarted_ever_less_often() {
+        let (mut cfg, mut m, mut t) = (s(), Monitor::default(), Instant::now());
+        assert_eq!(m.look_at_recording(&cfg, false, None, t), Action::Nothing);
+        assert_eq!(m.look_at_recording(&cfg, false, Some(299), t), Action::Nothing);
+        for minutes in [15, 30, 60, 120, 240, 360, 360] {
+            assert!(matches!(m.look_at_recording(&cfg, false, Some(300), t), Action::Restart(_)));
+            t += Duration::from_secs(minutes * 60);
+            assert_eq!(m.look_at_recording(&cfg, false, Some(900), t - Duration::from_secs(1)), Action::Nothing);
+            assert!(m.message.contains("15 minutes"), "{}", m.message);
+        }
+        // It records again: a next time counts from the beginning.
+        m.look_at_recording(&cfg, true, None, t);
+        assert!(matches!(m.look_at_recording(&cfg, false, Some(300), t), Action::Restart(_)));
+        cfg.recording_minutes = 0;
+        assert_eq!(Monitor::default().look_at_recording(&cfg, false, Some(9000), t), Action::Nothing, "switched off");
+    }
+
+    #[test]
+    fn what_happened_is_kept_with_the_end_of_gazes_log() {
+        let d = std::env::temp_dir().join(format!("gaze-wd-history-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(dir_of(&d)).unwrap();
+        assert!(gaze_log(&d).is_empty() && read_history(&d).is_empty() && read_recording(&d).is_none());
+        std::fs::write(d.join("nvr.log"), (0..3000).map(|n| format!("line {n}\n")).collect::<String>()).unwrap();
+        let l = gaze_log(&d);
+        assert_eq!((l.len(), l[0].as_str(), l[14].as_str()), (15, "line 2985", "line 2999"));
+        write_history(&d, &vec![Opened { at: 5, log: l, ..Default::default() }; 40]);
+        let h = read_history(&d);
+        assert_eq!((h.len(), h[0].at, h[0].log.len()), (HISTORY, 5, 15));
+        for (at, known) in [(now_ms(), true), (now_ms() - 61_000, false)] {
+            std::fs::write(dir_of(&d).join(RECORDING), format!("{{\"at\": {at}, \"records\": false, \"nothing_for\": 400}}")).unwrap();
+            assert_eq!(read_recording(&d).and_then(|r| r.nothing_for), known.then_some(400));
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

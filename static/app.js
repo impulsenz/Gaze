@@ -14696,7 +14696,7 @@ function paintWd(w) {
       <div><span>Last check</span><b class="${st.last_check_ok === false ? 'errc' : ''}">${st.last_check_ok == null ? '–' : st.last_check_ok ? '✓ answered' + (st.last_check_ms != null ? ' in ' + st.last_check_ms + ' ms' : '') : '✗ no answer'}</b><small>${wdAgo(st.last_check_at)}${st.consecutive_failures ? ' · ' + st.consecutive_failures + ' in a row failed' : ''}</small></div>
       <div><span>Restarts</span><b>${st.restarts_total || 0}</b><small>${st.restarts_recent || 0} recently${st.last_restart_at ? ' · last ' + wdAgo(st.last_restart_at) : ''}</small></div>
       <div><span>Starts with Windows</span><b>${esc(startup.split(' (')[0])}</b><small>${startup.includes('(') ? esc(startup.slice(startup.indexOf('(') + 1, -1)) : ''}</small></div></div>
-      ${st.last_restart_reason ? `<div class="muted small" style="margin-top:8px">Last restart: ${esc(st.last_restart_reason)}</div>` : ''}${upd}
+      ${upd}
       ${st.update_error ? `<div class="muted small">Update check: ${esc(st.update_error)}</div>` : ''}` : ''}
     <div class="row wd-acts">
       ${!w.installed ? '' : !run ? '<button type="button" class="primary" id="wd-start">▶ Start the watchdog</button>' : `<button type="button" id="wd-restart" title="Close GAZE and open it again, to see the watchdog do it">↻ Restart GAZE now</button><button type="button" id="wd-toggle">${w.settings.enabled ? '⏸ Switch watching off' : '▶ Switch watching on'}</button><button type="button" id="wd-check">Check for a new version</button>`}
@@ -14712,7 +14712,19 @@ function paintWd(w) {
     if (!await askOk('Remove the watchdog? It stops, and no longer starts with Windows. GAZE is not touched. Its settings are kept.')) return;
     try { await api('api/watchdog/uninstall', {method: 'POST'}); toast('The watchdog was removed'); drawSettings(); } catch (e) { toast(e.message, true); }
   });
+  paintWdHistory(w.history || []);
   const lg = $('wd-log'); if (lg) { const atEnd = lg.scrollTop + lg.clientHeight >= lg.scrollHeight - 8; lg.textContent = (w.log || []).join('\n') || 'Nothing yet.'; if (atEnd) lg.scrollTop = lg.scrollHeight; }
+}
+// The times the watchdog opened GAZE, each with the end of GAZE's log from before.
+function paintWdHistory(list) {
+  const box = $('wd-history'), key = JSON.stringify(list);
+  // (Drawn anew only when something happened: one that is open stays open.)
+  if (!box || box.dataset.key === key) return;
+  box.dataset.key = key;
+  box.innerHTML = list.map((o) => `<details class="wd-event"><summary><b>${fmtDate(new Date(o.at))}</b> ${esc(o.why)}${o.expected ? ' <span class="muted small">(nothing went wrong)</span>' : ''}</summary>
+    <div class="muted small">${o.well_until ? `Last well at ${fmtDate(new Date(o.well_until))}. ` : ''}${o.back ? `Answered again after ${Math.max(1, Math.round((o.back - o.at) / 1000))} s.` : 'It has not answered since.'}</div>
+    ${o.log.length ? `<div class="small" style="margin-top:6px">The end of GAZE's log before that:</div><pre class="wd-log">${esc(o.log.join('\n'))}</pre>` : ''}</details>`).join('')
+    || '<div class="muted">The watchdog hasn\'t had to open GAZE yet.</div>';
 }
 async function refreshWd() {
   if (section !== 'watchdog' || !$('wd-top')) return;
@@ -14733,6 +14745,11 @@ async function renderWatchdog(body) {
       <div class="hint">Downloads GAZE-Watchdog.exe from GAZE's releases (checked against its checksum) into GAZE's data folder.</div></div>`;
   body.innerHTML = `<div id="wd-top"></div>${w.installed ? '' : installCard}
   ${w.installed ? `<form class="card" id="f-wd"><h2>Watchdog settings</h2>
+    <div class="form">
+      <label for="wd-rec">Nothing is recorded${tip('GAZE may answer and still record nothing. When no camera has been recorded for this long, though one is connected and should be, the watchdog restarts GAZE. 0: never.')}</label>${num('recording_minutes', 0, 1440, 'minutes, then GAZE is restarted', 'rec')}
+      <span></span><div><label class="check"><input type="checkbox" id="wd-clean" ${c.leave_closed_on_quit ? 'checked' : ''}> Leave GAZE closed when I quit it myself</label><div class="hint">Off (the default): whenever GAZE isn't running — crashed, hung, ended in Task Manager or closed with Quit — the watchdog opens it again. On: after Quit from GAZE's own menu it stays closed until you open it (or the computer restarts).</div></div>
+      <span></span><div><label class="check"><input type="checkbox" id="wd-auto" ${c.auto_update ? 'checked' : ''}> Install new watchdog versions by itself</label><div class="hint">The watchdog has its own updates, separate from GAZE's. Off: it only tells you here when one is out.</div></div></div>
+    <details class="pl-det" id="wd-more"><summary>Advanced</summary>
     <h3>How GAZE is checked</h3><div class="form">
       <label for="wd-interval">Checks every${tip('How often the watchdog asks GAZE for its web page, and looks whether it is running.')}</label>${num('check_interval_s', 2, 3600, 'seconds', 'interval')}
       <label for="wd-timeout">Waits for an answer${tip('A page that takes longer than this counts as no answer.')}</label>${num('timeout_s', 1, 120, 'seconds', 'timeout')}
@@ -14741,16 +14758,16 @@ async function renderWatchdog(body) {
       <label for="wd-url">Address checked</label><div><input type="text" id="wd-url" value="${esc(c.check_url)}" style="width:100%"><label class="check" style="margin-top:4px"><input type="checkbox" id="wd-autourl" ${c.auto_url ? 'checked' : ''}> Keep this in step with GAZE's own web address</label></div></div>
     <h3>Restarting</h3><div class="form">
       <label for="wd-delay">Wait before opening GAZE${tip('When GAZE has gone, the watchdog waits this long before opening it (GAZE restarting itself after an update needs a moment).')}</label>${num('restart_delay_s', 0, 600, 'seconds', 'delay')}
-      <span></span><div><label class="check"><input type="checkbox" id="wd-clean" ${c.leave_closed_on_quit ? 'checked' : ''}> Leave GAZE closed when I quit it myself</label><div class="hint">Off (the default): whenever GAZE isn't running — crashed, hung, ended in Task Manager or closed with Quit — the watchdog opens it again. On: after Quit from GAZE's own menu it stays closed until you open it (or the computer restarts).</div></div>
       <label for="wd-max">Too many restarts${tip('If GAZE keeps failing, restarting it again and again helps nobody. After this many restarts in the time below, the watchdog waits before trying again.')}</label><div class="row"><input type="number" id="wd-max" min="1" max="100" value="${c.max_restarts}" style="width:70px"><span class="muted">restarts within</span><input type="number" id="wd-within" min="1" max="1440" value="${c.within_minutes}" style="width:80px"><span class="muted">minutes: wait</span><input type="number" id="wd-cool" min="1" max="1440" value="${c.cooldown_minutes}" style="width:80px"><span class="muted">minutes</span></div>
       <label for="wd-kill">Time to close${tip('A stalled GAZE is asked to close; after this long it is ended by force.')}</label>${num('kill_timeout_s', 1, 300, 'seconds before GAZE is ended by force', 'kill')}</div>
     <h3>How GAZE is opened</h3><div class="form">
       <label for="wd-launch">Open GAZE as</label><div><select id="wd-launch"><option value="auto" ${c.launch === 'auto' ? 'selected' : ''}>Automatic (the Windows service if GAZE is one, else the program)</option><option value="program" ${c.launch === 'program' ? 'selected' : ''}>The program</option><option value="service" ${c.launch === 'service' ? 'selected' : ''}>The Windows service</option></select>
         </div>
       <label>GAZE's program${tip('GAZE keeps this up to date by itself. For safety, another program can only be set on the computer itself, in the watchdog’s settings.toml.')}</label><div><code style="overflow-wrap:anywhere">${esc([c.gaze_exe, ...c.gaze_args].join(' '))}</code>${ours ? '' : '<div style="margin-top:6px"><button type="button" class="small" id="wd-reset">Use what this GAZE uses</button></div>'}</div></div>
-    <h3>Watchdog updates</h3><div class="form"><span></span><div><label class="check"><input type="checkbox" id="wd-auto" ${c.auto_update ? 'checked' : ''}> Install new watchdog versions by itself</label><div class="hint">The watchdog has its own updates, separate from GAZE's. Off: it only tells you here when one is out.</div></div>
-      <label for="wd-uhours">Looks for updates</label>${num('update_check_hours', 1, 720, 'hours apart', 'uhours')}</div>
+    <h3>Watchdog updates</h3><div class="form">
+      <label for="wd-uhours">Looks for updates</label>${num('update_check_hours', 1, 720, 'hours apart', 'uhours')}</div></details>
     <div class="actions"><button class="primary">Save</button><span id="wd-saved" class="small"></span></div></form>
+    <div class="card"><h2>When GAZE was restarted</h2><div id="wd-history"></div></div>
     <div class="card"><h2>Watchdog log</h2><pre id="wd-log" class="wd-log"></pre></div>` : ''}`;
   paintWd(w);
   const ins = $('wd-install');
@@ -14765,11 +14782,13 @@ async function renderWatchdog(body) {
       const {gaze_exe, gaze_args} = w.defaults;
       try { await api('api/watchdog/settings', {method: 'PUT', json: {gaze_exe, gaze_args}}); toast('The watchdog opens this GAZE'); drawSettings(); } catch (e) { toast(e.message, true); }
     };
+    // (A number that isn't allowed can only be pointed at where it can be seen.)
+    f.addEventListener('invalid', (e) => { if ($('wd-more').contains(e.target)) $('wd-more').open = true; }, true);
     f.onsubmit = async (e) => {
       e.preventDefault();
       const n = (id) => Math.max(0, Math.round(+val(id)) || 0);
       const j = {check_interval_s: n('wd-interval'), timeout_s: n('wd-timeout'), failures_before_restart: n('wd-fails'), startup_grace_s: n('wd-grace'), check_url: val('wd-url').trim(), auto_url: chk('wd-autourl'),
-        restart_delay_s: n('wd-delay'), leave_closed_on_quit: chk('wd-clean'), max_restarts: n('wd-max'), within_minutes: n('wd-within'), cooldown_minutes: n('wd-cool'), kill_timeout_s: n('wd-kill'),
+        recording_minutes: n('wd-rec'), restart_delay_s: n('wd-delay'), leave_closed_on_quit: chk('wd-clean'), max_restarts: n('wd-max'), within_minutes: n('wd-within'), cooldown_minutes: n('wd-cool'), kill_timeout_s: n('wd-kill'),
         launch: val('wd-launch'), auto_update: chk('wd-auto'), update_check_hours: n('wd-uhours')};
       try { await api('api/watchdog/settings', {method: 'PUT', json: j}); $('wd-saved').innerHTML = '<span class="ok">✓ Saved — the watchdog picks it up within a few seconds</span>'; setTimeout(refreshWd, 1500); }
       catch (err) { $('wd-saved').innerHTML = `<span class="err">✗ ${esc(err.message)}</span>`; }

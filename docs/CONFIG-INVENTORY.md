@@ -5,7 +5,7 @@
 no environment-variable settings for the program itself; a few variables
 exist for tests and the build (`GAZE_UPDATE_REPO`, `GAZE_UPDATE_WEB`,
 `GAZE_UPDATE_API`). The watchdog has its own file
-(`nvr-data/watchdog/settings.toml`, 19 settings, edited from Settings →
+(`nvr-data/watchdog/settings.toml`, 20 settings, edited from Settings →
 Watchdog). Per-browser preferences (theme, layout, picture size, timeline
 orientation …) are in the browser's `localStorage` through `store.get/set` in
 `app.js` and are never sent to the server. Since 1.0.45 they last until the next

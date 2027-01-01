@@ -24,6 +24,8 @@ pub struct Settings {
     pub timeout_s: u64,
     /// Checks in a row that must fail before GAZE counts as stalled.
     pub failures_before_restart: u32,
+    /// GAZE answers, but no camera has been recorded for this long although one should be: it is restarted (0: it isn't).
+    pub recording_minutes: u64,
     /// After starting GAZE: how long it may take to answer.
     pub startup_grace_s: u64,
     /// Wait this long before starting a GAZE that has gone.
@@ -56,6 +58,7 @@ impl Default for Settings {
             check_interval_s: 10,
             timeout_s: 8,
             failures_before_restart: 3,
+            recording_minutes: 5,
             startup_grace_s: 120,
             restart_delay_s: 10,
             leave_closed_on_quit: false,
@@ -75,6 +78,7 @@ impl Settings {
         self.check_interval_s = self.check_interval_s.clamp(2, 3600);
         self.timeout_s = self.timeout_s.clamp(1, 120);
         self.failures_before_restart = self.failures_before_restart.clamp(1, 100);
+        self.recording_minutes = self.recording_minutes.min(1440);
         self.startup_grace_s = self.startup_grace_s.clamp(10, 3600);
         self.restart_delay_s = self.restart_delay_s.clamp(0, 600);
         self.max_restarts = self.max_restarts.clamp(1, 100);

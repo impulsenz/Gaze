@@ -20,7 +20,8 @@
 //!   gaze/presence/set               home / not_home: someone is home or not
 //!                                   (switches Home / Away, presence.rs)
 //!   gaze/system                     JSON: how busy the computer is and how
-//!                                   full and healthy its drives are
+//!                                   full and healthy its drives are, and when and
+//!                                   why the watchdog last restarted GAZE
 //!   gaze/notify                     JSON of each phone notification: title,
 //!                                   message, url, tag, urgent, camera (the
 //!                                   `gaze` attribute of its alert picture)
@@ -352,6 +353,7 @@ fn system(mgr: &Arc<Manager>, cfg: &crate::config::Config) -> serde_json::Value 
     json!({
         "cpu": load.map(|l| pct(l.0)), "gaze_cpu": load.map(|l| pct(l.1)), "memory": load.map(|l| pct(l.2)), "gpu": load.and_then(|l| l.3).map(pct),
         "gpu_temperature": mgr.monitor.current().gpu_temp.map(pct), "has_gpu": mgr.monitor.current().gpu_source.is_some(), "disks": disks, "drives": drives,
+        "watchdog": crate::watchdog_ctl::last_rescue(&mgr.data_dir).map(|o| json!({"at": o.opened().to_rfc3339(), "why": o.why})),
     })
 }
 
@@ -389,6 +391,10 @@ fn readings(v: &serde_json::Value) -> Vec<Reading> {
         if !d["temperature"].is_null() {
             out.push((format!("drive_{k}_temperature"), format!("Drive temperature {what}"), format!("drives['{k}'].temperature"), "°C", "temperature", ""));
         }
+    }
+    if !v["watchdog"].is_null() {
+        out.push(("watchdog_restart".into(), "Last restart by the watchdog".into(), "watchdog.at".into(), "", "timestamp", "mdi:restart-alert"));
+        out.push(("watchdog_reason".into(), "Why the watchdog restarted GAZE".into(), "watchdog.why".into(), "", "", "mdi:restart-alert"));
     }
     out
 }
@@ -1111,6 +1117,8 @@ mod tests {
         let keys: Vec<&str> = r.iter().map(|r| r.0.as_str()).collect();
         assert_eq!(keys, ["cpu", "gaze_cpu", "memory", "deep_storage_free", "deep_storage_used", "drive__dev_sda_health", "drive__dev_sda_temperature"]);
         assert_eq!((r[3].1.as_str(), r[5].1.as_str()), ("Deep storage free space", "Drive health WD Purple"));
+        let r = readings(&json!({"watchdog": {"at": "2027-01-01T03:12:00+00:00", "why": "GAZE was not running"}}));
+        assert_eq!(r.iter().filter(|r| r.0.starts_with("watchdog")).map(|r| (r.2.as_str(), r.4)).collect::<Vec<_>>(), [("watchdog.at", "timestamp"), ("watchdog.why", "")]);
     }
 
     #[test]

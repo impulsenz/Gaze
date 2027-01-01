@@ -67,6 +67,96 @@ fn status(data: &Path) -> Option<Value> {
     serde_json::from_str(&std::fs::read_to_string(dir(data).join("status.json")).ok()?).ok()
 }
 
+/// A time the watchdog opened GAZE (`history.json`, the newest first; written by `watchdog/main.rs`).
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Opened {
+    at: i64,
+    pub why: String,
+    well_until: Option<i64>,
+    back: Option<i64>,
+    expected: bool,
+    log: Vec<String>,
+}
+
+impl Opened {
+    fn when(ms: i64) -> crate::clock::DateTime<crate::clock::Local> {
+        crate::clock::DateTime::from_timestamp_millis(ms).unwrap_or_else(crate::clock::Utc::now).with_timezone(&crate::clock::Local)
+    }
+
+    pub fn opened(&self) -> crate::clock::DateTime<crate::clock::Local> {
+        Self::when(self.at)
+    }
+}
+
+fn history(data: &Path) -> Vec<Opened> {
+    std::fs::read(dir(data).join("history.json")).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default()
+}
+
+/// The last time the watchdog had to open GAZE again, for Home Assistant.
+pub fn last_rescue(data: &Path) -> Option<Opened> {
+    history(data).into_iter().find(|o| !o.expected)
+}
+
+/// What to tell you of the times the watchdog had to open GAZE again since `told`, and the newest of them. (Once GAZE is
+/// back; what is older than a day is no news.)
+fn news(h: &[Opened], told: i64, now: i64) -> Option<(crate::notify::Message<'static>, i64)> {
+    let day = now - 86_400_000;
+    let real = |o: &&Opened| !o.expected && o.at > day;
+    let last = h.iter().filter(real).find(|o| o.at > told && o.back.is_some())?;
+    let clock = |ms: i64| crate::notify::clock(Opened::when(ms));
+    let gone = last.well_until.map_or(String::new(), |t| format!("GAZE was last well at {}. ", clock(t)));
+    let times = h.iter().filter(real).count();
+    let often = if times > 1 { format!(" That is {times} times in the last day.") } else { String::new() };
+    let body = format!("{gone}{}, so the watchdog opened it again; it is back since {}.{often} Settings → Watchdog shows more.", last.why, clock(last.back?));
+    Some((crate::notify::Message { priority: 4, ..crate::notify::Message::new("The watchdog had to restart GAZE".into(), body, "warning") }, last.at))
+}
+
+/// Tell you, once.
+async fn tell_news(mgr: &Manager) {
+    let file = dir(&mgr.data_dir).join("told");
+    let told = std::fs::read_to_string(&file).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0);
+    let Some((m, at)) = news(&history(&mgr.data_dir), told, crate::clock::Utc::now().timestamp_millis()) else { return };
+    // (Noted first: one that can't be noted would be told every few seconds.)
+    if std::fs::write(&file, at.to_string()).is_ok() {
+        crate::notify::warn_about(mgr, "", "#settings/watchdog", m).await;
+    }
+}
+
+/// Is anything being recorded? For the watchdog, every few seconds (`recording.json`).
+#[derive(Default)]
+struct Recording {
+    /// Each camera that should be recorded, and can be: its seconds recorded so far.
+    was: std::collections::HashMap<String, f64>,
+    /// Since when none of them gets on.
+    still: Option<std::time::Instant>,
+}
+
+impl Recording {
+    /// One look at the cameras: does any get on, and for how long has none?
+    fn look(&mut self, is: std::collections::HashMap<String, f64>, now: std::time::Instant) -> (bool, Option<u64>) {
+        let gets_on = is.iter().any(|(id, t)| self.was.get(id).is_some_and(|w| t != w));
+        if gets_on || is.is_empty() {
+            self.still = None;
+        } else {
+            self.still.get_or_insert(now);
+        }
+        self.was = is;
+        (gets_on, self.still.map(|t| (now - t).as_secs()))
+    }
+
+    fn say(&mut self, mgr: &Manager) {
+        use crate::relay::RelayState::Connected;
+        let recorded = |rt: &Arc<crate::manager::CameraRuntime>| {
+            let r = rt.recorder.as_ref().filter(|r| rt.cfg.enabled && rt.relay_main.status().state == Connected && { r.status().scheduled && !r.status().paused })?;
+            Some((rt.cfg.id.clone(), r.recorded_total()))
+        };
+        let (records, nothing_for) = self.look(mgr.cameras().iter().filter_map(recorded).collect(), std::time::Instant::now());
+        let v = json!({"at": crate::clock::Utc::now().timestamp_millis(), "records": records, "nothing_for": nothing_for});
+        let _ = crate::sync::write_atomic(&dir(&mgr.data_dir).join("recording.json"), v.to_string().as_bytes());
+    }
+}
+
 /// Is the watchdog running? (its status was written in the last 20 seconds)
 fn alive(st: &Option<Value>) -> bool {
     st.as_ref().and_then(|s| s["updated"].as_i64()).is_some_and(|t| crate::clock::Utc::now().timestamp_millis() - t < 20_000)
@@ -279,6 +369,7 @@ pub fn overview(data: &Path, mgr: &Manager) -> Value {
         "defaults": defaults,
         "gaze_version": env!("CARGO_PKG_VERSION"),
         "log": log_tail(data, 80),
+        "history": history(data),
     })
 }
 
@@ -385,7 +476,7 @@ pub async fn uninstall(mgr: &Manager) -> Result<()> {
         run_exe(&exe_path(data), &["--uninstall", "--data", &data.to_string_lossy()]).await.context("the watchdog wasn't removed")?;
     }
     stop_and_wait(data).await;
-    for f in ["GAZE-Watchdog.exe", "GAZE-Watchdog.old.exe", "GAZE-Watchdog.new.exe", "status.json", "stopped-on-purpose"] {
+    for f in ["GAZE-Watchdog.exe", "GAZE-Watchdog.old.exe", "GAZE-Watchdog.new.exe", "status.json", "recording.json", "stopped-on-purpose"] {
         let _ = std::fs::remove_file(dir(data).join(f));
     }
     let _ = std::fs::remove_dir_all(dir(data).join("commands"));
@@ -402,6 +493,7 @@ pub async fn run(mgr: Arc<Manager>) {
     let mut tick = tokio::time::interval(Duration::from_secs(15));
     let mut n = 0u64;
     let mut was_running: Option<bool> = None;
+    let mut recording = Recording::default();
     loop {
         tick.tick().await;
         n += 1;
@@ -411,6 +503,8 @@ pub async fn run(mgr: Arc<Manager>) {
             *AUTO.locked() = Auto::default();
             continue;
         }
+        recording.say(&mgr);
+        tell_news(&mgr).await;
         // Is it running? Said in the log when that changes, and started again when it isn't (unless you stopped it).
         let running = alive(&status(data));
         let on_purpose = dir(data).join("stopped-on-purpose").exists();
@@ -495,6 +589,40 @@ mod tests {
         assert!(!moved(&mine.to_string_lossy(), &new), "one chosen by hand");
         assert!(!moved(&new.to_string_lossy(), &d.join("new").join("GAZE.old.exe")), "just updated");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn you_are_told_once_that_gaze_had_to_be_opened_again() {
+        let now = crate::clock::Utc::now().timestamp_millis();
+        let o = |ago_min: i64, expected: bool| Opened {
+            at: now - ago_min * 60_000,
+            why: "GAZE was not running".into(),
+            well_until: Some(now - 600_000),
+            back: Some(now),
+            expected,
+            ..Default::default()
+        };
+        assert!(news(&[o(1, true)], 0, now).is_none(), "asked for");
+        assert!(news(&[Opened { back: None, ..o(1, false) }], 0, now).is_none(), "not back yet");
+        assert!(news(&[o(1500, false)], 0, now).is_none(), "yesterday's");
+        let (m, at) = news(&[o(1, false)], 0, now).unwrap();
+        assert!(m.body.starts_with("GAZE was last well at ") && m.body.contains(". GAZE was not running, so the watchdog") && !m.body.contains("times"), "{}", m.body);
+        assert!(news(&[o(1, false)], at, now).is_none(), "once");
+        let h = [o(0, true), o(1, false), o(60, false), o(1500, false)];
+        assert!(news(&h, now - 3_600_000, now).unwrap().0.body.contains("That is 2 times in the last day."));
+    }
+
+    #[test]
+    fn whether_anything_is_recorded() {
+        let (mut r, t) = (Recording::default(), std::time::Instant::now());
+        let cams = |a: f64, b: f64| std::collections::HashMap::from([("a".to_string(), a), ("b".to_string(), b)]);
+        let s = Duration::from_secs;
+        assert_eq!(r.look(cams(0.0, 0.0), t), (false, Some(0)));
+        assert_eq!(r.look(cams(0.0, 0.0), t + s(90)), (false, Some(90)));
+        // One of them is enough; then none again; then none that should be.
+        assert_eq!(r.look(cams(0.0, 9.0), t + s(100)), (true, None));
+        assert_eq!(r.look(cams(0.0, 9.0), t + s(115)), (false, Some(0)));
+        assert_eq!(r.look(Default::default(), t + s(130)), (false, None));
     }
 
     #[test]
