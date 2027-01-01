@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## Unreleased
+## 1.0.76 — January 2027
 
 * **A new icon.** GAZE's eye is now a cat's head: on the page, the browser tab, the installed app, Windows' taskbar and tray, the Watchdog and the evidence pages. Its background is clear, so it stands on white in day mode and on dark in night mode.
 * **Home Assistant shows each camera as GAZE does.** A camera with "Rotate picture" was upside down there, and its privacy areas weren't covered. Now the live video that GAZE hands on is turned, has its privacy areas black and its lens put right, for Home Assistant and every other program. Only those cameras are converted, on the graphics card if it can, and only while someone watches.
