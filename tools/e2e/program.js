@@ -40,7 +40,8 @@ const [PORT, SECURE, CAMERA, GITHUB] = [18200, 18201, 18202, 18203];
 const PAGE = `http://127.0.0.1:${PORT}`;
 const LENGTH = 900; // seconds of video: longer than this test
 
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gaze-program-'));
+// (By its full name, as Windows writes it in a shortcut: the temporary folder may come as C:\Users\RUNNER~1.)
+const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'gaze-program-')));
 const data = path.join(dir, 'nvr-data');
 const config = path.join(dir, 'nvr.toml');
 const footage = path.join(dir, 'rec');
