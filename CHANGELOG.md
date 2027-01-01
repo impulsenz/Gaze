@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## Unreleased
+## 1.0.79 — January 2027
 
 * **The desktop shortcut is for the computer you're using.** Settings → About → **Create a desktop shortcut** always put it on the computer GAZE runs on. Used from another one, you now get a shortcut file in your downloads: drag it to your desktop.
 
