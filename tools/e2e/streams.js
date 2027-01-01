@@ -77,7 +77,7 @@ test('live video streams', { toml, files: (dir) => {
   const seen = [[0, 0], [0, 3], [3, 0], [3, 3]].map(([x, y]) => colour(x, y));
   must(px.length === 48 && seen.join() === ',b,r,r', `a camera turned by 180° with its top left corner private: ${px.length} bytes, ${seen}`);
   const video = await fetch(`${base}/media/front/alert/a1`, auth); fs.writeFileSync(small, Buffer.from(await video.arrayBuffer()));
-  const is = (await run('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_name:format=duration', '-of', 'csv=p=0', small], 9000)).out.trim().split('\n');
+  const is = (await run('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_name:format=duration', '-of', 'csv=p=0', small], 9000)).out.trim().split(/\r?\n/);
   must(video.status === 200 && is[0] === 'h264' && is[1] > 7 && is[1] < 13, `an alert's video for a phone: ${video.status}, ${is}`);
   must((await fetch(`${base}/media/front/alert/a2`, auth)).status === 404, 'a video of an alert that isn\'t there');
   let over = false; run('ffmpeg', ['-v', 'error', '-rtsp_transport', 'tcp', '-i', sub, '-f', 'null', '-'], 40000).then(() => { over = true; });
