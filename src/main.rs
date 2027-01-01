@@ -32,6 +32,7 @@ mod draw;
 mod events;
 mod ffmpeg;
 mod finalize;
+mod folder_lock;
 mod fsbrowse;
 mod ftp;
 mod geo;
@@ -268,6 +269,10 @@ fn main() -> Result<()> {
             // GAZE runs as a service (now, or about to): just the icon.
             if mode == Mode::Companion || winservice::installed() {
                 return companion(&path, mode == Mode::Companion);
+            }
+            // The service is gone, but not through GAZE: its folder is still locked. (Windows asks for permission.)
+            if folder_lock::locked(&exe()) {
+                winservice::elevate("--uninstall-service", true);
             }
             // A fresh download installs itself in its own program folder.
             if launch::install_if_downloaded(dir.is_some() || !usual_settings) {
@@ -551,6 +556,12 @@ async fn run(path: &std::path::Path, with_tray: bool) -> Result<()> {
 
     let first_install = !path.exists();
     let (mut cfg, needs_save) = read_settings(&path);
+    #[cfg(windows)]
+    if !with_tray {
+        // The service: no other program may change GAZE's.
+        let (path, footage) = (path.clone(), uninstall::footage_folders(&cfg));
+        std::thread::spawn(move || folder_lock::lock(&exe(), &path, &footage));
+    }
     std::fs::create_dir_all(&data_dir).with_context(|| format!("creating {}", data_dir.display()))?;
     if first_install {
         prefetch::mark_first_install(&data_dir);

@@ -8,6 +8,7 @@
 //!   found) and starts it.
 //! - `nvr.exe --service <config>`: what the service runs.
 //! - `nvr.exe --uninstall-service` / `--restart-service` (elevated).
+//! - The service locks GAZE's folder against other programs (`folder_lock.rs`).
 //! - Signed-in users get a small tray icon ("companion") that opens GAZE
 //!   and can restart the service or turn it back into a normal program.
 #![cfg_attr(not(windows), allow(dead_code))]
@@ -231,17 +232,20 @@ mod win {
         wait_state(s, SERVICE_STOPPED, Duration::from_secs(60));
     }
 
-    /// `--uninstall-service` (elevated): stop and remove the service.
+    /// `--uninstall-service` (elevated): stop and remove the service, and give its folder back its rights.
     pub fn uninstall() -> i32 {
         let Some(scm) = manager(SC_MANAGER_ALL_ACCESS) else {
             return 1;
         };
-        let Some(s) = service(&scm, SERVICE_ALL_ACCESS) else {
-            return 0;
-        };
-        stop(&s);
-        if unsafe { DeleteService(s.0) } == 0 {
-            msg(&format!("GAZE could not remove its Windows service ({}).", std::io::Error::last_os_error()), true);
+        if let Some(s) = service(&scm, SERVICE_ALL_ACCESS) {
+            stop(&s);
+            if unsafe { DeleteService(s.0) } == 0 {
+                msg(&format!("GAZE could not remove its Windows service ({}).", std::io::Error::last_os_error()), true);
+                return 1;
+            }
+        }
+        if let Err(e) = crate::folder_lock::unlock(&std::env::current_exe().unwrap_or_default()) {
+            msg(&format!("The Windows service is gone, but GAZE's folder is still locked: only administrators can change it ({e})."), true);
             return 1;
         }
         0

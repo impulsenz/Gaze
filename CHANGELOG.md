@@ -14,6 +14,11 @@
   * It no longer misses GAZE, or opens a second one, just after an update of GAZE.
   * After a crash of the computer it can't take another program for a watchdog that already runs, and not start.
   * It uses less of the computer: it asks Windows directly instead of starting small programs every few seconds.
+* **Safer as Windows services.** A service has full rights over the computer, and GAZE's and the watchdog's programs were in your own folder, where any program you run could have replaced them and got those rights.
+  * The watchdog's service now runs from *Program Files*, where only administrators can change it. An existing one moves there by itself after its update.
+  * It opens GAZE with your rights, not its own, also when nobody is signed in. GAZE has its icon again when you are.
+  * While GAZE is a service itself, its folder is locked: only administrators can change its program, settings and data. Everyone who could read them still can, and recordings keep the rights they had. Turned back into a normal program, all is as before. If the folder also holds other things (Downloads, say), it isn't locked and the log says so. To change `nvr.toml` by hand, open your editor as administrator.
+  * A watchdog that starts when you sign in becomes a service, too, when GAZE is one.
 * **Safer.** Which program the watchdog opens can no longer be changed from the browser, only on the computer itself: someone with a stolen administrator sign-in could have had it run anything. A new watchdog is tried before it takes the old one's place. Removing it says so if Windows keeps its service, instead of leaving that behind.
 
 ## 1.0.77 — January 2027

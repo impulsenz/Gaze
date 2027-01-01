@@ -91,6 +91,12 @@ fn camera_folders(cfg: &Config) -> Vec<(String, PathBuf)> {
     out
 }
 
+/// Where recordings are, whole paths: each camera's folder and the storage folders.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn footage_folders(cfg: &Config) -> Vec<PathBuf> {
+    camera_folders(cfg).into_iter().map(|c| c.1).chain([cfg.storage.dir.clone(), cfg.storage.archive.dir.clone()]).filter(|p| !p.as_os_str().is_empty()).map(full_path).collect()
+}
+
 /// (No sizes: counting a few million recordings on a slow drive took so long that nobody got to uninstall.)
 pub fn plan(cfg: &Config, data_dir: &Path, program: &Path) -> Plan {
     let footage: Vec<Place> = camera_folders(cfg).into_iter().map(|(camera, p)| Place { camera, path: full_path(p).display().to_string() }).collect();

@@ -17,6 +17,7 @@
 //   gaze-watchdog --status                       print what it is doing
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod as_user;
 mod win;
 
 #[allow(dead_code)]
@@ -59,10 +60,18 @@ fn dir_of(data: &Path) -> PathBuf {
     data.join("watchdog")
 }
 
+/// The watchdog's service has the rights to stop any other: it only ever touches GAZE's, whatever the settings say.
+fn for_a_service(mut s: Settings) -> Settings {
+    if IS_SERVICE.load(Ordering::SeqCst) {
+        s.service_name = Settings::default().service_name;
+    }
+    s
+}
+
 /// The saved settings. None when the file can't be read: what it said then still holds, and nothing is written over it.
 fn read_settings(data: &Path) -> Option<Settings> {
     match std::fs::read_to_string(dir_of(data).join("settings.toml")) {
-        Ok(t) => toml::from_str::<Settings>(&t).ok().map(Settings::clamped),
+        Ok(t) => toml::from_str::<Settings>(&t).ok().map(Settings::clamped).map(for_a_service),
         Err(e) => (e.kind() == std::io::ErrorKind::NotFound).then(Settings::default),
     }
 }
@@ -82,8 +91,11 @@ fn write_settings(data: &Path, s: &Settings) {
     }
 }
 
-/// Switch watching on or off (the icon's menu).
+/// Switch watching on or off (the icon's menu). (For a service by asking it: only it may write there then.)
 fn toggle_enabled(data: &Path) {
+    if !IS_SERVICE.load(Ordering::SeqCst) && win::service_pid(win::SERVICE).is_some() {
+        return send_command(data, "toggle");
+    }
     let Some(mut s) = read_settings(data) else { return log(data, "settings.toml can't be read: watching stays as it is") };
     s.enabled = !s.enabled;
     write_settings(data, &s);
@@ -457,8 +469,11 @@ fn use_service(s: &Settings) -> bool {
     }
 }
 
+/// Who GAZE belongs to, for the watchdog's service: the user who set the watchdog up, else the owner of GAZE's data.
+static USER: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+
 /// Start GAZE: its service, or its program.
-pub fn start_gaze(s: &Settings) -> Result<(), String> {
+pub fn start_gaze(data: &Path, s: &Settings) -> Result<(), String> {
     if use_service(s) {
         return win::service_start(&s.service_name).map_err(|e| format!("starting the GAZE service failed: {e}"));
     }
@@ -468,6 +483,19 @@ pub fn start_gaze(s: &Settings) -> Result<(), String> {
     let exe = Path::new(&s.gaze_exe);
     if !exe.exists() {
         return Err(format!("{} doesn't exist", s.gaze_exe));
+    }
+    // A service has rights that GAZE isn't to have.
+    if IS_SERVICE.load(Ordering::SeqCst) {
+        let user = USER.get().cloned().flatten().or_else(|| as_user::owner(data).filter(|o| as_user::is_person(o)));
+        let opened = user.as_deref().map_or(Err("it isn't known whose it is".into()), |u| as_user::open(u, exe, &s.gaze_args));
+        match opened {
+            Ok(how) => {
+                log(data, &format!("GAZE was opened {how}"));
+                return Ok(());
+            }
+            // (It records, whatever else.)
+            Err(e) => log(data, &format!("GAZE can't be opened as its user ({e}): it is opened with the watchdog's own rights, so that it records")),
+        }
     }
     let mut cmd = std::process::Command::new(exe);
     detached(cmd.args(&s.gaze_args));
@@ -596,7 +624,11 @@ fn install_startup(mode: &str, data: &Path) -> Result<String, String> {
             Ok("The watchdog starts when you sign in, with its own icon next to the clock".into())
         }
         "service" => {
-            as_administrator("--install-service", data, || install_service(&exe, data))?;
+            as_administrator("--install-service", data, |user| install_service(&exe, data, user))?;
+            // (Set up by GAZE as a service: there is nobody here to show an icon to.)
+            if as_user::me().as_deref() == Some(as_user::SYSTEM) {
+                return Ok("The watchdog is a Windows service, like GAZE: it starts with the computer, and Windows restarts it if it ever stops".into());
+            }
             // Whoever signs in sees its icon.
             win::set_run_key(Some(&command_line(&exe, "--tray", data)))?;
             let _ = detached(std::process::Command::new(&exe).arg("--tray").arg("--data").arg(data)).spawn();
@@ -606,12 +638,14 @@ fn install_startup(mode: &str, data: &Path) -> Result<String, String> {
     }
 }
 
-/// Do `f`; as the administrator, which Windows asks about, when this program isn't (`what` is then what does it).
-fn as_administrator(what: &str, data: &Path, f: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+/// Do `f`, told whose GAZE it is; as the administrator, which Windows asks about, when this program isn't (`what` is then
+/// what does it).
+fn as_administrator(what: &str, data: &Path, f: impl FnOnce(Option<String>) -> Result<(), String>) -> Result<(), String> {
+    let user = as_user::me().filter(|u| as_user::is_person(u));
     if win::is_admin() {
-        return f();
+        return f(user);
     }
-    let all = command_line(Path::new(""), what, data);
+    let all = command_line(Path::new(""), &what_for(what, user.as_deref()), data);
     match win::elevate_and_wait(all.trim_start_matches("\"\" ")) {
         Some(0) => Ok(()),
         Some(_) => Err("Windows' service couldn't be changed (see the watchdog log)".into()),
@@ -619,21 +653,98 @@ fn as_administrator(what: &str, data: &Path, f: impl FnOnce() -> Result<(), Stri
     }
 }
 
+/// `what` with whose GAZE it is.
+fn what_for(what: &str, user: Option<&str>) -> String {
+    user.map_or(what.into(), |u| format!("{what} --user {u}"))
+}
+
+/// Where the service's program is: in Program Files, where only administrators can change it. (A service has full rights
+/// over the computer, and in the user's own folder any program of theirs could put itself in its place.) The one in
+/// `<data>/watchdog/` stays as the user's own: the icon, and what GAZE asks to set the service up or remove it.
+fn home() -> Option<PathBuf> {
+    win::program_files().map(|p| p.join("GAZE Watchdog").join(ASSET))
+}
+
+/// Copy the program there. (The one before may take a moment to end.)
+fn put_home(exe: &Path) -> Result<PathBuf, String> {
+    let home = home().ok_or("Windows doesn't say where its Program Files folder is")?;
+    if let Some(d) = home.parent() {
+        std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+    }
+    for n in 1.. {
+        match std::fs::copy(exe, &home) {
+            Ok(_) => break,
+            Err(e) if n == 20 => return Err(format!("{}: {e}", home.display())),
+            Err(_) => std::thread::sleep(Duration::from_millis(500)),
+        }
+    }
+    Ok(home)
+}
+
+/// The service is gone: its program too. (As administrator.)
+fn leave_home() {
+    let Some(dir) = home().and_then(|h| h.parent().map(Path::to_path_buf)).filter(|d| d.exists()) else { return };
+    let ours = [ASSET, "GAZE-Watchdog.old.exe", "GAZE-Watchdog.new.exe"].map(|f| dir.join(f));
+    for _ in 0..20 {
+        ours.iter().for_each(|f| drop(std::fs::remove_file(f)));
+        if !ours.iter().any(|f| f.exists()) {
+            let _ = std::fs::remove_dir(&dir);
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    ours.iter().chain([&dir]).for_each(|f| win::remove_later(f));
+}
+
+/// The service starts: is its program in its place? True: it is now, and Windows is to start it from there. (Set up by
+/// a version before 1.8.0, it ran from the user's folder.) And the user's own copy is the same version as this.
+fn settle(data: &Path) -> bool {
+    let (Ok(exe), Some(home)) = (std::env::current_exe(), home()) else { return false };
+    let same = |a: &Path, b: &Path| a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy());
+    if !same(&exe, &home) {
+        let moved = put_home(&exe).and_then(|h| win::service_moves_to(&command_line(&h, &what_for("--service", USER.get().and_then(Option::as_deref)), data)));
+        match &moved {
+            Ok(()) => log(data, &format!("the service's program is now in {}", home.display())),
+            Err(e) => log(data, &format!("the service's program stays where it is: {e}")),
+        }
+        return moved.is_ok();
+    }
+    let theirs = dir_of(data).join(ASSET);
+    if std::fs::read(&theirs).ok() != std::fs::read(&exe).ok() {
+        // (Its icon may be running: renamed aside, as in an update.)
+        let old = theirs.with_file_name("GAZE-Watchdog.old.exe");
+        let _ = std::fs::remove_file(&old);
+        let _ = std::fs::rename(&theirs, &old);
+        if let Err(e) = std::fs::copy(&exe, &theirs) {
+            log(data, &format!("the icon's program stays as it is: {e}"));
+            let _ = std::fs::rename(&old, &theirs);
+        }
+    }
+    false
+}
+
 /// (Administrator) create the service and start it.
-fn install_service(exe: &Path, data: &Path) -> Result<(), String> {
+fn install_service(exe: &Path, data: &Path, user: Option<String>) -> Result<(), String> {
     // A watchdog run by hand or at sign-in is closed first: one watches at a time.
     send_command(data, "stop");
     std::thread::sleep(Duration::from_secs(2));
-    drop(take_lock(data, "watchdog.lock", Duration::from_secs(15)));
+    drop(take_lock(&dir_of(data).join("watchdog.lock"), Duration::from_secs(15)));
     remove_old_task();
-    win::service_install(&command_line(exe, "--service", data)).inspect_err(|e| log(data, &format!("service: {e}")))
+    put_home(exe).and_then(|home| win::service_install(&command_line(&home, &what_for("--service", user.as_deref()), data))).inspect_err(|e| log(data, &format!("service: {e}")))
 }
 
 fn remove_service(data: &Path) -> Result<(), String> {
     if !win::service_installed(win::SERVICE) {
         return Ok(());
     }
-    as_administrator("--uninstall-service", data, || win::service_uninstall().inspect_err(|e| log(data, &format!("service: {e}"))))
+    as_administrator("--uninstall-service", data, |_| no_service(data))
+}
+
+/// (Administrator) remove the service, and its program.
+fn no_service(data: &Path) -> Result<(), String> {
+    win::service_uninstall().inspect_err(|e| log(data, &format!("service: {e}")))?;
+    leave_home();
+    Ok(())
 }
 
 /// (The service first: if Windows doesn't let go of it, nothing has changed.)
@@ -761,11 +872,11 @@ fn swap_in(data: &Path, new: &Path) -> Result<(), String> {
 
 /// Only one watchdog (and one icon) at a time: whoever runs holds `file` until it has ended, however it ends (Windows
 /// lets go of it then). Waits up to `wait` for one that is just closing.
-fn take_lock(data: &Path, file: &str, wait: Duration) -> Option<std::fs::File> {
-    let _ = std::fs::create_dir_all(dir_of(data));
+fn take_lock(file: &Path, wait: Duration) -> Option<std::fs::File> {
+    let _ = file.parent().map(std::fs::create_dir_all);
     let began = Instant::now();
     loop {
-        if let Ok(f) = std::fs::File::options().create(true).truncate(false).write(true).open(dir_of(data).join(file))
+        if let Ok(f) = std::fs::File::options().create(true).truncate(false).write(true).open(file)
             && !matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock))
         {
             return Some(f);
@@ -823,7 +934,7 @@ fn say_stopped(data: &Path, st: &mut Status, why: &str) {
 
 /// Watch GAZE until it is stopped. True: an update took its place (a service is then to be started again).
 async fn run(data: PathBuf, wait: Duration) -> bool {
-    let Some(_lock) = take_lock(&data, "watchdog.lock", wait) else {
+    let Some(_lock) = take_lock(&dir_of(&data).join("watchdog.lock"), wait) else {
         log(&data, "another watchdog is running: this one ends");
         return false;
     };
@@ -871,6 +982,7 @@ async fn run(data: PathBuf, wait: Duration) -> bool {
             match c.as_str() {
                 "restart-gaze" => force = Some("restart asked for in GAZE".into()),
                 "check-update" => last_update = None,
+                "toggle" => toggle_enabled(&data),
                 "update" => (last_update, install) = (None, true),
                 "stop" => {
                     say_stopped(&data, &mut st, "stopped on request");
@@ -972,7 +1084,7 @@ async fn run(data: PathBuf, wait: Duration) -> bool {
                     if running {
                         stop_gaze(&d, &s)?;
                     }
-                    start_gaze(&s)
+                    start_gaze(&d, &s)
                 });
                 match beating(&data, &mut st, done).await.unwrap_or_else(|e| Err(e.to_string())) {
                     Ok(()) => {
@@ -1018,8 +1130,9 @@ fn watch(data: PathBuf, wait: Duration) -> bool {
 
 /// Its icon next to the clock. `companion`: the watchdog itself is the Windows service.
 fn icon(data: PathBuf, companion: bool, wait: Duration) {
-    // (A second icon isn't shown.)
-    if let Some(_lock) = take_lock(&data, "tray.lock", wait) {
+    // (A second icon isn't shown. Noted in the user's own temporary folder: GAZE's may be locked.)
+    let own = data.to_string_lossy().bytes().fold(0u64, |h, b| h.wrapping_mul(31).wrapping_add(b.to_ascii_lowercase().into()));
+    if let Some(_lock) = take_lock(&std::env::temp_dir().join(format!("gaze-watchdog-icon-{own:x}.lock")), wait) {
         win::tray_run(win::TrayCfg { data, companion, command: send_command, toggle_pause: toggle_enabled, exit: stop_on_purpose, gaze_url });
     }
 }
@@ -1031,6 +1144,7 @@ fn main() {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let data = arg_value(&args, "--data")
         .map_or_else(|| std::env::current_exe().ok().and_then(|e| e.parent().and_then(|p| p.parent()).map(Path::to_path_buf)).unwrap_or_default(), PathBuf::from);
+    let user = arg_value(&args, "--user").filter(|u| as_user::is_person(u));
     let said = |r: Result<String, String>| {
         println!("{}", r.as_ref().unwrap_or_else(|e| e));
         std::process::exit(r.is_err().into());
@@ -1045,16 +1159,18 @@ fn main() {
         println!("{}", std::fs::read_to_string(dir_of(&data).join("status.json")).unwrap_or_else(|_| "{}".into()));
     } else if has("--install-service") {
         // (Run as administrator by --install.)
-        said(std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| install_service(&exe, &data)).map(|()| String::new()));
+        said(std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| install_service(&exe, &data, user)).map(|()| String::new()));
     } else if has("--uninstall-service") {
-        said(win::service_uninstall().inspect_err(|e| log(&data, &format!("service: {e}"))).map(|()| String::new()));
+        said(no_service(&data).map(|()| String::new()));
     } else if has("--service") {
         // Started by the Windows service manager.
         IS_SERVICE.store(true, Ordering::SeqCst);
-        if !win::run_service(move || watch(data.clone(), Duration::from_secs(20)), || STOP.store(true, Ordering::SeqCst)) {
+        let _ = USER.set(user);
+        if !win::run_service(move || settle(&data) || watch(data.clone(), Duration::from_secs(20)), || STOP.store(true, Ordering::SeqCst)) {
             println!("This is started by the Windows service manager. Use --run to run the watchdog by hand.");
         }
-    } else if has("--tray") {
+    } else if has("--tray") || (win::service_pid(win::SERVICE).is_some() && !has("--no-tray") && !has("--wait-pid")) {
+        // (Also one that was set to start at sign-in before it became a service.)
         icon(data, true, Duration::ZERO);
     } else {
         // (Started by an update: the version before is just closing.)
@@ -1306,7 +1422,7 @@ mod tests {
         }
         let cfg = Settings { gaze_exe: exe.to_string_lossy().to_string(), gaze_args: vec!["30".into()], launch: "program".into(), kill_timeout_s: 2, ..Default::default() };
         assert!(find_gaze(&cfg.gaze_exe).is_empty());
-        start_gaze(&cfg).unwrap();
+        start_gaze(&dir, &cfg).unwrap();
         // (A busy computer can take a moment to show the new process.)
         for _ in 0..30 {
             if find_gaze(&cfg.gaze_exe).len() == 1 {
@@ -1320,18 +1436,18 @@ mod tests {
         let began = Instant::now();
         assert!(stop_gaze(&dir, &cfg).is_ok() && began.elapsed() >= Duration::from_secs(2));
         assert!(find_gaze(&cfg.gaze_exe).is_empty() && !dir_of(&dir).join(CLOSE).exists());
-        assert!(start_gaze(&Settings { gaze_exe: String::new(), launch: "program".into(), ..Default::default() }).is_err());
+        assert!(start_gaze(&dir, &Settings { gaze_exe: String::new(), launch: "program".into(), ..Default::default() }).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn one_watchdog_at_a_time() {
         let dir = std::env::temp_dir().join(format!("gaze-wd4-{}", std::process::id()));
-        let first = take_lock(&dir, "watchdog.lock", Duration::ZERO);
-        assert!(first.is_some() && take_lock(&dir, "watchdog.lock", Duration::from_millis(300)).is_none());
-        assert!(take_lock(&dir, "tray.lock", Duration::ZERO).is_some());
+        let first = take_lock(&dir.join("watchdog.lock"), Duration::ZERO);
+        assert!(first.is_some() && take_lock(&dir.join("watchdog.lock"), Duration::from_millis(300)).is_none());
+        assert!(take_lock(&dir.join("tray.lock"), Duration::ZERO).is_some());
         drop(first);
-        assert!(take_lock(&dir, "watchdog.lock", Duration::ZERO).is_some());
+        assert!(take_lock(&dir.join("watchdog.lock"), Duration::ZERO).is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -49,6 +49,13 @@ mod imp {
     pub fn service_stop(_name: &str) -> Result<(), String> {
         Err("services are for Windows".into())
     }
+    pub fn program_files() -> Option<PathBuf> {
+        None
+    }
+    pub fn service_moves_to(_cmd: &str) -> Result<(), String> {
+        Err("services are for Windows".into())
+    }
+    pub fn remove_later(_path: &Path) {}
     pub fn run_key() -> Option<String> {
         None
     }
@@ -76,8 +83,9 @@ mod imp {
     use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
     use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_SERVICE_ALREADY_RUNNING, HWND, LPARAM, LRESULT, NO_ERROR, POINT, WPARAM};
+    use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW};
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW};
     use windows_sys::Win32::System::Services::*;
     use windows_sys::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
     use windows_sys::Win32::UI::Shell::{
@@ -203,6 +211,29 @@ mod imp {
         let s = open_service(name, SERVICE_STOP).ok_or_else(why)?;
         let mut st: SERVICE_STATUS = unsafe { std::mem::zeroed() };
         if unsafe { ControlService(s.0, SERVICE_CONTROL_STOP, &mut st) } == 0 { Err(why()) } else { Ok(()) }
+    }
+
+    /// The Program Files folder. (From Windows' own list: what the environment says anyone could have changed.)
+    pub fn program_files() -> Option<PathBuf> {
+        let (k, n) = (w(r"SOFTWARE\Microsoft\Windows\CurrentVersion"), w("ProgramFilesDir"));
+        let mut buf = [0u16; 1024];
+        let mut len = std::mem::size_of_val(&buf) as u32;
+        let r = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, k.as_ptr(), n.as_ptr(), RRF_RT_REG_SZ, null_mut(), buf.as_mut_ptr() as *mut c_void, &mut len) };
+        (r == NO_ERROR).then(|| PathBuf::from(String::from_utf16_lossy(&buf[..(len as usize / 2).saturating_sub(1)]))).filter(|p| p.is_dir())
+    }
+
+    /// The watchdog's service runs `cmd` from its next start on.
+    pub fn service_moves_to(cmd: &str) -> Result<(), String> {
+        let why = || std::io::Error::last_os_error().to_string();
+        let s = open_service(SERVICE, SERVICE_CHANGE_CONFIG).ok_or_else(why)?;
+        let (cmd, same, no) = (w(cmd), SERVICE_NO_CHANGE, null());
+        if unsafe { ChangeServiceConfigW(s.0, same, same, same, cmd.as_ptr(), no, null_mut(), no, no, no, no) } == 0 { Err(why()) } else { Ok(()) }
+    }
+
+    /// Windows deletes it at the next start of the computer.
+    pub fn remove_later(path: &Path) {
+        let p = w(&path.to_string_lossy());
+        unsafe { MoveFileExW(p.as_ptr(), null(), MOVEFILE_DELAY_UNTIL_REBOOT) };
     }
 
     // --------------------------------------------- started when someone signs in

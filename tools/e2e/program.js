@@ -150,6 +150,10 @@ function service() {
   const pid = Number((out.match(/PID\s*:\s*(\d+)/) || [])[1]);
   return /STATE\s*:\s*4/.test(out) && pid > 0 ? pid : 0;
 }
+/** Who may change a file or folder, beside Windows and administrators. */
+const changers = (p) => powershell(`(Get-Acl -LiteralPath '${p}').Access | Where-Object { $_.AccessControlType -eq 'Allow' -and ([int]$_.FileSystemRights -band 0x500D0156) } | ForEach-Object { $_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value } | Where-Object { $_ -notin 'S-1-5-18', 'S-1-5-32-544' } | Sort-Object -Unique`).out.split(/\s+/).join(' ');
+/** What of GAZE's only administrators may change while it is a service. */
+const LOCKED = () => [dir, EXE, config, data, path.join(data, 'nvr.log')];
 const version = (program = EXE) => run(program, ['--check']).out;
 /** A program under another version number (of the same length). */
 function numbered(program, from, to) {
@@ -191,6 +195,7 @@ function restartService() {
 }
 async function uninstallService() {
   const r = run(EXE, ['--uninstall-service'], 120);
+  must(LOCKED().every((p) => changers(p)) && !fs.existsSync(path.join(dir, 'gaze-locked.json')), "GAZE's folder is still locked");
   must(r.code === 0 && run('sc.exe', ['query', 'GAZE']).code === 1060, `--uninstall-service: ${r.code} ${r.out}`);
   installed = false;
   await until('its ffmpeg programs ending with it', 15, () => ffmpegs().length === 0);
@@ -348,12 +353,20 @@ function awake() {
 }
 
 async function asAService() {
+  const mine = changers(dir);
+  must(mine, 'only administrators may change this folder: what follows would show nothing');
   await installService();
   await closes('started again as a service', async () => restartService());
   await answers(PAGE, 60);
   logged(ENDED);
   await records('as a Windows service');
   awake();
+  await until("GAZE's folder being locked", 60, () => /done": true/.test(fs.readFileSync(path.join(dir, 'gaze-locked.json'), 'utf8')));
+  const open = LOCKED().filter((p) => changers(p));
+  must(!open.length, `others may still change ${open.map((p) => `${p} (${changers(p)})`)}`);
+  must(changers(footage) === mine, `the recordings' rights changed: ${changers(footage)}, not ${mine}`);
+  must(changers(path.join(data, 'watchdog', 'commands')) === mine, "the watchdog's icon can't leave commands");
+  say('only administrators may change GAZE now, and the recordings are as they were');
 
   const here = version();
   await setup();
@@ -399,10 +412,16 @@ const wellAgain = (what, but) => until(what, 90, async () => (await ask(PAGE, '/
 
 /** It opens GAZE again, and closes it the normal way when asked to restart it. */
 async function looksAfter(as) {
+  const told = fs.readFileSync(path.join(data, 'nvr.log'), 'utf8').split('The watchdog had to restart GAZE').length;
   const { gaze_pid: first } = await wellAgain(`the watchdog ${as}`, 0);
   kill(first);
   const { gaze_pid: second } = await wellAgain('GAZE being opened again by the watchdog', first);
   await records(`the watchdog ${as}: ended by force, GAZE is opened again`);
+  const last = await until('GAZE being back noted', 30, () => ((o) => o.back && o)(JSON.parse(fs.readFileSync(wd('history.json')))[0]));
+  must(!last.expected && last.well_until && last.log.length > 3, `what happened: ${JSON.stringify(last)}`);
+  await until('GAZE telling it', 40, () => fs.readFileSync(path.join(data, 'nvr.log'), 'utf8').split('The watchdog had to restart GAZE').length > told);
+  await until('GAZE saying that it records', 40, () => JSON.parse(fs.readFileSync(wd('recording.json'))).records);
+  say('you are told that and why, and the watchdog knows that it records');
   const asked = () => fs.readFileSync(path.join(data, 'nvr.log'), 'utf8').split('the watchdog restarts GAZE: GAZE closes').length;
   const before = asked();
   tell('restart-gaze');
@@ -417,10 +436,10 @@ async function watchdogUpdates(as) {
   const { pid } = watching();
   tell('update');
   await until("the watchdog refusing an update that can't start", 60, () => /doesn't start on this computer/.test(watching().update_error));
-  must(watching().pid === pid && watching().version === '1.7.0', "an update that can't start was put in place");
+  must(watching().pid === pid, "an update that can't start was put in place");
   offer.watchdogProgram = fs.readFileSync(WATCHDOG);
   tell('update');
-  await until('the new watchdog', 120, () => watching().version === number && watching().pid !== pid);
+  await until('the new watchdog', 120, () => wdLog().split('updated: starting the new version').pop().includes(`watchdog ${number} started`) && watching().pid !== pid);
   await wellAgain('the new watchdog watching', 0);
   say(`the watchdog ${as}: one that can't start is refused, ${number} took its place`);
 }
@@ -454,11 +473,28 @@ async function watched() {
   const env = Object.entries(FROM_HERE).map(([k, v]) => `'${k}=${v}'`).join(', ');
   powershell(`Set-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\GazeWatchdog' Environment ([string[]](${env})) -Type MultiString; Restart-Service GazeWatchdog`);
   await until('the watchdog as a service', 30, () => watching().startup === 'service');
+  const runs = () => powershell("(Get-CimInstance Win32_Service -Filter \"Name='GazeWatchdog'\").PathName").out;
+  const home = path.join(process.env.ProgramFiles, 'GAZE Watchdog');
+  const inPlace = () => runs().startsWith(`"${path.join(home, 'GAZE-Watchdog.exe')}" --service --user S-1-5-21-`);
+  must(inPlace() && !changers(path.join(home, 'GAZE-Watchdog.exe')), `its service runs ${runs()}`);
+  // One that an older version set up runs from GAZE's folder, and doesn't say whose GAZE it is.
+  powershell(`Stop-Service GazeWatchdog; Invoke-CimMethod -InputObject (Get-CimInstance Win32_Service -Filter "Name='GazeWatchdog'") -MethodName Change -Arguments @{ PathName = '"${WD_EXE}" --service --data "${data}"' }; Start-Service GazeWatchdog`);
+  await until('the service moving to Program Files', 60, () => runs().startsWith(`"${path.join(home, 'GAZE-Watchdog.exe')}" --service --data`) && watching().startup === 'service');
+  say('the watchdog service of an older version moved to Program Files');
+  r = run(WD_EXE, ['--install', '--mode', 'service', '--data', data], 120);
+  must(r.code === 0 && inPlace(), `--install again: ${r.code} ${r.out} ${runs()}`);
+  await until('the watchdog as a service again', 30, () => watching().startup === 'service');
   await looksAfter('as a service');
+  const owner = powershell(`$o = Invoke-CimMethod -InputObject (Get-CimInstance Win32_Process -Filter "ProcessId=${watching().gaze_pid}") -MethodName GetOwnerSid; $o.Sid`).out.trim();
+  const how = wdLog().split('\n').filter((l) => /GAZE was opened as its user|watchdog's own rights/.test(l)).pop();
+  must(/^S-1-5-21-/.test(owner) && /as its user/.test(how), `GAZE runs as ${owner}: ${how}`);
+  say(how.trim());
   await watchdogUpdates('as a service');
+  must(fs.readFileSync(WD_EXE).equals(fs.readFileSync(WATCHDOG)), "the icon's program is still the old one");
   r = run(WD_EXE, ['--uninstall', '--data', data], 120);
   must(r.code === 0 && run('sc.exe', ['query', 'GazeWatchdog']).code === 1060, `--uninstall: ${r.code} ${r.out}`);
   must(!powershell("(Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run').GazeWatchdog").out, 'its icon still starts when someone signs in');
+  must(!fs.existsSync(home), `it left ${home}`);
   installed = false;
   say("the watchdog's service is stopped and gone");
   kill(JSON.parse(fs.readFileSync(wd('status.json'))).gaze_pid);

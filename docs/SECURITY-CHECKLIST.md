@@ -136,6 +136,10 @@ X-1 in `TECH-DEBT.md`.
       TECH-DEBT X-1). Models: pinned where that is possible (as `clip.rs` does).
 - [ ] No page lets a browser choose a program, its arguments or a Windows service
       to run (`watchdog_ctl::checked`).
+- [ ] Nothing that a Windows service runs may be changed by an ordinary program:
+      the watchdog's is in Program Files (`home`, `settle` in `watchdog/main.rs`),
+      GAZE's folder is locked while it is one (`folder_lock.rs`). The watchdog's
+      service opens GAZE as its user, never as itself (`watchdog/as_user.rs`).
 - [ ] Updates (GAZE, the watchdog, GAZE Windows Notifier) are checked against
       the release's `.sha256`, and in builds made with a release key also
       against its signature (`signing.rs`, UPDATES.md "Signed releases"): a new

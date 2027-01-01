@@ -452,6 +452,8 @@ pub async fn install(mgr: &Manager, mode: &str) -> Result<String> {
     if !["login", "service"].contains(&mode) {
         bail!("choose how the watchdog starts");
     }
+    // (A service can't set up what starts when you sign in, and its folder is locked: the watchdog is then one, too.)
+    let mode = if crate::winservice::installed() { "service" } else { mode };
     let data = &mgr.data_dir;
     let repo = crate::update::repo(&mgr.config().update);
     // A running one is stopped first.
@@ -563,6 +565,13 @@ pub async fn run(mgr: Arc<Manager>) {
         }
         let _ = std::fs::remove_file(dir(data).join("GAZE-Watchdog.old.exe"));
         keep_settings(&mgr);
+        // GAZE is a service, so its folder is locked (`folder_lock.rs`): a watchdog that starts when you sign in can't work in it.
+        if crate::winservice::installed() && status(data).is_some_and(|s| s["startup"] == "login") {
+            match run_exe(&exe_path(data), &["--install", "--mode", "service", "--data", &data.to_string_lossy()]).await {
+                Ok(_) => tracing::info!("the watchdog is a Windows service now, like GAZE"),
+                Err(e) => tracing::warn!("the watchdog couldn't be made a Windows service, like GAZE: {e:#}"),
+            }
+        }
     }
 }
 
