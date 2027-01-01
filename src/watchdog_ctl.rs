@@ -10,35 +10,16 @@
 use crate::manager::Manager;
 use crate::sync::MutexExt;
 use anyhow::{Context, Result, bail};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 const ASSET: &str = "GAZE-Watchdog.exe";
 
-/// The settings the watchdog understands (anything else is dropped).
-const KEYS: &[&str] = &[
-    "enabled",
-    "gaze_exe",
-    "gaze_args",
-    "launch",
-    "service_name",
-    "check_url",
-    "auto_url",
-    "check_interval_s",
-    "timeout_s",
-    "failures_before_restart",
-    "startup_grace_s",
-    "restart_delay_s",
-    "leave_closed_on_quit",
-    "max_restarts",
-    "within_minutes",
-    "cooldown_minutes",
-    "kill_timeout_s",
-    "auto_update",
-    "update_check_hours",
-];
+#[path = "watchdog/settings.rs"]
+mod settings;
+use settings::Settings;
 
 pub fn dir(data: &Path) -> PathBuf {
     data.join("watchdog")
@@ -56,9 +37,26 @@ pub fn mark_quit(data: &Path) {
     }
 }
 
-/// GAZE started: no longer "quit".
+/// GAZE started: no longer "quit", nor asked to close.
 pub fn clear_quit(data: &Path) {
     let _ = std::fs::remove_file(dir(data).join("gaze-quit"));
+    let _ = std::fs::remove_file(dir(data).join(CLOSE));
+}
+
+/// The watchdog leaves this when GAZE is to close: then the recordings are finished first, which ending it by force doesn't do.
+const CLOSE: &str = "close-gaze";
+
+pub async fn close_when_asked(mgr: Arc<Manager>) {
+    let ask = dir(&mgr.data_dir).join(CLOSE);
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    loop {
+        tick.tick().await;
+        if tokio::fs::remove_file(&ask).await.is_ok() {
+            tracing::info!("the watchdog restarts GAZE: GAZE closes");
+            crate::quit_now(&mgr.data_dir);
+            return std::future::pending().await;
+        }
+    }
 }
 
 pub fn installed(data: &Path) -> bool {
@@ -96,97 +94,78 @@ pub fn keep_settings(mgr: &Manager) {
     if !installed(data) {
         return;
     }
-    let mut m = read_settings(data, mgr);
-    let url = json!(check_url(crate::launch::own_port(&mgr.config().server.listen)));
-    if m["auto_url"] == json!(true) && m["check_url"] != url {
-        m.insert("check_url".into(), url);
-        let _ = write_settings(data, &m);
+    let was = read_settings(data, mgr);
+    let mut s = was.clone();
+    if s.auto_url {
+        s.check_url = check_url(crate::launch::own_port(&mgr.config().server.listen));
     }
     if let Ok(exe) = std::env::current_exe()
-        && moved(m["gaze_exe"].as_str().unwrap_or_default(), &exe)
+        && moved(&s.gaze_exe, &exe)
     {
-        tracing::info!("watchdog: GAZE is at {} now (it looked for it at {})", exe.display(), m["gaze_exe"].as_str().unwrap_or_default());
-        m.insert("gaze_exe".into(), json!(exe.to_string_lossy()));
-        let _ = write_settings(data, &m);
+        tracing::info!("watchdog: GAZE is at {} now (it looked for it at {})", exe.display(), s.gaze_exe);
+        s.gaze_exe = exe.to_string_lossy().into();
+    }
+    if s != was
+        && let Err(e) = write_settings(data, &s)
+    {
+        tracing::warn!("watchdog: its settings can't be saved: {e:#}");
     }
 }
 
-/// Settings for a new install (or what's missing from the saved ones).
-fn defaults(mgr: &Manager) -> Map<String, Value> {
-    let cfg = mgr.config();
-    let exe = std::env::current_exe().unwrap_or_default();
+/// Settings for a new install.
+fn defaults(mgr: &Manager) -> Settings {
+    let text = |p: &Path| p.to_string_lossy().to_string();
     let cwd = std::env::current_dir().unwrap_or_default();
-    let mut m = Map::new();
-    m.insert("enabled".into(), json!(true));
-    m.insert("gaze_exe".into(), json!(exe.to_string_lossy()));
-    m.insert("gaze_args".into(), json!([mgr.cfg_path.to_string_lossy(), "--dir", cwd.to_string_lossy()]));
-    m.insert("launch".into(), json!("auto"));
-    m.insert("service_name".into(), json!("GAZE"));
-    m.insert("check_url".into(), json!(check_url(crate::launch::own_port(&cfg.server.listen))));
-    m.insert("auto_url".into(), json!(true));
-    for (k, v) in [
-        ("check_interval_s", 10),
-        ("timeout_s", 8),
-        ("failures_before_restart", 3),
-        ("startup_grace_s", 120),
-        ("restart_delay_s", 10),
-        ("max_restarts", 5),
-        ("within_minutes", 15),
-        ("cooldown_minutes", 10),
-        ("kill_timeout_s", 20),
-        ("update_check_hours", 12),
-    ] {
-        m.insert(k.into(), json!(v));
+    Settings {
+        gaze_exe: text(&std::env::current_exe().unwrap_or_default()),
+        gaze_args: vec![text(&mgr.cfg_path), "--dir".into(), text(&cwd)],
+        check_url: check_url(crate::launch::own_port(&mgr.config().server.listen)),
+        ..Default::default()
     }
-    m.insert("leave_closed_on_quit".into(), json!(false));
-    m.insert("auto_update".into(), json!(false));
-    m
 }
 
-fn read_settings(data: &Path, mgr: &Manager) -> Map<String, Value> {
-    let mut m = defaults(mgr);
-    if let Ok(t) = std::fs::read_to_string(dir(data).join("settings.toml"))
-        && let Ok(v) = toml::from_str::<toml::Table>(&t)
-        && let Ok(Value::Object(o)) = serde_json::to_value(v)
-    {
-        for (k, val) in o {
-            if KEYS.contains(&k.as_str()) {
-                m.insert(k, val);
-            }
-        }
-    }
-    m
+/// `over` put over `base`, setting by setting (what isn't one is left out).
+fn merged(base: &Settings, over: &Value) -> Result<Settings> {
+    let mut v = serde_json::to_value(base)?;
+    let (Some(m), Some(o)) = (v.as_object_mut(), over.as_object()) else { bail!("settings expected") };
+    m.extend(o.iter().map(|(k, x)| (k.clone(), x.clone())));
+    Ok(serde_json::from_value::<Settings>(v).context("a setting has the wrong kind of value")?.clamped())
 }
 
-fn write_settings(data: &Path, m: &Map<String, Value>) -> Result<()> {
+/// The saved settings, and the defaults for what they don't say.
+fn read_settings(data: &Path, mgr: &Manager) -> Settings {
+    let base = defaults(mgr);
+    let saved = std::fs::read_to_string(dir(data).join("settings.toml")).ok().and_then(|t| toml::from_str::<Value>(&t).ok());
+    saved.and_then(|v| merged(&base, &v).ok()).unwrap_or(base)
+}
+
+fn write_settings(data: &Path, s: &Settings) -> Result<()> {
     std::fs::create_dir_all(dir(data))?;
-    let table: toml::Table = serde_json::from_value(Value::Object(m.clone())).context("the settings can't be saved")?;
-    crate::sync::write_atomic(&dir(data).join("settings.toml"), toml::to_string_pretty(&table)?.as_bytes())?;
+    crate::sync::write_atomic(&dir(data).join("settings.toml"), toml::to_string_pretty(s)?.as_bytes())?;
     Ok(())
 }
 
-/// Save settings from the browser: only the known ones, with the right kinds of value.
+/// Save settings from the browser.
 pub fn save_settings(data: &Path, mgr: &Manager, input: &Value) -> Result<()> {
-    let mut m = read_settings(data, mgr);
-    let Some(o) = input.as_object() else { bail!("settings expected") };
-    for (k, v) in o {
-        if !KEYS.contains(&k.as_str()) {
-            continue;
-        }
-        let want = &m[k];
-        let ok = match want {
-            Value::Bool(_) => v.is_boolean(),
-            Value::Number(_) => v.as_u64().is_some(),
-            Value::String(_) => v.is_string(),
-            Value::Array(_) => v.as_array().is_some_and(|a| a.iter().all(Value::is_string)),
-            _ => false,
-        };
-        if !ok {
-            bail!("“{k}” has the wrong kind of value");
-        }
-        m.insert(k.clone(), v.clone());
+    write_settings(data, &checked(&read_settings(data, mgr), &defaults(mgr), input)?)
+}
+
+/// `now` with the browser's changes, if they may be made there. What the watchdog starts isn't up to a browser: whoever got
+/// hold of an administrator's sign-in could have it run any program on this computer. It is this GAZE, or what
+/// `settings.toml` says.
+fn checked(now: &Settings, this: &Settings, input: &Value) -> Result<Settings> {
+    let new = merged(now, input)?;
+    if (new.gaze_exe != now.gaze_exe && new.gaze_exe != this.gaze_exe) || (new.gaze_args != now.gaze_args && new.gaze_args != this.gaze_args) {
+        bail!("another program than this GAZE can only be set in the watchdog's settings.toml, on the computer itself");
     }
-    write_settings(data, &m)
+    if new.service_name != now.service_name && new.service_name != this.service_name {
+        bail!("another service than GAZE's can only be set in the watchdog's settings.toml, on the computer itself");
+    }
+    // (With an address that can't answer, it would restart GAZE again and again.)
+    if !reqwest::Url::parse(&new.check_url).is_ok_and(|u| ["http", "https"].contains(&u.scheme()) && u.has_host()) {
+        bail!("the address checked must be a web address, such as {}", this.check_url);
+    }
+    Ok(new)
 }
 
 /// A command for the watchdog (`restart-gaze`, `check-update`, `update`, `stop`).
@@ -205,10 +184,32 @@ pub fn command(data: &Path, cmd: &str) -> Result<()> {
     Ok(())
 }
 
+/// The last lines of the watchdog's log (of its last 32 KB: the page asks every few seconds).
 fn log_tail(data: &Path, lines: usize) -> Vec<String> {
-    let t = std::fs::read_to_string(dir(data).join("watchdog.log")).unwrap_or_default();
+    use std::io::{Read, Seek, SeekFrom};
+    let mut t = Vec::new();
+    if let Ok(mut f) = std::fs::File::open(dir(data).join("watchdog.log")) {
+        let from = f.metadata().map_or(0, |m| m.len().saturating_sub(32_768));
+        let _ = f.seek(SeekFrom::Start(from)).and_then(|_| f.read_to_end(&mut t));
+    }
+    let t = String::from_utf8_lossy(&t);
     let all: Vec<&str> = t.lines().collect();
     all[all.len().saturating_sub(lines)..].iter().map(|s| s.to_string()).collect()
+}
+
+/// Ask a running watchdog to stop, and wait until it has (at most half a minute).
+async fn stop_and_wait(data: &Path) {
+    if !alive(&status(data)) {
+        return;
+    }
+    let _ = command(data, "stop");
+    for _ in 0..60 {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        if !alive(&status(data)) {
+            // (It writes that it is gone just before it is.)
+            return tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
 }
 
 /// "Don't ask me again": the page stops offering to install the watchdog.
@@ -319,13 +320,10 @@ async fn download(data: &Path, repo: &str) -> Result<()> {
     Ok(())
 }
 
-/// Run the watchdog program with these arguments and read what it says.
+/// Run the watchdog program with these arguments and read what it says. (Long enough to answer Windows, which asks for
+/// administrator rights when its service is set up or removed.)
 async fn run_exe(exe: &Path, args: &[&str]) -> Result<String> {
-    run_exe_for(exe, args, 60).await
-}
-
-async fn run_exe_for(exe: &Path, args: &[&str], secs: u64) -> Result<String> {
-    let out = crate::ran::output(crate::load::cmd(exe).args(args).stdin(std::process::Stdio::null()), Duration::from_secs(secs)).await.context("the watchdog didn't answer")?;
+    let out = crate::ran::output(crate::load::cmd(exe).args(args).stdin(std::process::Stdio::null()), Duration::from_secs(180)).await.context("the watchdog didn't answer")?;
     let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if out.status.success() { Ok(text) } else { bail!("{}", if text.is_empty() { "it failed".to_string() } else { text }) }
 }
@@ -357,7 +355,7 @@ pub fn start(data: &Path) -> Result<()> {
 }
 
 /// Download the watchdog, set it up and start it. `mode`: "login" (starts
-/// when someone signs in) or "boot" (starts with the computer; needs
+/// when someone signs in) or "service" (starts with the computer; needs
 /// administrator rights).
 pub async fn install(mgr: &Manager, mode: &str) -> Result<String> {
     if !["login", "service"].contains(&mode) {
@@ -366,16 +364,12 @@ pub async fn install(mgr: &Manager, mode: &str) -> Result<String> {
     let data = &mgr.data_dir;
     let repo = crate::update::repo(&mgr.config().update);
     // A running one is stopped first.
-    if alive(&status(data)) {
-        let _ = command(data, "stop");
-        tokio::time::sleep(Duration::from_secs(3)).await;
-    }
+    stop_and_wait(data).await;
     download(data, &repo).await?;
     if !dir(data).join("settings.toml").exists() {
         write_settings(data, &defaults(mgr))?;
     }
-    // (A Windows service asks for administrator rights; give it time to be answered.)
-    let msg = run_exe_for(&exe_path(data), &["--install", "--mode", mode, "--data", &data.to_string_lossy()], 180).await?;
+    let msg = run_exe(&exe_path(data), &["--install", "--mode", mode, "--data", &data.to_string_lossy()]).await?;
     if mode == "login" {
         start(data)?;
     }
@@ -387,14 +381,17 @@ pub async fn install(mgr: &Manager, mode: &str) -> Result<String> {
 pub async fn uninstall(mgr: &Manager) -> Result<()> {
     let data = &mgr.data_dir;
     if exe_path(data).exists() {
-        let _ = run_exe(&exe_path(data), &["--uninstall", "--data", &data.to_string_lossy()]).await;
+        // (If Windows keeps its service, the watchdog stays: a service without its program would run whatever is put there.)
+        run_exe(&exe_path(data), &["--uninstall", "--data", &data.to_string_lossy()]).await.context("the watchdog wasn't removed")?;
     }
-    let _ = command(data, "stop");
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    for f in ["GAZE-Watchdog.exe", "GAZE-Watchdog.old.exe", "GAZE-Watchdog.new.exe"] {
+    stop_and_wait(data).await;
+    for f in ["GAZE-Watchdog.exe", "GAZE-Watchdog.old.exe", "GAZE-Watchdog.new.exe", "status.json", "stopped-on-purpose"] {
         let _ = std::fs::remove_file(dir(data).join(f));
     }
-    let _ = std::fs::remove_file(dir(data).join("status.json"));
+    let _ = std::fs::remove_dir_all(dir(data).join("commands"));
+    if installed(data) {
+        bail!("the watchdog no longer starts with Windows, but its program couldn't be deleted: {}", exe_path(data).display());
+    }
     tracing::info!("watchdog removed");
     Ok(())
 }
@@ -501,6 +498,30 @@ mod tests {
     }
 
     #[test]
+    fn a_browser_does_not_choose_what_the_watchdog_runs() {
+        let this = Settings { gaze_exe: r"C:\GAZE\GAZE.exe".into(), gaze_args: vec!["nvr.toml".into()], ..Default::default() };
+        // (Set by hand in its file: kept.)
+        let now = Settings { gaze_exe: r"C:\mine\start.cmd".into(), service_name: "MyGaze".into(), ..this.clone() };
+        let ok = |v: Value| checked(&now, &this, &v);
+        let s = ok(json!({"check_interval_s": 30, "enabled": false, "nonsense": 1})).unwrap();
+        assert_eq!((s.check_interval_s, s.enabled, s.gaze_exe.as_str(), s.service_name.as_str()), (30, false, r"C:\mine\start.cmd", "MyGaze"));
+        assert_eq!(ok(json!({"gaze_exe": this.gaze_exe, "service_name": "GAZE"})).unwrap(), this);
+        for bad in [
+            json!({"gaze_exe": "cmd.exe"}),
+            json!({"gaze_args": ["/c", "calc"]}),
+            json!({"service_name": "Spooler"}),
+            json!({"check_url": ""}),
+            json!({"check_url": "file:///c:/x"}),
+            json!({"timeout_s": "8"}),
+            json!({"timeout_s": -1}),
+            json!([1]),
+        ] {
+            assert!(ok(bad.clone()).is_err(), "{bad}");
+        }
+        assert_eq!(ok(json!({"check_interval_s": 0})).unwrap().check_interval_s, 2, "kept within its limits");
+    }
+
+    #[test]
     fn quit_marker_only_when_installed() {
         let d = std::env::temp_dir().join(format!("gaze-wdc-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -515,6 +536,8 @@ mod tests {
         command(&d, "restart-gaze").unwrap();
         assert!(command(&d, "rm -rf").is_err());
         assert_eq!(std::fs::read_dir(dir(&d).join("commands")).unwrap().count(), 1);
+        std::fs::write(dir(&d).join("watchdog.log"), (0..5000).map(|n| format!("line {n}\n")).collect::<String>()).unwrap();
+        assert_eq!(log_tail(&d, 2), ["line 4998", "line 4999"]);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

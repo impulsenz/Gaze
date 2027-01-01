@@ -207,11 +207,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build as for a release
-        run: cargo build --release --locked --bin nvr
+        run: cargo build --release --locked --bin nvr --bin gaze-watchdog
       # (Chocolatey's: a small program that starts the real one, which must end with GAZE too.)
       - name: ffmpeg
         run: command -v ffmpeg || choco install ffmpeg -y --no-progress
-      - name: GAZE goes on recording (its port taken, started twice, ended by force, as a service, after a bad update)
+      - name: GAZE goes on recording (its port taken, started twice, ended by force, as a service, after a bad update, with the watchdog)
         env:
           GAZE_BIN: target/release/nvr.exe
           UNINSTALL_SHOT: ${{ runner.temp }}\uninstall.jpg

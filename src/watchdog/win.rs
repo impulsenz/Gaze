@@ -22,6 +22,8 @@ pub struct TrayCfg {
     pub command: fn(&Path, &str),
     /// Switch watching on or off.
     pub toggle_pause: fn(&Path),
+    /// Stop the watchdog, for as long as you don't start it again.
+    pub exit: fn(&Path),
     /// GAZE's web address on this computer.
     pub gaze_url: fn(&Path) -> String,
 }
@@ -35,16 +37,31 @@ mod imp {
     pub fn elevate_and_wait(_args: &str) -> Option<u32> {
         None
     }
-    pub fn service_installed() -> bool {
+    pub fn service_installed(_name: &str) -> bool {
         false
     }
-    pub fn service_install(_exe: &Path, _data: &Path) -> Result<(), String> {
+    pub fn service_pid(_name: &str) -> Option<u32> {
+        None
+    }
+    pub fn service_start(_name: &str) -> Result<(), String> {
+        Err("services are for Windows".into())
+    }
+    pub fn service_stop(_name: &str) -> Result<(), String> {
+        Err("services are for Windows".into())
+    }
+    pub fn run_key() -> Option<String> {
+        None
+    }
+    pub fn set_run_key(_value: Option<&str>) -> Result<(), String> {
+        Ok(())
+    }
+    pub fn service_install(_cmd: &str) -> Result<(), String> {
         Err("The watchdog service is for Windows".into())
     }
     pub fn service_uninstall() -> Result<(), String> {
         Ok(())
     }
-    pub fn run_service(_run: impl Fn() + Send + Sync + 'static, _stop: impl Fn() + Send + Sync + 'static) -> bool {
+    pub fn run_service(_run: impl Fn() -> bool + Send + Sync + 'static, _stop: impl Fn() + Send + Sync + 'static) -> bool {
         false
     }
     pub fn tray_run(_cfg: TrayCfg) {}
@@ -58,8 +75,9 @@ mod imp {
     use std::sync::OnceLock;
     use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
     use std::time::{Duration, Instant};
-    use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, NO_ERROR, POINT, WPARAM};
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_SERVICE_ALREADY_RUNNING, HWND, LPARAM, LRESULT, NO_ERROR, POINT, WPARAM};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW};
     use windows_sys::Win32::System::Services::*;
     use windows_sys::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
     use windows_sys::Win32::UI::Shell::{
@@ -125,8 +143,8 @@ mod imp {
         (!h.is_null()).then_some(Handle(h))
     }
 
-    fn service(scm: &Handle, access: u32) -> Option<Handle> {
-        let n = w(SERVICE);
+    fn service(scm: &Handle, name: &str, access: u32) -> Option<Handle> {
+        let n = w(name);
         let h = unsafe { OpenServiceW(scm.0, n.as_ptr(), access) };
         (!h.is_null()).then_some(Handle(h))
     }
@@ -148,66 +166,117 @@ mod imp {
         false
     }
 
-    pub fn service_installed() -> bool {
-        manager(SC_MANAGER_CONNECT).and_then(|m| service(&m, SERVICE_QUERY_STATUS)).is_some()
+    fn open_service(name: &str, access: u32) -> Option<Handle> {
+        service(&manager(SC_MANAGER_CONNECT)?, name, access)
+    }
+
+    /// Is there a Windows service of this name?
+    pub fn service_installed(name: &str) -> bool {
+        open_service(name, SERVICE_QUERY_STATUS).is_some()
+    }
+
+    /// The process of a service, while it runs.
+    pub fn service_pid(name: &str) -> Option<u32> {
+        let s = open_service(name, SERVICE_QUERY_STATUS)?;
+        let mut st: SERVICE_STATUS_PROCESS = unsafe { std::mem::zeroed() };
+        let mut need = 0;
+        let size = std::mem::size_of::<SERVICE_STATUS_PROCESS>() as u32;
+        let ok = unsafe { QueryServiceStatusEx(s.0, SC_STATUS_PROCESS_INFO, &mut st as *mut _ as *mut u8, size, &mut need) } != 0;
+        (ok && st.dwProcessId != 0).then_some(st.dwProcessId)
+    }
+
+    pub fn service_start(name: &str) -> Result<(), String> {
+        let why = || std::io::Error::last_os_error();
+        let s = open_service(name, SERVICE_START).ok_or_else(|| why().to_string())?;
+        if unsafe { StartServiceW(s.0, 0, null()) } == 0 {
+            let e = why();
+            if e.raw_os_error() != Some(ERROR_SERVICE_ALREADY_RUNNING as i32) {
+                return Err(e.to_string());
+            }
+        }
+        Ok(())
+    }
+
+    /// Ask a service to stop (it may still take a while).
+    pub fn service_stop(name: &str) -> Result<(), String> {
+        let why = || std::io::Error::last_os_error().to_string();
+        let s = open_service(name, SERVICE_STOP).ok_or_else(why)?;
+        let mut st: SERVICE_STATUS = unsafe { std::mem::zeroed() };
+        if unsafe { ControlService(s.0, SERVICE_CONTROL_STOP, &mut st) } == 0 { Err(why()) } else { Ok(()) }
+    }
+
+    // --------------------------------------------- started when someone signs in
+
+    const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+
+    /// What Windows starts for this user at sign-in, if it is the watchdog.
+    pub fn run_key() -> Option<String> {
+        let (k, n) = (w(RUN_KEY), w(SERVICE));
+        let mut buf = [0u16; 2048];
+        let mut len = std::mem::size_of_val(&buf) as u32;
+        let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, k.as_ptr(), n.as_ptr(), RRF_RT_REG_SZ, null_mut(), buf.as_mut_ptr() as *mut c_void, &mut len) };
+        (r == NO_ERROR).then(|| String::from_utf16_lossy(&buf[..(len as usize / 2).saturating_sub(1)]))
+    }
+
+    pub fn set_run_key(value: Option<&str>) -> Result<(), String> {
+        let (k, n) = (w(RUN_KEY), w(SERVICE));
+        let r = match value.map(w) {
+            Some(v) => unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, k.as_ptr(), n.as_ptr(), REG_SZ, v.as_ptr() as *const c_void, v.len() as u32 * 2) },
+            None => match unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, k.as_ptr(), n.as_ptr()) } {
+                ERROR_FILE_NOT_FOUND => NO_ERROR,
+                r => r,
+            },
+        };
+        if r == NO_ERROR { Ok(()) } else { Err(format!("Windows' start-up list couldn't be changed ({})", std::io::Error::from_raw_os_error(r as i32))) }
+    }
+
+    /// Windows starts the watchdog's service again whenever it ends without having been stopped: after 5 s, 5 s, then 1 min.
+    /// (An update relies on it, `service_main`.)
+    fn restarted_by_windows(s: &Handle) {
+        let mut actions = [5000, 5000, 60_000].map(|ms| SC_ACTION { Type: SC_ACTION_RESTART, Delay: ms });
+        let fail =
+            SERVICE_FAILURE_ACTIONSW { dwResetPeriod: 86400, lpRebootMsg: null_mut(), lpCommand: null_mut(), cActions: actions.len() as u32, lpsaActions: actions.as_mut_ptr() };
+        unsafe { ChangeServiceConfig2W(s.0, SERVICE_CONFIG_FAILURE_ACTIONS, &fail as *const _ as *const c_void) };
     }
 
     /// Create the service (automatic start, restarted by Windows if it ever
-    /// stops) and start it. Needs administrator rights.
-    pub fn service_install(exe: &Path, data: &Path) -> Result<(), String> {
+    /// stops) that runs `cmd`, and start it. Needs administrator rights.
+    pub fn service_install(cmd: &str) -> Result<(), String> {
+        let why = || std::io::Error::last_os_error();
         let scm = manager(SC_MANAGER_ALL_ACCESS).ok_or("no permission to set up a Windows service (run as administrator)")?;
-        let cmd = w(&format!("\"{}\" --service --data \"{}\"", exe.display(), data.display()));
-        let (n, display) = (w(SERVICE), w("GAZE Watchdog"));
-        let mut s = service(&scm, SERVICE_ALL_ACCESS);
-        if s.is_none() {
-            let h = unsafe {
-                CreateServiceW(
-                    scm.0,
-                    n.as_ptr(),
-                    display.as_ptr(),
-                    SERVICE_ALL_ACCESS,
-                    SERVICE_WIN32_OWN_PROCESS,
-                    SERVICE_AUTO_START,
-                    SERVICE_ERROR_NORMAL,
-                    cmd.as_ptr(),
-                    null(),
-                    null_mut(),
-                    null(),
-                    null(),
-                    null(),
-                )
-            };
-            if h.is_null() {
-                return Err(format!("could not create the Windows service ({})", std::io::Error::last_os_error()));
+        let (cmd, n, display) = (w(cmd), w(SERVICE), w("GAZE Watchdog"));
+        let s = match service(&scm, SERVICE, SERVICE_ALL_ACCESS) {
+            Some(s) => {
+                // (Where the program and the data folder are now.)
+                let (same, no) = (SERVICE_NO_CHANGE, null());
+                if unsafe { ChangeServiceConfigW(s.0, same, SERVICE_AUTO_START, same, cmd.as_ptr(), no, null_mut(), no, no, no, no) } == 0 {
+                    return Err(format!("could not change the Windows service ({})", why()));
+                }
+                s
             }
-            s = Some(Handle(h));
-        }
-        let s = s.unwrap();
-        unsafe {
-            let mut d = w("Keeps GAZE running: opens it again if it crashes, hangs or is closed.");
-            let desc = SERVICE_DESCRIPTIONW { lpDescription: d.as_mut_ptr() };
-            ChangeServiceConfig2W(s.0, SERVICE_CONFIG_DESCRIPTION, &desc as *const _ as *const c_void);
-            // Windows restarts the watchdog itself if it ever stops: 5 s, 5 s, then 1 min.
-            let mut actions =
-                [SC_ACTION { Type: SC_ACTION_RESTART, Delay: 5000 }, SC_ACTION { Type: SC_ACTION_RESTART, Delay: 5000 }, SC_ACTION { Type: SC_ACTION_RESTART, Delay: 60000 }];
-            let fail = SERVICE_FAILURE_ACTIONSW {
-                dwResetPeriod: 86400,
-                lpRebootMsg: null_mut(),
-                lpCommand: null_mut(),
-                cActions: actions.len() as u32,
-                lpsaActions: actions.as_mut_ptr(),
-            };
-            ChangeServiceConfig2W(s.0, SERVICE_CONFIG_FAILURE_ACTIONS, &fail as *const _ as *const c_void);
-            if state(&s) != SERVICE_RUNNING && StartServiceW(s.0, 0, null()) == 0 {
-                return Err(format!("the service was created but did not start ({})", std::io::Error::last_os_error()));
+            None => {
+                let (own, auto, normal) = (SERVICE_WIN32_OWN_PROCESS, SERVICE_AUTO_START, SERVICE_ERROR_NORMAL);
+                let h =
+                    unsafe { CreateServiceW(scm.0, n.as_ptr(), display.as_ptr(), SERVICE_ALL_ACCESS, own, auto, normal, cmd.as_ptr(), null(), null_mut(), null(), null(), null()) };
+                if h.is_null() {
+                    return Err(format!("could not create the Windows service ({})", why()));
+                }
+                Handle(h)
             }
+        };
+        let mut d = w("Keeps GAZE running: opens it again if it crashes, hangs or is closed.");
+        let desc = SERVICE_DESCRIPTIONW { lpDescription: d.as_mut_ptr() };
+        unsafe { ChangeServiceConfig2W(s.0, SERVICE_CONFIG_DESCRIPTION, &desc as *const _ as *const c_void) };
+        restarted_by_windows(&s);
+        if state(&s) != SERVICE_RUNNING && unsafe { StartServiceW(s.0, 0, null()) } == 0 {
+            return Err(format!("the service was created but did not start ({})", why()));
         }
         Ok(())
     }
 
     pub fn service_uninstall() -> Result<(), String> {
         let Some(scm) = manager(SC_MANAGER_ALL_ACCESS) else { return Err("no permission to remove the Windows service (run as administrator)".into()) };
-        let Some(s) = service(&scm, SERVICE_ALL_ACCESS) else { return Ok(()) };
+        let Some(s) = service(&scm, SERVICE, SERVICE_ALL_ACCESS) else { return Ok(()) };
         let mut st: SERVICE_STATUS = unsafe { std::mem::zeroed() };
         unsafe { ControlService(s.0, SERVICE_CONTROL_STOP, &mut st) };
         wait_state(&s, SERVICE_STOPPED, Duration::from_secs(30));
@@ -217,8 +286,8 @@ mod imp {
         Ok(())
     }
 
-    type Runner = Box<dyn Fn() + Send + Sync>;
-    static RUN: OnceLock<(Runner, Runner)> = OnceLock::new();
+    type Runner<R> = Box<dyn Fn() -> R + Send + Sync>;
+    static RUN: OnceLock<(Runner<bool>, Runner<()>)> = OnceLock::new();
     static STATUS: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
 
     fn report(state: u32, wait_ms: u32) {
@@ -257,15 +326,21 @@ mod imp {
         STATUS.store(h, Ordering::SeqCst);
         report(SERVICE_START_PENDING, 10_000);
         report(SERVICE_RUNNING, 0);
-        if let Some((run, _)) = RUN.get() {
-            run();
+        if let Some(s) = open_service(SERVICE, SERVICE_CHANGE_CONFIG | SERVICE_START) {
+            restarted_by_windows(&s);
+        }
+        if let Some((run, _)) = RUN.get()
+            && run()
+        {
+            // Updated: to Windows this service has failed, so it starts it again, with the new program.
+            std::process::exit(1);
         }
         report(SERVICE_STOPPED, 0);
     }
 
     /// Hand this process to the Windows service manager: `run` is the
-    /// watchdog (returns when it has stopped), `stop` asks it to stop.
-    pub fn run_service(run: impl Fn() + Send + Sync + 'static, stop: impl Fn() + Send + Sync + 'static) -> bool {
+    /// watchdog (returns when it has stopped: true to be started again), `stop` asks it to stop.
+    pub fn run_service(run: impl Fn() -> bool + Send + Sync + 'static, stop: impl Fn() + Send + Sync + 'static) -> bool {
         let _ = RUN.set((Box::new(run), Box::new(stop)));
         let mut n = w(SERVICE);
         let table =
@@ -290,34 +365,23 @@ mod imp {
     static SHOWN: AtomicU32 = AtomicU32::new(0);
     static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 
-    /// What the status file says: (a line for the icon's tip and menu, is it fine).
-    fn status_line(data: &Path) -> String {
-        let st: Option<serde_json::Value> = std::fs::read_to_string(super::super::dir_of(data).join("status.json")).ok().and_then(|t| serde_json::from_str(&t).ok());
-        let fresh = st.as_ref().and_then(|s| s["updated"].as_i64()).is_some_and(|t| crate::clock::Utc::now().timestamp_millis() - t < 20_000);
-        let Some(st) = st.filter(|_| fresh) else { return "The watchdog is not running".into() };
-        match st["state"].as_str().unwrap_or("") {
-            "watching" => "Watching GAZE — it's running and answering".into(),
-            "starting" => "Opening GAZE…".into(),
-            "waiting" => "GAZE isn't running: opening it in a moment".into(),
-            "stopped" => "GAZE was closed on purpose (left closed)".into(),
-            "cooldown" => "Too many restarts: waiting before trying again".into(),
-            "paused" => "Watching is switched off".into(),
-            "updating" => "Updating the watchdog…".into(),
-            s => s.to_string(),
-        }
-    }
-
-    /// 0 green, 1 amber, 2 red, 3 grey: the same colours as the status pill.
-    fn status_kind(data: &Path) -> usize {
-        let st: Option<serde_json::Value> = std::fs::read_to_string(super::super::dir_of(data).join("status.json")).ok().and_then(|t| serde_json::from_str(&t).ok());
-        let fresh = st.as_ref().and_then(|s| s["updated"].as_i64()).is_some_and(|t| crate::clock::Utc::now().timestamp_millis() - t < 20_000);
-        let Some(st) = st.filter(|_| fresh) else { return 2 };
-        match st["state"].as_str().unwrap_or("") {
-            "watching" => 0,
-            "starting" | "waiting" | "updating" => 1,
-            "stopped" | "paused" => 3,
-            _ => 2,
-        }
+    /// What the status file says: which icon (the colours of the status pill on GAZE's page), and a line for its tip and menu.
+    fn status(data: &Path) -> (usize, String) {
+        let st: Option<serde_json::Value> = std::fs::read(crate::dir_of(data).join("status.json")).ok().and_then(|t| serde_json::from_slice(&t).ok());
+        let fresh = |s: &serde_json::Value| s["updated"].as_i64().is_some_and(|t| crate::now_ms() - t < 20_000);
+        let Some(st) = st.filter(fresh) else { return (2, "The watchdog is not running".into()) };
+        let (icon, line) = match st["state"].as_str().unwrap_or("") {
+            "watching" if st["consecutive_failures"] != 0 => (1, "GAZE doesn't answer: checking again"),
+            "watching" => (0, "Watching GAZE — it's running and answering"),
+            "starting" => (1, "Opening GAZE…"),
+            "waiting" => (1, "GAZE isn't running: opening it in a moment"),
+            "stopped" => (3, "GAZE was closed on purpose (left closed)"),
+            "cooldown" => (2, "Too many restarts: waiting before trying again"),
+            "paused" => (3, "Watching is switched off"),
+            "updating" => (1, "Updating the watchdog…"),
+            _ => (2, "Starting…"),
+        };
+        (icon, line.into())
     }
 
     fn icon_data(hwnd: HWND) -> NOTIFYICONDATAW {
@@ -328,31 +392,22 @@ mod imp {
         d
     }
 
-    unsafe fn add_icon(hwnd: HWND) {
-        let mut d = icon_data(hwnd);
-        d.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
-        d.uCallbackMessage = WM_TRAY;
-        if let Some(c) = CFG.get() {
-            SHOWN.store(status_kind(&c.data) as u32, Ordering::SeqCst);
-        }
-        d.hIcon = ICONS[SHOWN.load(Ordering::SeqCst) as usize].load(Ordering::SeqCst);
-        if let Some(c) = CFG.get() {
-            copy(&mut d.szTip, &format!("GAZE Watchdog — {}", status_line(&c.data)));
-        }
-        unsafe { Shell_NotifyIconW(NIM_ADD, &d) };
-    }
-
-    unsafe fn refresh_tip(hwnd: HWND) {
+    /// Show how things are on the icon; `add`: put it there first.
+    unsafe fn show_icon(hwnd: HWND, add: bool) {
         let Some(c) = CFG.get() else { return };
+        let (kind, line) = status(&c.data);
         let mut d = icon_data(hwnd);
         d.uFlags = NIF_TIP;
-        let kind = status_kind(&c.data);
-        if SHOWN.swap(kind as u32, Ordering::SeqCst) != kind as u32 {
+        d.uCallbackMessage = WM_TRAY;
+        if SHOWN.swap(kind as u32, Ordering::SeqCst) != kind as u32 || add {
             d.uFlags |= NIF_ICON;
             d.hIcon = ICONS[kind].load(Ordering::SeqCst);
         }
-        copy(&mut d.szTip, &format!("GAZE Watchdog — {}", status_line(&c.data)));
-        unsafe { Shell_NotifyIconW(NIM_MODIFY, &d) };
+        if add {
+            d.uFlags |= NIF_MESSAGE;
+        }
+        copy(&mut d.szTip, &format!("GAZE Watchdog — {line}"));
+        unsafe { Shell_NotifyIconW(if add { NIM_ADD } else { NIM_MODIFY }, &d) };
     }
 
     fn open(target: &str) {
@@ -369,7 +424,7 @@ mod imp {
 
     unsafe fn menu(hwnd: HWND) {
         let Some(cfg) = CFG.get() else { return };
-        let enabled = super::super::load_settings(&cfg.data).enabled;
+        let enabled = crate::load_settings(&cfg.data).enabled;
         unsafe {
             let m = CreatePopupMenu();
             let add = |id: usize, text: &str, flags: u32| {
@@ -379,7 +434,7 @@ mod imp {
             add(ID_OPEN, "Open GAZE", 0);
             add(ID_SETTINGS, "Watchdog settings…", 0);
             AppendMenuW(m, MF_SEPARATOR, 0, null());
-            add(0, &status_line(&cfg.data), MF_GRAYED);
+            add(0, &status(&cfg.data).1, MF_GRAYED);
             add(ID_RESTART, "Restart GAZE now", 0);
             add(ID_PAUSE, "Watch GAZE (switch off to pause)", if enabled { MF_CHECKED } else { 0 });
             AppendMenuW(m, MF_SEPARATOR, 0, null());
@@ -402,13 +457,14 @@ mod imp {
                     }
                 }
                 ID_PAUSE => (cfg.toggle_pause)(&cfg.data),
-                ID_LOG => open(&super::super::dir_of(&cfg.data).join("watchdog.log").to_string_lossy()),
+                ID_LOG => open(&crate::dir_of(&cfg.data).join("watchdog.log").to_string_lossy()),
                 ID_EXIT if cfg.companion || ask(hwnd, "Stop the watchdog? GAZE is then no longer watched, and not opened again if it stops.", "GAZE Watchdog") => {
                     Shell_NotifyIconW(NIM_DELETE, &icon_data(hwnd));
-                    if !cfg.companion {
-                        let _ = std::fs::remove_file(super::super::dir_of(&cfg.data).join("watchdog.lock"));
+                    if cfg.companion {
+                        std::process::exit(0);
                     }
-                    std::process::exit(0);
+                    // (The watchdog writes that it stops, and ends this program.)
+                    (cfg.exit)(&cfg.data);
                 }
                 _ => {}
             }
@@ -431,7 +487,7 @@ mod imp {
                     0
                 }
                 WM_TIMER => {
-                    refresh_tip(hwnd);
+                    show_icon(hwnd, false);
                     0
                 }
                 WM_DESTROY => {
@@ -441,7 +497,7 @@ mod imp {
                 }
                 // Explorer restarted: put the icon back.
                 m if m != 0 && m == TASKBAR_CREATED.load(Ordering::SeqCst) => {
-                    add_icon(hwnd);
+                    show_icon(hwnd, true);
                     0
                 }
                 _ => DefWindowProcW(hwnd, msg, wp, lp),
@@ -488,7 +544,7 @@ mod imp {
                 let icon = CreateIconFromResourceEx(png.as_ptr(), png.len() as u32, 1, 0x0003_0000, size, size, LR_DEFAULTCOLOR);
                 ICONS[i].store(icon, Ordering::SeqCst);
             }
-            add_icon(hwnd);
+            show_icon(hwnd, true);
             SetTimer(hwnd, TIMER, 4000, None);
             let mut msg: MSG = std::mem::zeroed();
             while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {

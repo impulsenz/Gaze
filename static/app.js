@@ -14723,7 +14723,8 @@ async function renderWatchdog(body) {
   const w = await api('api/watchdog');
   if (!drawnHere(body, 'watchdog')) return;
   renderWatchdog.last = w;
-  const c = w.settings, num = (k, min, max, unit, id) => `<div class="row"><input type="number" id="wd-${id}" min="${min}" max="${max}" value="${c[k]}" style="width:90px"><span class="muted">${unit}</span></div>`;
+  const c = w.settings, ours = [w.settings, w.defaults].map(s => JSON.stringify([s.gaze_exe, s.gaze_args])).every((x, i, a) => x === a[0]);
+  const num = (k, min, max, unit, id) => `<div class="row"><input type="number" id="wd-${id}" min="${min}" max="${max}" value="${c[k]}" style="width:90px"><span class="muted">${unit}</span></div>`;
   const installCard = `<div class="card wd-install"><h2>GAZE Watchdog <span class="muted small">(optional)</span></h2>
     <p style="margin-top:0">A small separate program that <b>watches GAZE</b> and <b>opens it again</b> if it crashes or stops answering. It starts with Windows, so after the computer restarts it opens GAZE too. It's made for GAZE only.</p>
     <div class="radio-cards"><label><input type="radio" name="wd-mode" value="login" checked><b>When I sign in (recommended)</b><small>Starts when you sign in to Windows, with its own icon next to the clock. No administrator rights needed. Works with GAZE as a normal program.</small></label>
@@ -14745,9 +14746,8 @@ async function renderWatchdog(body) {
       <label for="wd-kill">Time to close${tip('A stalled GAZE is asked to close; after this long it is ended by force.')}</label>${num('kill_timeout_s', 1, 300, 'seconds before GAZE is ended by force', 'kill')}</div>
     <h3>How GAZE is opened</h3><div class="form">
       <label for="wd-launch">Open GAZE as</label><div><select id="wd-launch"><option value="auto" ${c.launch === 'auto' ? 'selected' : ''}>Automatic (the Windows service if GAZE is one, else the program)</option><option value="program" ${c.launch === 'program' ? 'selected' : ''}>The program</option><option value="service" ${c.launch === 'service' ? 'selected' : ''}>The Windows service</option></select>
-        <div class="row" style="margin-top:6px"><span class="muted">Service name</span><input type="text" id="wd-svc" value="${esc(c.service_name)}" style="width:140px"></div></div>
-      <label for="wd-exe">GAZE's program</label><input type="text" id="wd-exe" value="${esc(c.gaze_exe)}">
-      <label for="wd-args">Started with${tip('One argument on each line: GAZE’s settings file and its folder.')}</label><div><textarea id="wd-args" rows="3" style="width:100%">${esc((c.gaze_args || []).join('\n'))}</textarea><button type="button" class="small" id="wd-reset">Use what this GAZE uses</button></div></div>
+        </div>
+      <span>GAZE's program${tip('GAZE keeps this up to date by itself. For safety, another program can only be set on the computer itself, in the watchdog’s settings.toml.')}</span><div><code style="overflow-wrap:anywhere">${esc([c.gaze_exe, ...c.gaze_args].join(' '))}</code>${ours ? '' : '<div style="margin-top:6px"><button type="button" class="small" id="wd-reset">Use what this GAZE uses</button></div>'}</div></div>
     <h3>Watchdog updates</h3><div class="form"><span></span><div><label class="check"><input type="checkbox" id="wd-auto" ${c.auto_update ? 'checked' : ''}> Install new watchdog versions by itself</label><div class="hint">The watchdog has its own updates, separate from GAZE's. Off: it only tells you here when one is out.</div></div>
       <label for="wd-uhours">Looks for updates</label>${num('update_check_hours', 1, 720, 'hours apart', 'uhours')}</div>
     <div class="actions"><button class="primary">Save</button><span id="wd-saved" class="small"></span></div></form>
@@ -14761,13 +14761,16 @@ async function renderWatchdog(body) {
   };
   const f = $('f-wd');
   if (f) {
-    $('wd-reset').onclick = () => { const d = w.defaults; $('wd-exe').value = d.gaze_exe; $('wd-args').value = (d.gaze_args || []).join('\n'); };
+    if ($('wd-reset')) $('wd-reset').onclick = async () => {
+      const {gaze_exe, gaze_args} = w.defaults;
+      try { await api('api/watchdog/settings', {method: 'PUT', json: {gaze_exe, gaze_args}}); toast('The watchdog opens this GAZE'); drawSettings(); } catch (e) { toast(e.message, true); }
+    };
     f.onsubmit = async (e) => {
       e.preventDefault();
       const n = (id) => Math.max(0, Math.round(+val(id)) || 0);
       const j = {check_interval_s: n('wd-interval'), timeout_s: n('wd-timeout'), failures_before_restart: n('wd-fails'), startup_grace_s: n('wd-grace'), check_url: val('wd-url').trim(), auto_url: chk('wd-autourl'),
         restart_delay_s: n('wd-delay'), leave_closed_on_quit: chk('wd-clean'), max_restarts: n('wd-max'), within_minutes: n('wd-within'), cooldown_minutes: n('wd-cool'), kill_timeout_s: n('wd-kill'),
-        launch: val('wd-launch'), service_name: val('wd-svc').trim() || 'GAZE', gaze_exe: val('wd-exe').trim(), gaze_args: val('wd-args').split('\n').map(x => x.trim()).filter(Boolean), auto_update: chk('wd-auto'), update_check_hours: n('wd-uhours')};
+        launch: val('wd-launch'), auto_update: chk('wd-auto'), update_check_hours: n('wd-uhours')};
       try { await api('api/watchdog/settings', {method: 'PUT', json: j}); $('wd-saved').innerHTML = '<span class="ok">✓ Saved — the watchdog picks it up within a few seconds</span>'; setTimeout(refreshWd, 1500); }
       catch (err) { $('wd-saved').innerHTML = `<span class="err">✗ ${esc(err.message)}</span>`; }
     };

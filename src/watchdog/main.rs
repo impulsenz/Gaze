@@ -2,7 +2,7 @@
 //
 // An optional, independent program that comes with GAZE. It watches GAZE and
 // starts it again when it has crashed or stopped answering. It starts with
-// Windows (when someone signs in, or at boot), so after a restart of the
+// Windows (when someone signs in, or as a Windows service), so after a restart of the
 // computer it opens GAZE too. Only for GAZE.
 //
 // It talks to GAZE only through files in GAZE's data folder
@@ -12,7 +12,7 @@
 // releases, `GAZE-Watchdog.exe`), which GAZE can start from the browser.
 //
 //   gaze-watchdog --run --data <folder>          watch GAZE (what start-up runs)
-//   gaze-watchdog --install --mode login|boot    start with Windows
+//   gaze-watchdog --install --mode login|service start with Windows
 //   gaze-watchdog --uninstall                    remove it from start-up
 //   gaze-watchdog --status                       print what it is doing
 #![cfg_attr(windows, windows_subsystem = "windows")]
@@ -22,11 +22,14 @@ mod win;
 #[allow(dead_code)]
 #[path = "../clock.rs"]
 mod clock;
+mod settings;
 #[path = "../signing.rs"]
 mod signing;
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
+use settings::Settings;
 use std::collections::VecDeque;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -35,14 +38,15 @@ use std::time::{Duration, Instant};
 /// watchdog itself is changed on purpose (raise it then, and only then), so
 /// a GAZE release doesn't make every watchdog "update". Releases publish it
 /// as `GAZE-Watchdog.version` next to the program.
-const VERSION: &str = "1.7.4";
+const VERSION: &str = "1.8.0";
 /// Release file holding the version of the watchdog in that release.
 const VERSION_ASSET: &str = "GAZE-Watchdog.version";
-const TASK_NAME: &str = "GazeWatchdog";
 /// Set by the Windows service manager's stop: the watchdog finishes.
 static STOP: AtomicBool = AtomicBool::new(false);
-/// Running as the Windows service (an update then restarts the service).
+/// Running as the Windows service (an update then lets Windows start it again).
 static IS_SERVICE: AtomicBool = AtomicBool::new(false);
+/// In `watchdog/`: you stopped the watchdog, so GAZE doesn't start it again (`watchdog_ctl.rs`).
+const ON_PURPOSE: &str = "stopped-on-purpose";
 const ASSET: &str = "GAZE-Watchdog.exe";
 const DEFAULT_REPO: &str = match option_env!("GAZE_UPDATE_REPO") {
     Some(r) => r,
@@ -51,101 +55,20 @@ const DEFAULT_REPO: &str = match option_env!("GAZE_UPDATE_REPO") {
 
 // ---------------------------------------------------------------- settings
 
-/// What the watchdog does (edited in GAZE: Settings → Watchdog).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct Settings {
-    /// Watching on or off (off: it stays running but does nothing).
-    pub enabled: bool,
-    /// GAZE's program.
-    pub gaze_exe: String,
-    /// What GAZE is started with (its settings file and folder).
-    pub gaze_args: Vec<String>,
-    /// "auto" (the Windows service when GAZE is one), "program" or "service".
-    pub launch: String,
-    pub service_name: String,
-    /// An address GAZE answers on.
-    pub check_url: String,
-    /// Keep `check_url` in step with GAZE's own web address (GAZE does that).
-    pub auto_url: bool,
-    pub check_interval_s: u64,
-    pub timeout_s: u64,
-    /// Checks in a row that must fail before GAZE counts as stalled.
-    pub failures_before_restart: u32,
-    /// After starting GAZE: how long it may take to answer.
-    pub startup_grace_s: u64,
-    /// Wait this long before starting a GAZE that has gone.
-    pub restart_delay_s: u64,
-    /// Leave GAZE closed after it was closed on purpose (Quit). Off: GAZE
-    /// is opened again whenever it isn't running, however it stopped.
-    pub leave_closed_on_quit: bool,
-    /// No more than this many restarts in `within_minutes` …
-    pub max_restarts: u32,
-    pub within_minutes: u64,
-    /// … then wait this long before trying again.
-    pub cooldown_minutes: u64,
-    /// How long GAZE may take to close before it's ended by force.
-    pub kill_timeout_s: u64,
-    /// Install new watchdog versions by itself.
-    pub auto_update: bool,
-    pub update_check_hours: u64,
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            gaze_exe: String::new(),
-            gaze_args: Vec::new(),
-            launch: "auto".into(),
-            service_name: "GAZE".into(),
-            check_url: "http://127.0.0.1:8080/api/auth/state".into(),
-            auto_url: true,
-            check_interval_s: 10,
-            timeout_s: 8,
-            failures_before_restart: 3,
-            startup_grace_s: 120,
-            restart_delay_s: 10,
-            leave_closed_on_quit: false,
-            max_restarts: 5,
-            within_minutes: 15,
-            cooldown_minutes: 10,
-            kill_timeout_s: 20,
-            auto_update: false,
-            update_check_hours: 12,
-        }
-    }
-}
-
-impl Settings {
-    /// Numbers kept within sensible limits.
-    pub fn clamped(mut self) -> Self {
-        self.check_interval_s = self.check_interval_s.clamp(2, 3600);
-        self.timeout_s = self.timeout_s.clamp(1, 120);
-        self.failures_before_restart = self.failures_before_restart.clamp(1, 100);
-        self.startup_grace_s = self.startup_grace_s.clamp(10, 3600);
-        self.restart_delay_s = self.restart_delay_s.clamp(0, 600);
-        self.max_restarts = self.max_restarts.clamp(1, 100);
-        self.within_minutes = self.within_minutes.clamp(1, 1440);
-        self.cooldown_minutes = self.cooldown_minutes.clamp(1, 1440);
-        self.kill_timeout_s = self.kill_timeout_s.clamp(1, 300);
-        self.update_check_hours = self.update_check_hours.clamp(1, 720);
-        if !["auto", "program", "service"].contains(&self.launch.as_str()) {
-            self.launch = "auto".into();
-        }
-        if self.service_name.trim().is_empty() {
-            self.service_name = "GAZE".into();
-        }
-        self
-    }
-}
-
 fn dir_of(data: &Path) -> PathBuf {
     data.join("watchdog")
 }
 
+/// The saved settings. None when the file can't be read: what it said then still holds, and nothing is written over it.
+fn read_settings(data: &Path) -> Option<Settings> {
+    match std::fs::read_to_string(dir_of(data).join("settings.toml")) {
+        Ok(t) => toml::from_str::<Settings>(&t).ok().map(Settings::clamped),
+        Err(e) => (e.kind() == std::io::ErrorKind::NotFound).then(Settings::default),
+    }
+}
+
 fn load_settings(data: &Path) -> Settings {
-    std::fs::read_to_string(dir_of(data).join("settings.toml")).ok().and_then(|t| toml::from_str::<Settings>(&t).ok()).unwrap_or_default().clamped()
+    read_settings(data).unwrap_or_default()
 }
 
 fn write_settings(data: &Path, s: &Settings) {
@@ -161,7 +84,7 @@ fn write_settings(data: &Path, s: &Settings) {
 
 /// Switch watching on or off (the icon's menu).
 fn toggle_enabled(data: &Path) {
-    let mut s = load_settings(data);
+    let Some(mut s) = read_settings(data) else { return log(data, "settings.toml can't be read: watching stays as it is") };
     s.enabled = !s.enabled;
     write_settings(data, &s);
 }
@@ -171,6 +94,12 @@ fn send_command(data: &Path, cmd: &str) {
     let d = dir_of(data).join("commands");
     let _ = std::fs::create_dir_all(&d);
     let _ = std::fs::write(d.join(format!("{}-{cmd}", clock::Local::now().format("%Y%m%d%H%M%S%3f"))), cmd);
+}
+
+/// "Exit the watchdog" (the icon's menu): GAZE doesn't start it again by itself.
+fn stop_on_purpose(data: &Path) {
+    let _ = std::fs::write(dir_of(data).join(ON_PURPOSE), clock::Local::now().to_rfc3339());
+    send_command(data, "stop");
 }
 
 /// GAZE's web address on this computer, from the address that's checked.
@@ -265,6 +194,8 @@ pub struct Monitor {
     pub gone_since: Option<Instant>,
     pub restarts: VecDeque<Instant>,
     pub cooldown_until: Option<Instant>,
+    /// Cooldowns in a row after restarting a GAZE that runs but never answered.
+    pub silent_rounds: u32,
     pub state: String,
     pub message: String,
 }
@@ -297,17 +228,21 @@ impl Monitor {
             return Action::Nothing;
         }
         if let Some(t) = self.cooldown_until {
-            if now < t {
+            // (A GAZE that is well again is simply watched: only restarting waits.)
+            if now < t && !(running && answered) {
                 self.state = "cooldown".into();
                 self.message = format!("Too many restarts: waiting {} more minute(s) before trying again", (t - now).as_secs().div_ceil(60));
                 return Action::Nothing;
             }
-            self.cooldown_until = None;
-            self.restarts.clear();
+            if now >= t {
+                self.cooldown_until = None;
+                self.restarts.clear();
+            }
         }
         if running {
             self.gone_since = None;
             if answered {
+                self.silent_rounds = 0;
                 self.fails = 0;
                 self.grace_until = None;
                 self.state = "watching".into();
@@ -344,12 +279,19 @@ impl Monitor {
         self.act(s, now, Action::Start("GAZE was not running".into()))
     }
 
-    /// The restart limit: too many in a short time and it waits.
+    /// The restart limit: too many in a short time and it waits. A GAZE that runs but doesn't answer may well be recording
+    /// (the address checked can be the wrong one), and each restart interrupts that: the wait doubles each time, up to six
+    /// hours, until it answers.
     fn act(&mut self, s: &Settings, now: Instant, a: Action) -> Action {
         if self.recent(s, now) >= s.max_restarts as usize {
-            self.cooldown_until = Some(now + Duration::from_secs(s.cooldown_minutes * 60));
+            let mut wait = s.cooldown_minutes;
+            if matches!(a, Action::Restart(_)) {
+                wait = (wait << self.silent_rounds.min(8)).min(wait.max(360));
+                self.silent_rounds += 1;
+            }
+            self.cooldown_until = Some(now + Duration::from_secs(wait * 60));
             self.state = "cooldown".into();
-            self.message = format!("{} restarts in {} minutes: waiting {} minutes before trying again", s.max_restarts, s.within_minutes, s.cooldown_minutes);
+            self.message = format!("{} restarts in {} minutes: waiting {wait} minutes before trying again", s.max_restarts, s.within_minutes);
             return Action::Nothing;
         }
         self.state = "starting".into();
@@ -359,223 +301,235 @@ impl Monitor {
 
 // ---------------------------------------------------------------- processes
 
-fn new_system() -> Option<sysinfo::System> {
-    sysinfo::System::new().ok()
+fn processes(which: sysinfo::ProcessesToUpdate<'_>, what: sysinfo::ProcessRefreshKind) -> Option<sysinfo::System> {
+    let mut sys = sysinfo::System::new().ok()?;
+    sys.refresh_processes_specifics(which, true, what);
+    Some(sys)
 }
 
-/// GAZE's processes (by its program, or by its name when the path can't be read).
+/// GAZE's processes (by its program, or by its name when the path can't be read). Just updated, it runs as GAZE.old.exe
+/// until it starts again. Not its icon (`--companion`), which also runs when the GAZE service doesn't.
 pub fn find_gaze(exe: &str) -> Vec<sysinfo::Pid> {
-    use sysinfo::ProcessesToUpdate;
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, UpdateKind};
     if exe.trim().is_empty() {
         return Vec::new();
     }
     let want = Path::new(exe);
+    let old = want.with_extension("old.exe").to_string_lossy().to_string();
     let name = want.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-    let Some(mut sys) = new_system() else { return Vec::new() };
-    sys.refresh_processes(ProcessesToUpdate::All, true);
+    let Some(sys) = processes(ProcessesToUpdate::All, ProcessRefreshKind::nothing().with_exe(UpdateKind::Always)) else { return Vec::new() };
     let me = std::process::id();
-    sys.processes()
+    let found: Vec<sysinfo::Pid> = sys
+        .processes()
         .values()
         .filter(|p| p.pid().as_u32() != me && p.status() != sysinfo::ProcessStatus::Zombie)
-        .filter(|p| match p.exe() {
-            Some(e) => e.to_string_lossy().eq_ignore_ascii_case(exe) || (e.file_name() == want.file_name() && e.parent() == want.parent()),
+        // (Linux lists a program's threads too.)
+        .filter(|p| p.thread_kind().is_none())
+        .filter(|p| match p.exe().map(|e| e.to_string_lossy()) {
+            Some(e) => e.eq_ignore_ascii_case(exe) || e.eq_ignore_ascii_case(&old),
             None => p.name().to_string_lossy().eq_ignore_ascii_case(&name),
         })
         .map(|p| p.pid())
-        .collect()
+        .collect();
+    if found.is_empty() {
+        return found;
+    }
+    let args = processes(ProcessesToUpdate::Some(&found), ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always));
+    let icon = |p: &sysinfo::Pid| args.as_ref().and_then(|s| s.process(*p)).is_some_and(|p| p.cmd().iter().any(|a| a == "--companion"));
+    found.into_iter().filter(|p| !icon(p)).collect()
 }
 
-fn kill_pids(pids: &[sysinfo::Pid]) {
-    use sysinfo::ProcessesToUpdate;
-    let Some(mut sys) = new_system() else { return };
-    sys.refresh_processes(ProcessesToUpdate::All, true);
-    for p in pids {
-        if let Some(pr) = sys.process(*p) {
-            pr.kill();
-        }
+/// GAZE's process: its service's, or else its program's.
+fn gaze_pids(s: &Settings) -> Vec<sysinfo::Pid> {
+    match win::service_pid(&s.service_name).filter(|_| use_service(s)) {
+        Some(p) => vec![sysinfo::Pid::from_u32(p)],
+        None => find_gaze(&s.gaze_exe),
     }
 }
 
-#[cfg(windows)]
-fn hide(cmd: &mut std::process::Command) -> &mut std::process::Command {
-    use std::os::windows::process::CommandExt;
-    cmd.creation_flags(0x0800_0000) // no console window
-}
-#[cfg(not(windows))]
-fn hide(cmd: &mut std::process::Command) -> &mut std::process::Command {
-    cmd
+fn kill_pids(pids: &[sysinfo::Pid]) {
+    let Some(sys) = processes(sysinfo::ProcessesToUpdate::Some(pids), sysinfo::ProcessRefreshKind::nothing()) else { return };
+    for p in pids.iter().filter_map(|p| sys.process(*p)) {
+        p.kill();
+    }
 }
 
-/// Is GAZE installed as a Windows service?
-fn service_exists(name: &str) -> bool {
-    cfg!(windows) && hide(std::process::Command::new("sc").args(["query", name])).output().is_ok_and(|o| o.status.success())
+/// A program of its own: it carries on when the watchdog ends (an update, signing out of its icon).
+fn detached(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0000_0008 | 0x0000_0200); // detached, own process group
+    }
+    cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
 }
 
 fn use_service(s: &Settings) -> bool {
     match s.launch.as_str() {
         "service" => cfg!(windows),
         "program" => false,
-        _ => service_exists(&s.service_name),
+        _ => win::service_installed(&s.service_name),
     }
 }
 
-/// Start GAZE: its service, or its program (detached, so it carries on if
-/// the watchdog is updated).
+/// Start GAZE: its service, or its program.
 pub fn start_gaze(s: &Settings) -> Result<(), String> {
     if use_service(s) {
-        let o = hide(std::process::Command::new("sc").args(["start", &s.service_name])).output().map_err(|e| format!("sc start: {e}"))?;
-        let text = String::from_utf8_lossy(&o.stdout).to_string();
-        // 1056: already running.
-        return if o.status.success() || o.status.code() == Some(1056) { Ok(()) } else { Err(format!("starting the GAZE service failed: {}", text.trim())) };
+        return win::service_start(&s.service_name).map_err(|e| format!("starting the GAZE service failed: {e}"));
     }
     if s.gaze_exe.trim().is_empty() {
         return Err("GAZE's program isn't set (Settings → Watchdog in GAZE)".into());
     }
-    if !Path::new(&s.gaze_exe).exists() {
+    let exe = Path::new(&s.gaze_exe);
+    if !exe.exists() {
         return Err(format!("{} doesn't exist", s.gaze_exe));
     }
-    let mut cmd = std::process::Command::new(&s.gaze_exe);
-    cmd.args(&s.gaze_args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-    if let Some(d) = Path::new(&s.gaze_exe).parent().filter(|d| d.is_dir()) {
+    let mut cmd = std::process::Command::new(exe);
+    detached(cmd.args(&s.gaze_args));
+    if let Some(d) = exe.parent().filter(|d| d.is_dir()) {
         cmd.current_dir(d);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0000_0008 | 0x0000_0200); // detached, own process group
     }
     cmd.spawn().map(|_| ()).map_err(|e| format!("couldn't start {}: {e}", s.gaze_exe))
 }
 
-/// End GAZE (asked first, then by force after `kill_timeout_s`).
-pub fn stop_gaze(s: &Settings) {
-    if use_service(s) {
-        let _ = hide(std::process::Command::new("sc").args(["stop", &s.service_name])).output();
-    }
-    let pids = find_gaze(&s.gaze_exe);
-    if pids.is_empty() {
-        return;
-    }
-    let until = Instant::now() + Duration::from_secs(s.kill_timeout_s);
-    while Instant::now() < until && !find_gaze(&s.gaze_exe).is_empty() {
-        std::thread::sleep(Duration::from_millis(500));
-        // A stalled program won't close by itself: a service that was
-        // asked to stop and didn't, a program that never was.
-        if !use_service(s) {
-            break;
+/// In `watchdog/`: GAZE closes the normal way when it finds this (`watchdog_ctl::close_when_asked`), so its recordings are
+/// finished. A file, as a service can't reach the windows of who is signed in.
+const CLOSE: &str = "close-gaze";
+
+/// End GAZE: asked first, then by force after `kill_timeout_s`. An error when it is still there.
+pub fn stop_gaze(data: &Path, s: &Settings) -> Result<(), String> {
+    let gone = |secs: u64| {
+        let until = Instant::now() + Duration::from_secs(secs);
+        loop {
+            if gaze_pids(s).is_empty() {
+                return true;
+            }
+            if Instant::now() >= until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(500));
         }
+    };
+    let ask = dir_of(data).join(CLOSE);
+    let asked = if use_service(s) { win::service_stop(&s.service_name).is_ok() } else { std::fs::write(&ask, "").is_ok() };
+    let mut ended = gone(if asked { s.kill_timeout_s } else { 0 });
+    let _ = std::fs::remove_file(&ask);
+    if !ended {
+        log(data, &format!("GAZE didn't close within {} seconds: ending it by force", s.kill_timeout_s));
+        kill_pids(&gaze_pids(s));
+        ended = gone(10);
     }
-    let left = find_gaze(&s.gaze_exe);
-    kill_pids(&left);
-    let until = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < until && !find_gaze(&s.gaze_exe).is_empty() {
-        std::thread::sleep(Duration::from_millis(300));
-    }
+    // (Closed because it was asked to: it is opened again.)
+    let _ = std::fs::remove_file(quit_marker(data));
+    if ended { Ok(()) } else { Err("GAZE couldn't be closed: Windows doesn't let the watchdog end it".into()) }
 }
 
 // ------------------------------------------------------------ the check
 
-/// Does GAZE answer? Anything but a server error counts (GAZE may send you
-/// to its https address). Returns how long it took.
-pub async fn check(url: &str, timeout: Duration) -> Result<u64, String> {
-    let client = reqwest::Client::builder()
-        .timeout(timeout)
-        .connect_timeout(timeout)
-        .redirect(reqwest::redirect::Policy::none())
-        .danger_accept_invalid_certs(true) // GAZE's own certificate, on this computer
-        .user_agent(concat!("GAZE-Watchdog/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .map_err(|e| e.to_string())?;
+/// An answer on GAZE's address.
+#[derive(Debug)]
+pub struct Answer {
+    /// How long it took.
+    pub ms: u64,
+    /// It is GAZE's, and not another program's that has its port now.
+    pub gaze: bool,
+}
+
+/// Does GAZE answer? Anything but a server error counts (GAZE may send you to its https address).
+pub async fn check(url: &str, timeout: Duration) -> Result<Answer, String> {
+    static CLIENT: std::sync::OnceLock<Result<reqwest::Client, String>> = std::sync::OnceLock::new();
+    let client = CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .pool_max_idle_per_host(0) // a new connection each time: that it can be made is part of the check
+                .no_proxy()
+                .danger_accept_invalid_certs(true) // GAZE's own certificate, on this computer
+                .user_agent(concat!("GAZE-Watchdog/", env!("CARGO_PKG_VERSION")))
+                .build()
+                .map_err(|e| e.to_string())
+        })
+        .as_ref()
+        .map_err(Clone::clone)?;
     let t = Instant::now();
-    match client.get(url).send().await {
+    match client.get(url).timeout(timeout).send().await {
         Ok(r) if r.status().is_server_error() => Err(format!("GAZE answered with an error ({})", r.status())),
-        Ok(_) => Ok(t.elapsed().as_millis() as u64),
+        Ok(mut r) => {
+            let (ms, mut text) = (t.elapsed().as_millis() as u64, Vec::new());
+            while text.len() < 16_384
+                && let Ok(Some(b)) = r.chunk().await
+            {
+                text.extend_from_slice(&b);
+            }
+            Ok(Answer { ms, gaze: String::from_utf8_lossy(&text).contains("\"setup_needed\"") })
+        }
         Err(e) if e.is_timeout() => Err(format!("no answer within {} seconds", timeout.as_secs())),
         Err(e) => Err(format!("{e}")),
     }
 }
 
-/// Is what answers there GAZE, and not another program that has its port now?
-async fn is_gaze(url: &str) -> bool {
-    let Ok(c) = reqwest::Client::builder().timeout(Duration::from_secs(5)).redirect(reqwest::redirect::Policy::none()).build() else { return false };
-    let Ok(r) = c.get(url).send().await else { return false };
-    r.text().await.is_ok_and(|t| t.contains("\"setup_needed\""))
-}
-
 // -------------------------------------------------------------- start-up
 
-const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-
-/// How the watchdog starts with Windows: "service" (its own Windows
-/// service, with an icon when someone signs in), "login" (when someone
-/// signs in) or "none".
-fn startup_state() -> String {
-    if !cfg!(windows) {
-        return "none".into();
-    }
-    if win::service_installed() {
-        return "service".into();
-    }
-    let out = hide(std::process::Command::new("reg").args(["query", RUN_KEY, "/v", TASK_NAME])).output();
-    match out {
-        Ok(o) if o.status.success() && String::from_utf8_lossy(&o.stdout).contains("--run") => "login".into(),
-        _ => "none".into(),
+/// How the watchdog starts with Windows: "service" (its own Windows service, with an icon when someone signs in),
+/// "login" (when someone signs in) or "none".
+fn startup_state() -> &'static str {
+    if win::service_installed(win::SERVICE) {
+        "service"
+    } else if win::run_key().is_some_and(|v| v.contains("--run")) {
+        "login"
+    } else {
+        "none"
     }
 }
 
-fn set_run_key(value: Option<&str>) {
-    match value {
-        Some(v) => {
-            let _ = hide(std::process::Command::new("reg").args(["add", RUN_KEY, "/v", TASK_NAME, "/t", "REG_SZ", "/d", v, "/f"])).output();
-        }
-        None => {
-            let _ = hide(std::process::Command::new("reg").args(["delete", RUN_KEY, "/v", TASK_NAME, "/f"])).output();
-        }
-    }
+/// `"<program>" <what> --data "<folder>"`. (A folder that ends in \, as D:\, would swallow the quote after it.)
+fn command_line(exe: &Path, what: &str, data: &Path) -> String {
+    let d = data.display().to_string();
+    format!("\"{}\" {what} --data \"{d}{}\"", exe.display(), if d.ends_with('\\') { "\\" } else { "" })
 }
 
-fn spawn_detached(exe: &Path, args: &[&str]) {
-    let mut cmd = std::process::Command::new(exe);
-    cmd.args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+/// The start-up task of the first versions.
+fn remove_old_task() {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0000_0008 | 0x0000_0200);
+        let _ = std::process::Command::new("schtasks").args(["/Delete", "/TN", win::SERVICE, "/F"]).creation_flags(0x0800_0000).output();
     }
-    let _ = cmd.spawn();
 }
 
-/// Set up how the watchdog starts: "login" or "service" ("boot" is the
-/// same as "service").
+/// Set up how the watchdog starts: "login" or "service".
 fn install_startup(mode: &str, data: &Path) -> Result<String, String> {
     if !cfg!(windows) {
         return Err("The watchdog's start-up is for Windows".into());
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let d = data.display().to_string();
     match mode {
         "login" => {
-            remove_service()?;
-            set_run_key(Some(&format!("\"{}\" --run --data \"{d}\"", exe.display())));
+            remove_service(data)?;
+            win::set_run_key(Some(&command_line(&exe, "--run", data)))?;
             Ok("The watchdog starts when you sign in, with its own icon next to the clock".into())
         }
-        "service" | "boot" => {
-            // A Windows service needs administrator rights: Windows asks once.
-            if win::is_admin() {
-                install_service(&exe, data)?;
-            } else {
-                match win::elevate_and_wait(&format!("--install-service --data \"{d}\"")) {
-                    None => return Err("Nothing was changed: Windows didn't give permission".into()),
-                    Some(0) => {}
-                    Some(_) => return Err("The Windows service couldn't be set up (see the watchdog log)".into()),
-                }
-            }
+        "service" => {
+            as_administrator("--install-service", data, || install_service(&exe, data))?;
             // Whoever signs in sees its icon.
-            set_run_key(Some(&format!("\"{}\" --tray --data \"{d}\"", exe.display())));
-            spawn_detached(&exe, &["--tray", "--data", &d]);
+            win::set_run_key(Some(&command_line(&exe, "--tray", data)))?;
+            let _ = detached(std::process::Command::new(&exe).arg("--tray").arg("--data").arg(data)).spawn();
             Ok("The watchdog is a Windows service: it starts with the computer, and Windows restarts it if it ever stops".into())
         }
         _ => Err("mode must be login or service".into()),
+    }
+}
+
+/// Do `f`; as the administrator, which Windows asks about, when this program isn't (`what` is then what does it).
+fn as_administrator(what: &str, data: &Path, f: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    if win::is_admin() {
+        return f();
+    }
+    let all = command_line(Path::new(""), what, data);
+    match win::elevate_and_wait(all.trim_start_matches("\"\" ")) {
+        Some(0) => Ok(()),
+        Some(_) => Err("Windows' service couldn't be changed (see the watchdog log)".into()),
+        None => Err("Nothing was changed: Windows didn't give permission".into()),
     }
 }
 
@@ -584,34 +538,23 @@ fn install_service(exe: &Path, data: &Path) -> Result<(), String> {
     // A watchdog run by hand or at sign-in is closed first: one watches at a time.
     send_command(data, "stop");
     std::thread::sleep(Duration::from_secs(2));
-    let _ = hide(std::process::Command::new("schtasks").args(["/Delete", "/TN", TASK_NAME, "/F"])).output();
-    win::service_install(exe, data).map_err(|e| {
-        log(data, &format!("service: {e}"));
-        e
-    })
+    drop(take_lock(data, "watchdog.lock", Duration::from_secs(15)));
+    remove_old_task();
+    win::service_install(&command_line(exe, "--service", data)).inspect_err(|e| log(data, &format!("service: {e}")))
 }
 
-fn remove_service() -> Result<(), String> {
-    if !win::service_installed() {
+fn remove_service(data: &Path) -> Result<(), String> {
+    if !win::service_installed(win::SERVICE) {
         return Ok(());
     }
-    if win::is_admin() {
-        win::service_uninstall()
-    } else {
-        match win::elevate_and_wait("--uninstall-service") {
-            Some(0) => Ok(()),
-            Some(_) => Err("The Windows service couldn't be removed".into()),
-            None => Err("Nothing was changed: Windows didn't give permission".into()),
-        }
-    }
+    as_administrator("--uninstall-service", data, || win::service_uninstall().inspect_err(|e| log(data, &format!("service: {e}"))))
 }
 
-fn uninstall_startup() {
-    if cfg!(windows) {
-        let _ = hide(std::process::Command::new("schtasks").args(["/Delete", "/TN", TASK_NAME, "/F"])).output();
-        set_run_key(None);
-        let _ = remove_service();
-    }
+/// (The service first: if Windows doesn't let go of it, nothing has changed.)
+fn uninstall_startup(data: &Path) -> Result<(), String> {
+    remove_service(data)?;
+    remove_old_task();
+    win::set_run_key(None)
 }
 
 // --------------------------------------------------------------- updates
@@ -629,148 +572,123 @@ fn repo() -> String {
     std::env::var("GAZE_UPDATE_REPO").unwrap_or_else(|_| DEFAULT_REPO.to_string())
 }
 
-/// The version of the watchdog in the newest release (a small file next to
-/// the program; the GAZE version of the release says nothing about it).
-async fn latest_version() -> Result<String, String> {
+/// The release file `name`; None when the release has none.
+async fn release_file(name: &str) -> Result<Option<Vec<u8>>, String> {
+    let web = web_base();
     let client = reqwest::Client::builder()
         .user_agent(concat!("GAZE-Watchdog/", env!("CARGO_PKG_VERSION")))
-        .connect_timeout(Duration::from_secs(30))
-        .timeout(Duration::from_secs(60))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let r = client.get(format!("{}/{}/releases/latest/download/{VERSION_ASSET}", web_base(), repo())).send().await.map_err(|e| format!("can't reach GitHub: {e}"))?;
-    let t = r.error_for_status().map_err(|e| format!("the newest release doesn't say which watchdog it has: {e}"))?.text().await.map_err(|e| e.to_string())?;
-    let v = t.trim().trim_start_matches('v').to_string();
-    parse_version(&v).map(|_| v).ok_or_else(|| "the newest release's watchdog version isn't readable".to_string())
-}
-
-/// Download the new watchdog next to this one, check it, put it in place
-/// and start it (this one then ends).
-async fn install_update(data: &Path) -> Result<String, String> {
-    let latest = latest_version().await?;
-    let newer = matches!((parse_version(&latest), parse_version(VERSION)), (Some(l), Some(c)) if l > c);
-    if !newer {
-        return Ok(format!("The watchdog is up to date (version {VERSION})"));
-    }
-    if !cfg!(all(windows, target_arch = "x86_64")) {
-        return Err("Updates of the watchdog are for Windows".into());
-    }
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let base = format!("{}/{}/releases/latest/download/{ASSET}", web_base(), repo());
-    let client = reqwest::Client::builder()
-        .user_agent(concat!("GAZE-Watchdog/", env!("CARGO_PKG_VERSION")))
+        .https_only(web.starts_with("https:"))
         .connect_timeout(Duration::from_secs(30))
         .timeout(Duration::from_secs(300))
         .build()
         .map_err(|e| e.to_string())?;
-    let sums = client
-        .get(format!("{base}.sha256"))
-        .send()
-        .await
-        .map_err(|e| e.to_string())?
-        .error_for_status()
-        .map_err(|e| format!("no checksum for {latest}: {e}"))?
-        .bytes()
-        .await
-        .map_err(|e| e.to_string())?;
+    let r = client.get(format!("{web}/{}/releases/latest/download/{name}", repo())).send().await.map_err(|e| format!("can't reach GitHub: {e}"))?;
+    if r.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    let b = r.error_for_status().map_err(|e| e.to_string())?.bytes().await.map_err(|e| e.to_string())?;
+    Ok(Some(b.to_vec()))
+}
+
+/// The version of the watchdog in the newest release (a small file next to
+/// the program; the GAZE version of the release says nothing about it).
+async fn latest_version() -> Result<String, String> {
+    let t = release_file(VERSION_ASSET).await?.ok_or("the newest release doesn't say which watchdog it has")?;
+    let v = String::from_utf8_lossy(&t).trim().trim_start_matches('v').to_string();
+    parse_version(&v).map(|_| v).ok_or_else(|| "the newest release's watchdog version isn't readable".to_string())
+}
+
+fn is_newer(v: &str) -> bool {
+    matches!((parse_version(v), parse_version(VERSION)), (Some(l), Some(c)) if l > c)
+}
+
+/// What looking for an update found: the newest version and, when asked for and newer, its program next to this one.
+struct Found {
+    latest: Result<String, String>,
+    new: Option<Result<PathBuf, String>>,
+}
+
+/// Look for an update, and download it too (`fetch`). Beside the watching, which goes on meanwhile.
+async fn look_for_update(fetch: bool) -> Found {
+    let latest = latest_version().await;
+    let new = match &latest {
+        Ok(v) if fetch && is_newer(v) => Some(download(v).await),
+        _ => None,
+    };
+    Found { latest, new }
+}
+
+/// Download the new watchdog next to this one, check it and see that it runs.
+async fn download(latest: &str) -> Result<PathBuf, String> {
+    if !cfg!(all(windows, target_arch = "x86_64")) {
+        return Err("Updates of the watchdog are for Windows".into());
+    }
+    let sums = release_file(&format!("{ASSET}.sha256")).await?.ok_or_else(|| format!("no checksum for {latest}"))?;
     // Signed by GAZE's release key, when this watchdog was built with one.
     if signing::required() {
-        let sig = match client.get(format!("{base}.sha256.sig")).send().await.map_err(|e| e.to_string())? {
-            r if r.status() == reqwest::StatusCode::NOT_FOUND => None,
-            r => Some(r.error_for_status().map_err(|e| e.to_string())?.bytes().await.map_err(|e| e.to_string())?),
-        };
-        signing::check(&sums, sig.as_deref())?;
+        signing::check(&sums, release_file(&format!("{ASSET}.sha256.sig")).await?.as_deref())?;
     }
-    let want = String::from_utf8_lossy(&sums).split_whitespace().next().unwrap_or("").to_lowercase();
-    let bytes = client
-        .get(&base)
-        .send()
-        .await
-        .map_err(|e| e.to_string())?
-        .error_for_status()
-        .map_err(|e| format!("no watchdog in release {latest}: {e}"))?
-        .bytes()
-        .await
-        .map_err(|e| e.to_string())?;
-    let got = {
-        use sha2::Digest;
-        sha2::Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect::<String>()
-    };
-    if got != want {
+    let bytes = release_file(ASSET).await?.ok_or_else(|| format!("no watchdog in release {latest}"))?;
+    use sha2::Digest;
+    let got: String = sha2::Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+    if Some(got) != String::from_utf8_lossy(&sums).split_whitespace().next().map(str::to_lowercase) {
         return Err("the download doesn't match its checksum: nothing was changed".into());
     }
-    let new = exe.with_file_name("GAZE-Watchdog.new.exe");
+    let new = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("GAZE-Watchdog.new.exe");
     std::fs::write(&new, &bytes).map_err(|e| e.to_string())?;
+    // One that doesn't start here would leave GAZE unwatched.
+    let said = tokio::time::timeout(Duration::from_secs(30), tokio::process::Command::new(&new).arg("--version").kill_on_drop(true).output()).await;
+    match said {
+        Ok(Ok(o)) if String::from_utf8_lossy(&o.stdout).trim() == latest => Ok(new),
+        other => {
+            let _ = std::fs::remove_file(&new);
+            Err(match other {
+                Ok(Err(e)) => format!("version {latest} doesn't start on this computer ({e}): nothing was changed"),
+                _ => format!("version {latest} doesn't start on this computer: nothing was changed"),
+            })
+        }
+    }
+}
+
+/// Put the new watchdog in this one's place and have it started; this one then ends.
+fn swap_in(data: &Path, new: &Path) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     // The running program is renamed aside (allowed on Windows), the new one takes its name.
     let old = exe.with_file_name("GAZE-Watchdog.old.exe");
     let _ = std::fs::remove_file(&old);
     std::fs::rename(&exe, &old).map_err(|e| format!("couldn't move the running watchdog aside: {e}"))?;
-    if let Err(e) = std::fs::rename(&new, &exe) {
+    if let Err(e) = std::fs::rename(new, &exe) {
         let _ = std::fs::rename(&old, &exe);
         return Err(format!("couldn't put the new watchdog in place: {e}"));
     }
-    log(data, &format!("updated to {latest}: starting the new version"));
-    if IS_SERVICE.load(Ordering::SeqCst) {
-        // The service ends now; a helper starts it again with the new program.
-        if cfg!(windows) {
-            let mut c = std::process::Command::new("cmd");
-            c.args(["/C", &format!("ping -n 4 127.0.0.1 >nul & sc start {TASK_NAME}")])
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null());
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                c.creation_flags(0x0000_0008 | 0x0800_0000);
-            }
-            let _ = c.spawn();
-        }
-        return Ok(format!("Updated to {latest}"));
+    log(data, "updated: starting the new version");
+    // (A service: Windows starts it again, `win::service_main`.)
+    if !IS_SERVICE.load(Ordering::SeqCst) {
+        let mut cmd = std::process::Command::new(&exe);
+        cmd.arg("--run").arg("--data").arg(data).args(["--wait-pid", &std::process::id().to_string()]);
+        detached(&mut cmd).spawn().map_err(|e| format!("couldn't start the new watchdog: {e}"))?;
     }
-    let mut cmd = std::process::Command::new(&exe);
-    cmd.args(["--run", "--data"]).arg(data).args(["--wait-pid", &std::process::id().to_string()]);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0000_0008 | 0x0000_0200);
-    }
-    cmd.spawn().map_err(|e| format!("couldn't start the new watchdog: {e}"))?;
-    Ok(format!("Updated to {latest}"))
+    Ok(())
 }
 
 // ----------------------------------------------------------------- the run
 
-/// Only one watchdog at a time.
-fn take_lock(data: &Path, wait_pid: Option<u32>) -> bool {
-    take_lock_named(data, wait_pid, "watchdog.lock")
-}
-
-fn take_lock_named(data: &Path, wait_pid: Option<u32>, file: &str) -> bool {
-    use sysinfo::{Pid, ProcessesToUpdate};
-    let dir = dir_of(data);
-    let _ = std::fs::create_dir_all(&dir);
-    if let Some(p) = wait_pid {
-        // The old version is closing: wait for it.
-        for _ in 0..40 {
-            let Some(mut sys) = new_system() else { break };
-            sys.refresh_processes(ProcessesToUpdate::Some(&[Pid::from_u32(p)]), true);
-            if sys.process(Pid::from_u32(p)).is_none() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(250));
+/// Only one watchdog (and one icon) at a time: whoever runs holds `file` until it has ended, however it ends (Windows
+/// lets go of it then). Waits up to `wait` for one that is just closing.
+fn take_lock(data: &Path, file: &str, wait: Duration) -> Option<std::fs::File> {
+    let _ = std::fs::create_dir_all(dir_of(data));
+    let began = Instant::now();
+    loop {
+        if let Ok(f) = std::fs::File::options().create(true).truncate(false).write(true).open(dir_of(data).join(file))
+            && !matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+        {
+            return Some(f);
         }
+        if began.elapsed() >= wait {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(250));
     }
-    let lock = dir.join(file);
-    if let Some(pid) = std::fs::read_to_string(&lock).ok().and_then(|t| t.trim().parse::<u32>().ok()) {
-        let mut sys = new_system();
-        if let Some(sys) = sys.as_mut() {
-            sys.refresh_processes(ProcessesToUpdate::Some(&[Pid::from_u32(pid)]), true);
-        }
-        if pid != std::process::id() && sys.as_ref().and_then(|s| s.process(Pid::from_u32(pid))).is_some_and(|p| p.name().to_string_lossy().to_lowercase().contains("watchdog")) {
-            return false;
-        }
-    }
-    std::fs::write(&lock, std::process::id().to_string()).is_ok()
 }
 
 fn quit_marker(data: &Path) -> PathBuf {
@@ -794,111 +712,120 @@ fn take_commands(data: &Path) -> Vec<String> {
     out
 }
 
-async fn run(data: PathBuf, wait_pid: Option<u32>) {
-    if !take_lock(&data, wait_pid) {
-        eprintln!("The watchdog is already running.");
-        return;
+/// Wait for `f`, and go on saying that the watchdog is there: GAZE takes one it hasn't heard of for 20 seconds for gone.
+async fn beating<F: Future>(data: &Path, st: &mut Status, f: F) -> F::Output {
+    tokio::pin!(f);
+    loop {
+        tokio::select! {
+            r = &mut f => return r,
+            _ = tokio::time::sleep(Duration::from_secs(3)) => {
+                st.updated = now_ms();
+                write_status(data, st);
+            }
+        }
     }
+}
+
+/// The last thing it writes: that it is gone.
+fn say_stopped(data: &Path, st: &mut Status, why: &str) {
+    log(data, why);
+    st.state = "stopped".into();
+    st.message = "The watchdog was stopped".into();
+    st.updated = 0;
+    write_status(data, st);
+}
+
+/// Watch GAZE until it is stopped. True: an update took its place (a service is then to be started again).
+async fn run(data: PathBuf, wait: Duration) -> bool {
+    let Some(_lock) = take_lock(&data, "watchdog.lock", wait) else {
+        log(&data, "another watchdog is running: this one ends");
+        return false;
+    };
     let started = now_ms();
     log(&data, &format!("watchdog {VERSION} started"));
-    // A new run: what was quit before doesn't count.
+    // A new run: what was quit, stopped or asked for before doesn't count.
     let _ = std::fs::remove_file(quit_marker(&data));
+    let _ = std::fs::remove_file(dir_of(&data).join(ON_PURPOSE));
+    take_commands(&data);
+    let saved = || std::fs::metadata(dir_of(&data).join("settings.toml")).and_then(|m| m.modified()).ok();
+    let mut settings_mtime = saved();
     let mut settings = load_settings(&data);
-    let mut settings_mtime = std::fs::metadata(dir_of(&data).join("settings.toml")).and_then(|m| m.modified()).ok();
-    let mut mon = Monitor::default();
-    let mut st = Status { version: VERSION.into(), pid: std::process::id(), started, startup: startup_state(), ..Default::default() };
-    let (mut last_check, mut last_status, mut last_update) =
-        (Instant::now() - Duration::from_secs(3600), Instant::now() - Duration::from_secs(3600), Instant::now() - Duration::from_secs(10 * 86400));
+    let mut mon = Monitor { state: "starting".into(), message: "Looking at GAZE".into(), ..Default::default() };
+    let mut st = Status { state: mon.state.clone(), message: mon.message.clone(), version: VERSION.into(), pid: std::process::id(), started, ..Default::default() };
+    let (mut last_check, mut last_status, mut last_update): (Option<Instant>, Option<Instant>, Option<Instant>) = (None, None, None);
+    let over = |t: Option<Instant>, secs: u64| t.is_none_or(|t| t.elapsed() >= Duration::from_secs(secs));
     let mut tick = tokio::time::interval(Duration::from_secs(1));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut force: Option<String> = None;
-    let mut recheck_update = true;
+    // Looking for an update, and whether one was asked for (or is installed by itself).
+    let (mut looking, mut install): (Option<tokio::task::JoinHandle<Found>>, bool) = (None, false);
     // Was its program found at the last look?
     let mut seen = false;
     loop {
         tick.tick().await;
         if STOP.load(Ordering::SeqCst) {
-            log(&data, "stopped by Windows");
-            let _ = std::fs::remove_file(dir_of(&data).join("watchdog.lock"));
-            st.state = "stopped".into();
-            st.updated = 0;
-            write_status(&data, &st);
-            return;
+            say_stopped(&data, &mut st, "stopped by Windows");
+            return false;
         }
         // New settings from GAZE.
-        let m = std::fs::metadata(dir_of(&data).join("settings.toml")).and_then(|m| m.modified()).ok();
+        let m = saved();
         if m != settings_mtime {
             settings_mtime = m;
-            settings = load_settings(&data);
-            log(&data, "settings changed");
+            match read_settings(&data) {
+                Some(s) => {
+                    settings = s;
+                    log(&data, "settings changed");
+                }
+                None => log(&data, "settings.toml can't be read: the settings stay as they were"),
+            }
         }
         for c in take_commands(&data) {
             match c.as_str() {
                 "restart-gaze" => force = Some("restart asked for in GAZE".into()),
-                "check-update" => recheck_update = true,
-                "update" => {
-                    st.state = "updating".into();
-                    st.message = "Updating the watchdog".into();
-                    write_status(&data, &st);
-                    match install_update(&data).await {
-                        Ok(msg) if msg.starts_with("Updated") => {
-                            let _ = std::fs::remove_file(dir_of(&data).join("watchdog.lock"));
-                            return;
-                        }
-                        Ok(msg) => st.update_error = Some(msg),
-                        Err(e) => {
-                            log(&data, &format!("update failed: {e}"));
-                            st.update_error = Some(e);
-                        }
-                    }
-                }
+                "check-update" => last_update = None,
+                "update" => (last_update, install) = (None, true),
                 "stop" => {
-                    log(&data, "stopped by GAZE");
-                    let _ = std::fs::remove_file(dir_of(&data).join("watchdog.lock"));
-                    st.state = "stopped".into();
-                    st.message = "The watchdog was stopped".into();
-                    st.updated = 0;
-                    write_status(&data, &st);
-                    return;
+                    say_stopped(&data, &mut st, "stopped on request");
+                    return false;
                 }
                 _ => {}
             }
         }
-        // Updates: looked for now and then; installed by itself if chosen.
-        if recheck_update || last_update.elapsed() > Duration::from_secs(settings.update_check_hours * 3600) {
-            recheck_update = false;
-            last_update = Instant::now();
-            match latest_version().await {
+        // Updates: looked for now and then; installed when asked, or by itself if chosen.
+        if looking.is_none() && over(last_update, settings.update_check_hours * 3600) {
+            last_update = Some(Instant::now());
+            install |= settings.auto_update;
+            looking = Some(tokio::spawn(look_for_update(install)));
+        }
+        if let Some(l) = looking.take_if(|l| l.is_finished()) {
+            install = false;
+            let found = l.await.unwrap_or_else(|e| Found { latest: Err(e.to_string()), new: None });
+            st.update_checked = Some(now_ms());
+            st.update_error = None;
+            match found.latest {
                 Ok(v) => {
-                    st.update_available = matches!((parse_version(&v), parse_version(VERSION)), (Some(l), Some(c)) if l > c);
+                    st.update_available = is_newer(&v);
                     st.latest = Some(v);
-                    st.update_error = None;
                 }
                 Err(e) => st.update_error = Some(e),
             }
-            st.update_checked = Some(now_ms());
-            if st.update_available && settings.auto_update {
-                force = None;
-                match install_update(&data).await {
-                    Ok(msg) if msg.starts_with("Updated") => {
-                        let _ = std::fs::remove_file(dir_of(&data).join("watchdog.lock"));
-                        return;
-                    }
-                    Ok(_) => {}
-                    Err(e) => {
-                        log(&data, &format!("update failed: {e}"));
-                        st.update_error = Some(e);
-                    }
+            match found.new.map(|new| new.and_then(|new| swap_in(&data, &new))) {
+                Some(Ok(())) => return true,
+                Some(Err(e)) => {
+                    log(&data, &format!("update failed: {e}"));
+                    st.update_error = Some(e);
                 }
+                None => {}
             }
         }
-        let due = last_check.elapsed() >= Duration::from_secs(settings.check_interval_s) || force.is_some();
+        let due = over(last_check, settings.check_interval_s) || force.is_some();
         if due {
-            last_check = Instant::now();
-            let pids = find_gaze(&settings.gaze_exe);
-            let found = !pids.is_empty() || (use_service(&settings) && service_running(&settings.service_name));
+            last_check = Some(Instant::now());
+            let pids = gaze_pids(&settings);
+            let found = !pids.is_empty();
             // (Asked also when its program isn't found: a GAZE that answers runs, wherever it was opened from.)
-            let asked = check(&settings.check_url, Duration::from_secs(settings.timeout_s)).await;
-            let running = found || (asked.is_ok() && is_gaze(&settings.check_url).await);
+            let asked = beating(&data, &mut st, check(&settings.check_url, Duration::from_secs(settings.timeout_s))).await;
+            let running = found || asked.as_ref().is_ok_and(|a| a.gaze);
             if running != st.gaze_running || found != seen {
                 log(
                     &data,
@@ -913,164 +840,126 @@ async fn run(data: PathBuf, wait_pid: Option<u32>) {
                 );
             }
             (st.gaze_running, seen) = (running, found);
-            let mut answered = false;
+            st.gaze_pid = pids.first().map(|p| p.as_u32());
+            let answered = running && asked.is_ok();
             if running {
                 match asked {
-                    Ok(ms) => {
-                        answered = true;
-                        st.last_check_ms = Some(ms);
-                    }
-                    Err(e) => {
-                        mon.message = e.clone();
-                        if mon.fails == 0 {
-                            log(&data, &format!("check failed: {e}"));
-                        }
-                    }
+                    Ok(a) => st.last_check_ms = Some(a.ms),
+                    Err(e) if mon.fails == 0 => log(&data, &format!("check failed: {e}")),
+                    Err(_) => {}
                 }
                 st.last_check_ok = Some(answered);
                 st.last_check_at = Some(now_ms());
-            }
-            // GAZE is back: a quit marker from before no longer counts.
-            if running {
+                // GAZE is back: a quit marker from before no longer counts.
                 let _ = std::fs::remove_file(quit_marker(&data));
             }
-            let marker = quit_marker(&data).exists();
-            let action = if let Some(why) = force.take() {
-                if running { Action::Restart(why) } else { Action::Start(why) }
-            } else {
-                mon.look(&settings, running, answered, marker, Instant::now())
+            let action = match force.take() {
+                Some(why) if running => Action::Restart(why),
+                Some(why) => Action::Start(why),
+                None => mon.look(&settings, running, answered, quit_marker(&data).exists(), Instant::now()),
             };
-            let was_waiting = mon.message.clone();
-            match action {
-                Action::Nothing => {}
-                Action::Start(why) | Action::Restart(why) => {
-                    let restarting = running;
-                    log(&data, &format!("{} GAZE: {why}", if restarting { "restarting" } else { "starting" }));
-                    if restarting {
-                        let s2 = settings.clone();
-                        let _ = tokio::task::spawn_blocking(move || stop_gaze(&s2)).await;
+            if let Action::Start(why) | Action::Restart(why) = action {
+                log(&data, &format!("{} GAZE: {why}", if running { "restarting" } else { "starting" }));
+                (mon.state, mon.message) = ("starting".into(), format!("Opening GAZE: {why}"));
+                (st.state, st.message) = (mon.state.clone(), mon.message.clone());
+                let (d, s) = (data.clone(), settings.clone());
+                let done = tokio::task::spawn_blocking(move || {
+                    if running {
+                        stop_gaze(&d, &s)?;
                     }
-                    match start_gaze(&settings) {
-                        Ok(()) => {
-                            mon.started(&settings, Instant::now());
-                            st.restarts_total += 1;
-                            st.last_restart_at = Some(now_ms());
-                            st.last_restart_reason = why;
-                            mon.state = "starting".into();
-                            mon.message = "GAZE was started: waiting for it to answer".into();
-                        }
-                        Err(e) => {
-                            log(&data, &format!("could not start GAZE: {e}"));
-                            // Tried again at the next look (counts toward the limit).
-                            mon.restarts.push_back(Instant::now());
-                            mon.state = "waiting".into();
-                            mon.message = e;
-                        }
+                    start_gaze(&s)
+                });
+                match beating(&data, &mut st, done).await.unwrap_or_else(|e| Err(e.to_string())) {
+                    Ok(()) => {
+                        mon.started(&settings, Instant::now());
+                        st.restarts_total += 1;
+                        st.last_restart_at = Some(now_ms());
+                        st.last_restart_reason = why;
+                        mon.message = "GAZE was started: waiting for it to answer".into();
+                    }
+                    Err(e) => {
+                        log(&data, &format!("could not start GAZE: {e}"));
+                        // Tried again at the next look (counts toward the limit).
+                        mon.restarts.push_back(Instant::now());
+                        (mon.state, mon.message) = ("waiting".into(), e);
                     }
                 }
             }
-            if mon.message.is_empty() {
-                mon.message = was_waiting;
-            }
+            st.startup = startup_state().into();
+            st.launch = if use_service(&settings) { "service".into() } else { "program".into() };
         }
-        if last_status.elapsed() >= Duration::from_secs(3) || due {
-            last_status = Instant::now();
-            let pids = find_gaze(&settings.gaze_exe);
+        if due || over(last_status, 3) {
+            last_status = Some(Instant::now());
             st.updated = now_ms();
-            st.state = if mon.state.is_empty() { "watching".into() } else { mon.state.clone() };
-            st.message = mon.message.clone();
-            st.gaze_pid = pids.first().map(|p| p.as_u32());
+            (st.state, st.message) = if install && st.update_available { ("updating".into(), "Updating the watchdog".into()) } else { (mon.state.clone(), mon.message.clone()) };
             st.consecutive_failures = mon.fails;
             st.restarts_recent = mon.recent(&settings, Instant::now());
-            st.launch = if use_service(&settings) { "service".into() } else { "program".into() };
-            if due {
-                st.startup = startup_state();
-            }
             write_status(&data, &st);
         }
     }
-}
-
-#[cfg(windows)]
-fn service_running(name: &str) -> bool {
-    hide(std::process::Command::new("sc").args(["query", name])).output().map(|o| String::from_utf8_lossy(&o.stdout).contains("RUNNING")).unwrap_or(false)
-}
-#[cfg(not(windows))]
-fn service_running(_name: &str) -> bool {
-    false
 }
 
 fn arg_value(args: &[String], name: &str) -> Option<String> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
 }
 
+/// The watchdog itself, on its own runtime.
+fn watch(data: PathBuf, wait: Duration) -> bool {
+    tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("runtime").block_on(run(data, wait))
+}
+
+/// Its icon next to the clock. `companion`: the watchdog itself is the Windows service.
+fn icon(data: PathBuf, companion: bool, wait: Duration) {
+    // (A second icon isn't shown.)
+    if let Some(_lock) = take_lock(&data, "tray.lock", wait) {
+        win::tray_run(win::TrayCfg { data, companion, command: send_command, toggle_pause: toggle_enabled, exit: stop_on_purpose, gaze_url });
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let has = |a: &str| args.iter().any(|x| x == a);
     // HTTPS (update checks) uses rustls with the ring crypto backend.
     let _ = rustls::crypto::ring::default_provider().install_default();
     let data = arg_value(&args, "--data")
         .map_or_else(|| std::env::current_exe().ok().and_then(|e| e.parent().and_then(|p| p.parent()).map(Path::to_path_buf)).unwrap_or_default(), PathBuf::from);
-    if args.iter().any(|a| a == "--version") {
+    let said = |r: Result<String, String>| {
+        println!("{}", r.as_ref().unwrap_or_else(|e| e));
+        std::process::exit(r.is_err().into());
+    };
+    if has("--version") {
         println!("{VERSION}");
-    } else if args.iter().any(|a| a == "--install") {
-        let mode = arg_value(&args, "--mode").unwrap_or_else(|| "login".into());
-        match install_startup(&mode, &data) {
-            Ok(m) => println!("{m}"),
-            Err(e) => {
-                println!("{e}");
-                std::process::exit(1);
-            }
-        }
-    } else if args.iter().any(|a| a == "--uninstall") {
-        uninstall_startup();
-        println!("The watchdog no longer starts with Windows");
-    } else if args.iter().any(|a| a == "--status") {
+    } else if has("--install") {
+        said(install_startup(&arg_value(&args, "--mode").unwrap_or_else(|| "login".into()), &data));
+    } else if has("--uninstall") {
+        said(uninstall_startup(&data).map(|()| "The watchdog no longer starts with Windows".into()));
+    } else if has("--status") {
         println!("{}", std::fs::read_to_string(dir_of(&data).join("status.json")).unwrap_or_else(|_| "{}".into()));
-    } else if args.iter().any(|a| a == "--install-service") {
+    } else if has("--install-service") {
         // (Run as administrator by --install.)
-        let exe = std::env::current_exe().unwrap_or_default();
-        if let Err(e) = install_service(&exe, &data) {
-            println!("{e}");
-            std::process::exit(1);
-        }
-    } else if args.iter().any(|a| a == "--uninstall-service") {
-        if let Err(e) = win::service_uninstall() {
-            println!("{e}");
-            std::process::exit(1);
-        }
-    } else if args.iter().any(|a| a == "--service") {
+        said(std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| install_service(&exe, &data)).map(|()| String::new()));
+    } else if has("--uninstall-service") {
+        said(win::service_uninstall().inspect_err(|e| log(&data, &format!("service: {e}"))).map(|()| String::new()));
+    } else if has("--service") {
         // Started by the Windows service manager.
         IS_SERVICE.store(true, Ordering::SeqCst);
-        let d = data;
-        let ok = win::run_service(
-            move || {
-                let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("runtime");
-                rt.block_on(run(d.clone(), None));
-            },
-            || STOP.store(true, Ordering::SeqCst),
-        );
-        if !ok {
+        if !win::run_service(move || watch(data.clone(), Duration::from_secs(20)), || STOP.store(true, Ordering::SeqCst)) {
             println!("This is started by the Windows service manager. Use --run to run the watchdog by hand.");
         }
-    } else if args.iter().any(|a| a == "--tray") {
-        // The icon only (the watchdog itself is the Windows service).
-        if take_lock_named(&data, None, "tray.lock") {
-            win::tray_run(win::TrayCfg { data, companion: true, command: send_command, toggle_pause: toggle_enabled, gaze_url });
-        }
+    } else if has("--tray") {
+        icon(data, true, Duration::ZERO);
     } else {
-        let wait = arg_value(&args, "--wait-pid").and_then(|p| p.parse().ok());
-        // Run by hand or at sign-in: the watchdog has its own icon.
-        if cfg!(windows) && !args.iter().any(|a| a == "--no-tray") {
-            let d = data.clone();
-            std::thread::spawn(move || {
-                // (The tray's own lock: a second icon isn't shown.)
-                if take_lock_named(&d, None, "tray.lock") {
-                    win::tray_run(win::TrayCfg { data: d, companion: false, command: send_command, toggle_pause: toggle_enabled, gaze_url });
-                }
-            });
+        // (Started by an update: the version before is just closing.)
+        let wait = if has("--wait-pid") { Duration::from_secs(20) } else { Duration::ZERO };
+        if !wait.is_zero() {
+            std::thread::sleep(Duration::from_secs(2));
         }
-        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("runtime");
-        rt.block_on(run(data, wait));
+        // Run by hand or at sign-in: the watchdog has its own icon.
+        if cfg!(windows) && !has("--no-tray") {
+            let d = data.clone();
+            std::thread::spawn(move || icon(d, false, wait));
+        }
+        watch(data, wait);
     }
 }
 
@@ -1143,6 +1032,30 @@ mod tests {
     }
 
     #[test]
+    fn a_gaze_that_comes_back_by_itself_is_watched_and_a_silent_one_is_left_alone_longer() {
+        let (mut cfg, mut m, t0) = (s(), Monitor::default(), Instant::now());
+        cfg.failures_before_restart = 1;
+        let mut t = t0;
+        // It runs and never answers (the address is wrong, say): 5, 10, 20 … minutes between the tries, never over six hours.
+        for minutes in [5, 10, 20, 40, 80, 160, 320, 360, 360] {
+            for _ in 0..3 {
+                assert!(matches!(m.look(&cfg, true, false, false, t), Action::Restart(_)));
+                m.started(&cfg, t);
+                t += Duration::from_secs(31);
+            }
+            assert_eq!((m.look(&cfg, true, false, false, t), m.state.as_str()), (Action::Nothing, "cooldown"));
+            assert_eq!(m.cooldown_until, Some(t + Duration::from_secs(minutes * 60)));
+            t += Duration::from_secs(minutes * 60);
+        }
+        // Well again in the meantime: watched as usual, and the waiting starts from the beginning.
+        m.cooldown_until = Some(t + Duration::from_secs(600));
+        m.look(&cfg, true, true, false, t);
+        assert_eq!((m.state.as_str(), m.silent_rounds), ("watching", 0));
+        m.look(&cfg, true, false, false, t);
+        assert_eq!(m.state, "cooldown");
+    }
+
+    #[test]
     fn switched_off_does_nothing() {
         let mut cfg = s();
         cfg.enabled = false;
@@ -1170,6 +1083,12 @@ mod tests {
         assert!(!load_settings(&d).enabled);
         toggle_enabled(&d);
         assert!(load_settings(&d).enabled);
+        // A file that can't be read is left as it is.
+        std::fs::write(dir_of(&d).join("settings.toml"), "gaze_exe = ").unwrap();
+        toggle_enabled(&d);
+        assert!(read_settings(&d).is_none());
+        assert_eq!(std::fs::read_to_string(dir_of(&d).join("settings.toml")).unwrap(), "gaze_exe = ");
+        std::fs::remove_file(dir_of(&d).join("settings.toml")).unwrap();
         let mut st = load_settings(&d);
         st.check_url = "http://127.0.0.1:9123/api/auth/state".into();
         write_settings(&d, &st);
@@ -1199,7 +1118,7 @@ mod tests {
                 let mut buf = [0u8; 512];
                 let _ = sock.read(&mut buf).await;
                 let reply: &[u8] = match n {
-                    1 => b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n",
+                    1 => b"HTTP/1.1 200 OK\r\ncontent-length: 22\r\n\r\n{\"setup_needed\":false}",
                     2 => b"HTTP/1.1 302 Found\r\nlocation: https://x/\r\ncontent-length: 0\r\n\r\n",
                     3 => b"HTTP/1.1 500 Oops\r\ncontent-length: 0\r\n\r\n",
                     _ => {
@@ -1211,8 +1130,8 @@ mod tests {
             }
         });
         let url = format!("http://127.0.0.1:{port}/api/auth/state");
-        assert!(check(&url, Duration::from_secs(2)).await.is_ok());
-        assert!(check(&url, Duration::from_secs(2)).await.is_ok()); // a redirect is an answer
+        assert!(check(&url, Duration::from_secs(2)).await.unwrap().gaze);
+        assert!(!check(&url, Duration::from_secs(2)).await.unwrap().gaze); // a redirect is an answer, but anyone's
         assert!(check(&url, Duration::from_secs(2)).await.is_err()); // a server error isn't
         assert!(check(&url, Duration::from_secs(1)).await.unwrap_err().contains("no answer")); // silence
         assert!(check("http://127.0.0.1:1/", Duration::from_secs(1)).await.is_err()); // nothing listening
@@ -1251,10 +1170,50 @@ mod tests {
             std::thread::sleep(Duration::from_millis(100));
         }
         assert_eq!(find_gaze(&cfg.gaze_exe).len(), 1);
-        stop_gaze(&cfg);
-        assert!(find_gaze(&cfg.gaze_exe).is_empty());
+        // It doesn't listen: asked first, then ended by force, and the asking is taken back.
+        std::fs::create_dir_all(dir_of(&dir)).unwrap();
+        let began = Instant::now();
+        assert!(stop_gaze(&dir, &cfg).is_ok() && began.elapsed() >= Duration::from_secs(2));
+        assert!(find_gaze(&cfg.gaze_exe).is_empty() && !dir_of(&dir).join(CLOSE).exists());
         assert!(start_gaze(&Settings { gaze_exe: String::new(), launch: "program".into(), ..Default::default() }).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn one_watchdog_at_a_time() {
+        let dir = std::env::temp_dir().join(format!("gaze-wd4-{}", std::process::id()));
+        let first = take_lock(&dir, "watchdog.lock", Duration::ZERO);
+        assert!(first.is_some() && take_lock(&dir, "watchdog.lock", Duration::from_millis(300)).is_none());
+        assert!(take_lock(&dir, "tray.lock", Duration::ZERO).is_some());
+        drop(first);
+        assert!(take_lock(&dir, "watchdog.lock", Duration::ZERO).is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn what_was_asked_before_it_started_does_not_count() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let dir = std::env::temp_dir().join(format!("gaze-wd5-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write_settings(&dir, &Settings { enabled: false, launch: "program".into(), check_url: "http://127.0.0.1:1/".into(), ..Default::default() });
+        stop_on_purpose(&dir);
+        let it = tokio::spawn(run(dir.clone(), Duration::ZERO));
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert!(!it.is_finished(), "a stop from before ended it");
+        assert!(!dir_of(&dir).join(ON_PURPOSE).exists());
+        let status = || std::fs::read_to_string(dir_of(&dir).join("status.json")).unwrap();
+        assert!(status().contains("\"paused\""));
+        // Stopped by you: GAZE is told, so it doesn't start it again.
+        stop_on_purpose(&dir);
+        assert!(!tokio::time::timeout(Duration::from_secs(10), it).await.unwrap().unwrap());
+        assert!(status().contains("\"updated\": 0") && dir_of(&dir).join(ON_PURPOSE).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_folder_that_ends_in_a_backslash_keeps_its_quotes() {
+        assert_eq!(command_line(Path::new("w.exe"), "--run", Path::new("D:\\")), r#""w.exe" --run --data "D:\\""#);
+        assert_eq!(command_line(Path::new("w.exe"), "--run", Path::new(r"D:\a b")), r#""w.exe" --run --data "D:\a b""#);
     }
 
     #[test]

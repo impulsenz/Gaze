@@ -11,6 +11,9 @@
 //   force three times just after that (Windows starts it again each time), the version before is back, and records.
 //   ("The version before" is GAZE under a lower number, its bytes changed; the update is GAZE as it was built.)
 //
+// - The watchdog looks after it: ended by force it is opened again; restarted from its page it closes by itself first. An
+//   update of the watchdog that can't start changes nothing, one that starts takes its place. The same as a Windows
+//   service, which Windows starts again after the update; removed, nothing of it is left in Windows.
 // - It is uninstalled as Windows' Installed apps does: it closes, and the program goes. Keeping the recordings and settings
 //   (and the desktop shortcut made in Settings is gone) first; then, put back, with everything ticked in its window, and only a file that isn't GAZE's stays. (UNINSTALL_SHOT: a
 //   picture of that window.)
@@ -34,6 +37,7 @@ const path = require('path');
 
 const WIN = process.platform === 'win32';
 const BIN = process.env.GAZE_BIN || path.join(__dirname, '..', '..', 'target', 'debug', WIN ? 'nvr.exe' : 'nvr');
+const WATCHDOG = path.join(path.dirname(BIN), WIN ? 'gaze-watchdog.exe' : 'gaze-watchdog');
 const RELEASED = process.env.GAZE_RELEASED;
 const FFMPEG = process.env.GAZE_TEST_FFMPEG || 'ffmpeg';
 const [PORT, SECURE, CAMERA, GITHUB] = [18200, 18201, 18202, 18203];
@@ -79,7 +83,7 @@ function camera(video) {
   }).listen(CAMERA, '127.0.0.1');
 }
 
-const offer = { version: '', program: Buffer.alloc(0) };
+const offer = { version: '', program: Buffer.alloc(0), watchdog: '', watchdogProgram: Buffer.alloc(0) };
 /** Where GAZE looks for updates in this test. */
 const FROM_HERE = { GAZE_UPDATE_WEB: `http://127.0.0.1:${GITHUB}`, GAZE_UPDATE_API: `http://127.0.0.1:${GITHUB}` };
 function github() {
@@ -87,6 +91,9 @@ function github() {
     if (q.url.endsWith('/releases/latest')) return r.writeHead(302, { Location: `http://127.0.0.1:${GITHUB}/impulsenz/Gaze/releases/tag/v${offer.version}` }).end();
     if (q.url.endsWith('/GAZE.exe.sha256')) return r.end(`${crypto.createHash('sha256').update(offer.program).digest('hex')}  GAZE.exe\n`);
     if (q.url.endsWith('/GAZE.exe')) return r.writeHead(200, { 'Content-Length': offer.program.length }).end(offer.program);
+    if (q.url.endsWith('/GAZE-Watchdog.version')) return r.end(`${offer.watchdog}\n`);
+    if (q.url.endsWith('/GAZE-Watchdog.exe.sha256')) return r.end(`${crypto.createHash('sha256').update(offer.watchdogProgram).digest('hex')}\n`);
+    if (q.url.endsWith('/GAZE-Watchdog.exe')) return r.end(offer.watchdogProgram);
     r.writeHead(404).end();
   }).listen(GITHUB, '127.0.0.1');
 }
@@ -379,6 +386,88 @@ async function asAService() {
   await uninstallService();
 }
 
+// ---- the watchdog ----
+
+const wd = (...p) => path.join(data, 'watchdog', ...p);
+const WD_EXE = wd('GAZE-Watchdog.exe');
+/** What the watchdog says of itself and of GAZE. */
+const watching = () => { const s = JSON.parse(fs.readFileSync(wd('status.json'), 'utf8')); return Date.now() - s.updated < 20000 && s; };
+const wdLog = () => fs.readFileSync(wd('watchdog.log'), 'utf8');
+const tell = (command) => { fs.mkdirSync(wd('commands'), { recursive: true }); fs.writeFileSync(wd('commands', `1-${command}`), command); };
+/** GAZE answers and the watchdog sees it, under another process than `but`. */
+const wellAgain = (what, but) => until(what, 90, async () => (await ask(PAGE, '/api/auth/state')) && ((s) => s && s.state === 'watching' && s.gaze_pid && s.gaze_pid !== but && s)(watching()));
+
+/** It opens GAZE again, and closes it the normal way when asked to restart it. */
+async function looksAfter(as) {
+  const { gaze_pid: first } = await wellAgain(`the watchdog ${as}`, 0);
+  kill(first);
+  const { gaze_pid: second } = await wellAgain('GAZE being opened again by the watchdog', first);
+  await records(`the watchdog ${as}: ended by force, GAZE is opened again`);
+  const asked = () => fs.readFileSync(path.join(data, 'nvr.log'), 'utf8').split('the watchdog restarts GAZE: GAZE closes').length;
+  const before = asked();
+  tell('restart-gaze');
+  await wellAgain('GAZE being restarted by the watchdog', second);
+  must(asked() > before && !/by force/.test(wdLog()), `GAZE didn't close by itself:\n${wdLog()}`);
+  await records(`the watchdog ${as}: GAZE closed by itself to be restarted`);
+}
+/** From `1.7.0` to the version that was built. */
+async function watchdogUpdates(as) {
+  const number = run(WATCHDOG, ['--version']).out;
+  Object.assign(offer, { watchdog: number, watchdogProgram: Buffer.alloc(900_000, 'not a program ') });
+  const { pid } = watching();
+  tell('update');
+  await until("the watchdog refusing an update that can't start", 60, () => /doesn't start on this computer/.test(watching().update_error));
+  must(watching().pid === pid && watching().version === '1.7.0', "an update that can't start was put in place");
+  offer.watchdogProgram = fs.readFileSync(WATCHDOG);
+  tell('update');
+  await until('the new watchdog', 120, () => watching().version === number && watching().pid !== pid);
+  await wellAgain('the new watchdog watching', 0);
+  say(`the watchdog ${as}: one that can't start is refused, ${number} took its place`);
+}
+async function watched() {
+  const number = run(WATCHDOG, ['--version']).out;
+  const old = () => fs.writeFileSync(WD_EXE, WIN ? numbered(fs.readFileSync(WATCHDOG), number, '1.7.0') : fs.readFileSync(WATCHDOG), { mode: 0o755 });
+  fs.mkdirSync(wd(), { recursive: true });
+  old();
+  fs.writeFileSync(wd('settings.toml'), [
+    `gaze_exe = '${EXE}'`, `gaze_args = ['${config}', '--dir', '${dir}']`, 'launch = "program"', `check_url = "${PAGE}/api/auth/state"`,
+    'check_interval_s = 2', 'restart_delay_s = 1', 'max_restarts = 20', ''].join('\n'));
+  // (GAZE isn't running: the watchdog opens it.)
+  spawn(WD_EXE, ['--run', '--data', data, ...(WIN ? [] : ['--no-tray'])], { stdio: 'ignore', detached: true, env: { ...process.env, ...FROM_HERE } });
+  await looksAfter('as a program');
+  if (WIN) await watchdogUpdates('as a program');
+  tell('stop');
+  await until('the watchdog stopping', 30, () => !watching());
+  kill((await until('the watchdog noting GAZE', 5, () => JSON.parse(fs.readFileSync(wd('status.json'))))).gaze_pid);
+  await until('its ffmpeg programs ending with it', 15, () => ffmpegs().length === 0);
+  await sleep(4);
+  must(ffmpegs().length === 0, 'the watchdog was stopped, and still GAZE is opened again');
+  say('the watchdog is stopped: GAZE stays closed');
+  if (!WIN) return;
+
+  must(run('sc.exe', ['query', 'GazeWatchdog']).code === 1060, 'this computer has a GAZE Watchdog service: the rest is not tried here');
+  await until('putting the old watchdog back', 30, () => old() || true);
+  installed = true;
+  let r = run(WD_EXE, ['--install', '--mode', 'service', '--data', data], 120);
+  must(r.code === 0, `--install: ${r.code} ${r.out}`);
+  // (It is to look for updates here, as the GAZE service above.)
+  const env = Object.entries(FROM_HERE).map(([k, v]) => `'${k}=${v}'`).join(', ');
+  powershell(`Set-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\GazeWatchdog' Environment ([string[]](${env})) -Type MultiString; Restart-Service GazeWatchdog`);
+  await until('the watchdog as a service', 30, () => watching().startup === 'service');
+  await looksAfter('as a service');
+  await watchdogUpdates('as a service');
+  r = run(WD_EXE, ['--uninstall', '--data', data], 120);
+  must(r.code === 0 && run('sc.exe', ['query', 'GazeWatchdog']).code === 1060, `--uninstall: ${r.code} ${r.out}`);
+  must(!powershell("(Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run').GazeWatchdog").out, 'its icon still starts when someone signs in');
+  installed = false;
+  say("the watchdog's service is stopped and gone");
+  kill(JSON.parse(fs.readFileSync(wd('status.json'))).gaze_pid);
+  await until('its ffmpeg programs ending with it', 15, () => ffmpegs().length === 0);
+  // (Its icon, and what GAZE's page does when the watchdog is removed.)
+  powershell(`Get-Process | Where-Object { $_.Path -like '${wd()}*' } | Stop-Process -Force`);
+  await until('removing the watchdog', 30, () => fs.rmSync(wd(), { recursive: true }) || true);
+}
+
 // ---- the newest release updates itself to this version ----
 
 /** What an update must leave as it was: the sign-in, the cameras, the alerts, the recordings (but for the newest one, still being written). */
@@ -479,6 +568,7 @@ async function fromTheRelease() {
     } else {
       await asAProgram();
       if (WIN) await asAService();
+      await watched();
       if (WIN) await uninstalls();
     }
     say('all right');
@@ -489,6 +579,13 @@ async function fromTheRelease() {
     console.error(`FAILED: ${failed.message}\n--- nvr.log:`);
     try { console.error(fs.readFileSync(path.join(data, 'nvr.log'), 'utf8').split('\n').slice(-60).join('\n')); } catch { /* it never started */ }
     if (WIN) console.error(run('sc.exe', ['queryex', 'GAZE']).out);
+    try { console.error(`--- watchdog.log:\n${wdLog().split('\n').slice(-40).join('\n')}\n${fs.readFileSync(wd('status.json'))}`); } catch { /* it wasn't there yet */ }
+    // (What was started by the watchdog, and the watchdog.)
+    if (fs.existsSync(WD_EXE)) {
+      if (WIN && installed) run(WD_EXE, ['--uninstall', '--data', data], 120);
+      if (WIN) powershell(`Get-Process | Where-Object { $_.Path -like '${dir}*' } | Stop-Process -Force`);
+      else run('pkill', ['-KILL', '-f', dir]);
+    }
   }
   if (installed) run(EXE, ['--uninstall-service'], 120);
   if (gaze && gaze.exitCode === null && gaze.signalCode === null) kill(gaze.pid);

@@ -464,6 +464,7 @@ fn start_jobs(mgr: &std::sync::Arc<manager::Manager>) {
     job(mgr, "shared links", cloud::sweep_shared);
     job(mgr, "deep storage", archive::run);
     job(mgr, "watchdog link", watchdog_ctl::run);
+    job(mgr, "closing for the watchdog", watchdog_ctl::close_when_asked);
     #[cfg(windows)]
     if getffmpeg::MISSING.load(std::sync::atomic::Ordering::SeqCst) {
         job(mgr, "ffmpeg download", getffmpeg::fetch_and_use);

@@ -134,6 +134,8 @@ X-1 in `TECH-DEBT.md`.
       deleted). Pins are for a fixed version; a floating "latest" URL can't be
       pinned (ffmpeg: checked against the list BtbN publishes next to it, see
       TECH-DEBT X-1). Models: pinned where that is possible (as `clip.rs` does).
+- [ ] No page lets a browser choose a program, its arguments or a Windows service
+      to run (`watchdog_ctl::checked`).
 - [ ] Updates (GAZE, the watchdog, GAZE Windows Notifier) are checked against
       the release's `.sha256`, and in builds made with a release key also
       against its signature (`signing.rs`, UPDATES.md "Signed releases"): a new

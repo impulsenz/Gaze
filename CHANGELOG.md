@@ -1,5 +1,17 @@
 # What's new in GAZE
 
+## Unreleased
+
+* **The watchdog, gone over (its version 1.8.0).** It looks after GAZE better:
+  * **Restart GAZE now** lets GAZE finish its recordings and close. It used to end it by force.
+  * It goes on watching while it looks for its own updates. Without internet, GAZE was opened up to half a minute later after a restart of the computer.
+  * **Exit the watchdog** in its icon's menu lasts. GAZE started it again within a minute.
+  * A GAZE that runs but never answers (a wrong address, say) is restarted less and less often, so that it can record in between. One that is well again after too many restarts is watched at once, instead of after the wait.
+  * It no longer misses GAZE, or opens a second one, just after an update of GAZE.
+  * After a crash of the computer it can't take another program for a watchdog that already runs, and not start.
+  * It uses less of the computer: it asks Windows directly instead of starting small programs every few seconds.
+* **Safer.** Which program the watchdog opens can no longer be changed from the browser, only on the computer itself: someone with a stolen administrator sign-in could have had it run anything. A new watchdog is tried before it takes the old one's place. Removing it says so if Windows keeps its service, instead of leaving that behind.
+
 ## 1.0.77 — January 2027
 
 * **A shortcut on the desktop, whenever you want one.** Settings → About → **Create a desktop shortcut** puts GAZE's icon on the desktop of the computer GAZE runs on. (As a Windows service: on the desktop that all accounts share.)
