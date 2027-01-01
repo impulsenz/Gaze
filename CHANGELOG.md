@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## Unreleased
+## 1.0.78 — January 2027
 
 * **The watchdog tells you when it had to step in.** When GAZE stopped or hung and was opened again, you get one notification with when and why, wherever you get GAZE's other warnings. Home Assistant gets it too: *Last restart by the watchdog*, and why.
 * **The watchdog checks that cameras are really recorded,** not only that GAZE answers. When no camera has been recorded for 5 minutes, though one is connected and should be, it restarts GAZE. Change or switch this off under Settings → Watchdog. (One camera that fails while others record is no reason: GAZE looks after that itself, and warns you.)
