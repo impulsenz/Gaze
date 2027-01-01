@@ -670,6 +670,7 @@ fn put_home(exe: &Path) -> Result<PathBuf, String> {
     let home = home().ok_or("Windows doesn't say where its Program Files folder is")?;
     if let Some(d) = home.parent() {
         std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+        win::only_administrators(d)?;
     }
     for n in 1.. {
         match std::fs::copy(exe, &home) {
@@ -678,6 +679,7 @@ fn put_home(exe: &Path) -> Result<PathBuf, String> {
             Err(_) => std::thread::sleep(Duration::from_millis(500)),
         }
     }
+    win::only_administrators(&home)?;
     Ok(home)
 }
 

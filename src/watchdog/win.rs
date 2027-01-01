@@ -56,6 +56,9 @@ mod imp {
         Err("services are for Windows".into())
     }
     pub fn remove_later(_path: &Path) {}
+    pub fn only_administrators(_path: &Path) -> Result<(), String> {
+        Ok(())
+    }
     pub fn run_key() -> Option<String> {
         None
     }
@@ -228,6 +231,35 @@ mod imp {
         let s = open_service(SERVICE, SERVICE_CHANGE_CONFIG).ok_or_else(why)?;
         let (cmd, same, no) = (w(cmd), SERVICE_NO_CHANGE, null());
         if unsafe { ChangeServiceConfigW(s.0, same, same, same, cmd.as_ptr(), no, null_mut(), no, no, no, no) } == 0 { Err(why()) } else { Ok(()) }
+    }
+
+    /// Only Windows and administrators may change this folder or file, and it is theirs; everyone may use it. (In Program
+    /// Files a new file can belong to the user who set the service up, with every right: then their programs could change it.)
+    pub fn only_administrators(path: &Path) -> Result<(), String> {
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SE_FILE_OBJECT, SetNamedSecurityInfoW};
+        use windows_sys::Win32::Security::{
+            DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, GetSecurityDescriptorOwner, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
+        };
+        let inherit = if path.is_dir() { "OICI" } else { "" };
+        let text = w(&format!("O:BAD:P(A;{inherit};FA;;;SY)(A;{inherit};FA;;;BA)(A;{inherit};0x1200a9;;;BU)"));
+        let (mut sd, mut owner, mut dacl, mut there, mut usual) = (null_mut(), null_mut(), null_mut(), 0, 0);
+        unsafe {
+            if ConvertStringSecurityDescriptorToSecurityDescriptorW(text.as_ptr(), 1, &mut sd, null_mut()) == 0 {
+                return Err(std::io::Error::last_os_error().to_string());
+            }
+            let r = if GetSecurityDescriptorOwner(sd, &mut owner, &mut usual) == 0 || GetSecurityDescriptorDacl(sd, &mut there, &mut dacl, &mut usual) == 0 || dacl.is_null() {
+                Err("no rights to set".to_string())
+            } else {
+                let what = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
+                match SetNamedSecurityInfoW(w(&path.to_string_lossy()).as_ptr(), SE_FILE_OBJECT, what, owner, null_mut(), dacl, null()) {
+                    0 => Ok(()),
+                    code => Err(std::io::Error::from_raw_os_error(code as i32).to_string()),
+                }
+            };
+            LocalFree(sd);
+            r.map_err(|e| format!("the rights of {}: {e}", path.display()))
+        }
     }
 
     /// Windows deletes it at the next start of the computer.

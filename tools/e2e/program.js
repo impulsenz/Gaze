@@ -476,7 +476,9 @@ async function watched() {
   const runs = () => powershell("(Get-CimInstance Win32_Service -Filter \"Name='GazeWatchdog'\").PathName").out;
   const home = path.join(process.env.ProgramFiles, 'GAZE Watchdog');
   const inPlace = () => runs().startsWith(`"${path.join(home, 'GAZE-Watchdog.exe')}" --service --user S-1-5-21-`);
-  must(inPlace() && !changers(path.join(home, 'GAZE-Watchdog.exe')), `its service runs ${runs()}`);
+  const open = [home, path.join(home, 'GAZE-Watchdog.exe')].filter((p) => changers(p));
+  must(inPlace(), `its service runs ${runs()}`);
+  must(!open.length, `others may change ${open.map((p) => `${p} (${changers(p)}):\n${run('icacls', [p]).out}`).join('\n')}`);
   // One that an older version set up runs from GAZE's folder, and doesn't say whose GAZE it is.
   const serviceRuns = (program, more) => powershell(`Stop-Service GazeWatchdog; Invoke-CimMethod -InputObject (Get-CimInstance Win32_Service -Filter "Name='GazeWatchdog'") -MethodName Change -Arguments @{ PathName = '"${program}" --service ${more}--data "${data}"' }; Start-Service GazeWatchdog`);
   serviceRuns(WD_EXE, '');
