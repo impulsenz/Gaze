@@ -150,8 +150,8 @@ function service() {
   const pid = Number((out.match(/PID\s*:\s*(\d+)/) || [])[1]);
   return /STATE\s*:\s*4/.test(out) && pid > 0 ? pid : 0;
 }
-/** Who may change a file or folder, beside Windows and administrators. */
-const changers = (p) => powershell(`(Get-Acl -LiteralPath '${p}').Access | Where-Object { $_.AccessControlType -eq 'Allow' -and ([int]$_.FileSystemRights -band 0x500D0156) } | ForEach-Object { $_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value } | Where-Object { $_ -notin 'S-1-5-18', 'S-1-5-32-544' } | Sort-Object -Unique`).out.split(/\s+/).join(' ');
+/** Who may change a file or folder, beside Windows (also its installer, S-1-5-80-…) and administrators. */
+const changers = (p) => powershell(`(Get-Acl -LiteralPath '${p}').Access | Where-Object { $_.AccessControlType -eq 'Allow' -and ([int]$_.FileSystemRights -band 0x500D0156) } | ForEach-Object { $_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value } | Where-Object { $_ -notin 'S-1-5-18', 'S-1-5-32-544' -and $_ -notlike 'S-1-5-80-*' } | Sort-Object -Unique`).out.split(/\s+/).join(' ');
 /** What of GAZE's only administrators may change while it is a service. */
 const LOCKED = () => [dir, EXE, config, data, path.join(data, 'nvr.log')];
 const version = (program = EXE) => run(program, ['--check']).out;
@@ -478,17 +478,46 @@ async function watched() {
   const inPlace = () => runs().startsWith(`"${path.join(home, 'GAZE-Watchdog.exe')}" --service --user S-1-5-21-`);
   must(inPlace() && !changers(path.join(home, 'GAZE-Watchdog.exe')), `its service runs ${runs()}`);
   // One that an older version set up runs from GAZE's folder, and doesn't say whose GAZE it is.
-  powershell(`Stop-Service GazeWatchdog; Invoke-CimMethod -InputObject (Get-CimInstance Win32_Service -Filter "Name='GazeWatchdog'") -MethodName Change -Arguments @{ PathName = '"${WD_EXE}" --service --data "${data}"' }; Start-Service GazeWatchdog`);
+  const serviceRuns = (program, more) => powershell(`Stop-Service GazeWatchdog; Invoke-CimMethod -InputObject (Get-CimInstance Win32_Service -Filter "Name='GazeWatchdog'") -MethodName Change -Arguments @{ PathName = '"${program}" --service ${more}--data "${data}"' }; Start-Service GazeWatchdog`);
+  serviceRuns(WD_EXE, '');
   await until('the service moving to Program Files', 60, () => runs().startsWith(`"${path.join(home, 'GAZE-Watchdog.exe')}" --service --data`) && watching().startup === 'service');
   say('the watchdog service of an older version moved to Program Files');
   r = run(WD_EXE, ['--install', '--mode', 'service', '--data', data], 120);
   must(r.code === 0 && inPlace(), `--install again: ${r.code} ${r.out} ${runs()}`);
   await until('the watchdog as a service again', 30, () => watching().startup === 'service');
   await looksAfter('as a service');
-  const owner = powershell(`$o = Invoke-CimMethod -InputObject (Get-CimInstance Win32_Process -Filter "ProcessId=${watching().gaze_pid}") -MethodName GetOwnerSid; $o.Sid`).out.trim();
-  const how = wdLog().split('\n').filter((l) => /GAZE was opened as its user|watchdog's own rights/.test(l)).pop();
-  must(/^S-1-5-21-/.test(owner) && /as its user/.test(how), `GAZE runs as ${owner}: ${how}`);
-  say(how.trim());
+  const owned = (by) => {
+    const owner = powershell(`$o = Invoke-CimMethod -InputObject (Get-CimInstance Win32_Process -Filter "ProcessId=${watching().gaze_pid}") -MethodName GetOwnerSid; $o.Sid`).out.trim();
+    const how = wdLog().split('\n').filter((l) => /GAZE was opened as its user|watchdog's own rights/.test(l)).pop().trim();
+    must(owner.startsWith(by) && /as its user/.test(how), `GAZE runs as ${owner}: ${how}`);
+    say(how);
+    return how;
+  };
+  owned('S-1-5-21-');
+  // Nobody is signed in, as after a power cut: GAZE of an administrator who isn't. (On GitHub's computer only: it makes an account.)
+  if (process.env.GITHUB_ACTIONS) {
+    const sid = powershell(`$p = ConvertTo-SecureString '${crypto.randomBytes(12).toString('hex')}aA1!' -AsPlainText -Force; $u = New-LocalUser gazetest -Password $p; Add-LocalGroupMember -SID S-1-5-32-544 -Member gazetest; $u.SID.Value`).out.trim();
+    must(/^S-1-5-21-[\d-]+$/.test(sid), `an account for the test: ${sid}`);
+    must(run('icacls', [dir, '/grant', `*${sid}:(OI)(CI)M`]).code === 0, 'the folder is not for the test account');
+    const { gaze_pid: was } = watching();
+    serviceRuns(path.join(home, 'GAZE-Watchdog.exe'), `--user ${sid} `);
+    kill(was);
+    await wellAgain('GAZE being opened for who is not signed in', was);
+    must(/isn't signed in/.test(owned(sid)), 'the test account is signed in');
+    // (TokenElevation: 1 for a program with an administrator's rights, such as this test.)
+    const elevated = (pid) => powershell(`Add-Type -Namespace Gaze -Name Token -MemberDefinition '[DllImport("kernel32.dll")] public static extern IntPtr OpenProcess(uint a, bool i, int p); [DllImport("advapi32.dll")] public static extern bool OpenProcessToken(IntPtr p, uint a, out IntPtr t); [DllImport("advapi32.dll")] public static extern bool GetTokenInformation(IntPtr t, int c, out int v, int l, out int n);'
+      $t = [IntPtr]::Zero; $v = -1; $n = 0; [void][Gaze.Token]::OpenProcessToken([Gaze.Token]::OpenProcess(0x1000, $false, ${pid}), 8, [ref]$t); [void][Gaze.Token]::GetTokenInformation($t, 20, [ref]$v, 4, [ref]$n); $v`).out.trim();
+    const [here, there] = [elevated(process.pid), elevated(watching().gaze_pid)];
+    must(here === '1' && there === '0', `an administrator's rights: this test ${here}, GAZE ${there}`);
+    say("and without an administrator's rights");
+    await records('for who is not signed in');
+    r = run(WD_EXE, ['--install', '--mode', 'service', '--data', data], 120);
+    must(r.code === 0 && inPlace(), `--install a third time: ${r.code} ${r.out} ${runs()}`);
+    await until('the watchdog as a service once more', 30, () => watching().startup === 'service');
+    const { gaze_pid: theirs } = watching();
+    kill(theirs);
+    await wellAgain('GAZE being opened as before', theirs);
+  }
   await watchdogUpdates('as a service');
   must(fs.readFileSync(WD_EXE).equals(fs.readFileSync(WATCHDOG)), "the icon's program is still the old one");
   r = run(WD_EXE, ['--uninstall', '--data', data], 120);
