@@ -173,6 +173,9 @@ jobs:
       - name: Notifications (whoever comes later is told, once, while the mail server refuses too)
         if: ${{ !cancelled() && steps.smoke.outcome != 'skipped' }}
         run: node tools/e2e/notifications.js
+      - name: Teaching GAZE (pictures found by itself, sorted, learned; a learned state and your own thing)
+        if: ${{ !cancelled() && steps.smoke.outcome != 'skipped' }}
+        run: node tools/e2e/teach.js
       - name: The exported setup (locked with a password, and imported again)
         if: ${{ !cancelled() && steps.smoke.outcome != 'skipped' }}
         run: node tools/e2e/setup-file.js

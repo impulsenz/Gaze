@@ -279,6 +279,7 @@ pub(super) fn admin_path(path: &str) -> bool {
         "/api/smart",
         "/api/storage",
         "/api/remotes",
+        "/api/things",
     ];
     ADMIN_ONLY.iter().any(|p| path.starts_with(p))
         || path == "/api/cameras"

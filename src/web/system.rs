@@ -399,10 +399,11 @@ pub(super) async fn delete_all_footage(State(m): App) -> Response {
                 data += 1;
             }
         }
-        // The record of each learned state's changes (◆ on the timelines) and the parcel log: the states, their
+        // The record of each learned state's changes (◆ on the timelines), pictures waiting to be sorted and the parcel log: the states, their
         // examples and the parcel settings stay. What an Evidence Locker case holds stays here too.
         let tomorrow = Local::now() + crate::clock::Duration::days(1);
         let changes = m.states.tidy_history(|_| Some(tomorrow));
+        m.things.tidy_history(|_| Some(tomorrow));
         for c in &cfg.cameras {
             let id = c.id.clone();
             crate::detect::tidy_parcel_history(&cfg.camera_dir(c), Some(tomorrow), |e| {

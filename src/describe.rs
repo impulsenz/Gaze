@@ -177,6 +177,10 @@ pub fn describe(e: &Event, frame: &Frame, camera: &str) -> Described {
             parts.push(format!("recognised {n}"));
         }
     }
+    for n in &e.named {
+        n.name.split_whitespace().for_each(&mut push);
+        parts.push(format!("recognised {}", n.name));
+    }
     for p in &e.plates {
         push(p);
         parts.push(format!("plate {p}"));

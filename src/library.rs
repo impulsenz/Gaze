@@ -96,6 +96,7 @@ pub struct Who {
 /// Was this known person or vehicle in the alert?
 fn has_who(e: &Event, w: &Who) -> bool {
     e.faces.iter().any(|f| f.name.as_deref() == Some(w.name.as_str()))
+        || e.named.iter().any(|n| n.name == w.name)
         || e.plates.iter().any(|p| w.plates.iter().any(|k| crate::recog::plate_matches(k, p)))
         || e.notes.iter().any(|n| n == &format!("Recognized {}", w.name) || n.ends_with(&format!(" — {}", w.name)))
 }

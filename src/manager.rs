@@ -332,6 +332,8 @@ pub struct Manager {
     pub known: crate::known::KnownStore,
     /// Learned states (garage door open / closed …), see states.rs.
     pub states: crate::states::StateStore,
+    /// Your own kinds of things (`things.rs`).
+    pub things: crate::states::StateStore,
     /// The floor plan and its settings (plan.rs), and the walks followed on it (tracks.rs).
     pub plan: crate::plan::PlanStore,
     pub tracks: crate::tracks::Store,
@@ -434,7 +436,8 @@ impl Manager {
             new_cameras: Mutex::new(Vec::new()),
             recog: crate::recog::Recog::new(&data_dir_c),
             known: crate::known::KnownStore::open(&data_dir_c),
-            states: crate::states::StateStore::open(&data_dir_c),
+            states: crate::states::StateStore::open(&data_dir_c, "states"),
+            things: crate::states::StateStore::open(&data_dir_c, "things"),
             plan: crate::plan::PlanStore::open(&data_dir_c),
             tracks: crate::tracks::Store::open(&data_dir_c),
             users: {
@@ -1295,6 +1298,7 @@ impl Manager {
         let now = Local::now();
         let from = storage::others_kept_from_all(cfg, now);
         let n = self.states.tidy_history(|cam| from.get(cam).copied());
+        self.things.tidy_history(|cam| from.get(cam).copied());
         if n > 0 {
             info!("learned states: {n} logged change(s) older than the footage removed");
         }

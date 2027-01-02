@@ -2523,8 +2523,22 @@ body > #cam-tray { top: 52px; bottom: 28px; }
 .st-more { height: 64px; min-width: 64px; padding: 0 10px; display: inline-flex; flex-direction: column; align-items: center; justify-content: center; font-weight: 600; font-size: 16px; line-height: 1.1; border: 1px dashed var(--border); border-radius: 6px; background: var(--panel3); color: var(--text); }
 .st-more small { font-weight: 400; font-size: 11px; color: var(--muted); }
 dialog.wn-dlg.st-lib { width: min(900px, 94vw); padding: 16px 18px; }
-.st-lib-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 12px; max-height: 70vh; overflow-y: auto; padding: 8px 8px 4px 0; }
-.st-lib-grid .st-thumb img { width: 100%; height: auto; aspect-ratio: 16 / 9; object-fit: cover; }
+.st-auto { position: absolute; left: 4px; bottom: 4px; padding: 0 5px; border-radius: 4px; background: var(--panel); color: var(--accent); font-style: normal; font-size: 12px; line-height: 18px; }
+.st-learn { margin: 2px 0 4px; }
+.st-sort { display: flex; flex-direction: column; gap: 10px; }
+.st-sortbar { position: sticky; top: 0; z-index: 3; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 0; background: var(--panel); }
+.st-is { display: inline-flex; align-items: center; gap: 6px; }
+.st-is i { width: 10px; height: 10px; border-radius: 3px; }
+.st-sortgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px; max-height: 420px; overflow-y: auto; padding: 2px; }
+.st-tile { position: relative; display: block; padding: 0; overflow: hidden; border: 1px solid var(--border); border-radius: 8px; background: var(--panel3); color: var(--text); }
+.st-tile img { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: contain; }
+.st-tile span { display: block; padding: 3px 6px; overflow: hidden; font-size: 12px; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+.st-tile em { color: var(--muted); font-style: normal; }
+.st-tile[aria-pressed=true] { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
+.st-lib .st-sortgrid { max-height: 66vh; }
+.pk-ans { gap: 6px; margin-top: 4px; }
+.th-box { position: absolute; padding: 0; border: 2px solid var(--muted); border-radius: 4px; background: none; }
+.th-box.on { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent2); }
 .st-thumb img { height: 64px; border-radius: 6px; border: 1px solid var(--border); display: block; }
 .st-x { position: absolute; top: -6px; right: -6px; width: 20px; height: 20px; padding: 0; border-radius: 50%; line-height: 1; background: var(--panel3); color: var(--text); border: 1px solid var(--border); }
 .st-paint { aspect-ratio: 16 / 9; max-width: 560px; margin-top: 8px; touch-action: none; cursor: crosshair; }

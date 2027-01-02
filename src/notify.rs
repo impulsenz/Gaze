@@ -506,19 +506,28 @@ fn what(e: &Event) -> String {
     if v.is_empty() { "Motion".into() } else { v.join(", ") }
 }
 
-/// The known people (by face) and vehicles (by plate) in an alert.
+/// The known people (by face), vehicles (by plate) and your own things in an alert.
 fn names(known: &crate::known::KnownStore, e: &Event) -> Vec<String> {
     let mut v: Vec<String> = e.faces.iter().filter(|f| !f.ignored).filter_map(|f| f.name.clone()).collect();
     v.extend(e.plates.iter().filter_map(|p| known.match_plate(p)));
+    v.extend(e.named.iter().filter(|n| !n.quiet).map(|n| n.name.clone()));
     let mut seen = std::collections::HashSet::new();
     v.retain(|n| seen.insert(n.clone()));
     v
 }
 
 /// What a notification says an alert is: the names of who was recognised,
-/// else the kinds ("Person", "Vehicle").
+/// else the kinds ("Person", "Vehicle"). Your own things only stand for their own kind: "Rex, Person".
 pub(crate) fn headline(names: &[String], e: &Event) -> String {
-    if names.is_empty() { what(e) } else { names.join(", ") }
+    if names.is_empty() {
+        return what(e);
+    }
+    let mut v = names.to_vec();
+    if names.iter().all(|n| e.named.iter().any(|x| x.name == *n)) {
+        let rest = e.labels.iter().filter(|l| l.label != "motion" && !e.named.iter().any(|n| !n.quiet && n.object == crate::ai::canon(&l.label)));
+        v.extend(rest.map(|l| cap(&l.label)));
+    }
+    v.join(", ")
 }
 
 /// Is `channel` told about this (its column of the table, for this camera)? A kind of thing as the AI names it ("truck": a vehicle), or
@@ -540,24 +549,29 @@ pub(crate) struct Seen {
     looked: bool,
     /// Since when it is over (None: it is going on).
     over: Option<DateTime<Local>>,
+    /// The kinds in it that aren't told (`things::hush`): only things marked so, or not made out yet.
+    hushed: Vec<String>,
+    /// That may still change.
+    undecided: bool,
 }
 
 impl Seen {
     pub(crate) fn new(mgr: &Manager, cfg: &Config, chosen: &[String], rt: &CameraRuntime, e: Event) -> Self {
         // (An alert stays open for a while after the last thing seen, which is where it ends.)
         let over = (!rt.in_progress(&e)).then(|| e.end + CDuration::seconds(rt.cfg.detect.kept_open()));
-        Self::of(names(&mgr.known, &e), chosen, (cfg.ai.faces, cfg.ai.plates), over, e)
+        let (hushed, undecided) = crate::things::hushed(&e);
+        Self { hushed, undecided, ..Self::of(names(&mgr.known, &e), chosen, (cfg.ai.faces, cfg.ai.plates), over, e) }
     }
 
     fn of(names: Vec<String>, chosen: &[String], (faces, plates): (bool, bool), over: Option<DateTime<Local>>, e: Event) -> Self {
         let looked = !(faces || plates) || e.identified || (over.is_some() && !crate::identify::looks_at(&e));
         let unknown = (looked || !faces) && e.labels.iter().any(|l| l.label == "person") && !e.faces.iter().any(|f| !f.ignored && f.name.is_some());
-        Self { chosen: names.iter().any(|x| chosen.contains(x)), names, unknown, looked, over, e }
+        Self { chosen: names.iter().any(|x| chosen.contains(x)), names, unknown, looked, over, e, hushed: Vec::new(), undecided: false }
     }
 
     /// It is over, and nothing more will be known about it.
     pub(crate) fn settled(&self) -> bool {
-        self.over.is_some() && self.looked
+        self.over.is_some() && self.looked && !self.undecided
     }
 }
 
@@ -582,7 +596,7 @@ impl Wanted {
 pub(crate) fn wanted(n: &NotifyConfig, channel: Channel, s: &Seen) -> Option<Wanted> {
     let told = kinds(n, &s.e.camera, channel);
     let of = |kind: bool, k: &dyn Fn(&str) -> bool| {
-        let at = || s.e.labels.iter().filter(|l| k(&l.label)).map(|l| s.e.since(l));
+        let at = || s.e.labels.iter().filter(|l| k(&l.label) && !s.hushed.contains(&l.label)).map(|l| s.e.since(l));
         Some(Wanted { first: at().min()?, newest: at().max()?, kind })
     };
     let known = s.chosen && told("known");
@@ -1161,6 +1175,21 @@ mod tests {
         let boxes: Vec<_> = kinds.iter().map(|(l, _)| serde_json::json!({"label": l, "score": 0.9, "x": 0.1, "y": 0.1, "w": 0.1, "h": 0.1})).collect();
         let e = serde_json::json!({"id": "1", "camera": "c", "start": at(0), "end": at(0), "labels": labels, "boxes": boxes});
         Seen::of(vec![], &[], (true, true), over.map(at), serde_json::from_value(e).unwrap())
+    }
+
+    #[test]
+    fn your_own_things_are_named_and_hide_nobody() {
+        let mut s = seen(&[("dog", 0), ("person", 1)], None);
+        s.e.named = vec![crate::things::Named { name: "Rex".into(), object: "dog".into(), score: 0.9, quiet: false }];
+        assert_eq!(headline(&["Rex".into()], &s.e), "Rex, Person");
+        assert_eq!(headline(&["Mum".into(), "Rex".into()], &s.e), "Mum, Rex");
+        // What isn't told is left out of what is asked for, and the rest is told.
+        let n = NotifyConfig::default();
+        let kinds = |s: &Seen| s.e.labels.iter().filter(|l| !s.hushed.contains(&l.label)).count();
+        s.hushed = vec!["dog".into()];
+        assert_eq!(kinds(&s), 1);
+        s.hushed = vec!["dog".into(), "person".into()];
+        assert!([Channel::Phone, Channel::Email].into_iter().all(|c| wanted(&n, c, &s).is_none()));
     }
 
     /// Faces and plates have been looked for in it, and this is who it was.

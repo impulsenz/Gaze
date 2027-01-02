@@ -1,17 +1,20 @@
-//! Learned states: teach GAZE to tell what a camera sees apart, from a few
-//! examples you show it. "Garage door: open / closed", "Bin: out / in",
+//! Learned states: teach GAZE to tell what a camera sees apart, from
+//! pictures you sort. "Garage door: open / closed", "Bin: out / in",
 //! "Gate", "Porch light", "Car in the driveway".
 //!
-//! You choose a camera and (optionally) the piece of the picture that
-//! matters, then press *Add example* while the scene is in each state. GAZE
-//! turns each example into CLIP numbers (`clip.rs`, the model description
-//! search already uses: no training, nothing leaves this computer) and, every
-//! few seconds, compares the camera's current picture with the examples:
-//! the closest label wins. A change must be seen twice in a row before it
-//! counts, so a passing shadow doesn't flip it.
-//! Changing what a state was taught (examples, labels, the area) can change
-//! its answer though the scene didn't: the next clear answer after that is a
-//! quiet new start (`teaching`), not logged or told.
+//! You choose a camera, (optionally) the piece of the picture that matters,
+//! and the states it can be in. GAZE finds pictures of it in the recordings,
+//! at all hours of the day, and keeps the ones it is unsure of from then on;
+//! you say which is which, and it trains a small network on them, on this
+//! computer (`learning.rs`, `teach.rs`). Every few seconds the camera's
+//! picture is then looked at: an answer counts when it is sure enough
+//! (`teach::SURE`), and a change when `CONFIRM` looks in a row say the same,
+//! so a passing shadow doesn't flip it.
+//! After you changed its examples the answer can change though the scene
+//! didn't: the next sure answer is then a quiet new start, not logged or told.
+//!
+//! The same store holds your own kinds of things ("my dog", "the courier's
+//! van": `things.rs`), which are learned in the same way from alerts.
 //!
 //! The result is shown on the page, sent to MQTT (so Home Assistant gets a
 //! sensor) and, if asked, notified when it changes. It never touches
@@ -26,6 +29,9 @@
 //! `HISTORY_DAYS`), and emptied by Delete all footage; the states themselves
 //! and their examples stay (`StateStore::tidy_history`).
 
+mod learning;
+pub use learning::{Kept, Learning, Recent, SAME, TRUSTED, collect, learn};
+
 use crate::clock::{DateTime, Local};
 use crate::sync::{MutexExt, RwLockExt};
 use anyhow::{Context, Result, bail};
@@ -35,16 +41,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
-/// Examples kept per label (more adds little and costs time).
-pub const MAX_EXAMPLES: usize = 20;
-/// A label needs at least this much resemblance to count at all.
-const MIN_SCORE: f32 = 0.5;
-/// How much closer the best label must be than the runner-up. CLIP pictures
-/// of the same scene are all very similar, so this is small.
-const MIN_MARGIN: f32 = 0.01;
-/// Examples of a label this close to its best match count with it; the
-/// rest (pictures of the same state in other light, say) are left out.
-const NEAR: f32 = 0.03;
+/// Examples you sorted, at most, for each label.
+pub const MAX_EXAMPLES: usize = 60;
+/// Width and height an example's picture is kept in, at most, and the whole picture beside it.
+pub const THUMB: u32 = 240;
+pub const WHOLE: u32 = 1280;
 /// Days of changes kept in a state's log at most (less when the camera's
 /// footage is kept for less: `StateStore::tidy_history`).
 pub const HISTORY_DAYS: i64 = 90;
@@ -65,7 +66,7 @@ pub struct Change {
 }
 
 /// Readings in a row that must agree before the state changes.
-const CONFIRM: u8 = 2;
+const CONFIRM: u8 = 3;
 /// The picture model looks at 224 × 224 pixels. An area that would be
 /// smaller than this in the 640-px analysis picture is cut from the main
 /// stream instead, so a small detail (a bin, a light) stays sharp.
@@ -73,24 +74,25 @@ const SHARP_PX: f32 = 224.0;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Example {
-    /// CLIP numbers, f32 little-endian, base64.
-    pub v: String,
     /// Picture file name in the state's folder.
     pub thumb: String,
-    /// The picture model that made `v` ("" = the recommended one, see
-    /// `clip::tag`): another model's numbers are made again from `thumb`.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub m: String,
-    /// The whole camera picture the example was taken from (full quality,
-    /// `<t>.full.jpg`), so a new area can be cut from it; "" for examples
-    /// taken before GAZE kept it.
+    /// The whole camera picture the example was taken from (`<t>.full.jpg`),
+    /// so a new area can be cut from it; "" when there is none.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub full: String,
+    /// GAZE sorted it by itself (`StateStore::add_auto`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto: bool,
+    /// What GAZE before 1.0.80 compared with. Still written, as it was or as
+    /// "to be made again": going back to such a version then keeps working.
+    #[serde(default)]
+    v: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    m: String,
 }
 
-/// `Example.m` of an example cut to a new area: its numbers are made again
-/// (`renew_examples`) before it counts.
-const RECUT: &str = "!area";
+/// `Example.m` of an example without the old numbers.
+const NO_NUMBERS: &str = "!area";
 /// (It was deleted meanwhile, on another page.)
 const UNKNOWN: &str = "no such state";
 
@@ -140,6 +142,16 @@ pub struct State {
     /// model looks. "" = all of `region` (and states made before painting).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub mask: String,
+    /// Your own kind of thing (`things.rs`): the kind of object it tells apart ("dog"), as `ai::canon` names it;
+    /// "" for a learned state.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub object: String,
+    /// The cameras it is for (things; none = all).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cameras: Vec<String>,
+    /// The names nobody wants to be told about (things).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quiet: Vec<String>,
     /// Seconds between looks.
     #[serde(default = "default_interval")]
     pub interval_secs: u32,
@@ -166,7 +178,7 @@ impl State {
 pub struct Current {
     /// The confirmed state (None: not known yet).
     pub label: Option<String>,
-    /// How close the best label was (0..1) at the last look.
+    /// How sure the last look was (0..1).
     pub score: f32,
     pub since: Option<DateTime<Local>>,
     pub checked: Option<DateTime<Local>>,
@@ -179,6 +191,7 @@ pub struct Current {
 }
 
 pub struct StateStore {
+    name: &'static str,
     file: PathBuf,
     pub dir: PathBuf,
     items: RwLock<Vec<State>>,
@@ -186,6 +199,10 @@ pub struct StateStore {
     /// States someone asked to check now (page, Home Assistant).
     asked: Mutex<std::collections::HashSet<String>>,
     wake: tokio::sync::Notify,
+    /// What each has learned (`learning.rs`).
+    taught: Mutex<HashMap<String, learning::Taught>>,
+    /// Held while the list of pictures waiting to be sorted changes.
+    recent_lock: Mutex<()>,
     /// Goes up whenever a state's answer changes: sent with the page's
     /// status, so the page asks for the states again at once.
     changes: std::sync::atomic::AtomicU64,
@@ -205,74 +222,7 @@ pub fn unpack(s: &str) -> Vec<f32> {
     base64::engine::general_purpose::STANDARD.decode(s).map(|b| b.as_chunks().0.iter().map(|c| f32::from_le_bytes(*c)).collect()).unwrap_or_default()
 }
 
-fn cosine(a: &[f32], b: &[f32]) -> f32 {
-    if a.len() != b.len() || a.is_empty() {
-        return 0.0;
-    }
-    let (mut d, mut na, mut nb) = (0f32, 0f32, 0f32);
-    for (x, y) in a.iter().zip(b) {
-        d += x * y;
-        na += x * x;
-        nb += y * y;
-    }
-    d / (na.sqrt() * nb.sqrt()).max(1e-6)
-}
-
 // ---------- the decision ----------
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct Verdict {
-    pub label: Option<String>,
-    pub score: f32,
-    pub margin: f32,
-}
-
-/// Compare one picture's numbers with every label's examples. A label's
-/// score is the mean of its closest (up to three) examples, so one odd
-/// example can't decide on its own and a label with many examples isn't
-/// favoured over one with few.
-pub fn classify(labels: &[(String, Vec<Vec<f32>>)], v: &[f32]) -> Verdict {
-    let mut scored: Vec<(&str, f32)> = labels
-        .iter()
-        .filter(|(_, ex)| !ex.is_empty())
-        .map(|(name, ex)| {
-            let mut s: Vec<f32> = ex.iter().map(|e| cosine(e, v)).collect();
-            s.sort_by(|a, b| b.total_cmp(a));
-            // The closest example, averaged only with the others that look
-            // about as alike (up to 3): a state taught by day and at night
-            // is scored by the pictures of the light it's in now, not
-            // pulled down by the rest.
-            let top: Vec<f32> = s.iter().take(3).copied().take_while(|x| s[0] - x <= NEAR).collect();
-            (name.as_str(), top.iter().sum::<f32>() / top.len() as f32)
-        })
-        .collect();
-    scored.sort_by(|a, b| b.1.total_cmp(&a.1));
-    match scored.as_slice() {
-        [] | [_] => Verdict { label: None, score: 0.0, margin: 0.0 },
-        [best, second, ..] => {
-            let margin = best.1 - second.1;
-            let ok = best.1 >= MIN_SCORE && margin >= MIN_MARGIN;
-            Verdict { label: ok.then(|| best.0.to_string()), score: best.1, margin }
-        }
-    }
-}
-
-/// What a state's answer depends on besides the picture: its area, its
-/// labels and their examples (and the picture model they were made with).
-/// When this changes, the answer may change though the scene didn't.
-fn teaching(s: &State) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    s.region.map(|r| r.map(f32::to_bits)).hash(&mut h);
-    s.mask.hash(&mut h);
-    for l in &s.labels {
-        l.name.hash(&mut h);
-        for e in &l.examples {
-            (&e.thumb, &e.m).hash(&mut h);
-        }
-    }
-    h.finish()
-}
 
 /// A change counts once it has been seen `CONFIRM` times in a row.
 #[derive(Debug, Default)]
@@ -328,8 +278,14 @@ pub struct StateInfo {
     pub interval_secs: u32,
     pub notify: bool,
     pub ready: bool,
+    pub object: String,
+    pub cameras: Vec<String>,
+    pub quiet: Vec<String>,
     pub labels: Vec<LabelInfo>,
     pub current: Current,
+    pub learning: Learning,
+    /// How many pictures wait to be sorted.
+    pub recent: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -337,6 +293,8 @@ pub struct LabelInfo {
     pub name: String,
     /// Example picture file names.
     pub examples: Vec<String>,
+    /// Those of them that GAZE sorted by itself.
+    pub auto: Vec<String>,
 }
 
 fn clean(s: &str, what: &str) -> Result<String> {
@@ -395,6 +353,22 @@ fn area_ok(region: Option<[f32; 4]>, mask: &str) -> Result<(Option<[f32; 4]>, St
     }
 }
 
+/// The names as given, each once.
+fn names_ok(labels: &[String]) -> Result<Vec<LabelSet>> {
+    let mut ls: Vec<LabelSet> = Vec::new();
+    for l in labels {
+        let l = clean(l, "state name")?;
+        if ls.iter().any(|x| x.name.eq_ignore_ascii_case(&l)) {
+            bail!("two states are called \"{l}\"");
+        }
+        ls.push(LabelSet { name: l, examples: Vec::new() });
+    }
+    if ls.len() > crate::teach::MAX_NAMES {
+        bail!("at most {} states per item", crate::teach::MAX_NAMES);
+    }
+    Ok(ls)
+}
+
 fn region_ok(r: Option<[f32; 4]>) -> Result<Option<[f32; 4]>> {
     let Some([x, y, w, h]) = r else { return Ok(None) };
     if [x, y, w, h].iter().any(|v| !v.is_finite()) || x < 0.0 || y < 0.0 || w < 0.02 || h < 0.02 || x + w > 1.001 || y + h > 1.001 {
@@ -404,16 +378,20 @@ fn region_ok(r: Option<[f32; 4]>) -> Result<Option<[f32; 4]>> {
 }
 
 impl StateStore {
-    pub fn open(data_dir: &Path) -> Self {
-        let file = data_dir.join("states.json");
+    /// `name`: "states", or "things" for your own kinds of things.
+    pub fn open(data_dir: &Path, name: &'static str) -> Self {
+        let file = data_dir.join(format!("{name}.json"));
         let items = crate::sync::read_json(&file).unwrap_or_default();
         Self {
+            name,
             file,
-            dir: data_dir.join("states"),
+            dir: data_dir.join(name),
             items: RwLock::new(items),
             current: Mutex::new(HashMap::new()),
             asked: Mutex::new(Default::default()),
             wake: tokio::sync::Notify::new(),
+            taught: Default::default(),
+            recent_lock: Mutex::new(()),
             changes: Default::default(),
             history_lock: Mutex::new(()),
         }
@@ -426,7 +404,7 @@ impl StateStore {
     }
 
     /// For a backup: `states.json` and every example picture, as
-    /// `states/<id>/<file>`.
+    /// `states/<id>/<file>` (what was learned is learned again from them).
     pub fn export(&self) -> (Vec<u8>, Vec<(String, Vec<u8>)>) {
         let items = self.all();
         let mut pictures = Vec::new();
@@ -434,7 +412,7 @@ impl StateStore {
             for e in s.labels.iter().flat_map(|l| &l.examples) {
                 for f in [&e.thumb, &e.full].into_iter().filter(|f| !f.is_empty()) {
                     if let Ok(b) = std::fs::read(self.dir.join(&s.id).join(f)) {
-                        pictures.push((format!("states/{}/{}", s.id, f), b));
+                        pictures.push((format!("{}/{}/{}", self.name, s.id, f), b));
                     }
                 }
             }
@@ -444,9 +422,7 @@ impl StateStore {
 
     /// From a backup: states in it replace those with the same id here
     /// (others here are kept); `picture(id, file)` gives an example
-    /// picture's bytes. An example whose picture is missing keeps working
-    /// (it is the numbers that count) but shows no picture. Returns how
-    /// many were brought in.
+    /// picture's bytes. Returns how many were brought in.
     pub fn import(&self, json: &[u8], picture: impl Fn(&str, &str) -> Option<Vec<u8>>) -> Result<usize> {
         let incoming: Vec<State> = serde_json::from_slice(json)?;
         let ok = |s: &str| !s.is_empty() && s.len() <= 80 && !s.contains(['/', '\\', ':']) && !s.starts_with('.');
@@ -467,6 +443,7 @@ impl StateStore {
                     }
                 }
                 self.current.locked().remove(&s.id);
+                self.unlearn(&s.id);
                 items.retain(|x| x.id != s.id);
                 items.push(s);
                 n += 1;
@@ -494,8 +471,21 @@ impl StateStore {
             interval_secs: s.interval_secs,
             notify: s.notify,
             ready: s.ready(),
-            labels: s.labels.iter().map(|l| LabelInfo { name: l.name.clone(), examples: l.examples.iter().map(|e| e.thumb.clone()).collect() }).collect(),
+            object: s.object.clone(),
+            cameras: s.cameras.clone(),
+            quiet: s.quiet.clone(),
+            labels: s
+                .labels
+                .iter()
+                .map(|l| LabelInfo {
+                    name: l.name.clone(),
+                    examples: l.examples.iter().map(|e| e.thumb.clone()).collect(),
+                    auto: l.examples.iter().filter(|e| e.auto).map(|e| e.thumb.clone()).collect(),
+                })
+                .collect(),
             current: self.current.locked().get(&s.id).cloned().unwrap_or_default(),
+            learning: self.learning(s),
+            recent: self.recent(&s.id).len(),
         }
     }
 
@@ -504,32 +494,64 @@ impl StateStore {
     }
 
     pub fn create(&self, camera: &str, name: &str, region: Option<[f32; 4]>, interval_secs: u32, notify: bool, labels: &[String]) -> Result<String> {
-        let name = clean(name, "name")?;
-        let mut ls: Vec<LabelSet> = Vec::new();
-        for l in labels {
-            let l = clean(l, "state name")?;
-            if ls.iter().any(|x| x.name.eq_ignore_ascii_case(&l)) {
-                bail!("two states are called \"{l}\"");
-            }
-            ls.push(LabelSet { name: l, examples: Vec::new() });
+        self.insert(State {
+            id: String::new(),
+            camera: camera.to_string(),
+            name: clean(name, "name")?,
+            region: region_ok(region)?,
+            mask: String::new(),
+            object: String::new(),
+            cameras: Vec::new(),
+            quiet: Vec::new(),
+            interval_secs: interval_secs.clamp(2, 3600),
+            notify,
+            labels: names_ok(labels)?,
+        })
+    }
+
+    /// Your own kind of thing: `names` among the objects of kind `object`, and everything else (`things::OTHER`).
+    pub fn create_thing(&self, object: &str, cameras: Vec<String>, name: &str, names: &[String]) -> Result<String> {
+        if !crate::things::KINDS.contains(&object) {
+            bail!("unknown kind of object");
         }
+        let mut names: Vec<String> = names.iter().filter(|n| !n.trim().eq_ignore_ascii_case(crate::things::OTHER)).cloned().collect();
+        names.push(crate::things::OTHER.to_string());
+        self.insert(State {
+            id: String::new(),
+            camera: String::new(),
+            name: clean(name, "name")?,
+            region: None,
+            mask: String::new(),
+            object: object.to_string(),
+            cameras,
+            quiet: Vec::new(),
+            interval_secs: default_interval(),
+            notify: false,
+            labels: names_ok(&names)?,
+        })
+    }
+
+    /// Change a thing's settings.
+    pub fn update_thing(&self, id: &str, name: &str, cameras: Vec<String>, quiet: Vec<String>) -> Result<()> {
+        let name = clean(name, "name")?;
+        {
+            let mut it = self.items.writer();
+            let s = it.iter_mut().find(|s| s.id == id).context(UNKNOWN)?;
+            s.quiet = quiet.into_iter().filter(|q| q != crate::things::OTHER && s.labels.iter().any(|l| l.name == *q)).collect();
+            (s.name, s.cameras) = (name, cameras);
+        }
+        self.save()
+    }
+
+    fn insert(&self, mut s: State) -> Result<String> {
         if self.items.reader().len() >= 50 {
-            bail!("at most 50 learned states");
+            bail!("at most 50 {}", if s.object.is_empty() { "learned states" } else { "kinds of things" });
         }
         use rand_core::RngCore;
         let mut b = [0u8; 6];
         rand_core::OsRng.fill_bytes(&mut b);
-        let id: String = b.iter().map(|x| format!("{x:02x}")).collect();
-        let s = State {
-            id: id.clone(),
-            camera: camera.to_string(),
-            name,
-            region: region_ok(region)?,
-            mask: String::new(),
-            interval_secs: interval_secs.clamp(2, 3600),
-            notify,
-            labels: ls,
-        };
+        s.id = b.iter().map(|x| format!("{x:02x}")).collect();
+        let id = s.id.clone();
         self.items.writer().push(s);
         self.save()?;
         Ok(id)
@@ -575,7 +597,7 @@ impl StateStore {
             return Ok(Recut::default());
         }
         let mut r = Recut::default();
-        for e in s.labels.iter().flat_map(|l| &l.examples) {
+        for e in s.labels.iter().flat_map(|l| &l.examples).filter(|e| !e.auto) {
             if self.cut(id, e, (s.region, &s.mask), (new, &mask)).is_some() {
                 r.kept += 1;
             } else {
@@ -586,9 +608,9 @@ impl StateStore {
     }
 
     /// Change a state's settings. A changed area cuts each example's
-    /// picture to the new area (`cut`) and has its numbers made again;
+    /// picture to the new area (`cut`) and starts learning afresh;
     /// an example that can't be cut is removed (the page asks first, from
-    /// `recut_preview`).
+    /// `recut_preview`), and the pictures waiting to be sorted go.
     pub fn update(&self, id: &str, name: &str, region: Option<[f32; 4]>, mask: &str, interval_secs: u32, notify: bool) -> Result<Recut> {
         let name = clean(name, "name")?;
         let (region, mask) = area_ok(region, mask)?;
@@ -609,7 +631,7 @@ impl StateStore {
                         break f;
                     }
                 };
-                std::fs::write(d.join(&file), f.fit(240).jpeg(80)?)?;
+                std::fs::write(d.join(&file), f.fit(THUMB).jpeg(85)?)?;
                 cuts.insert(e.thumb.clone(), file);
             }
         }
@@ -627,22 +649,26 @@ impl StateStore {
                     l.examples.retain_mut(|e| match cuts.get(&e.thumb) {
                         Some(new) => {
                             gone.push(std::mem::replace(&mut e.thumb, new.clone()));
-                            e.m = RECUT.to_string();
-                            done.kept += 1;
+                            (e.v, e.m) = (String::new(), NO_NUMBERS.to_string());
+                            done.kept += !e.auto as usize;
                             true
                         }
                         None => {
                             gone.push(e.thumb.clone());
                             gone.extend((!e.full.is_empty()).then(|| e.full.clone()));
-                            done.lost += 1;
+                            done.lost += !e.auto as usize;
                             false
                         }
                     });
                 }
             }
         }
-        self.current.locked().remove(id);
         self.save()?;
+        if moved {
+            self.current.locked().remove(id);
+            self.unlearn(id);
+            self.retain_recent(id, |_| false)?;
+        }
         // (Only once the new list is saved: the old pictures of the area.)
         for f in gone {
             if !f.contains(['/', '\\']) && !f.contains("..") {
@@ -658,6 +684,7 @@ impl StateStore {
     pub fn delete(&self, id: &str) -> Result<()> {
         self.items.writer().retain(|s| s.id != id);
         self.current.locked().remove(id);
+        self.taught.locked().remove(id);
         let _ = std::fs::remove_dir_all(self.dir.join(id));
         self.save()
     }
@@ -665,7 +692,8 @@ impl StateStore {
     /// Add an example to a label (created if new).
     /// `whole`: the whole camera picture it was taken from (kept so the
     /// area can be changed later without losing the example).
-    pub fn add_example(&self, id: &str, label: &str, v: &[f32], jpeg: &[u8], whole: Option<&[u8]>, model: &str) -> Result<()> {
+    /// `auto`: GAZE sorted it by itself.
+    pub fn add_example(&self, id: &str, label: &str, jpeg: &[u8], whole: Option<&[u8]>, auto: bool) -> Result<()> {
         let label = clean(label, "state name")?;
         let file = {
             let mut it = self.items.writer();
@@ -673,15 +701,15 @@ impl StateStore {
             let pos = match s.labels.iter().position(|l| l.name.eq_ignore_ascii_case(&label)) {
                 Some(p) => p,
                 None => {
-                    if s.labels.len() >= 8 {
-                        bail!("at most 8 states per item");
+                    if s.labels.len() >= crate::teach::MAX_NAMES {
+                        bail!("at most {} states per item", crate::teach::MAX_NAMES);
                     }
                     s.labels.push(LabelSet { name: label.clone(), examples: Vec::new() });
                     s.labels.len() - 1
                 }
             };
-            if s.labels[pos].examples.len() >= MAX_EXAMPLES {
-                bail!("{MAX_EXAMPLES} examples already: remove one first");
+            if !auto && s.labels[pos].examples.iter().filter(|e| !e.auto).count() >= MAX_EXAMPLES {
+                bail!("\"{}\" has {MAX_EXAMPLES} examples already: remove some first", s.labels[pos].name);
             }
             // (Unique in the state: two added in the same millisecond.)
             let mut t = Local::now().timestamp_millis();
@@ -691,7 +719,7 @@ impl StateStore {
             let file = format!("{t}.jpg");
             let full = if whole.is_some() { format!("{t}.full.jpg") } else { String::new() };
             let l = &mut s.labels[pos];
-            l.examples.push(Example { v: pack(v), thumb: file.clone(), m: model.to_string(), full: full.clone() });
+            l.examples.push(Example { thumb: file.clone(), full: full.clone(), auto, v: String::new(), m: NO_NUMBERS.to_string() });
             (file, full)
         };
         let (file, full) = file;
@@ -701,67 +729,28 @@ impl StateStore {
         if let Some(w) = whole {
             std::fs::write(d.join(&full), w)?;
         }
-        self.current.locked().remove(id);
+        self.touched(id);
         self.save()
     }
 
-    /// Examples whose numbers another picture model made (the setting was
-    /// changed): made again with `clip` from their pictures. The state as it
-    /// is now, if anything changed.
-    pub async fn renew_examples(&self, id: &str, model: &str, clip: &Arc<crate::clip::Clip>) -> Result<Option<State>> {
-        let Some(s) = self.get(id) else { return Ok(None) };
-        let old: Vec<Example> = s.labels.iter().flat_map(|l| &l.examples).filter(|e| e.m != model).cloned().collect();
-        if old.is_empty() {
-            return Ok(None);
-        }
-        let (dir, c, st) = (self.dir.join(id), clip.clone(), s.clone());
-        let made = tokio::task::spawn_blocking(move || -> Vec<(String, Vec<f32>)> {
-            let read = |f: &str| crate::imgutil::decode_jpeg(&std::fs::read(dir.join(f)).ok()?).ok();
-            old.into_iter()
-                .filter_map(|e| {
-                    // The area cut from the whole picture (as a new example
-                    // would be), else the example's own picture.
-                    let f = (!e.full.is_empty()).then(|| read(&e.full)).flatten().map(|w| piece(&st, &w)).or_else(|| read(&e.thumb))?;
-                    Some((e.thumb, c.region(&f).ok()?))
-                })
-                .collect()
-        })
-        .await?;
-        if made.is_empty() {
-            return Ok(None);
-        }
-        {
-            let mut it = self.items.writer();
-            let Some(s) = it.iter_mut().find(|s| s.id == id) else { return Ok(None) };
-            for e in s.labels.iter_mut().flat_map(|l| l.examples.iter_mut()) {
-                if let Some((_, v)) = made.iter().find(|(t, _)| *t == e.thumb) {
-                    e.v = pack(v);
-                    e.m = model.to_string();
-                }
-            }
-            // (A picture that can't be read any more: its example is kept but
-            // doesn't count while this model is chosen — see `run`.)
-        }
-        tracing::info!("learned states: {} example(s) made again with the new picture model", made.len());
-        self.current.locked().remove(id);
-        self.save()?;
-        Ok(self.get(id))
+    pub fn remove_example(&self, id: &str, thumb: &str) -> Result<()> {
+        self.take_example(id, thumb, true)
     }
 
-    pub fn remove_example(&self, id: &str, thumb: &str) -> Result<()> {
+    /// (`last`: a name whose last picture this was goes too, unless only two names would be fewer, or it is "something else".)
+    fn take_example(&self, id: &str, thumb: &str, last: bool) -> Result<()> {
         let mut files = vec![thumb.to_string()];
         {
             let mut it = self.items.writer();
             let s = it.iter_mut().find(|s| s.id == id).context(UNKNOWN)?;
-            for l in &mut s.labels {
-                l.examples.retain(|e| {
-                    if e.thumb == thumb && !e.full.is_empty() {
-                        files.push(e.full.clone());
-                    }
-                    e.thumb != thumb
-                });
+            let i = s.labels.iter().position(|l| l.examples.iter().any(|e| e.thumb == thumb)).context("that picture is gone")?;
+            let l = &mut s.labels[i];
+            files.extend(l.examples.iter().filter(|e| e.thumb == thumb && !e.full.is_empty()).map(|e| e.full.clone()));
+            l.examples.retain(|e| e.thumb != thumb);
+            if last && l.examples.is_empty() && l.name != crate::things::OTHER && s.labels.len() > 2 {
+                let l = s.labels.remove(i);
+                s.quiet.retain(|q| *q != l.name);
             }
-            s.labels.retain(|l| !l.examples.is_empty());
         }
         // (The names are file names we made: never a path.)
         for f in files {
@@ -769,7 +758,7 @@ impl StateStore {
                 let _ = std::fs::remove_file(self.dir.join(id).join(f));
             }
         }
-        self.current.locked().remove(id);
+        self.touched(id);
         self.save()
     }
 
@@ -825,6 +814,11 @@ impl StateStore {
         let floor = Local::now() - crate::clock::Duration::days(HISTORY_DAYS);
         let mut gone = 0;
         for st in self.all() {
+            // (So do the pictures waiting to be sorted.)
+            let old = self.retain_recent(&st.id, |r| r.at >= from(if r.camera.is_empty() { &st.camera } else { &r.camera }).map_or(floor, |f| f.max(floor)));
+            if let Err(e) = old {
+                tracing::warn!("\"{}\": couldn't tidy its pictures waiting to be sorted: {e:#}", st.name);
+            }
             let cutoff = from(&st.camera).map_or(floor, |f| f.max(floor));
             let _one = self.history_lock.locked();
             let file = self.history_file(&st.id);
@@ -893,8 +887,13 @@ impl StateStore {
     fn set_current(&self, id: &str, c: Current) {
         let old = self.current.locked().insert(id.to_string(), c.clone());
         if old.is_none_or(|o| o.label != c.label || o.note != c.note) {
-            self.changes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.bump();
         }
+    }
+
+    /// The page should ask again.
+    fn bump(&self) {
+        self.changes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// How many times an answer has changed (see `changes`).
@@ -946,9 +945,14 @@ pub async fn current_frame(mgr: &crate::manager::Manager, rt: &crate::manager::C
 /// states → ＋ From recordings): from the recording GAZE keeps (full quality when it records that,
 /// deep storage included), else from the timeline's sub-stream copy.
 pub async fn picture_at(mgr: &crate::manager::Manager, rt: &crate::manager::CameraRuntime, at: DateTime<Local>) -> Result<crate::imgutil::Frame> {
+    picture_from(mgr, rt, at, false).await
+}
+
+/// (`sub_first`: from the timeline's sub-stream copy when there is one.)
+async fn picture_from(mgr: &crate::manager::Manager, rt: &crate::manager::CameraRuntime, at: DateTime<Local>, sub_first: bool) -> Result<crate::imgutil::Frame> {
     let ffmpeg = mgr.config().server.ffmpeg_path;
     let mut why = None;
-    for (path, off) in footage_at(rt, at, false)? {
+    for (path, off) in footage_at(rt, at, sub_first)? {
         match crate::identify::grab(&ffmpeg, &path, off).await {
             Ok(f) => return Ok(f),
             Err(e) => why = Some(e),
@@ -1027,22 +1031,38 @@ async fn sharpen(mgr: &crate::manager::Manager, rt: &crate::manager::CameraRunti
     (f, false)
 }
 
-/// Runs for as long as GAZE does; idle (and the 420 MB model untouched)
-/// until a state has two labels with examples.
+/// Unsure looks are learned from by GAZE itself only if the state was sure the same before and after, this far apart at most.
+const DOUBT: Duration = Duration::from_secs(15 * 60);
+/// Without examples yet, a picture to sort is looked for this often.
+const GATHER: Duration = Duration::from_secs(120);
+
+/// What the looks at a state are doing (`run`).
+#[derive(Default)]
+struct Watch {
+    last: Option<Instant>,
+    debounce: Debounce,
+    /// What the person taught it, at its last look (`teach::Model::mine`), and whether that changed since: its next
+    /// sure answer is then a new starting point, not a change in the scene (not logged or told).
+    mine: Option<u64>,
+    retaught: bool,
+    failing: bool,
+    /// The last sure look (when, and which state), and the least sure one since.
+    sure: Option<(Instant, String)>,
+    doubt: Option<(crate::teach::Said, Vec<u8>)>,
+    learned_own: Option<Instant>,
+}
+
+/// Runs for as long as GAZE does; idle until there is a state.
 pub async fn run(mgr: Arc<crate::manager::Manager>) {
+    use crate::teach::{Eyes, LIGHT_EYE, SURE};
     tokio::time::sleep(Duration::from_secs(30)).await;
-    let mut last: HashMap<String, Instant> = HashMap::new();
-    let mut debounce: HashMap<String, Debounce> = HashMap::new();
-    // What each state was taught at its last look (`teaching`), and the
-    // states taught something new since: their next clear answer is a new
-    // starting point, not a change in the scene (not logged or told).
-    let mut taught: HashMap<String, u64> = HashMap::new();
-    let mut retaught: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut failing: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let models = mgr.data_dir.join("models");
+    let mut watches: HashMap<String, Watch> = HashMap::new();
+    let mut kept = Kept::default();
     loop {
         mgr.states.carry_on_from_history();
         let asked = mgr.states.take_asked();
-        let todo: Vec<State> = mgr.states.all().into_iter().filter(State::ready).collect();
+        let todo = mgr.states.all();
         if todo.is_empty() {
             tokio::select! {
                 _ = tokio::time::sleep(Duration::from_secs(10)) => {}
@@ -1050,30 +1070,20 @@ pub async fn run(mgr: Arc<crate::manager::Manager>) {
             }
             continue;
         }
-        let models = mgr.data_dir.join("models");
-        let model_id = crate::clip::id_of(&mgr.config().ai.states_model);
-        let clip = match crate::clip::model(&models, &model_id).await {
-            Ok(c) => c,
-            Err(e) => {
-                tracing::warn!("learned states: {e:#}");
-                for s in &todo {
-                    mgr.states.set_current(&s.id, Current { note: format!("the picture model isn't ready: {e:#}"), ..Default::default() });
-                }
-                tokio::time::sleep(Duration::from_secs(120)).await;
-                continue;
-            }
-        };
+        watches.retain(|id, _| todo.iter().any(|s| s.id == *id));
         // One full-quality picture per camera per round, shared by its states.
         let mut hd_frames: HashMap<String, crate::imgutil::Frame> = HashMap::new();
+        let mut eyes: Option<Eyes> = None;
         for s in todo {
+            let model = mgr.states.model(&s.id);
+            let w = watches.entry(s.id.clone()).or_default();
             let now_asked = asked.contains(&s.id);
-            // A change seen once is looked at again on the next round (2 s),
-            // not after a whole interval: changes show in seconds.
-            let half_way = debounce.get(&s.id).is_some_and(Debounce::pending);
-            if !now_asked && !half_way && last.get(&s.id).is_some_and(|t| t.elapsed() < Duration::from_secs(s.interval_secs as u64)) {
+            // A change seen once is looked at again at once, not after a whole interval: changes show in seconds.
+            let every = if model.is_some() { Duration::from_secs(s.interval_secs as u64) } else { GATHER };
+            if !now_asked && !w.debounce.pending() && w.last.is_some_and(|t| t.elapsed() < every) {
                 continue;
             }
-            last.insert(s.id.clone(), Instant::now());
+            w.last = Some(Instant::now());
             let Some(rt) = mgr.camera(&s.camera) else {
                 mgr.states.set_current(&s.id, Current { note: "this camera was removed".into(), ..Default::default() });
                 continue;
@@ -1082,6 +1092,21 @@ pub async fn run(mgr: Arc<crate::manager::Manager>) {
                 crate::load::wait_for_cpu(85, Duration::from_secs(60)).await;
             }
             let started = Instant::now();
+            // The picture models: the sharp one only when something sees with it.
+            let sharp = model.as_ref().filter(|m| m.sharp()).map(|_| crate::clip::id_of(&mgr.config().ai.states_model));
+            if eyes.as_ref().is_none_or(|e| model.as_ref().is_some_and(|m| !e.fits(m))) {
+                match Eyes::open(&models, sharp.as_deref()).await {
+                    Ok(e) => eyes = Some(e),
+                    Err(e) => {
+                        let prev = mgr.states.current(&s.id);
+                        mgr.states.set_current(&s.id, Current { note: format!("the picture model isn't ready: {e:#}"), ..prev });
+                        continue;
+                    }
+                }
+            }
+            let Some(eyes) = eyes.clone() else { continue };
+            // (Learned with a picture model that is gone: it learns again, `learning.rs`.)
+            let model = model.filter(|m| eyes.fits(m));
             let got = match current_frame(&mgr, &rt).await {
                 Ok(f) => match hd_frames.get(&s.camera) {
                     Some(h) if rt.cfg.has_sub() && wants_hd(&s, f.width, f.height) => Ok((h.clone(), true)),
@@ -1089,10 +1114,10 @@ pub async fn run(mgr: Arc<crate::manager::Manager>) {
                 },
                 Err(e) => Err(e),
             };
+            let prev = mgr.states.current(&s.id);
             let (frame, hd) = match got {
                 Ok(x) => x,
                 Err(e) => {
-                    let prev = mgr.states.current(&s.id);
                     mgr.states.set_current(&s.id, Current { note: format!("no picture from the camera: {e:#}"), checked: Some(Local::now()), ..prev });
                     continue;
                 }
@@ -1102,71 +1127,73 @@ pub async fn run(mgr: Arc<crate::manager::Manager>) {
             }
             // (Kept for the notification's picture, if the state changes.)
             let shot = frame.clone();
-            // Examples another picture model made numbers of: made again from their pictures.
-            let s = match mgr.states.renew_examples(&s.id, &crate::clip::tag(&model_id), &clip).await {
-                Ok(Some(n)) => n,
-                Ok(None) => s,
-                Err(e) => {
-                    tracing::warn!("learned states: {}: {e:#}", s.name);
-                    s
-                }
-            };
-            let tag = crate::clip::tag(&model_id);
-            let labels: Vec<(String, Vec<Vec<f32>>)> =
-                s.labels.iter().map(|l| (l.name.clone(), l.examples.iter().filter(|e| e.m == tag).map(|e| unpack(&e.v)).collect())).collect();
-            let (c2, s2) = (clip.clone(), s.clone());
-            let verdict = tokio::task::spawn_blocking(move || -> Result<Verdict> {
-                let v = c2.region(&piece(&s2, &frame))?;
-                Ok(classify(&labels, &v))
+            let (s2, m2) = (s.clone(), model.clone());
+            let said = tokio::task::spawn_blocking(move || -> Result<(crate::teach::Said, Vec<u8>)> {
+                let p = piece(&s2, &frame).fit(THUMB);
+                let said = match &m2 {
+                    Some(m) => m.say(&eyes, &p)?,
+                    None => crate::teach::Said { name: String::new(), score: 0.0, look: eyes.look(LIGHT_EYE, &p)? },
+                };
+                Ok((said, p.jpeg(85)?))
             })
             .await;
-            let verdict = match verdict {
+            let (said, jpeg) = match said {
                 Ok(Ok(v)) => v,
                 Ok(Err(e)) => {
-                    if failing.insert(s.id.clone()) {
+                    if !std::mem::replace(&mut w.failing, true) {
                         tracing::warn!("learned state \"{}\": the picture can't be looked at: {e:#}", s.name);
                     }
                     continue;
                 }
                 Err(_) => continue,
             };
-            if failing.remove(&s.id) {
+            if std::mem::take(&mut w.failing) {
                 tracing::info!("learned state \"{}\": looked at again", s.name);
             }
-            let prev = mgr.states.current(&s.id);
             let now = Local::now();
-            let d = debounce.entry(s.id.clone()).or_default();
-            let t = teaching(&s);
-            if taught.insert(s.id.clone(), t).is_some_and(|old| old != t) {
-                retaught.insert(s.id.clone());
+            let sure = said.score >= SURE;
+            // A picture to sort: nothing learned yet, unsure, or something else than it was.
+            if (!sure || prev.label.as_deref() != Some(&said.name)) && kept.is_new(&s.id, &said.look) {
+                let whole = shot.clone();
+                let whole = tokio::task::spawn_blocking(move || whole.fit(WHOLE).jpeg(80).ok()).await.ok().flatten();
+                let r = Recent { file: String::new(), full: String::new(), at: now, camera: s.camera.clone(), event: String::new(), name: said.name.clone(), score: said.score };
+                if let Err(e) = mgr.states.add_recent(&s.id, r, &jpeg, whole.as_deref()) {
+                    tracing::debug!("learned states: {}: picture not kept: {e:#}", s.name);
+                }
+                mgr.states.bump();
             }
-            let fresh_start = verdict.label.is_some() && retaught.contains(&s.id);
-            if fresh_start {
-                retaught.remove(&s.id);
+            let Some(model) = model else {
+                let note = if s.ready() { "learning from your pictures…" } else { "" };
+                mgr.states.set_current(&s.id, Current { score: 0.0, checked: Some(now), note: note.into(), hd, ..prev });
+                continue;
+            };
+            learn_from_doubt(&mgr, &s, &model, w, &said, jpeg);
+            let d = &mut w.debounce;
+            if w.mine.replace(model.mine).is_some_and(|old| old != model.mine) {
+                w.retaught = true;
             }
-            let switch = if fresh_start {
-                // Examples or the area changed: the answer may differ though
-                // nothing in the scene did. It is taken as it is now, quietly.
+            let took = || started.elapsed().as_millis().min(u32::MAX as u128) as u32;
+            let answer = sure.then(|| said.name.clone());
+            let switch = if answer.is_some() && std::mem::take(&mut w.retaught) {
+                // Taught anew: the answer may differ though nothing in the scene did. It is taken as it is now, quietly.
                 *d = Debounce::default();
-                if verdict.label != prev.label {
-                    tracing::info!("learned states: {}: now {} (examples or area changed; not a change in the scene)", s.name, verdict.label.as_deref().unwrap_or(""));
-                    let mut cur = Current { label: verdict.label.clone(), score: verdict.score, checked: Some(now), since: Some(now), note: String::new(), hd, ..prev.clone() };
-                    cur.took_ms = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
+                if answer != prev.label {
+                    tracing::info!("learned states: {}: now {} (taught anew; not a change in the scene)", s.name, said.name);
+                    let cur = Current { label: answer, score: said.score, checked: Some(now), since: Some(now), note: String::new(), took_ms: took(), hd };
                     mgr.states.set_current(&s.id, cur);
                     continue;
                 }
                 None
-            } else if now_asked && verdict.label.is_some() && verdict.label != prev.label {
+            } else if now_asked && answer.is_some() && answer != prev.label {
                 // Asked for: a clear answer counts at once.
                 *d = Debounce::default();
-                verdict.label.clone()
+                answer.clone()
             } else {
-                d.feed(prev.label.as_deref(), verdict.label.as_deref())
+                d.feed(prev.label.as_deref(), answer.as_deref())
             };
-            let took_ms = started.elapsed().as_millis().min(u32::MAX as u128) as u32;
-            let mut cur = Current { score: verdict.score, checked: Some(now), note: String::new(), took_ms, hd, ..prev.clone() };
-            if verdict.label.is_none() {
-                cur.note = "not sure which it is".into();
+            let mut cur = Current { score: said.score, checked: Some(now), note: String::new(), took_ms: took(), hd, ..prev.clone() };
+            if !sure {
+                cur.note = format!("not sure now: looks {:.0}% like {}", said.score * 100.0, said.name);
             }
             if let Some(new) = switch {
                 cur.label = Some(new.clone());
@@ -1199,9 +1226,37 @@ pub async fn run(mgr: Arc<crate::manager::Manager>) {
             }
             mgr.states.set_current(&s.id, cur);
         }
+        // (A change seen once: half a second later again.)
+        let pause = Duration::from_millis(if watches.values().any(|w| w.debounce.pending()) { 500 } else { 2000 });
         tokio::select! {
-            _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+            _ = tokio::time::sleep(pause) => {}
             _ = mgr.states.wake.notified() => {}
+        }
+    }
+}
+
+/// Learn from an unsure look by itself: the state was sure, and the same, shortly before and after it, so that is what the
+/// picture shows. One picture in half an hour at most, and only once it is right about what the person sorted.
+fn learn_from_doubt(mgr: &crate::manager::Manager, s: &State, model: &crate::teach::Model, w: &mut Watch, said: &crate::teach::Said, jpeg: Vec<u8>) {
+    if said.score < crate::teach::SURE {
+        if w.doubt.as_ref().is_none_or(|d| said.score < d.0.score) {
+            w.doubt = Some((said.clone(), jpeg));
+        }
+        return;
+    }
+    let before = w.sure.replace((Instant::now(), said.name.clone()));
+    let (Some((at, was)), Some((guess, jpeg))) = (before, w.doubt.take()) else { return };
+    // (It must have looked most like that then, too: the door may have been open for a moment.)
+    if was == said.name
+        && was == guess.name
+        && at.elapsed() <= DOUBT
+        && model.right.is_some_and(|r| r >= TRUSTED)
+        && w.learned_own.is_none_or(|t| t.elapsed() > Duration::from_secs(1800))
+    {
+        w.learned_own = Some(Instant::now());
+        match mgr.states.add_auto(&s.id, &was, &jpeg) {
+            Ok(()) => tracing::info!("learned states: {}: an unsure look was {was}: learned from", s.name),
+            Err(e) => tracing::debug!("learned states: {}: {e:#}", s.name),
         }
     }
 }
@@ -1253,42 +1308,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn teaching_changes_with_examples_and_area_but_not_with_other_settings() {
-        let ex = |t: &str| Example { v: String::new(), thumb: t.into(), m: String::new(), full: String::new() };
-        let s = State {
-            id: "a".into(),
-            camera: "front".into(),
-            name: "Door".into(),
-            region: Some([0.1, 0.1, 0.5, 0.5]),
-            mask: String::new(),
-            interval_secs: 10,
-            notify: false,
-            labels: vec![LabelSet { name: "open".into(), examples: vec![ex("1.jpg")] }, LabelSet { name: "closed".into(), examples: vec![ex("2.jpg")] }],
-        };
-        let t = teaching(&s);
-        let mut other = s.clone();
-        (other.name, other.interval_secs, other.notify) = ("Garage".into(), 30, true);
-        assert_eq!(teaching(&other), t, "name, interval and notifying don't change the answer");
-        let mut more = s.clone();
-        more.labels[0].examples.push(ex("3.jpg"));
-        assert_ne!(teaching(&more), t, "an example added");
-        let mut fewer = s.clone();
-        fewer.labels[1].examples.clear();
-        assert_ne!(teaching(&fewer), t, "an example removed");
-        let mut area = s.clone();
-        area.region = Some([0.2, 0.1, 0.5, 0.5]);
-        assert_ne!(teaching(&area), t, "the area moved");
-        let mut remade = s;
-        remade.labels[0].examples[0].m = "other-model".into();
-        assert_ne!(teaching(&remade), t, "examples made again by another model");
-    }
-
-    #[test]
     fn changes_are_logged_and_old_ones_dropped() {
         let d = std::env::temp_dir().join(format!("gaze-sthist-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        let st = StateStore::open(&d);
+        let st = StateStore::open(&d, "states");
         let id = st.create("front", "Garage door", None, 10, false, &["open".into(), "closed".into()]).unwrap();
         let now = Local::now();
         let ch = |days: i64, from: Option<&str>, to: &str| Change { at: now - crate::clock::Duration::days(days), from: from.map(String::from), to: to.into(), pic: String::new() };
@@ -1315,7 +1339,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("gaze-sttidy-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        let st = StateStore::open(&d);
+        let st = StateStore::open(&d, "states");
         let door = st.create("front", "Garage door", None, 10, false, &["open".into(), "closed".into()]).unwrap();
         let gate = st.create("back", "Gate", None, 10, false, &["open".into()]).unwrap();
         let now = Local::now();
@@ -1360,7 +1384,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("gaze-stmarks-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        let st = StateStore::open(&d);
+        let st = StateStore::open(&d, "states");
         let door = st.create("front", "Garage door", None, 10, false, &["open".into(), "closed".into()]).unwrap();
         let other = st.create("back", "Gate", None, 10, false, &["open".into()]).unwrap();
         let now = Local::now();
@@ -1378,16 +1402,7 @@ mod tests {
     #[test]
     fn a_change_is_sent_with_the_picture_and_the_area_marked() {
         let f = crate::imgutil::Frame { width: 1920, height: 1080, rgb: Arc::new(vec![90; 1920 * 1080 * 3]) };
-        let s = State {
-            id: "a".into(),
-            camera: "c".into(),
-            name: "Garage door".into(),
-            region: Some([0.2, 0.2, 0.3, 0.3]),
-            mask: String::new(),
-            interval_secs: 10,
-            notify: true,
-            labels: vec![],
-        };
+        let s = State { name: "Garage door".into(), region: Some([0.2, 0.2, 0.3, 0.3]), ..bin() };
         let jpg = change_picture(&s, "open", &f).unwrap();
         let back = crate::imgutil::decode_jpeg(&jpg).unwrap();
         // The whole picture (made smaller to send), with the box drawn on it.
@@ -1398,77 +1413,34 @@ mod tests {
         assert!(plain.rgb.iter().all(|&v| v.abs_diff(90) < 12));
     }
 
-    /// A unit vector at an angle in a plane: similar angles = similar pictures.
-    fn at(deg: f32) -> Vec<f32> {
-        let r = deg.to_radians();
-        vec![r.cos(), r.sin(), 0.0, 0.0]
-    }
-
-    fn labels() -> Vec<(String, Vec<Vec<f32>>)> {
-        vec![("open".into(), vec![at(0.0), at(4.0), at(-3.0)]), ("closed".into(), vec![at(30.0), at(34.0)])]
+    fn bin() -> State {
+        serde_json::from_str(r#"{"id": "a", "camera": "c", "name": "Bin"}"#).unwrap()
     }
 
     #[test]
-    fn the_closest_label_wins_and_unsure_is_none() {
-        assert_eq!(classify(&labels(), &at(2.0)).label.as_deref(), Some("open"));
-        assert_eq!(classify(&labels(), &at(31.0)).label.as_deref(), Some("closed"));
-        // Right between the two: not sure.
-        let v = classify(&labels(), &at(16.5));
-        assert!(v.label.is_none(), "{v:?}");
-        // One label alone can't tell anything apart.
-        assert!(classify(&labels()[..1], &at(0.0)).label.is_none());
-        // A picture resembling nothing.
-        let far = vec![0.0, 0.0, 1.0, 0.0];
-        assert!(classify(&labels(), &far).label.is_none());
-    }
-
-    /// A state taught with day pictures and one night picture, the other
-    /// state mostly at night: the one night picture counts fully at night,
-    /// instead of being averaged with day pictures that don't look alike.
-    #[test]
-    fn every_kind_of_picture_of_a_state_counts() {
-        let l = vec![("open".to_string(), vec![at(0.0), at(2.0), at(4.0), at(60.0)]), ("closed".to_string(), vec![at(30.0), at(80.0), at(82.0), at(84.0)])];
-        assert_eq!(classify(&l, &at(61.0)).label.as_deref(), Some("open"), "open, at night");
-        assert_eq!(classify(&l, &at(81.0)).label.as_deref(), Some("closed"), "closed, at night");
-        assert_eq!(classify(&l, &at(1.0)).label.as_deref(), Some("open"), "open, by day");
-        assert_eq!(classify(&l, &at(29.0)).label.as_deref(), Some("closed"), "closed, by day");
-    }
-
-    #[test]
-    fn one_odd_example_cannot_decide_alone() {
-        let mut l = labels();
-        // A wrong "closed" example that looks like "open".
-        l[1].1.push(at(1.0));
-        // Too close to call: undecided, which changes nothing.
-        for deg in [-3.0, 0.0, 1.0, 2.0, 4.0] {
-            assert_ne!(classify(&l, &at(deg)).label.as_deref(), Some("closed"), "{deg}");
-        }
-        // Clearly closed is still closed.
-        assert_eq!(classify(&l, &at(32.0)).label.as_deref(), Some("closed"));
-    }
-
-    #[test]
-    fn a_change_must_be_seen_twice_in_a_row() {
+    fn a_change_must_be_seen_three_times_in_a_row() {
         let mut d = Debounce::default();
         assert_eq!(d.feed(Some("open"), Some("open")), None);
         assert_eq!(d.feed(Some("open"), Some("closed")), None);
         // A flicker back cancels it.
         assert_eq!(d.feed(Some("open"), Some("open")), None);
         assert_eq!(d.feed(Some("open"), Some("closed")), None);
+        assert_eq!(d.feed(Some("open"), Some("closed")), None);
         assert_eq!(d.feed(Some("open"), Some("closed")), Some("closed".into()));
         // Unsure looks change nothing and reset the count.
         assert_eq!(d.feed(Some("closed"), Some("open")), None);
         assert_eq!(d.feed(Some("closed"), None), None);
         assert_eq!(d.feed(Some("closed"), Some("open")), None);
-        // The very first answer also needs two looks.
+        // The very first answer also needs three looks.
         let mut d = Debounce::default();
+        assert_eq!(d.feed(None, Some("open")), None);
         assert_eq!(d.feed(None, Some("open")), None);
         assert_eq!(d.feed(None, Some("open")), Some("open".into()));
     }
 
     #[test]
     fn a_small_area_is_cut_from_the_full_quality_picture() {
-        let mut s = State { id: "a".into(), camera: "c".into(), name: "Bin".into(), region: None, mask: String::new(), interval_secs: 10, notify: false, labels: vec![] };
+        let mut s = State { region: None, ..bin() };
         assert!(!wants_hd(&s, 640, 360), "the whole picture is plenty");
         s.region = Some([0.1, 0.1, 0.5, 0.7]);
         assert!(!wants_hd(&s, 640, 360), "320 × 252 px");
@@ -1491,13 +1463,13 @@ mod tests {
         let (a, b) = (base.join("a"), base.join("b"));
         std::fs::create_dir_all(&a).unwrap();
         std::fs::create_dir_all(&b).unwrap();
-        let from = StateStore::open(&a);
+        let from = StateStore::open(&a, "states");
         let id = from.create("garage", "Door", None, 10, false, &["open".into(), "shut".into()]).unwrap();
-        from.add_example(&id, "open", &at(0.0), b"jpeg-1", None, "").unwrap();
-        from.add_example(&id, "shut", &at(90.0), b"jpeg-2", None, "").unwrap();
+        from.add_example(&id, "open", b"jpeg-1", None, false).unwrap();
+        from.add_example(&id, "shut", b"jpeg-2", None, false).unwrap();
         let (json, pics) = from.export();
         assert_eq!(pics.len(), 2);
-        let to = StateStore::open(&b);
+        let to = StateStore::open(&b, "states");
         let got = to.import(&json, |id, f| pics.iter().find(|p| p.0 == format!("states/{id}/{f}")).map(|p| p.1.clone())).unwrap();
         assert_eq!(got, 1);
         let s = to.get(&id).unwrap();
@@ -1505,7 +1477,7 @@ mod tests {
         let thumb = &s.labels[0].examples[0].thumb;
         assert_eq!(std::fs::read(to.example_path(&id, thumb).unwrap()).unwrap(), b"jpeg-1");
         // Opened again (after a restart): still there.
-        assert!(StateStore::open(&b).get(&id).is_some());
+        assert!(StateStore::open(&b, "states").get(&id).is_some());
         // A name that is a path is refused.
         let bad = json;
         let bad = String::from_utf8(bad).unwrap().replace(&id, "../evil");
@@ -1521,7 +1493,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("nvr-states-paint-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let st = StateStore::open(&dir);
+        let st = StateStore::open(&dir, "states");
         let id = st.create("cam", "Bin", None, 10, false, &["out".into(), "in".into()]).unwrap();
         // An L shape: columns 40..80 of rows 20..30, and rows 30..60 of columns 40..50.
         let mut cells = vec![false; MASK_W * MASK_H];
@@ -1568,16 +1540,16 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("nvr-states-cut-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let s = StateStore::open(&dir);
+        let s = StateStore::open(&dir, "states");
         let id = s.create("cam", "Door", Some([0.0, 0.0, 0.5, 0.5]), 10, false, &["open".into(), "shut".into()]).unwrap();
         let whole = scene(true, 1.0, 1);
         let jpg = |f: &crate::imgutil::Frame| f.jpeg(90).unwrap();
         let piece = whole.crop(0.0, 0.0, 0.5, 0.5);
         // With the whole picture; an old one without (its picture 320×180);
         // an old one whose picture is small.
-        s.add_example(&id, "open", &at(0.0), &jpg(&piece.fit(240)), Some(&jpg(&whole)), "").unwrap();
-        s.add_example(&id, "shut", &at(90.0), &jpg(&piece.resize(320, 180)), None, "").unwrap();
-        s.add_example(&id, "shut", &at(45.0), &jpg(&piece.resize(80, 45)), None, "").unwrap();
+        s.add_example(&id, "open", &jpg(&piece.fit(240)), Some(&jpg(&whole)), false).unwrap();
+        s.add_example(&id, "shut", &jpg(&piece.resize(320, 180)), None, false).unwrap();
+        s.add_example(&id, "shut", &jpg(&piece.resize(80, 45)), None, false).unwrap();
         let old: Vec<String> = s.get(&id).unwrap().labels.iter().flat_map(|l| &l.examples).map(|e| e.thumb.clone()).collect();
         // Outside the old area: only the one with the whole picture can be cut.
         assert_eq!(s.recut_preview(&id, Some([0.5, 0.5, 0.5, 0.5]), "").unwrap(), Recut { kept: 1, lost: 2 });
@@ -1589,7 +1561,7 @@ mod tests {
         assert_eq!(st.region, Some([0.0, 0.0, 0.25, 0.25]));
         let ex: Vec<&Example> = st.labels.iter().flat_map(|l| &l.examples).collect();
         assert_eq!(ex.len(), 2);
-        assert!(ex.iter().all(|e| e.m == RECUT && !old.contains(&e.thumb)), "new pictures, numbers to be made again");
+        assert!(ex.iter().all(|e| e.m == NO_NUMBERS && !old.contains(&e.thumb)), "new pictures");
         let cut = crate::imgutil::decode_jpeg(&std::fs::read(s.example_path(&id, &ex[0].thumb).unwrap()).unwrap()).unwrap();
         assert!(cut.width > 100, "cut from the whole picture, not the small one: {}", cut.width);
         // The old pictures are gone; the whole picture is kept.
@@ -1606,17 +1578,17 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("nvr-states-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let s = StateStore::open(&dir);
+        let s = StateStore::open(&dir, "states");
         let id = s.create("cam", "Garage door", None, 10, false, &["open".into(), "closed".into()]).unwrap();
         assert!(s.create("cam", " ", None, 10, false, &[]).is_err());
         assert!(s.create("cam", "x", None, 10, false, &["a".into(), "A".into()]).is_err());
         assert!(s.create("cam", "x", Some([0.9, 0.9, 0.5, 0.5]), 10, false, &[]).is_err());
-        s.add_example(&id, "open", &at(0.0), b"jpg", None, "").unwrap();
+        s.add_example(&id, "open", b"jpg", None, false).unwrap();
         assert!(!s.get(&id).unwrap().ready());
-        s.add_example(&id, "closed", &at(30.0), b"jpg", None, "").unwrap();
+        s.add_example(&id, "closed", b"jpg", None, false).unwrap();
         assert!(s.get(&id).unwrap().ready());
         // Survives a restart.
-        let again = StateStore::open(&dir);
+        let again = StateStore::open(&dir, "states");
         assert_eq!(again.get(&id).unwrap().labels.len(), 2);
         let thumb = again.get(&id).unwrap().labels[0].examples[0].thumb.clone();
         assert!(again.example_path(&id, &thumb).unwrap().exists());
@@ -1659,97 +1631,5 @@ mod tests {
             }
         }
         crate::imgutil::Frame { width: w, height: h, rgb: Arc::new(rgb) }
-    }
-
-    /// With the real picture model (NVR_TEST_MODELS, as below): examples
-    /// another model made are made again from their pictures, and one whose
-    /// picture is gone is kept but left out.
-    #[tokio::test]
-    async fn a_new_picture_model_makes_the_examples_again() {
-        let Ok(dir) = std::env::var("NVR_TEST_MODELS") else { return };
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let clip = crate::clip::model(Path::new(&dir), crate::clip::DEFAULT).await.unwrap();
-        let base = std::env::temp_dir().join(format!("nvr-states-renew-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(&base).unwrap();
-        let st = StateStore::open(&base);
-        let id = st.create("garage", "Door", None, 10, false, &["open".into(), "shut".into()]).unwrap();
-        let (open, shut) = (scene(true, 1.0, 1), scene(false, 1.0, 2));
-        // Made by "another model": 3 numbers that don't fit this one.
-        st.add_example(&id, "open", &[1.0, 0.0, 0.0], &open.jpeg(90).unwrap(), None, "someone/other-clip").unwrap();
-        st.add_example(&id, "shut", &[0.0, 1.0, 0.0], &shut.jpeg(90).unwrap(), None, "someone/other-clip").unwrap();
-        st.add_example(&id, "shut", &[0.0, 0.0, 1.0], b"not a picture", None, "someone/other-clip").unwrap();
-        let s = st.renew_examples(&id, "", &clip).await.unwrap().expect("made again");
-        let ex: Vec<&Example> = s.labels.iter().flat_map(|l| &l.examples).collect();
-        assert_eq!(ex.len(), 3, "nothing is dropped");
-        assert_eq!(ex.iter().filter(|e| e.m.is_empty() && unpack(&e.v).len() == 512).count(), 2);
-        // The new numbers tell the two apart.
-        let labels: Vec<(String, Vec<Vec<f32>>)> =
-            s.labels.iter().map(|l| (l.name.clone(), l.examples.iter().filter(|e| e.m.is_empty()).map(|e| unpack(&e.v)).collect())).collect();
-        assert_eq!(classify(&labels, &clip.region(&scene(true, 0.9, 3)).unwrap()).label.as_deref(), Some("open"));
-        // Nothing more to do (the unreadable one isn't tried as new work).
-        assert!(st.renew_examples(&id, "", &clip).await.unwrap().is_none());
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    /// With the real picture model (NVR_TEST_MODELS = a folder that has, or
-    /// may download, the description-search models): examples taken in
-    /// ordinary light still tell open from shut in dimmer and brighter light.
-    #[tokio::test]
-    async fn real_model_tells_a_door_open_from_shut() {
-        let Ok(dir) = std::env::var("NVR_TEST_MODELS") else { return };
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let clip = crate::clip::model(Path::new(&dir), crate::clip::DEFAULT).await.unwrap();
-        let embed = |f: &crate::imgutil::Frame| clip.region(f).unwrap();
-        let mut labels = vec![("open".to_string(), vec![]), ("closed".to_string(), vec![])];
-        for (i, light) in [0.9f32, 1.0, 1.1].into_iter().enumerate() {
-            labels[0].1.push(embed(&scene(true, light, i as u32)));
-            labels[1].1.push(embed(&scene(false, light, 10 + i as u32)));
-        }
-        let (mut worst_margin, mut wrong) = (f32::MAX, 0);
-        for (i, light) in [0.7f32, 0.8, 0.95, 1.05, 1.2, 1.35].into_iter().enumerate() {
-            for open in [true, false] {
-                let v = classify(&labels, &embed(&scene(open, light, 100 + i as u32)));
-                let want = if open { "open" } else { "closed" };
-                eprintln!("light {light}: {want} -> {:?} (score {:.3}, margin {:.3})", v.label, v.score, v.margin);
-                if v.label.as_deref() != Some(want) {
-                    wrong += 1;
-                }
-                worst_margin = worst_margin.min(v.margin);
-            }
-        }
-        eprintln!("worst margin {worst_margin:.3}");
-        assert_eq!(wrong, 0, "wrong or unsure answers");
-    }
-
-    /// With the real picture model: a state taught mostly by day with one
-    /// night picture (and the other the other way round) is still told
-    /// right at night and by day: every example counts, not only the
-    /// majority's light.
-    #[tokio::test]
-    async fn real_model_uses_the_one_night_picture_too() {
-        let Ok(dir) = std::env::var("NVR_TEST_MODELS") else { return };
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let clip = crate::clip::model(Path::new(&dir), crate::clip::DEFAULT).await.unwrap();
-        let embed = |f: &crate::imgutil::Frame| clip.region(f).unwrap();
-        let mut labels = vec![("open".to_string(), vec![]), ("closed".to_string(), vec![])];
-        for (i, light) in [1.0f32, 1.05, 1.1, 0.3].into_iter().enumerate() {
-            labels[0].1.push(embed(&scene(true, light, i as u32)));
-        }
-        for (i, light) in [0.3f32, 0.32, 0.35, 1.0].into_iter().enumerate() {
-            labels[1].1.push(embed(&scene(false, light, 10 + i as u32)));
-        }
-        let mut wrong = 0;
-        for (i, light) in [0.27f32, 0.31, 0.34, 0.97, 1.03, 1.08].into_iter().enumerate() {
-            for open in [true, false] {
-                let v = classify(&labels, &embed(&scene(open, light, 200 + i as u32)));
-                let want = if open { "open" } else { "closed" };
-                eprintln!("light {light}: {want} -> {:?} (score {:.3}, margin {:.3})", v.label, v.score, v.margin);
-                if v.label.as_deref() != Some(want) {
-                    wrong += 1;
-                }
-            }
-        }
-        assert_eq!(wrong, 0, "wrong or unsure answers");
     }
 }

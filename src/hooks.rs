@@ -49,7 +49,7 @@ pub async fn run(mgr: Arc<Manager>) {
         for rt in mgr.cameras() {
             for e in rt.events.recent() {
                 // Announced once its picture is there.
-                let Some(thumb) = e.thumb.as_ref() else { continue };
+                let Some(thumb) = e.thumb.as_ref().filter(|_| !crate::things::untold(&e)) else { continue };
                 for h in &cfg.webhooks {
                     if wanted_at(h, &rt.cfg.id, &e).is_none_or(|at| at < since) || !told.add(format!("{}|{}|{}", h.name, h.url, e.key()), now) {
                         continue;
@@ -62,7 +62,7 @@ pub async fn run(mgr: Arc<Manager>) {
                         "labels": e.labels.iter().map(|l| json!({"label": l.label, "score": l.score})).collect::<Vec<_>>(),
                         "what": if labels.is_empty() { "motion".to_string() } else { labels.join(", ") },
                         "notes": e.notes, "plates": e.plates,
-                        "faces": e.faces.iter().filter_map(|f| f.name.clone()).collect::<Vec<_>>(),
+                        "faces": e.faces.iter().filter_map(|f| f.name.clone()).collect::<Vec<_>>(), "named": e.named,
                         "mode": cfg.mode_now(),
                     });
                     // (Someone who came later may not be in the alert's picture.)

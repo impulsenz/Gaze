@@ -67,8 +67,11 @@ pub(super) async fn search(State(m): App, user: Viewer, headers: HeaderMap, Quer
         (None, Some(b)) => Some((NaiveTime::MIN, b)),
         _ => None,
     };
-    // A known person or vehicle (People & vehicles).
-    let who = (!q.who.is_empty()).then(|| m.known.get(&q.who)).flatten().map(|k| library::Who { name: k.name, plates: k.plates });
+    // A known person or vehicle (People & vehicles), or one of your own things ("named:Rex").
+    let who = match q.who.strip_prefix("named:") {
+        Some(name) => Some(library::Who { name: name.to_string(), plates: Vec::new() }),
+        None => (!q.who.is_empty()).then(|| m.known.get(&q.who)).flatten().map(|k| library::Who { name: k.name, plates: k.plates }),
+    };
     let lq = LibQuery {
         cameras: allowed_cameras(split_list(&q.cameras), visible(&user)),
         from,

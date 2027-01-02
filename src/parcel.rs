@@ -159,6 +159,11 @@ impl Spot {
         self.save();
     }
 
+    /// Whether the empty spot looks as it has been looking.
+    pub fn looks_usual(&self, sig: &[f32]) -> bool {
+        self.drift.is_none() && self.base.as_ref().is_some_and(|(b, _)| crate::zones::area_change(&b.sig, sig) <= CHANGE)
+    }
+
     /// Since when a parcel is on the spot.
     pub fn present_since(&self) -> Option<DateTime<Local>> {
         self.present.as_ref().map(|p| p.since)

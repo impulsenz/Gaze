@@ -139,6 +139,7 @@ function openDialog(cls, html, closed = () => {}) {
   return {dlg, close};
 }
 const enc = encodeURIComponent;
+const cap1 = (w) => w.charAt(0).toUpperCase() + w.slice(1);
 // A pop-out window (Live → ⧉ Pop out): the same page opened with
 // ?win=<id>. It shows only the camera grid, with its own choice of cameras
 // and its own layout, kept in this browser under "pop-<id>-…" (the shared
@@ -6493,12 +6494,14 @@ $('f-seen').onchange = () => { const v = val('f-seen'); rec.src = v.startsWith('
 // People and vehicles taught in People & vehicles: only their alerts.
 async function fillWhoFilter() {
   const sel = $('f-who'); if (!sel) return;
-  let list; try { list = await api('api/known'); } catch { return; }
+  let list, own = []; try { list = await api('api/known'); } catch { return; }
+  if (isAdmin()) { const t = await api('api/things').catch(() => null); if (t) own = t.things.flatMap(x => x.labels.filter(l => l.name !== t.other).map(l => [`named:${l.name}`, `${labelIcon(x.object)} ${l.name}`])); }
   const people = list.filter(k => k.kind === 'person'), cars = list.filter(k => k.kind !== 'person');
   const opt = (k) => `<option value="${esc(k.id)}" ${rec.who === k.id ? 'selected' : ''}>${k.kind === 'person' ? '🧑' : '🚗'} ${esc(k.name)}${k.plates && k.plates.length ? ' — ' + esc(k.plates.join(', ')) : ''}</option>`;
   sel.innerHTML = `<option value="">Anyone</option><option value="__new" ${rec.who === '__new' ? 'selected' : ''}>🆕 New faces &amp; plates to name</option>`
     + (people.length ? `<optgroup label="People (faces)">${people.map(opt).join('')}</optgroup>` : '')
-    + (cars.length ? `<optgroup label="Vehicles (number plates)">${cars.map(opt).join('')}</optgroup>` : '');
+    + (cars.length ? `<optgroup label="Vehicles (number plates)">${cars.map(opt).join('')}</optgroup>` : '')
+    + (own.length ? `<optgroup label="Your own things">${own.map(([v, t]) => `<option value="${esc(v)}" ${rec.who === v ? 'selected' : ''}>${esc(t)}</option>`).join('')}</optgroup>` : '');
   sel.hidden = false;
 }
 $('f-who').onchange = () => { rec.who = val('f-who'); loadRecordings(); };
@@ -7292,12 +7295,13 @@ function heatEmptyHint() {
 }
 // What Home Assistant told of in an alert (events.rs, TOLD_EVENT).
 const toldEvents = (e) => ((e && e.notes) || []).map(n => (/^Home Assistant: (.+)$/.exec(n) || [])[1]).filter(Boolean);
-// The people recognized in an alert, and what Home Assistant told of, named on its picture.
+// The people and your own things recognized in an alert, and what Home Assistant told of, named on its picture.
 // Known vehicles come from their plates ("Plate ABC123 — Dad's car").
 function whoTag(e) {
   const names = [...new Set(((e && e.faces) || []).map(f => f.name).filter(Boolean))];
   const cars = [...new Set(((e && e.notes) || []).map(n => (/^Plate \S+ — (.+)$/.exec(n) || [])[1]).filter(Boolean))];
-  const all = [...toldEvents(e).map(n => '🏠 ' + n), ...names.map(n => '🧑 ' + n), ...cars.map(n => '🚗 ' + n)];
+  const own = ((e && e.named) || []).map(n => `${labelIcon(n.object)} ${n.name}`);
+  const all = [...toldEvents(e).map(n => '🏠 ' + n), ...names.map(n => '🧑 ' + n), ...cars.map(n => '🚗 ' + n), ...own];
   return all.length ? `<div class="who-tag" title="${esc(all.join(', '))}">${all.map(esc).join(' · ')}</div>` : '';
 }
 // After someone is named or corrected in an opened alert: its card in the
@@ -7423,9 +7427,10 @@ async function playItem(it, card, keep = false) {
       <select class="who face-only" data-face="${i}" ${f.name ? 'hidden' : ''}><option value="">${f.name ? `Not ${esc(f.name)}? Who is it?` : 'Who is this?'}</option>${knownPeople.filter(k => k.name !== f.name).map(k => `<option value="${esc(k.id)}">${esc(k.name)}</option>`).join('')}<option value="+">New person…</option>${f.name ? '<option value="none">Not anyone I know</option>' : ''}<option value="discard">? Unknown — discard this face</option></select></div>`).join('')}</div>` : ''}
     ${e && e.plates && e.plates.length ? `<div class="plates">${e.plates.map(p => `<span class="plate">${esc(p)}</span>`).join('')}</div>` : ''}
     <dl><dt>Camera</dt><dd>${esc(it.camera_name)}</dd><dt>Time</dt><dd>${fmtDate(it.start)}</dd><dt title="How long movement, or what was detected, was seen. The video also keeps some recording from before and after.">Activity</dt><dd>${fmtDur(dur)}</dd><dt>Video length</dt><dd class="ad-vlen">…</dd>
-    ${e ? `<dt>Detected</dt><dd>${labelTags(e.labels, e.motion) || '–'}</dd><dt>Video</dt><dd>${e.clip ? 'Full-quality clip' : it.pending ? 'Standard quality until its full-quality clip is saved' : 'From continuous recording'}</dd>` : ''}
+    ${e ? `<dt>Detected</dt><dd>${labelTags(e.labels, e.motion) || '–'}</dd>${(e.named || []).length ? `<dt>Recognized</dt><dd>${e.named.map(n => `${labelIcon(n.object)} ${esc(n.name)} <span class="muted small">${Math.round(n.score * 100)}%${n.quiet ? ' · not notified' : ''}</span>`).join('<br>')}</dd>` : ''}<dt>Video</dt><dd>${e.clip ? 'Full-quality clip' : it.pending ? 'Standard quality until its full-quality clip is saved' : 'From continuous recording'}</dd>` : ''}
     ${it.size ? `<dt>Size</dt><dd>${fmtBytes(it.size)}</dd>` : ''}</dl>
     <div class="actions"><a class="btn small" href="#recordings/${enc(it.camera)}/timeline" data-at="${esc(it.start)}" title="This camera's recording on the timeline, playing from just before the alert">Open in timeline</a>
+      ${isAdmin() && e && it.thumb && (e.boxes || []).some(b => THING_WORDS[canonKind(b.label)]) ? '<button type="button" class="small ad-name" title="Teach GAZE what this is: your dog, the courier’s van, or something it takes for a person">🏷 Name it</button>' : ''}
       ${e && (e.labels || []).some(l => l.label === 'person') && (!settings || (settings.ai && (settings.ai.faces || settings.ai.plates))) ? `<button type="button" class="small op-only ad-look" title="Look through the full-quality video again for faces (and number plates), also when some were found already">🧑 Look for faces again</button>` : ''}</div>`;
   // The video's own length (it starts before the activity and goes on after it), once the player knows it.
   const vlen = () => { const el = $('rp-info').querySelector('.ad-vlen'); const d = recPlayer.dur(); if (el && rec.items[alertIdx] === it && d > 0) el.textContent = fmtDur(d); };
@@ -7433,6 +7438,8 @@ async function playItem(it, card, keep = false) {
   $('rp-info').querySelectorAll('[data-at]').forEach(a => a.onclick = (ev) => { ev.preventDefault(); closeAlert(); openFootageAt(it.camera, new Date(a.dataset.at).getTime(), {lead: 3000}); });
   // Any alert with a person (a face found or not): look through the video
   // again, then show what was found if the alert is still open.
+  const nameIt = $('rp-info').querySelector('.ad-name');
+  if (nameIt) nameIt.onclick = () => nameThing(it, e);
   const look = $('rp-info').querySelector('.ad-look');
   if (look) look.onclick = async () => {
     look.disabled = true; look.textContent = 'Looking…';
@@ -11892,7 +11899,7 @@ let lgDeb; $('lg-q').oninput = () => { clearTimeout(lgDeb); lgDeb = setTimeout(r
 // ======================================================================
 // Settings
 // ======================================================================
-const SECTIONS = ['overview', 'modes', 'servers', 'cameras', 'storage', 'display', 'ai', 'known', 'states', 'parcels', 'summary', 'longlapse', 'notify', 'notifier', 'smarthome', 'voice', 'tasks', 'hardware', 'cloud', 'watchdog', 'backup', 'users', 'system', 'logs', 'info'];
+const SECTIONS = ['overview', 'modes', 'servers', 'cameras', 'storage', 'display', 'ai', 'known', 'states', 'things', 'parcels', 'summary', 'longlapse', 'notify', 'notifier', 'smarthome', 'voice', 'tasks', 'hardware', 'cloud', 'watchdog', 'backup', 'users', 'system', 'logs', 'info'];
 let section = 'overview';
 // Pages shown as tabs of one entry in the menu (each still its own section).
 const SECTION_TABS = [[['hardware', 'GPU acceleration'], ['tasks', 'Background tasks']]];
@@ -12182,7 +12189,7 @@ function drawSettings() {
 }
 const SECTION_PAGES = {
   overview: renderOverview, modes: renderModes, servers: renderServers, cameras: renderCameras, storage: renderStorage, display: renderDisplay, ai: renderAi,
-  hardware: renderHardware, cloud: renderCloud, backup: renderBackup, users: renderUsers, known: renderKnown, states: renderStates, parcels: renderParcels,
+  hardware: renderHardware, cloud: renderCloud, backup: renderBackup, users: renderUsers, known: renderKnown, states: renderStates, things: renderThings, parcels: renderParcels,
   summary: renderSummarySettings, longlapse: renderLongLapse, notify: renderNotify, notifier: notifierPanel, smarthome: renderSmartHome, voice: renderVoice,
   tasks: renderTasks, system: renderSystemSettings, watchdog: renderWatchdog, info: renderInfo, logs: (b) => { b.innerHTML = ''; b.appendChild($('logs-box')); showLogs(); },
 };
@@ -14965,7 +14972,7 @@ function renderAi(body) {
         <div class="hint model-note"></div></div>
       <span class="p-builtin"></span><div class="p-builtin"><label class="check"><input type="checkbox" id="ai-night" ${a.night_boost !== false ? 'checked' : ''}> Night boost${tip('Dark and infrared (black & white) pictures are brightened and their contrast stretched before the AI looks at them, so people and animals are recognised better at night. Recordings aren’t changed.')}</label>
         <div class="hint">Better recognition in dark and infrared pictures.</div></div>
-      <label for="ai-stmodel">Learned states model${tip('What compares a camera’s picture with your examples on the Learned states page. The recommended one suits most; a bigger one can tell apart smaller differences but takes longer for each look. After a change, your examples are made again from their pictures by themselves. It is separate from the object recognition above and runs even when that is off.')}</label><div><select id="ai-stmodel"><option value="${esc(a.states_model || '')}">${esc(a.states_model || 'CLIP ViT-B/32 (OpenAI) (recommended)')}</option></select>
+      <label for="ai-stmodel">Learned states model${tip('What GAZE learns with from your pictures (learned states, your own things, parcels), beside a small one that is built in: it tries both and keeps the better. The recommended one suits most; a bigger one can tell apart smaller differences but takes longer for each look. After a change, GAZE learns again from your pictures by itself. It is separate from the object recognition above and runs even when that is off.')}</label><div><select id="ai-stmodel"><option value="${esc(a.states_model || '')}">${esc(a.states_model || 'CLIP ViT-B/32 (OpenAI) (recommended)')}</option></select>
         <div class="hint model-note"></div></div>
     </div>
     <div class="hint" id="ai-status" style="margin-top:10px"></div>
@@ -16283,21 +16290,103 @@ function stAreaDraw(root, st) {
   const x = cv.getContext('2d'); x.fillStyle = 'rgba(80, 160, 255, 0.45)';
   decodeMask(st.mask).forEach((v, i) => { if (v) x.fillRect(i % MASK_W, Math.floor(i / MASK_W), 1, 1); });
 }
-const stThumb = (st, admin) => (f) => `<span class="st-thumb"><img src="api/states/${enc(st.id)}/examples/${enc(f)}" alt="" loading="lazy">${admin ? `<button type="button" class="st-x" data-f="${esc(f)}" title="Remove this example">×</button>` : ''}</span>`;
-// Every example of one state, in a dialog that scrolls; removing one keeps it open.
+const stThumb = (st, admin) => (l, f) => `<span class="st-thumb"><img src="api/states/${enc(st.id)}/examples/${enc(f)}" alt="" loading="lazy">${(l.auto || []).includes(f) ? '<i class="st-auto" title="GAZE sorted this one by itself">✦</i>' : ''}${admin ? `<button type="button" class="st-x" data-f="${esc(f)}" title="Remove this example">×</button>` : ''}</span>`;
+// The first pictures of a name, and how many more there are.
+const stTiles = (st, l, admin) => {
+  const n = l.examples.length, shown = n > ST_SHOWN ? ST_SHOWN - 1 : n;
+  return (l.examples.slice(-shown || n).reverse().map(f => stThumb(st, admin)(l, f)).join('') || '<span class="muted small">None yet</span>')
+    + (n > ST_SHOWN ? `<button type="button" class="st-more" data-l="${esc(l.name)}" title="See all ${n} pictures, or move some">+${n - (ST_SHOWN - 1)}<small>more</small></button>` : '');
+};
+// Pictures to say something about: click the ones that show the same (Shift: all between), then the name it is.
+// pics: {file, src, cap, title}; drop: the button for the ones of no use; done(files) after each answer.
+function stPicker(box, st, pics, {drop, done, skip = ''}) {
+  const chosen = new Set(); let last = -1;
+  box.innerHTML = `<div class="st-sortbar"><button type="button" class="small st-all"></button><span class="muted small st-n"></span>
+      ${st.labels.filter(l => l.name !== skip).map(l => `<button type="button" class="small st-is" data-l="${esc(l.name)}"><i style="background:${stColour(st, l.name)}"></i>${esc(l.name)}</button>`).join('')}
+      ${st.object ? '<button type="button" class="small st-is" data-new="1">＋ New name…</button>' : ''}<button type="button" class="small st-is st-drop">${esc(drop)}</button></div>
+    <div class="st-sortgrid">${pics.map((p, i) => `<button type="button" class="st-tile" data-i="${i}" aria-pressed="false" title="${esc(p.title || '')}"><img src="${p.src}" alt="" loading="lazy"><span>${p.cap || ''}</span></button>`).join('')}</div>`;
+  const tiles = () => [...box.querySelectorAll('.st-tile')];
+  const show = () => {
+    const all = tiles();
+    all.forEach(t => t.setAttribute('aria-pressed', chosen.has(t.dataset.i)));
+    box.querySelector('.st-n').textContent = chosen.size ? `${chosen.size} chosen. They show:` : 'Choose the pictures that show the same, then say what it is:';
+    box.querySelector('.st-all').textContent = chosen.size ? 'Choose none' : 'Choose all';
+    box.querySelectorAll('.st-is').forEach(b => b.disabled = !chosen.size);
+    box.dataset.chosen = chosen.size || '';
+  };
+  box.querySelector('.st-sortgrid').onclick = (e) => {
+    const t = e.target.closest('.st-tile'); if (!t) return;
+    const all = tiles(), i = all.indexOf(t), on = !chosen.has(t.dataset.i);
+    const from = e.shiftKey && last >= 0 ? Math.min(last, i) : i, to = e.shiftKey && last >= 0 ? Math.max(last, i) : i;
+    all.slice(from, to + 1).forEach(x => on ? chosen.add(x.dataset.i) : chosen.delete(x.dataset.i));
+    last = i; show();
+  };
+  box.querySelector('.st-all').onclick = () => { if (chosen.size) chosen.clear(); else tiles().forEach(t => chosen.add(t.dataset.i)); show(); };
+  box.querySelectorAll('.st-is').forEach(b => b.onclick = async () => {
+    let label = b.dataset.l || null;
+    if (b.dataset.new) { label = (await askText('What is it called?') || '').trim(); if (!label) return; }
+    const files = [...chosen].map(i => pics[+i].file);
+    box.querySelectorAll('.st-is').forEach(x => x.disabled = true);
+    try { await api(`api/states/${enc(st.id)}/sort`, {method: 'POST', json: {files, label}}); } catch (e) { toast(e.message, true); }
+    chosen.clear(); last = -1; await done(files);
+  });
+  show();
+}
+// Every picture of one name, in a window that scrolls: look through them, move the wrong ones, or remove them.
 function stLibrary(st, label, admin, changed) {
-  const l = st.labels.find(x => x.name === label); if (!l) return;
   let fewer = false;
   const {dlg, close} = openDialog('wn-dlg st-lib', '', () => { if (fewer) changed(); });
   const paint = () => {
-    dlg.innerHTML = `<div class="row" style="justify-content:space-between;margin-bottom:10px"><b>${esc(st.name)}: ${esc(label)} <span class="muted small">· ${l.examples.length} example${l.examples.length === 1 ? '' : 's'}</span></b><button type="button" class="small" data-x title="Close">✕</button></div>
-      <div class="st-lib-grid">${l.examples.map(stThumb(st, admin)).join('') || '<span class="muted">None left</span>'}</div>`;
-    dlg.querySelectorAll('.st-x').forEach(b => b.onclick = async () => {
-      try { await api(`api/states/${enc(st.id)}/examples/${enc(b.dataset.f)}`, {method: 'DELETE'}); l.examples = l.examples.filter(x => x !== b.dataset.f); fewer = true; paint(); } catch (e) { toast(e.message, true); }
-    });
+    const l = st.labels.find(x => x.name === label) || {examples: []}, n = l.examples.length;
+    dlg.innerHTML = `<div class="row" style="justify-content:space-between;margin-bottom:10px"><b>${esc(st.name)}: ${esc(label)} <span class="muted small">· ${n} picture${n === 1 ? '' : 's'}</span></b><button type="button" class="small" data-x title="Close">✕</button></div><div class="st-pics"></div>`;
+    const box = dlg.querySelector('.st-pics');
+    const pics = l.examples.slice().reverse().map(f => ({file: f, src: `api/states/${enc(st.id)}/examples/${enc(f)}`, cap: (l.auto || []).includes(f) ? '✦ sorted by GAZE' : ''}));
+    if (admin && n) stPicker(box, st, pics, {drop: 'Remove', skip: label, done: async () => { fewer = true; await stFresh(st); paint(); }});
+    else box.innerHTML = `<div class="st-sortgrid">${pics.map(p => `<span class="st-tile"><img src="${p.src}" alt="" loading="lazy"></span>`).join('') || '<span class="muted">None left</span>'}</div>`;
   };
   paint();
   dlg.onclick = (e) => { if (e.target === dlg) close(); };
+}
+// A state (or one of your own things) as the server has it now.
+async function stFresh(st) {
+  const now = st.object ? (await api('api/things')).things : await api('api/states');
+  return Object.assign(st, now.find(x => x.id === st.id) || {});
+}
+// What it has learned so far, and what would help.
+function stLearned(st) {
+  const l = st.learning || {}, pc = l.right == null ? null : Math.round(l.right * 100);
+  if (l.error) return `<span class="errc">It couldn't learn from these pictures: ${esc(l.error)}</span>`;
+  const is = l.pictures ? `Learned from <b>${l.pictures}</b> pictures${pc == null ? '' : ` · right about <b>${pc}</b> of 100 it hadn't seen`}` : '';
+  if (l.now) return `⏳ Learning…${is ? ` <span class="muted">(until it is done: ${is})</span>` : ''}`;
+  if (!is) return `<span class="muted">Nothing learned yet: say what a few pictures of ${st.labels.length > 2 ? 'two or more of these' : 'both'} show, and GAZE learns by itself.</span>`;
+  return `🎓 ${is}${pc == null ? ' <span class="muted">· with three or more pictures of each, GAZE also tests itself</span>' : pc < 90 ? ' <span class="muted">· sort more pictures, above all of the ones it mixes up</span>' : ''}`;
+}
+// Looking through the recordings (or alerts) for pictures, by id. It takes a minute or two; the Tasks window shows it.
+const stLooking = new Set();
+async function stCollect(st) {
+  if (stLooking.has(st.id)) return;
+  stLooking.add(st.id); if (stRefresh) stRefresh();
+  try { const r = await api(`api/states/${enc(st.id)}/collect`, {method: 'POST'}); toast(r.found ? `${st.name}: ${r.found} pictures found. Say what they show under ${st.object ? 'Settings → Your own things' : 'Settings → Learned states'}` : `${st.name}: no new pictures found`); }
+  catch (e) { toast(`${st.name}: ${e.message}`, true); }
+  finally { stLooking.delete(st.id); if (stRefresh) stRefresh(); }
+}
+const stSortHtml = (st) => `<b class="small st-sub">Pictures to sort${tip(`GAZE keeps the pictures it isn't sure of here, and finds some in ${st.object ? 'your alerts' : 'the recordings, from every hour of the day'}. Each one you sort teaches it more. What it is sure of, it learns from by itself (marked ✦).`)}</b>
+  <div class="st-sort"><div class="st-pics"></div><div class="row"><button type="button" class="small st-find">🔍 Look through ${st.object ? 'the alerts' : 'the recordings'}</button><span class="muted small st-finding"></span></div></div>`;
+// The pictures waiting to be sorted, on a card. changed: after each answer.
+async function stSort(el, st, changed) {
+  const box = el.querySelector('.st-sort'); if (!box) return;
+  const find = box.querySelector('.st-find'), busy = stLooking.has(st.id);
+  find.disabled = busy; find.onclick = () => stCollect(st);
+  box.querySelector('.st-finding').textContent = busy ? 'Looking, this takes a minute or two…' : '';
+  const pics = box.querySelector('.st-pics');
+  // (Not under the hands of somebody choosing.)
+  if (pics.dataset.chosen || pics.dataset.n === String(st.recent)) return;
+  pics.dataset.n = st.recent;
+  let list; try { list = await api(`api/states/${enc(st.id)}/recent`); } catch (e) { pics.innerHTML = `<span class="errc small">${esc(e.message)}</span>`; return; }
+  if (!list.length) { pics.innerHTML = `<span class="muted small">None waiting. What GAZE isn't sure of from now on comes here.</span>`; return; }
+  stPicker(pics, st, list.map(x => ({file: x.file, src: `api/states/${enc(st.id)}/recent/${enc(x.file)}`,
+    cap: x.name ? `${esc(x.name)}? <em>${Math.round(x.score * 100)}%</em>` : esc(fmtDate(x.at, 'D MMM HH:mm')), title: `${st.object ? (cam(x.camera) || {name: ''}).name + ' · ' : ''}${fmtDate(x.at)}`})),
+    {drop: 'Of no use', done: async () => { pics.dataset.n = ''; pics.dataset.chosen = ''; await changed(); }});
 }
 // A learned state's colour for one of its labels (its pills, ◆ marks and timeline).
 function stColour(st, l) { const i = st.labels.findIndex(x => x.name === l); return `var(${ST_COLOURS[i < 0 ? ST_COLOURS.length - 1 : i % ST_COLOURS.length]})`; }
@@ -16402,7 +16491,13 @@ async function stFromRecordings(st, label, changed) {
   stAreaDraw(dlg, st);
   show(T, true);
 }
+// The pictures on a card: remove one, or see all of a name.
+function stWirePics(el, st, admin, again) {
+  el.querySelectorAll('.st-x').forEach(b => b.onclick = async () => { try { await api(`api/states/${enc(st.id)}/examples/${enc(b.dataset.f)}`, {method: 'DELETE'}); again(); } catch (e) { toast(e.message, true); } });
+  el.querySelectorAll('.st-more, .st-open').forEach(b => b.onclick = () => stLibrary(st, b.dataset.l, admin, again));
+}
 // Teach GAZE what a camera sees: "Garage door: open / closed". See states.rs.
+let stNew = '';
 async function renderStates(body) {
   const list = await api('api/states');
   if (!drawnHere(body, 'states')) return;
@@ -16412,13 +16507,16 @@ async function renderStates(body) {
   // The answer, when it was last looked at and how long that took.
   const stNow = (st) => {
     const c = st.current || {};
-    if (!st.ready) return `<span class="tag">Needs two states with examples</span>`;
-    const badge = c.label ? `<span class="st-pill" style="--c:${stColour(st, c.label)}">${esc(c.label)}</span> <span class="muted small">since ${fmtDate(c.since)} · ${Math.round((c.score || 0) * 100)}% alike</span>`
+    if (!st.ready) return `<span class="tag">Nothing learned yet</span>`;
+    const badge = c.label ? `<span class="st-pill" style="--c:${stColour(st, c.label)}">${esc(c.label)}</span> <span class="muted small">since ${fmtDate(c.since)} · ${Math.round((c.score || 0) * 100)}% sure</span>`
       : `<span class="muted small">${esc(c.note || 'Looking…')}</span>`;
     const when = c.checked ? `Checked ${fmtAgo(c.checked)} (${fmtTime(c.checked)})` : 'Not checked yet';
     const how = c.checked && c.took_ms ? ` · took ${(c.took_ms / 1000).toFixed(1)} s · ${c.hd ? 'full-quality picture' : 'analysis picture'}` : '';
     return `${badge}${c.label && c.note ? ` <span class="muted small">· ${esc(c.note)}</span>` : ''}<div class="muted small">${when}${how}</div>`;
   };
+  const stLabels = (st) => st.labels.map(l => `<div class="st-label"><div class="st-lhead"><i style="background:${stColour(st, l.name)}"></i><b>${esc(l.name)}</b><button type="button" class="small st-open" data-l="${esc(l.name)}" title="See them all, move the wrong ones or remove some">${l.examples.length} picture${l.examples.length === 1 ? '' : 's'}</button></div>
+          <div class="st-ex">${stTiles(st, l, admin)}</div>
+          ${admin ? `<div class="row st-addrow"><button type="button" class="small st-add" data-l="${esc(l.name)}" title="Add the camera's picture now">＋ The camera now</button><button type="button" class="small st-addrec" data-l="${esc(l.name)}" title="Go back and forth through this camera's recordings and add moments that show ${esc(l.name)}">＋ From recordings</button></div>` : ''}</div>`).join('');
   // One card per state: what it is now and its history on the left, its
   // settings always open on the right, its examples (one tile per state) below.
   const card = (st) => {
@@ -16430,16 +16528,16 @@ async function renderStates(body) {
         <div class="st-top"><div class="surface lc-live st-live" title="${esc(camName(st.camera))} now${area !== 'the whole picture' ? ' (blue: the area GAZE looks at)' : ''}"><img alt="The camera now"><div class="msg">Connecting…</div>${stAreaOverlay(st)}
           ${admin ? `<button type="button" class="small st-area2" title="Make the area bigger or smaller (GAZE keeps the whole picture with each example and cuts them again)">✎ Area</button>` : ''}</div>
           <div class="st-now">${stNow(st)}</div></div>
-        ${st.ready ? histBox('Each time the state changed, as GAZE saw it (two looks agreeing). Kept 90 days, with a picture of the area at the change. Hover the bar for how long each lasted; while GAZE was off it shows what was last seen.') : ''}
-        <b class="small st-sub">Examples${tip('Pictures of the area in each state. Three or four per state, in different light (day, night, sun, rain), is plenty.')}</b>
-        <div class="st-labels">${st.labels.map(l => `<div class="st-label"><div class="st-lhead"><i style="background:${stColour(st, l.name)}"></i><b>${esc(l.name)}</b><span class="muted small">${l.examples.length} example${l.examples.length === 1 ? '' : 's'}</span></div>
-          <div class="st-ex">${(() => { const n = l.examples.length, shown = n > ST_SHOWN ? ST_SHOWN - 1 : n; return l.examples.slice(0, shown).map(stThumb(st, admin)).join('') || '<span class="muted small">None yet</span>'; })()}${l.examples.length > ST_SHOWN ? `<button type="button" class="st-more" data-l="${esc(l.name)}" title="See all ${l.examples.length} examples">+${l.examples.length - (ST_SHOWN - 1)}<small>more</small></button>` : ''}</div>
-          ${admin ? `<div class="row st-addrow"><button type="button" class="small st-add" data-l="${esc(l.name)}" title="The camera's picture now">＋ Add example now</button><button type="button" class="small st-addrec" data-l="${esc(l.name)}" title="Go back and forth through this camera's recordings and add moments that show ${esc(l.name)}">＋ From recordings</button></div>` : ''}</div>`).join('')}
-          ${admin ? `<div class="st-label st-label-new"><div class="st-lhead"><b>Another state</b></div><input type="text" class="st-newl" maxlength="40" placeholder="e.g. “ajar”"><button type="button" class="small st-addnew">＋ Add example now</button></div>` : ''}</div>
+        ${st.ready ? histBox('Each time the state changed, as GAZE saw it (three looks agreeing). Kept 90 days, with a picture of the area at the change. Hover the bar for how long each lasted; while GAZE was off it shows what was last seen.') : ''}
+        <div class="st-learn small">${stLearned(st)}</div>
+        ${admin ? stSortHtml(st) : ''}
+        <b class="small st-sub">What it learned from${tip('The pictures of each state. The more kinds of light there are among them (day, night, sun, rain), the better: twenty or so of each is plenty.')}</b>
+        <div class="st-labels">${stLabels(st)}
+          ${admin ? `<div class="st-label st-label-new"><div class="st-lhead"><b>Another state</b></div><input type="text" class="st-newl" maxlength="40" placeholder="e.g. “ajar”"><button type="button" class="small st-addnew">＋ The camera now</button></div>` : ''}</div>
       </div>
       ${admin ? `<div class="st-side"><b class="small st-sub">Settings</b>
         <label>Name<input type="text" class="st-name" maxlength="40" value="${esc(st.name)}"></label>
-        <label><span>Look every${tip('How often GAZE compares the camera’s picture with your examples.')}</span><span class="row"><input type="number" class="st-int" min="2" max="3600" value="${st.interval_secs}" style="width:90px"><span class="muted">seconds</span></span></label>
+        <label><span>Look every${tip('How often GAZE looks at the camera’s picture.')}</span><span class="row"><input type="number" class="st-int" min="2" max="3600" value="${st.interval_secs}" style="width:90px"><span class="muted">seconds</span></span></label>
         <div class="st-f"><span>Area${tip('The piece of the picture that matters, painted with the brush. A small area (just the garage door) tells states apart much more reliably than the whole picture; a small area is cut from the camera’s full-quality main stream so it stays sharp. Changing it cuts your examples to the new area (from the whole picture GAZE keeps with each).')}</span><span class="row"><button type="button" class="small st-area">${st.region ? 'Change the area' : 'Choose an area'}</button><span class="muted small">${area}</span></span></div>
         <div class="hint">Notifications when it changes: <a href="#settings/notify">Settings → Notifications</a> (Learned states).</div>
         <div class="actions"><button type="button" class="primary st-save">Save</button><button type="button" class="danger st-del">Delete</button></div>
@@ -16447,9 +16545,9 @@ async function renderStates(body) {
       ${admin ? '<div class="st-pick" hidden></div>' : ''}
     </div>`;
   };
-  body.innerHTML = `<div class="card"><h2>Learned states${tip('Show GAZE a few pictures of each state and it tells them apart by itself. It uses the same picture model as search by description (420 MB, downloaded once), runs on this computer and never affects recording.')}</h2>
-    <p class="muted" style="margin-top:0">Teach GAZE what a camera is looking at: <b>garage door</b> open or closed, <b>bin</b> out or in, <b>gate</b>, a <b>light</b> on or off. Make one, then press <b>Add example</b> while the scene is in each state — three or four examples per state is plenty, taken in different light. The answer shows here, goes to Home Assistant and can notify you when it changes.</p>
-    ${admin ? `<p class="hint st-model">Picture model: <b>${esc(settings.ai.states_model || 'CLIP ViT-B/32 (OpenAI) (recommended)')}</b> — change it in <a href="#settings/ai">AI &amp; models</a>.</p>` : ''}
+  body.innerHTML = `<div class="card"><h2>Learned states${tip('GAZE trains a small network on the pictures you sort. Everything stays on this computer and works without the internet, and it never affects recording.')}</h2>
+    <p class="muted" style="margin-top:0">Teach GAZE what a camera is looking at: a <b>window</b> or <b>garage door</b> open or closed, the <b>bin</b> out or in, a <b>light</b> on or off. Make one and paint the spot: GAZE then finds pictures of it in the recordings by itself, at all hours of the day. You only say which is which, and it keeps learning from there. The answer shows here, goes to Home Assistant and can notify you when it changes.</p>
+    ${admin ? `<p class="hint st-model">GAZE sees with a small picture model that is built in, and with the sharp one when that does better: <b>${esc(settings.ai.states_model || 'CLIP ViT-B/32 (OpenAI) (recommended)')}</b> (<a href="#settings/ai">AI &amp; models</a>).</p>` : ''}
     ${admin ? `<div class="form">
       <label for="st-cam">Camera</label><div><select id="st-cam">${cams.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}</select></div>
       <label for="st-nm">What to watch</label><div><input type="text" id="st-nm" maxlength="40" placeholder="Garage door"></div>
@@ -16457,9 +16555,19 @@ async function renderStates(body) {
     </div><div class="actions"><button type="button" class="primary" id="st-new">Create</button></div>` : '<p class="muted">Only an admin can change these.</p>'}</div>
     ${list.map(card).join('') || '<div class="card muted">Nothing learned yet.</div>'}`;
   const again = () => drawSection(body);
+  // Pictures were sorted: what the card shows of it, without drawing the page again under the pointer.
+  const sorted = async (id) => {
+    const st = list.find(x => x.id === id), el = body.querySelector(`.st-card[data-id="${CSS.escape(id)}"]`), was = st.ready;
+    await stFresh(st); if (!el || !el.isConnected) return;
+    if (st.ready !== was) return again();
+    el.querySelectorAll('.st-label:not(.st-label-new)').forEach(x => x.remove());
+    el.querySelector('.st-labels').insertAdjacentHTML('afterbegin', stLabels(st));
+    el.querySelector('.st-learn').innerHTML = stLearned(st);
+    wireLabels(el, st); stSort(el, st, () => sorted(id));
+  };
   if (admin) $('st-new').onclick = async () => {
     const labels = val('st-ls').split(',').map(x => x.trim()).filter(Boolean);
-    try { await api('api/states', {method: 'POST', json: {camera: val('st-cam'), name: val('st-nm'), labels}}); toast('Created — now add an example of each state'); again(); } catch (e) { toast(e.message, true); }
+    try { const r = await api('api/states', {method: 'POST', json: {camera: val('st-cam'), name: val('st-nm'), labels}}); stNew = r.id; toast('Created: now paint the spot it is about'); again(); } catch (e) { toast(e.message, true); }
   };
   // Keep the answers and "checked … ago" up to date while the page is open
   // (every 5 s, and at once when the status says an answer changed).
@@ -16471,6 +16579,7 @@ async function renderStates(body) {
       const now = await api('api/states').catch(() => null);
       (now || []).forEach(st => {
         const card = body.querySelector(`.st-card[data-id="${CSS.escape(st.id)}"]`), el = card && card.querySelector('.st-now'); if (el && !el.dataset.busy) el.innerHTML = stNow(st);
+        if (card) { card.querySelector('.st-learn').innerHTML = stLearned(st); stSort(card, st, () => sorted(st.id)); }
         // Changed since the history was drawn: draw it again (also moves "now" along).
         const hb = card && card.querySelector('.st-hist');
         if (hb && hb.dataset.label !== undefined && (hb.dataset.label !== ((st.current && st.current.label) || '') || Date.now() - (hb._drawn || 0) > 60000)) { hb._drawn = Date.now(); stHistory(card, st, +hb.dataset.hours || 24); }
@@ -16480,14 +16589,28 @@ async function renderStates(body) {
   };
   stRefresh = live;
   liveTimer = setTimeout(live, 5000);
+  // A state's pictures: add, look through, remove.
+  const wireLabels = (el, st) => {
+    const id = st.id;
+    const addEx = async (label) => {
+      if (!label.trim()) return toast('Name the state first', true);
+      const g = st.region;
+      if (!await liveCheck(st.camera, {title: `${st.name}: ${label.trim()}`, text: `Check the camera shows <b>${esc(label.trim())}</b> right now${g ? ' in the marked area' : ''}, then save this picture as an example of it.`, ok: 'Save as an example',
+        overlay: stAreaOverlay(st), opened: (d) => stAreaDraw(d, st)})) return;
+      try { await api(`api/states/${enc(id)}/examples`, {method: 'POST', json: {label}}); toast('Example added'); again(); } catch (e) { toast(e.message, true); } };
+    el.querySelectorAll('.st-add').forEach(b => b.onclick = () => addEx(b.dataset.l));
+    const an = el.querySelector('.st-addnew'); if (an) an.onclick = () => addEx(el.querySelector('.st-newl').value);
+    // From the footage: a pop-up to find a moment of this camera's recordings.
+    el.querySelectorAll('.st-addrec').forEach(b => b.onclick = () => stFromRecordings(st, b.dataset.l, again));
+    stWirePics(el, st, admin, again);
+  };
   body.querySelectorAll('.st-card').forEach(el => {
     const id = el.dataset.id, st = list.find(x => x.id === id);
     const lv = el.querySelector('.st-live');
     if (lv) { stAreaDraw(lv, st); liveWhileShown(lv.querySelector('img'), st.camera); }
     const a2 = el.querySelector('.st-area2');
     if (a2) a2.onclick = () => { el.querySelector('.st-area').click(); el.querySelector('.st-pick').scrollIntoView({behavior: 'smooth', block: 'nearest'}); };
-    // Examples from the footage: a pop-up to find a moment of this camera's recordings (stFromRecordings).
-    el.querySelectorAll('.st-addrec').forEach(b => b.onclick = () => stFromRecordings(st, b.dataset.l, again));
+    stSort(el, st, () => sorted(id));
     const span = el.querySelector('.st-span');
     if (span) {
       stHistory(el, st, 24);
@@ -16499,16 +16622,7 @@ async function renderStates(body) {
       try { const r = await api(`api/states/${enc(id)}/check`, {method: 'POST'}); box.innerHTML = stNow(r); } catch (e) { toast(e.message, true); }
       finally { delete box.dataset.busy; chk1.disabled = false; chk1.textContent = '↻ Check now'; }
     };
-    const addEx = async (label) => {
-      if (!label.trim()) return toast('Name the state first', true);
-      const g = st.region;
-      if (!await liveCheck(st.camera, {title: `${st.name}: ${label.trim()}`, text: `Check the camera shows <b>${esc(label.trim())}</b> right now${g ? ' in the marked area' : ''}, then save this picture as an example of it.`, ok: 'Save as an example',
-        overlay: stAreaOverlay(st), opened: (d) => stAreaDraw(d, st)})) return;
-      try { await api(`api/states/${enc(id)}/examples`, {method: 'POST', json: {label}}); toast('Example added'); again(); } catch (e) { toast(e.message, true); } };
-    el.querySelectorAll('.st-add').forEach(b => b.onclick = () => addEx(b.dataset.l));
-    const an = el.querySelector('.st-addnew'); if (an) an.onclick = () => addEx(el.querySelector('.st-newl').value);
-    el.querySelectorAll('.st-x').forEach(b => b.onclick = async () => { try { await api(`api/states/${enc(id)}/examples/${enc(b.dataset.f)}`, {method: 'DELETE'}); again(); } catch (e) { toast(e.message, true); } });
-    el.querySelectorAll('.st-more').forEach(b => b.onclick = () => stLibrary(st, b.dataset.l, admin, again));
+    wireLabels(el, st);
     const del = el.querySelector('.st-del'); if (!del) return;
     del.onclick = async () => { if (await askOk(`Forget “${st.name}” and all its examples?`)) { try { await api(`api/states/${enc(id)}`, {method: 'DELETE'}); again(); } catch (e) { toast(e.message, true); } } };
     // The area: painted on the live picture with the brush, as motion areas
@@ -16528,7 +16642,8 @@ async function renderStates(body) {
         <div class="row mask-tools" style="margin-top:6px"><div class="seg st-tool"><button type="button" class="small on" data-v="paint">🖌 Paint</button><button type="button" class="small" data-v="erase">⌫ Erase</button></div>
           <label class="muted small" style="margin:0">Brush <select class="small st-brush"><option value="1">Fine</option><option value="3">Small</option><option value="7" selected>Medium</option><option value="15">Large</option></select></label>
           <button type="button" class="small st-whole" data-touch>Clear: the whole picture</button></div>
-        <div class="hint">Paint over what matters (just the garage door, the gate) — the rest of the picture is ignored. Right-click or Shift to erase. GAZE keeps the whole picture with every example, so the area can be made bigger or smaller at any time: Save cuts the examples to it again.</div>`;
+        <div class="hint">Paint over what matters (just the window, the garage door), then Save: GAZE looks for pictures of it in the recordings by itself. For the whole picture, press “Look through the recordings” without painting.</div>
+        <div class="hint">Paint closely — the rest of the picture is ignored. Right-click or Shift to erase. GAZE keeps the whole picture with every example, so the area can be made bigger or smaller at any time: Save cuts the examples to it again.</div>`;
       const img = box.querySelector('img'), msg = box.querySelector('.msg');
       img.onload = () => { msg.hidden = true; };
       const unbind = Live.bind(img, st.camera, 'sub'), release = wantLive(st.camera);
@@ -16537,6 +16652,8 @@ async function renderStates(body) {
       const paint = wirePainter({cv: box.querySelector('canvas'), cells: () => cells, rgba: [80, 160, 255, 120], tools: box.querySelector('.st-tool'), brush: box.querySelector('.st-brush'), brushKey: 'stBrush', brushDefault: '7', changed: () => { areaChanged = true; }});
       box.querySelector('.st-whole').onclick = () => { cells.fill(false); areaChanged = true; paint(); };
     };
+    // Just made: the next step is its area.
+    if (stNew === id) { stNew = ''; el.querySelector('.st-area').click(); el.querySelector('.st-pick').scrollIntoView({block: 'center'}); }
     el.querySelector('.st-save').onclick = async () => {
       const area = areaChanged ? {region: null, mask: encodeCells(cells)} : {region: st.region, mask: st.mask || ''};
       const body = {name: el.querySelector('.st-name').value, ...area, interval_secs: Math.round(+el.querySelector('.st-int').value) || 10, notify: st.notify};
@@ -16552,9 +16669,123 @@ async function renderStates(body) {
         }
         const r = await api(`api/states/${enc(id)}`, {method: 'PUT', json: body});
         toast(r.kept ? `Saved — ${r.kept} example${r.kept === 1 ? '' : 's'} cut to the new area` : 'Saved'); again();
+        // (Nothing to learn from yet, or what there was is of another area: GAZE finds pictures of this one.)
+        if (areaChanged) stCollect(st);
       } catch (e) { toast(e.message, true); }
     };
   });
+}
+
+// ---------- Settings → Your own things (admin) ----------
+// "Rex" among the dogs, "the courier's van" among the vehicles: things.rs.
+const THING_WORDS = {person: 'people', vehicle: 'vehicles', dog: 'dogs', cat: 'cats', bird: 'birds', bicycle: 'bicycles', horse: 'horses', sheep: 'sheep', cow: 'cows'};
+const thingWord = (o) => THING_WORDS[o] || o;
+async function renderThings(body) {
+  const {things: list, objects, other} = await api('api/things');
+  if (!drawnHere(body, 'things')) return;
+  const cams = (status && status.cameras) || [], again = () => drawSection(body);
+  const where = (st) => st.cameras.length ? st.cameras.map(c => (cam(c) || {name: 'removed camera'}).name).join(', ') : 'all cameras';
+  const labels = (st) => st.labels.map(l => `<div class="st-label"><div class="st-lhead"><i style="background:${stColour(st, l.name)}"></i><b>${esc(l.name)}</b><button type="button" class="small st-open" data-l="${esc(l.name)}" title="See them all, move the wrong ones or remove some">${l.examples.length} picture${l.examples.length === 1 ? '' : 's'}</button><span class="muted small">${l.name === other ? ` · any other ${esc(thingWord(st.object))}` : ''}</span></div>
+      <div class="st-ex">${stTiles(st, l, true)}</div></div>`).join('');
+  const sure = (st) => (st.learning.right || 0) >= 0.9;
+  const card = (st) => `<div class="card st-card" data-id="${esc(st.id)}">
+      <div class="st-head"><div class="st-title"><h3>${labelIcon(st.object)} ${esc(st.name)}</h3><span class="muted small">Among the ${esc(thingWord(st.object))} on ${esc(where(st))}</span></div></div>
+      <div class="st-grid"><div class="st-main">
+        <div class="st-learn small">${stLearned(st)}</div>
+        ${stSortHtml(st)}
+        <b class="small st-sub">What it learned from</b>
+        <div class="st-labels">${labels(st)}</div>
+      </div>
+      <div class="st-side"><b class="small st-sub">Settings</b>
+        <label>Name<input type="text" class="st-name" maxlength="40" value="${esc(st.name)}"></label>
+        <div class="st-f"><span>Don't notify me about${tip('An alert in which only these were seen is still recorded and kept, but tells nobody: no message, e-mail, webhook or Home Assistant alert. If anybody or anything else is in it, you are told. It takes effect once GAZE is right about at least 90 of 100 pictures it had not seen; whenever it isn’t sure, it tells you.')}</span>
+          ${st.labels.filter(l => l.name !== other).map(l => `<label class="check"><input type="checkbox" class="th-quiet" value="${esc(l.name)}" ${st.quiet.includes(l.name) ? 'checked' : ''}> ${esc(l.name)}</label>`).join('')}
+          ${st.quiet.length && !sure(st) ? '<span class="hint">Not in effect yet: GAZE must be right about 90 of 100 first.</span>' : ''}</div>
+        <div class="st-f"><span>Cameras <span class="muted">(none ticked: all)</span></span>${cams.map(c => `<label class="check"><input type="checkbox" class="th-cam" value="${esc(c.id)}" ${st.cameras.includes(c.id) ? 'checked' : ''}> ${esc(c.name)}</label>`).join('')}</div>
+        <div class="actions"><button type="button" class="primary st-save">Save</button><button type="button" class="danger st-del">Delete</button></div>
+      </div></div></div>`;
+  body.innerHTML = `<div class="card"><h2>Your own things${tip('GAZE trains a small network on the pictures you sort. Everything stays on this computer and works without the internet, and it never affects recording.')}</h2>
+    <p class="muted" style="margin-top:0">GAZE knows a dog from a car. Teach it <b>your</b> dog, <b>your</b> car or the <b>courier's van</b>, and alerts say so by name, here, in notifications and in Home Assistant. It also learns what it gets wrong: a flag it takes for a person can be named, and no longer notified.</p>
+    <p class="muted">Pictures come from your alerts by themselves. You only say which is which. You can also start from an alert: open it and press <b>🏷 Name it</b>.</p>
+    <div class="form">
+      <label for="th-ob">Tell apart</label><div><select id="th-ob">${objects.map(o => `<option value="${esc(o)}">${esc(cap1(thingWord(o)))}</option>`).join('')}</select></div>
+      <label for="th-ls">Names</label><div><input type="text" id="th-ls" placeholder="Rex, Bella"><div class="hint">Separate with commas; you can add more later. All others are “${esc(other)}”.</div></div>
+    </div><div class="actions"><button type="button" class="primary" id="th-new">Create</button></div></div>
+    ${list.map(card).join('') || '<div class="card muted">Nothing of your own yet.</div>'}`;
+  $('th-new').onclick = async () => {
+    const object = val('th-ob'), names = val('th-ls').split(',').map(x => x.trim()).filter(Boolean);
+    if (!names.length) return toast('Give at least one name', true);
+    const name = cap1(thingWord(object));
+    try { const r = await api('api/things', {method: 'POST', json: {object, name, names}}); again(); stCollect({id: r.id, name, object}); } catch (e) { toast(e.message, true); }
+  };
+  const sorted = async (st) => {
+    const el = body.querySelector(`.st-card[data-id="${CSS.escape(st.id)}"]`), names = st.labels.length;
+    await stFresh(st); if (!el) return;
+    if (st.labels.length !== names) return again();
+    el.querySelector('.st-labels').innerHTML = labels(st);
+    el.querySelector('.st-learn').innerHTML = stLearned(st);
+    stWirePics(el, st, true, again); stSort(el, st, () => sorted(st));
+  };
+  let timer = 0;
+  const live = async () => {
+    clearTimeout(timer);
+    if (!body.isConnected || section !== 'things') { if (stRefresh === live) stRefresh = null; return; }
+    if (!document.hidden) {
+      const now = await api('api/things').catch(() => null);
+      for (const st of (now || {things: []}).things) {
+        const el = body.querySelector(`.st-card[data-id="${CSS.escape(st.id)}"]`), mine = list.find(x => x.id === st.id); if (!el || !mine) continue;
+        el.querySelector('.st-learn').innerHTML = stLearned(st);
+        Object.assign(mine, {learning: st.learning, recent: st.recent}); stSort(el, mine, () => sorted(mine));
+      }
+    }
+    timer = setTimeout(live, 5000);
+  };
+  stRefresh = live; timer = setTimeout(live, 5000);
+  body.querySelectorAll('.st-card').forEach(el => {
+    const st = list.find(x => x.id === el.dataset.id), ticked = (c) => [...el.querySelectorAll(c + ':checked')].map(x => x.value);
+    stWirePics(el, st, true, again); stSort(el, st, () => sorted(st));
+    el.querySelector('.st-save').onclick = async () => {
+      try { await api(`api/things/${enc(st.id)}`, {method: 'PUT', json: {name: el.querySelector('.st-name').value, cameras: ticked('.th-cam'), quiet: ticked('.th-quiet')}}); toast('Saved'); again(); } catch (e) { toast(e.message, true); }
+    };
+    el.querySelector('.st-del').onclick = async () => { if (await askOk(`Forget “${st.name}” and all its pictures?`)) { try { await api(`api/states/${enc(st.id)}`, {method: 'DELETE'}); again(); } catch (e) { toast(e.message, true); } } };
+  });
+}
+// An alert's "Name it": what one of the things in its picture is, and whether to be told about it.
+async function nameThing(it, e) {
+  let d; try { d = await api('api/things'); } catch (err) { return toast(err.message, true); }
+  const can = e.boxes.map((b, i) => ({...b, i, object: canonKind(b.label)})).filter(b => d.objects.includes(b.object));
+  if (!can.length) return;
+  let b = can[0];
+  const {dlg, close} = openDialog('wn-dlg am-dlg th-dlg', `<div class="head"><h2>Name it</h2><button type="button" class="small" data-x title="Close (Esc)">✕</button></div>
+    <div class="body"><div class="review"><img src="${esc(it.thumb)}" alt="">${can.map(x => `<button type="button" class="th-box" data-i="${x.i}" title="${esc(x.label)}" style="left:${x.x * 100}%;top:${x.y * 100}%;width:${x.w * 100}%;height:${x.h * 100}%"></button>`).join('')}</div>
+      ${can.length > 1 ? '<p class="hint">Click the one you mean.</p>' : ''}
+      <label>This is<input type="text" class="th-name" maxlength="40" list="th-names" placeholder="e.g. Rex"></label><datalist id="th-names"></datalist>
+      <label class="check"><input type="checkbox" class="th-q"> Don't notify me about it</label>
+      <p class="hint">It is still recorded, and its alerts are kept. GAZE learns it from this picture and others you sort; until it is right about 90 of 100, you are still told.</p></div>
+    <div class="foot"><button type="button" data-x>Cancel</button><button type="button" class="primary th-ok">Save</button></div>`);
+  const kinds = () => d.things.filter(t => t.object === b.object && (!t.cameras.length || t.cameras.includes(it.camera)));
+  const pick = () => {
+    dlg.querySelectorAll('.th-box').forEach(x => x.classList.toggle('on', +x.dataset.i === b.i));
+    dlg.querySelector('#th-names').innerHTML = kinds().flatMap(t => t.labels).map(l => `<option value="${esc(l.name)}">`).join('');
+  };
+  dlg.querySelectorAll('.th-box').forEach(x => x.onclick = () => { b = can.find(c => c.i === +x.dataset.i); pick(); });
+  const name = dlg.querySelector('.th-name');
+  pick(); name.focus();
+  dlg.querySelector('.th-ok').onclick = async (ev) => {
+    const label = name.value.trim(), hush = dlg.querySelector('.th-q').checked; if (!label) return toast('Type what it is', true);
+    const ok = ev.currentTarget; ok.disabled = true;
+    try {
+      const has = (t) => t.labels.find(l => l.name.toLowerCase() === label.toLowerCase());
+      let t = kinds().find(has) || kinds()[0], made = !t;
+      if (made) { const nm = cap1(thingWord(b.object)); t = {id: (await api('api/things', {method: 'POST', json: {object: b.object, name: nm, names: [label]}})).id, name: nm, object: b.object, cameras: [], quiet: [], labels: [{name: label}]}; }
+      const said = (has(t) || {name: label}).name;
+      await api(`api/things/${enc(t.id)}/teach`, {method: 'POST', json: {camera: it.camera, event: e.id, box_index: b.i, label: said}});
+      if (hush && !t.quiet.includes(said)) await api(`api/things/${enc(t.id)}`, {method: 'PUT', json: {name: t.name, cameras: t.cameras, quiet: [...t.quiet, said]}});
+      close();
+      toast(made ? 'Saved. GAZE now looks through your alerts for more: sort them under Settings → Your own things' : 'Saved: GAZE learns from it');
+      if (made) stCollect(t);
+    } catch (err) { toast(err.message, true); ok.disabled = false; }
+  };
 }
 
 // ---------- Settings → Parcels (package delivery) ----------
@@ -16577,7 +16808,7 @@ function packageSection(box) {
   const cur = cfgs.find(c => c.id === pkgCam);
   const on = (c) => c.detect.packages && decodeMask(c.detect.package_mask).some(x => x);
   const chips = cfgs.map(c => `<button type="button" class="pkg-chip ${c.id === pkgCam ? 'sel' : ''} ${on(c) ? 'on' : ''}" data-id="${esc(c.id)}" title="${on(c) ? 'Watching for parcels' : 'Not watching for parcels'}">${on(c) ? '📦' : '○'} ${esc(c.name)}</button>`).join('');
-  box.innerHTML = `<div class="card pkg-card"><h2>📦 Package delivery${tip('GAZE compares one spot of the picture before and after each visit. Nothing is learned in advance: it only needs the spot painted. Switched on per camera.')}</h2>
+  box.innerHTML = `<div class="card pkg-card"><h2>📦 Package delivery${tip('GAZE compares one spot of the picture before and after each visit. It only needs the spot painted, and learns it from your answers in the history below. Switched on per camera.')}</h2>
     <p class="muted" style="margin-top:0">Get told when a <b>parcel is left or taken</b>. Pick a camera, paint the spot where parcels are left (the doorstep or porch — just that spot) and switch it on.</p>
     <ol class="pkg-how muted small"><li>After each visit, GAZE compares that spot with how it looked before.</li><li>Something new there for ${secsWords(cur.detect.package_left_seconds || 60)}: <b>parcel left</b>. Something gone: <b>parcel taken</b>.</li><li>Taught what the spot looks like <b>empty</b>, GAZE only counts a change from empty to something (or back) — and not a person, cat or bird that stays there.</li><li>The alert has the before and after pictures.</li></ol>
     <div class="pkg-chips">${chips}</div>
@@ -16657,7 +16888,13 @@ async function pkgHistory(el, id, hours) {
   const name = (p) => p === true ? PKG_THERE : p === false ? PKG_EMPTY : null;
   histDraw(box, {from: h.from, hours, camera: id, names: [PKG_THERE, PKG_EMPTY], noun: 'decision', before: h.before ? name(h.before.parcel) : null,
     items: h.changes.map(c => ({at: c.at, to: name(c.parcel), text: c.text, pic: c.pic ? `media/${enc(id)}/events/${enc(c.pic)}` : '',
-      alert: c.event ? `#alerts?open=${enc(id)}~${enc(c.event)}` : '', extra: c.why ? pkgWhy(c.why, c.text) : ''}))});
+      alert: c.event ? `#alerts?open=${enc(id)}~${enc(c.event)}` : '', extra: (c.pic && isAdmin() ? `<div class="row pk-ans small" data-pic="${esc(c.pic)}"><span class="muted">This picture shows</span><button type="button" class="small" data-p="1">📦 A parcel</button><button type="button" class="small" data-p="">No parcel</button></div>` : '') + (c.why ? pkgWhy(c.why, c.text) : '')}))});
+  // Your answers: GAZE learns this spot from them (spot.rs).
+  box.querySelectorAll('.pk-ans button').forEach(b => b.onclick = async () => {
+    const row = b.closest('.pk-ans');
+    try { await api(`api/cameras/${enc(id)}/parcel-answer`, {method: 'POST', json: {pic: row.dataset.pic, parcel: !!b.dataset.p}}); row.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); toast('Saved: GAZE learns from it'); pkgStatus(id); }
+    catch (e) { toast(e.message, true); }
+  });
 }
 // Why a parcel decision came out as it did: what was measured, against what, and what to change if it was wrong.
 function pkgWhy(w, text) {
@@ -16667,7 +16904,7 @@ function pkgWhy(w, text) {
   if (w.change != null) rows.push(['Change on the spot', `<b>${pc(w.change)}</b> <span class="muted">(${pc(w.limit)} or more counts as left or taken)</span><span class="pw-bar"><i style="width:${Math.min(100, w.change * 100).toFixed(1)}%"></i><b style="left:${(w.limit * 100).toFixed(1)}%"></b></span>`]);
   if (w.stayed != null) rows.push(['Still changed a minute later', yn(w.stayed)]);
   if (w.ai_after != null) rows.push(['AI: a parcel on the spot?', `before: <b>${pc(w.ai_before)}</b>, after: <b>${pc(w.ai_after)}</b> <span class="muted">(50% or more, or a clear jump between the two, counts as a parcel; low in both: light or shadows)</span>`]);
-  else if (w.change != null && w.change > w.limit && w.stayed) rows.push(['AI: a parcel on the spot?', '<span class="muted">not checked: the picture model (Settings → AI → learned states) isn\u2019t downloaded</span>']);
+  else if (w.change != null && w.change > w.limit && w.stayed) rows.push(['AI: a parcel on the spot?', '<span class="muted">not checked: the picture model (Settings → AI &amp; models) isn\u2019t downloaded, and GAZE hasn\u2019t learned this spot yet</span>']);
   rows.push(['Empty pictures shown', w.taught ? `${w.taught} — looked empty before: <b>${yn(w.empty_before)}</b>, after: <b>${yn(w.empty_after)}</b>` : 'none: GAZE can only go by the change']);
   const tips = [];
   if (w.living) tips.push('Often a parcel set down while the person was still in the spot: paint the spot tighter, just where parcels land.');
@@ -16706,6 +16943,9 @@ async function pkgStatus(id) {
   if (r.waiting_until) lines.push(`⏳ The visit is over: the spot is checked at ${fmtTime(r.waiting_until)}, once it has stayed the same.`);
   if (r.last) lines.push(`${r.last.parcel === true ? '📦' : r.last.parcel === false ? '○' : '·'} Last: ${esc(r.last.text)} <span class="muted">— ${fmtTime(r.last.at)}, ${fmtAgo(r.last.at)}</span>`);
   else if (r.watching && !r.visit) lines.push('<span class="muted">No visit to the spot since GAZE started.</span>');
+  const le = r.learned;
+  if (le) lines.push(le.used ? `🎓 Goes by what it learned of this spot: ${le.parcels} picture${le.parcels === 1 ? '' : 's'} with a parcel, ${le.empties} without, right about <b>${Math.round(le.right * 100)}</b> of 100 it hadn't seen.`
+    : `<span class="muted">🎓 Learns this spot from your answers in the history below: ${le.parcels} with a parcel and ${le.empties} without so far, three of each to begin with.${le.right != null ? ` It is right about ${Math.round(le.right * 100)} of 100 and takes over from 85.` : ''}</span>`);
   el.innerHTML = `${r.picture ? `<img class="pkg-spot" src="${r.picture}" alt="The package spot now">` : ''}<div class="pkg-st-text"><div>${head}</div>${lines.map(l => `<div class="small">${l}</div>`).join('')}<div class="muted small">${r.checked ? 'Checked ' + fmtAgo(r.checked) : ''} <button type="button" class="small" id="pk-check" title="Look at the spot now">↻ Check now</button></div></div>`;
   $('pk-check').onclick = () => pkgStatus(id);
   pkgStatusTimer = setTimeout(() => pkgStatus(id), document.hidden ? 30000 : 5000);

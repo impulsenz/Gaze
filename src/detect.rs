@@ -1001,6 +1001,7 @@ impl Detector {
                 from_camera: false,
                 hd_snap: None,
                 meaning: None,
+                named: Vec::new(),
                 seen: String::new(),
             },
             last_activity: now,
@@ -1107,7 +1108,7 @@ impl Detector {
         // number) for Live, and logged for recorded video (boxes.rs).
         let shown = self.tracker.locked().update(shot_ms, &hits);
         crate::boxes::log(&self.cam.id, shot_ms, &shown);
-        *self.live.locked() = shown;
+        *self.live.locked() = shown.clone();
         // The parcel watch: a person or animal on the package spot (any look, boxes-only ones too).
         if let Some(z) = self.watched_areas().first() {
             let on: Vec<&Detection> = best.iter().filter(|x| x.score >= 0.4 && is_living(&x.label) && z.reaches(x.x, x.y, x.w, x.h)).collect();
@@ -1194,6 +1195,9 @@ impl Detector {
             a.seen.push((h.clone(), Instant::now()));
         }
         a.last_activity = now;
+        // Your own things among them ("Rex", "the courier's van"): looked at elsewhere (things.rs).
+        let of_alert = |b: &&crate::boxes::Tracked| b.t == shot_ms && hits.iter().any(|h| h.label == b.label && (h.x, h.y, h.w, h.h) == (b.x, b.y, b.w, b.h));
+        crate::things::observe(&self.cam.id, &a.event.id, &frame, shown.iter().filter(of_alert));
         let mut new_labels = Vec::new();
         let mut new_person = false;
         for h in &hits {
@@ -1300,7 +1304,14 @@ impl Detector {
     /// downloaded yet). Takes a moment: only when the spot changed.
     fn parcel_chances(&self, before: &Frame, after: &Frame) -> Option<(f32, f32)> {
         let ai = self.ai.get();
-        let clip = crate::clip::model_now(ai.models_dir(), &crate::clip::id_of(&ai.cfg.states_model))?;
+        let sharp = crate::clip::id_of(&ai.cfg.states_model);
+        // What this spot learned from your answers, once it is good enough.
+        if let Some(dir) = self.store.dir().parent()
+            && let Some(c) = crate::spot::chances(ai.models_dir(), &sharp, dir, &self.cam.detect.package_mask, [before, after])
+        {
+            return Some(c);
+        }
+        let clip = crate::clip::model_now(ai.models_dir(), &sharp)?;
         let look = |f: &Frame| clip.parcel_chance(f).map_err(|e| warn!("[{}] parcel check: {e:#}", self.cam.name)).ok();
         Some((look(before)?, look(after)?))
     }
@@ -1320,6 +1331,17 @@ impl Detector {
         w.waiting_until = spot.deciding_at(hold_secs(d.package_left_seconds), hold_secs(d.package_taken_seconds));
         w.present_since = spot.present_since();
         w
+    }
+
+    /// The package spot as it looks now, if it is calm and empty: nobody there, no parcel, as it has looked for a while.
+    pub fn calm_empty_spot(&self) -> Option<Frame> {
+        let w = self.package_watch();
+        if w.visit || w.waiting_until.is_some() || w.present_since.is_some() {
+            return None;
+        }
+        let (z, f) = (self.watched_areas().into_iter().next()?, self.latest_frame()?);
+        let usual = self.spot.locked().looks_usual(&z.signature(&f));
+        usual.then(|| z.context(&f))
     }
 
     /// The spot is empty now (a picture of it empty was just taught).
@@ -1464,6 +1486,29 @@ fn empty_signatures_in(dir: &std::path::Path, z: &Watched) -> Vec<Vec<f32>> {
         .filter_map(|b| crate::imgutil::decode_jpeg(&b).ok())
         .map(|f| z.signature(&f))
         .collect()
+}
+
+/// Cut the spot from the pictures taught as empty (whole camera pictures in `from`), for learning from, to
+/// `to/taught-….jpg`; those of pictures taken away go.
+pub fn cut_empty_pictures(d: &crate::config::DetectConfig, from: &std::path::Path, to: &std::path::Path) {
+    let Some(cells) = crate::config::decode_mask(&d.package_mask).filter(|m| m.iter().any(|x| *x)) else { return };
+    let z = Watched { cells };
+    let names = |dir: &std::path::Path| -> Vec<String> {
+        std::fs::read_dir(dir).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".jpg")).collect()).unwrap_or_default()
+    };
+    let (have, made) = (names(from), names(to));
+    for old in made.iter().filter(|n| n.strip_prefix("taught-").is_some_and(|n| !have.iter().any(|h| h == n))) {
+        let _ = std::fs::remove_file(to.join(old));
+    }
+    for n in have.iter().filter(|n| !made.contains(&format!("taught-{n}"))) {
+        let cut = || -> Result<()> {
+            let f = crate::imgutil::decode_jpeg(&std::fs::read(from.join(n))?)?;
+            Ok(crate::sync::write(&to.join(format!("taught-{n}")), z.context(&f).fit(crate::states::THUMB).jpeg(85)?)?)
+        };
+        if let Err(e) = cut() {
+            tracing::debug!("parcels: {n}: {e:#}");
+        }
+    }
 }
 
 /// The package spot as it looks now (Settings → Parcels): "empty" (like a picture taught as empty), "something"

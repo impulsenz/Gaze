@@ -586,7 +586,7 @@ impl Feed {
                 }
                 // An alert is announced once its picture is there.
                 let Some(thumb) = e.thumb.as_ref() else { continue };
-                if !self.told.add(e.key(), e.start) {
+                if crate::things::untold(&e) || !self.told.add(e.key(), e.start) {
                     continue;
                 }
                 let ev = json!({
@@ -595,7 +595,7 @@ impl Feed {
                     "start": e.start, "end": e.end,
                     "labels": e.labels.iter().map(|l| json!({"label": l.label, "score": l.score})).collect::<Vec<_>>(),
                     "motion": e.motion, "notes": e.notes, "plates": e.plates,
-                    "faces": e.faces.iter().filter_map(|f| f.name.clone()).collect::<Vec<_>>(),
+                    "faces": e.faces.iter().filter_map(|f| f.name.clone()).collect::<Vec<_>>(), "named": e.named,
                 });
                 way.send(&format!("{p}/{id}/event"), ev.to_string(), false).await;
                 way.picture(&format!("{p}/{id}/snapshot"), &rt, thumb).await;

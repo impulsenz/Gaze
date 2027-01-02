@@ -727,6 +727,7 @@ pub fn delete(m: &Manager, ask: &Ask) -> Result<Outcome> {
             if !dry {
                 let was: u64 = states.iter().map(|st| history_bytes(&m.data_dir.join("states").join(&st.id))).sum();
                 m.states.tidy_history(|cam| (cam == id).then_some(cutoff));
+                m.things.tidy_history(|cam| (cam == id).then_some(cutoff));
                 let left: u64 = states.iter().map(|st| history_bytes(&m.data_dir.join("states").join(&st.id))).sum();
                 out.bytes += was.saturating_sub(left);
             }

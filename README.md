@@ -25,7 +25,8 @@ dogs, cats; on the graphics card or processor). Also:
 - faces and number plates, so an alert says who it was or whose car; new faces to name;
 - sounds: glass breaking, smoke alarms, screams, barking and more;
 - parcels left at or taken from a spot you paint;
-- learned states: teach GAZE what "garage open" or "gate shut" looks like, with a history of each change;
+- learned states: teach GAZE what "garage open" or "gate shut" looks like, with a history of each change; it finds the pictures to learn from in your recordings;
+- your own things: teach it your dog, your car or the courier's van by name, and what not to notify you about;
 - search alerts in words ("red car at night").
 
 **Recordings** — a timeline per camera or merged, with alerts and a time-lapse strip to scrub through;
@@ -140,3 +141,6 @@ ffmpeg -f lavfi -i testsrc2=size=1280x720:rate=15 -t 30 -c:v libx264 -pix_fmt yu
 
 `static/vendor/hls.min.js` is [hls.js](https://github.com/video-dev/hls.js) 1.5.20, under the Apache
 License 2.0 (see `static/vendor/hls.js-LICENSE.txt`).
+
+`src/teach/mobilenet.onnx` is MobileNetV2 with the weights published by Google's TensorFlow authors, put in
+another file format by `tools/teach/mobilenet_onnx.py`, under the same license.

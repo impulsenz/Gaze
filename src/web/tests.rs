@@ -190,6 +190,12 @@ fn parameterised_routes_are_covered_or_reviewed() {
         "/api/states/{id}/history",               // handler: state_for() = visible() on the camera
         "/api/states/{id}/picture",               // handler: state_for() = visible() on the camera
         "/api/states/{id}/history/{pic}",         // handler: state_for()
+        "/api/states/{id}/recent",                // handler: state_for()
+        "/api/states/{id}/recent/{file}",         // handler: state_for()
+        "/api/states/{id}/sort",                  // writes: admin only (`allowed`)
+        "/api/states/{id}/collect",               // writes: admin only (`allowed`)
+        "/api/things/{id}",                       // admin-only
+        "/api/things/{id}/teach",                 // admin-only
         "/api/tts/downloads/{id}",                // admin-only
         "/api/users/{name}",                      // admin-only
         "/api/users/{name}/two-step-off",         // admin-only

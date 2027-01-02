@@ -198,7 +198,7 @@ mod tests {
             vec![ev(d(0), Some("person"), Some("Sam"), None), ev(d(0), Some("car"), None, Some("ABC123")), ev(d(1), Some("dog"), None, None), ev(d(9), Some("person"), None, None)];
         let b = vec![ev(d(2), None, None, None), ev(d(0), Some("person"), Some("Sam"), None), ev(d(0), Some("package"), None, None)];
         let cams = vec![("a".to_string(), "Front".to_string(), a), ("b".to_string(), "Back".to_string(), b)];
-        let st = State { id: "s".into(), camera: "a".into(), name: "Gate".into(), region: None, mask: String::new(), interval_secs: 10, notify: false, labels: vec![] };
+        let st: State = serde_json::from_str(r#"{"id": "s", "camera": "a", "name": "Gate"}"#).unwrap();
         let ch = |h: i64, from: Option<&str>, to: &str| Change { at: now - crate::clock::Duration::hours(h), from: from.map(String::from), to: to.into(), pic: String::new() };
         let states = vec![(st, vec![ch(400, Some("closed"), "open"), ch(30, None, "closed"), ch(3, Some("closed"), "open"), ch(1, Some("open"), "closed")])];
         let s = count(&cams, &states, 7, now);

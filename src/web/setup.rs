@@ -150,6 +150,13 @@ pub(super) async fn export_config(State(m): App, user: Viewer, ConnectInfo(addr)
                 z.start_file(name, stored)?;
                 z.write_all(&b)?;
             }
+            let (things, pictures) = m2.things.export();
+            z.start_file("things.json", opt)?;
+            z.write_all(&things)?;
+            for (name, b) in pictures {
+                z.start_file(name, stored)?;
+                z.write_all(&b)?;
+            }
             parts.push("states");
         }
         if q.learned {
@@ -397,6 +404,12 @@ async fn import_config_inner(m: &Arc<Manager>, q: ImportQuery, me: Option<String
         if let Some(st) = states {
             let got = m.states.import(&st, |id, f| read(&format!("states/{id}/{f}")))?;
             parts.push(format!("{got} learned state(s)"));
+        }
+        if let Some(t) = read("things.json") {
+            let got = m.things.import(&t, |id, f| read(&format!("things/{id}/{f}")))?;
+            if got > 0 {
+                parts.push(format!("{got} kind(s) of your own things"));
+            }
         }
         // Which alerts have been viewed (read again when GAZE restarts).
         if let Some(b) = read("data/alerts-seen.json")

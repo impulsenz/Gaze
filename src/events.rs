@@ -96,6 +96,9 @@ pub struct Event {
     /// whether or not description search is on.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub seen: String,
+    /// The names of your own things recognised in it (`things.rs`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub named: Vec<crate::things::Named>,
     /// What the alert picture shows, as CLIP numbers (description search).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub meaning: Option<Meaning>,
@@ -571,6 +574,9 @@ impl EventStore {
             if e.plates.is_empty() {
                 e.plates = old.plates;
             }
+            if e.named.is_empty() {
+                e.named = old.named;
+            }
             e.identified |= old.identified;
             if e.meaning.is_none() {
                 e.meaning = old.meaning;
@@ -791,6 +797,7 @@ mod tests {
             thumb_at: None,
             faces: Vec::new(),
             plates: Vec::new(),
+            named: Vec::new(),
             identified: false,
             items: Vec::new(),
             notified: 0,

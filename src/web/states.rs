@@ -1,6 +1,7 @@
-//! Learned states (states.rs), and the spot where packages are left (parcel.rs).
+//! Learned states (states.rs), your own kinds of things (things.rs), and the spot where packages are left (parcel.rs).
 
 use super::*;
+use anyhow::Context;
 
 // ---------- learned states ----------
 
@@ -10,7 +11,7 @@ fn state_interval() -> u32 {
 
 /// The state, if the account may see its camera.
 fn state_for(m: &Manager, user: &Viewer, id: &str) -> Result<crate::states::State, Response> {
-    let Some(s) = m.states.get(id) else {
+    let Some(s) = store_of(m, id).get(id) else {
         return Err(err(StatusCode::NOT_FOUND, "no such state"));
     };
     if let Some(denied) = camera_denied(user, &s.camera) {
@@ -71,7 +72,7 @@ pub(super) async fn states_update(State(m): App, Path(id): Path<String>, Json(r)
 }
 
 pub(super) async fn states_delete(State(m): App, Path(id): Path<String>) -> Response {
-    match m.states.delete(&id) {
+    match store_of(&m, &id).delete(&id) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => bad(e),
     }
@@ -95,25 +96,6 @@ pub(super) async fn states_add_example(State(m): App, user: Viewer, Path(id): Pa
     let Some(rt) = m.camera(&s.camera) else {
         return no_camera();
     };
-    let models = m.data_dir.join("models");
-    let model_id = crate::clip::id_of(&m.config().ai.states_model);
-    if !crate::clip::ready(&models, &model_id) {
-        // The picture model (about 420 MB) is fetched once, in the background.
-        let (dir, id2) = (models.clone(), model_id.clone());
-        tokio::spawn(async move {
-            if let Err(e) = crate::clip::model(&dir, &id2).await {
-                tracing::warn!("learned states: {e:#}");
-            }
-        });
-        return err(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Downloading the picture model the first time. Try again in a few minutes (Settings → Performance & tasks shows the progress).",
-        );
-    }
-    let clip = match crate::clip::model(&models, &model_id).await {
-        Ok(c) => c,
-        Err(e) => return bad(e),
-    };
     // From the footage: the recording's own picture then (its whole picture, as recorded).
     let (frame, hd) = match r.at {
         Some(at) => match crate::states::picture_at(&m, &rt, at).await {
@@ -130,22 +112,171 @@ pub(super) async fn states_add_example(State(m): App, user: Viewer, Path(id): Pa
     let whole =
         if !hd && rt.cfg.has_sub() { crate::detect::hd_frame(&rt.relay_main, &m.config().server.ffmpeg_path).await.unwrap_or_else(|_| frame.clone()) } else { frame.clone() };
     let piece = crate::states::piece(&s, &frame);
-    let out =
-        tokio::task::spawn_blocking(move || -> anyhow::Result<(Vec<f32>, Vec<u8>, Vec<u8>)> { Ok((clip.region(&piece)?, piece.fit(240).jpeg(80)?, whole.fit(1920).jpeg(85)?)) })
-            .await;
-    let (v, jpg, whole) = match out {
-        Ok(Ok(x)) => x,
-        Ok(Err(e)) => return bad(e),
-        Err(e) => return bad(anyhow::anyhow!("{e}")),
-    };
-    match m.states.add_example(&id, &r.label, &v, &jpg, Some(&whole), &crate::clip::tag(&model_id)) {
+    let out = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        m.states.add_example(&id, &r.label, &piece.fit(crate::states::THUMB).jpeg(85)?, Some(&whole.fit(crate::states::WHOLE).jpeg(85)?), false)
+    });
+    answer(out.await)
+}
+
+/// The store a learned state or a kind of thing is in (their ids are all different).
+fn store_of<'a>(m: &'a Manager, id: &str) -> &'a crate::states::StateStore {
+    if m.things.get(id).is_some() { &m.things } else { &m.states }
+}
+
+/// "ok", or why not.
+fn answer<T>(r: Result<anyhow::Result<T>, tokio::task::JoinError>) -> Response {
+    match r {
+        Ok(Ok(_)) => done(),
+        Ok(Err(e)) => bad(e),
+        Err(e) => bad(anyhow::anyhow!("{e}")),
+    }
+}
+
+/// The pictures waiting to be sorted.
+pub(super) async fn states_recent(State(m): App, user: Viewer, Path(id): Path<String>) -> Response {
+    if let Err(e) = state_for(&m, &user, &id) {
+        return e;
+    }
+    Json(store_of(&m, &id).recent(&id)).into_response()
+}
+
+pub(super) async fn states_recent_pic(State(m): App, user: Viewer, Path((id, file)): Path<(String, String)>, req: Request) -> Response {
+    if let Err(e) = state_for(&m, &user, &id) {
+        return e;
+    }
+    match store_of(&m, &id).recent_path(&id, &file) {
+        Some(p) => serve_file(p, req, None, false).await,
+        None => err(StatusCode::NOT_FOUND, "not found"),
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct SortReq {
+    files: Vec<String>,
+    /// What they show; none: of no use.
+    #[serde(default)]
+    label: Option<String>,
+}
+
+/// Say what pictures show (`StateStore::sort`).
+pub(super) async fn states_sort(State(m): App, Path(id): Path<String>, Json(r): Json<SortReq>) -> Response {
+    answer(tokio::task::spawn_blocking(move || store_of(&m, &id).sort(&id, &r.files, r.label.as_deref())).await)
+}
+
+/// Look through the recordings (or alerts) for pictures to learn from, in the background.
+pub(super) async fn states_collect(State(m): App, Path(id): Path<String>) -> Response {
+    static NOW: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    if store_of(&m, &id).get(&id).is_none() {
+        return err(StatusCode::NOT_FOUND, "no such state");
+    }
+    {
+        let mut now = NOW.locked();
+        if now.contains(&id) {
+            return err(StatusCode::CONFLICT, "Already looking for pictures.");
+        }
+        now.push(id.clone());
+    }
+    // (Waited for: the page shows what was found. It goes on if the page is closed.)
+    let found = tokio::spawn(async move {
+        let r = crate::states::collect(&m, store_of(&m, &id), &id).await;
+        NOW.locked().retain(|x| *x != id);
+        r
+    });
+    match found.await {
+        Ok(Ok(n)) => Json(json!({ "ok": true, "found": n })).into_response(),
+        Ok(Err(e)) => bad(e),
+        Err(e) => bad(anyhow::anyhow!("{e}")),
+    }
+}
+
+// ---------- your own kinds of things ----------
+
+pub(super) async fn things_list(State(m): App) -> Response {
+    let list: Vec<_> = m.things.all().iter().map(|s| m.things.info(s)).collect();
+    Json(json!({ "things": list, "objects": crate::things::KINDS, "other": crate::things::OTHER })).into_response()
+}
+
+#[derive(Deserialize)]
+pub(super) struct ThingReq {
+    name: String,
+    #[serde(default)]
+    object: String,
+    #[serde(default)]
+    cameras: Vec<String>,
+    #[serde(default)]
+    names: Vec<String>,
+    /// The names nobody wants to be told about.
+    #[serde(default)]
+    quiet: Vec<String>,
+}
+
+pub(super) async fn things_create(State(m): App, Json(r): Json<ThingReq>) -> Response {
+    match m.things.create_thing(&r.object, r.cameras, &r.name, &r.names) {
+        Ok(id) => Json(json!({ "ok": true, "id": id })).into_response(),
+        Err(e) => bad(e),
+    }
+}
+
+pub(super) async fn things_update(State(m): App, Path(id): Path<String>, Json(r): Json<ThingReq>) -> Response {
+    match m.things.update_thing(&id, &r.name, r.cameras, r.quiet) {
         Ok(()) => done(),
         Err(e) => bad(e),
     }
 }
 
+#[derive(Deserialize)]
+pub(super) struct TeachReq {
+    camera: String,
+    event: String,
+    /// Which of the alert's boxes.
+    box_index: usize,
+    label: String,
+}
+
+/// Learn from an alert: what one of the things in its picture is.
+pub(super) async fn things_teach(State(m): App, Path(id): Path<String>, Json(r): Json<TeachReq>) -> Response {
+    let Some(rt) = m.camera(&r.camera) else { return no_camera() };
+    let out = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        let e = rt.events.get(&r.event).context("that alert is gone")?;
+        let b = e.boxes.get(r.box_index).context("nothing was found there")?;
+        let s = m.things.get(&id).context("that kind of thing is gone")?;
+        anyhow::ensure!(s.object == crate::ai::canon(&b.label), "that is not a {}", s.object);
+        let f = crate::imgutil::decode_jpeg(&std::fs::read(rt.events.dir().join(e.thumb.as_deref().context("the alert has no picture")?))?)?;
+        let f = crate::things::cut(&f, [b.x, b.y, b.w, b.h]).context("it is too small in the picture to learn from")?;
+        m.things.add_example(&id, &r.label, &f.jpeg(85)?, None, false)
+    });
+    answer(out.await)
+}
+
+#[derive(Deserialize)]
+pub(super) struct ParcelAnswer {
+    /// The picture of the spot it is about ("…-before.jpg", "…-after.jpg").
+    pic: String,
+    parcel: bool,
+}
+
+/// Your answer about a picture of the package spot: a parcel, or none (`spot.rs` learns from it).
+pub(super) async fn parcel_answer(State(m): App, Path(id): Path<String>, Json(r): Json<ParcelAnswer>) -> Response {
+    let cfg = m.config();
+    let (Some(cam), Some(rt)) = (cfg.cameras.iter().find(|c| c.id == id).cloned(), m.camera(&id)) else { return no_camera() };
+    let dir = cfg.camera_dir(&cam);
+    let out = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        crate::spot::answer(&dir, &cam.detect.package_mask, rt.events.dir(), &r.pic, r.parcel)?;
+        // The parcel GAZE thinks is there now isn't one: it forgets it.
+        let last = crate::detect::parcel_history(&dir).pop();
+        if !r.parcel
+            && last.is_some_and(|l| l.pic == r.pic && l.parcel == Some(true))
+            && let Some(d) = rt.detector()
+        {
+            d.parcel_reset();
+        }
+        Ok(())
+    });
+    answer(out.await)
+}
+
 pub(super) async fn states_remove_example(State(m): App, Path((id, thumb)): Path<(String, String)>) -> Response {
-    match m.states.remove_example(&id, &thumb) {
+    match store_of(&m, &id).remove_example(&id, &thumb) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => bad(e),
     }
@@ -155,7 +286,7 @@ pub(super) async fn states_example(State(m): App, user: Viewer, Path((id, thumb)
     if let Err(e) = state_for(&m, &user, &id) {
         return e;
     }
-    match m.states.example_path(&id, &thumb) {
+    match store_of(&m, &id).example_path(&id, &thumb) {
         Some(p) => serve_file(p, req, None, false).await,
         None => err(StatusCode::NOT_FOUND, "not found"),
     }
@@ -303,6 +434,7 @@ pub(super) async fn package_status(State(m): App, user: Viewer, Path(id): Path<S
     let frame = crate::states::current_frame(&m, &rt).await;
     let dir = cfg.camera_dir(&cam);
     let d = cam.detect.clone();
+    let learned = crate::spot::told(&dir, &d.package_mask);
     let look = match frame {
         Ok(f) => tokio::task::spawn_blocking(move || crate::detect::package_spot_now(&d, &dir, &f)).await.ok().flatten(),
         Err(_) => None,
@@ -320,6 +452,7 @@ pub(super) async fn package_status(State(m): App, user: Viewer, Path(id): Path<S
         "waiting_until": watch.waiting_until,
         "present_since": watch.present_since,
         "last": watch.last,
+        "learned": learned,
         "checked": Local::now(),
     }))
     .into_response()
