@@ -1,6 +1,6 @@
 # What's new in GAZE
 
-## Unreleased
+## 1.0.80 — January 2027
 
 * **GAZE can be taught, and finds its own pictures to learn from.** All of it happens on your computer; nothing is sent anywhere, and nothing new is downloaded.
   * **Learned states, made anew.** Make one ("Window: open, shut") and paint the spot: GAZE looks through the recordings by itself, at all hours and in all light, and puts pictures in front of you. Say which is which, many at a time. Half a minute later it has learned, and says how often it was right on pictures it hadn't seen. It keeps collecting: looks it isn't sure of come to be sorted, and plain ones it sorts itself.
