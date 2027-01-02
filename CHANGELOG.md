@@ -4,7 +4,7 @@
 
 * **GAZE can be taught, and finds its own pictures to learn from.** All of it happens on your computer; nothing is sent anywhere, and nothing new is downloaded.
   * **Learned states, made anew.** Make one ("Window: open, shut") and paint the spot: GAZE looks through the recordings by itself, at all hours and in all light, and puts pictures in front of you. Say which is which, many at a time. Half a minute later it has learned, and says how often it was right on pictures it hadn't seen. It keeps collecting: looks it isn't sure of come to be sorted, and plain ones it sorts itself.
-  * **Your own things.** Settings → Your own things: teach GAZE your dog among the dogs, your car or the courier's van among the vehicles, from your own alerts. The name is on the alert, in its notification, in Home Assistant, and can be filtered by. In an opened alert: **🏷 Name it**.
+  * **Your own things.** Settings → Your own things: teach GAZE your dog among the dogs, your car or the courier's van among the vehicles, from your own alerts. The name is on the alert and in its notification (Home Assistant's too), and alerts can be filtered by it. In an opened alert: **🏷 Name it**.
   * **Don't notify me about this.** Tick it for a name (your own dog, the flag taken for a person) and alerts with nothing else in them are no longer notified. They are still recorded and kept. It only starts once GAZE is right about 90 times in 100; in doubt, you are told.
   * **Parcels learn your doorstep.** In the history under Settings → Parcels, say whether it was a parcel or not. With enough answers, GAZE judges the spot by what it learned.
   * Learned states you already have learn by themselves from the pictures they have.

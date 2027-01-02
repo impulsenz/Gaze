@@ -199,4 +199,5 @@ X-1 in `TECH-DEBT.md`.
       checked by decoding its header, and is stored under a fixed name (never a
       name from the request). The page re-encodes pictures, which drops hidden
       data such as location.
+- [ ] The pictures waiting to be sorted (`GET /api/states/{id}/recent[/{file}]`) go through `state_for` too; the file is looked up in the list, never joined from the request. Sorting, collecting, `/api/things` and everything of a thing (its pictures come from every camera's alerts) are for administrators only. `parcel-answer` takes an alert file's name only without `/`, `\`, `:` and only a parcel picture's.
 - [ ] `GET /api/states/{id}/picture?at=` (the learned-state pop-up's picture of the recording) goes through `state_for`, so a restricted account only gets pictures of its own cameras; it only reads (`states::picture_jpeg_at`; `quick` only changes which copy of the footage is read).
